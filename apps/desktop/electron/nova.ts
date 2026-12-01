@@ -1,3 +1,4 @@
+import { HostedRedactionResidueError } from "@openadminos/runtime";
 import { NovaVad } from "./nova-speech/vad.js";
 import { prepareRecording } from "./nova-speech/recording.js";
 import { speechLanguage } from "./nova-speech/language.js";
@@ -44,6 +45,7 @@ export interface NovaChatOptions {
   signal: AbortSignal;
   scope: {
     tenantId: string;
+    sessionId?: string;
     providerId: AppState["activeProviderId"];
     model?: string;
     isLocal?: boolean;
@@ -249,7 +251,7 @@ export class NovaService {
     private readonly publicDocs?: {
       available(): boolean;
       retrieve(question: string): Promise<readonly { text: string; title?: string }[]>;
-      model(providerId: AppState["activeProviderId"], model: string | undefined, endpoint: string | undefined, isLocal: boolean): Promise<RunLlmApi>;
+      model(providerId: AppState["activeProviderId"], model: string | undefined, endpoint: string | undefined, isLocal: boolean, sessionId?: string): Promise<RunLlmApi>;
     },
     private readonly speech?: LocalSpeech,
     private readonly vadModel?: string,
@@ -629,7 +631,7 @@ export class NovaService {
         onActivity?.({ kind: "action", status: "running", message: "Understanding your request." });
         try {
           const raw = await Promise.race([
-            (input.text.length <= 2400 ? this.actions?.classifyCommand?.(input.text, context, { signal, scope: { tenantId, providerId: session.providerId, model: session.model, isLocal: session.reasoningIsLocal } }) : undefined) ?? Promise.resolve(''),
+            (input.text.length <= 2400 ? this.actions?.classifyCommand?.(input.text, context, { signal, scope: { tenantId, sessionId: session.id, providerId: session.providerId, model: session.model, isLocal: session.reasoningIsLocal } }) : undefined) ?? Promise.resolve(''),
             new Promise<never>((_, reject) => { signal.addEventListener("abort", () => reject(new Error("Command interpretation stopped.")), { once: true }); }),
           ]);
           command = parseNovaCommand(raw, context);
@@ -1049,7 +1051,7 @@ export class NovaService {
       const installed = source.available();
       onActivity?.({ kind: "reasoning", status: "running", message: "Checking the question" });
       providerFailed = true;
-      const llm = await waitForAnswer(() => source.model(session.providerId, session.model, session.endpoint, session.reasoningIsLocal));
+      const llm = await waitForAnswer(() => source.model(session.providerId, session.model, session.endpoint, session.reasoningIsLocal, session.id));
       if (!llm.available) throw new Error("The reasoning provider is unavailable.");
       providerFailed = false;
       const limit = session.providerId === "apple-foundation" ? 3000 : VOICE_PROMPT_BYTE_LIMIT;
@@ -1117,7 +1119,8 @@ export class NovaService {
       if (scopeSignal.aborted || session !== this.session) throw error;
       await this.confirmStartCurrent(session, true);
       scopeSignal.throwIfAborted();
-      const text = deadline.aborted ? "Nova's investigation timed out. Retry or choose a faster reasoning model."
+      const text = error instanceof HostedRedactionResidueError ? error.message
+        : deadline.aborted ? "Nova's investigation timed out. Retry or choose a faster reasoning model."
         : providerFailed ? "Nova could not answer. Check the reasoning provider in Settings and try again."
         : "Nova could not prepare an answer. Ask again.";
       return { text, answerError: text };

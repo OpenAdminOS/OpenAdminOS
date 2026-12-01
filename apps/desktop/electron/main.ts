@@ -252,6 +252,8 @@ const isReportIssueSmokeLaunch =
 const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER_DATA;
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
+const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
+const redactionCaptureModel = "contoso-hosted-fixture";
 const screenshotCaptureUserData =
   process.env.OPENADMINOS_SCREENSHOT_CAPTURE_USER_DATA;
 // Website landing captures show realistic display values. Smoke tests and the
@@ -753,7 +755,8 @@ function seedScreenshotCaptureState(userDataDir: string): void {
     join(userDataDir, "state.json"),
     JSON.stringify(
       {
-        activeProviderId: "ollama",
+        activeProviderId: isRedactionCapture ? "anthropic" : "ollama",
+        ...(isRedactionCapture ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
@@ -1063,10 +1066,15 @@ function officeRehearsalAnswer(prompt:string): string {
 }
 
 function createIntuneChatSmokeLlm(): RunLlmApi {
+  const redactionAnswer = (prompt: string) => {
+    const identity = prompt.match(/\bUSER_\d+\b/)?.[0] ?? "adele.vance@contoso.com";
+    return `The supplied account is ${identity}. Its device status was not included in the question.`;
+  };
   return {
     available: true,
-    defaultModel: smokeModelName,
+    defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isRedactionCapture) return { text: redactionAnswer(options.prompt), model: redactionCaptureModel };
       if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
       return {
         text: "WIN-01 is stale based on cached Intune and Entra device evidence.",
@@ -1074,6 +1082,11 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isRedactionCapture) {
+        const text = redactionAnswer(options.prompt);
+        yield { delta: text, accumulated: text, done: true, model: redactionCaptureModel };
+        return;
+      }
       if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") {
         const text=officeRehearsalAnswer(options.prompt);
         yield {delta:text,accumulated:text,done:true,model:smokeModelName};return;
@@ -1111,16 +1124,17 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
 
 function createIntuneChatSmokeProviders(): ProviderSummary[] {
   return providerCatalog.map((provider) =>
-    provider.id === "ollama"
+    provider.id === (isRedactionCapture ? "anthropic" : "ollama")
       ? {
           ...provider,
           status: "connected",
           // Landing captures show the text a connected local Ollama reports.
           detail: isLandingCapture
             ? "Running on http://localhost:11434"
+            : isRedactionCapture ? "Hosted provider fixture for screenshot capture."
             : "Deterministic local provider fixture for Electron smoke tests.",
-          models: [smokeModelName],
-          defaultModel: smokeModelName,
+          models: [isRedactionCapture ? redactionCaptureModel : smokeModelName],
+          defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
         }
       : { ...provider },
   );
@@ -1288,6 +1302,80 @@ async function runScreenshotCapture(): Promise<void> {
 
   window.show();
   window.focus();
+  if (isRedactionCapture) {
+    const state = await store.getAppState();
+    if (!state.activeTenantId) throw new Error("The redaction capture needs a Contoso tenant.");
+    await store.setChatInvestigationMode("always-deterministic");
+    const result = await store.sendIntuneChatMessage({
+      content: "Explain what can be inferred from this account name alone: adele.vance@contoso.com",
+      refreshIfStale: false,
+      hostedProviderConsent: {
+        tenantId: state.activeTenantId, providerId: "anthropic", model: redactionCaptureModel,
+        acknowledgedAt: new Date().toISOString(),
+      },
+    });
+    if (result.assistantMessage.status !== "completed") {
+      throw new Error(result.assistantMessage.error ?? "The fixture model did not return an answer.");
+    }
+    const route = `/chat/${result.conversation.id}`;
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      let viewport: readonly number[] = [];
+      for (let attempt = 0; attempt < 20; attempt++) {
+        window.setContentSize(width, height);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        window.webContents.invalidate();
+        await window.webContents.capturePage();
+        viewport = await window.webContents.executeJavaScript("[innerWidth, innerHeight]");
+        if (viewport[0] === width && viewport[1] === height) break;
+      }
+      if (viewport[0] !== width || viewport[1] !== height) {
+        throw new Error(`Redaction capture size mismatch: requested ${width}x${height}, received ${viewport.join("x")}.`);
+      }
+      if (width === 390) {
+        await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+      }
+      await runScreenshotCaptureStep(window, {
+        kind: "route", route, waitFor: ["The supplied account is adele.vance@contoso.com"], reducedMotion: true,
+      });
+      const opened = await window.webContents.executeJavaScript(`(async () => {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const disclosure = [...document.querySelectorAll("details")].find(
+          panel => panel.querySelector("summary")?.textContent?.includes("View what was sent")
+        );
+        if (!disclosure) return false;
+        disclosure.open = true;
+        const transcript = disclosure.closest('[role="log"]');
+        if (${width} === 390 && transcript) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const top = disclosure.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+          transcript.scrollTo({ top: transcript.scrollTop + top - 118, behavior: "instant" });
+          const key = disclosure.querySelector("table");
+          if (!key || key.getBoundingClientRect().bottom > transcript.getBoundingClientRect().bottom) {
+            throw new Error("The pseudonym key is outside the narrow Chat viewport.");
+          }
+        }
+        if ([disclosure, transcript].some(element => element && element.scrollWidth > element.clientWidth + 1)) {
+          throw new Error("The Chat transcript overflows horizontally.");
+        }
+        return true;
+      })()`);
+      if (!opened) throw new Error("The redaction inspector was not available.");
+      await captureScreenshotPng(window, `app/chat-${width}x${height}.png`);
+      await runScreenshotCaptureStep(window, {
+        kind: "route", route: "/settings/privacy", waitFor: ["Redact for this organization"], reducedMotion: true,
+      });
+      await window.webContents.executeJavaScript(`(async () => {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const heading = document.getElementById("redaction-heading");
+        const pane = heading?.closest(".app-page-body");
+        if (!heading || !pane) throw new Error("The Redaction section was not available.");
+        pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 20;
+      })()`);
+      await captureScreenshotPng(window, `app/settings-${width}x${height}.png`);
+    }
+    app.exit(0);
+    return;
+  }
   if (isFirstRunCapture) {
     await captureFirstRunShots(window, screenshotCaptureOutDir);
     app.exit(0);
@@ -5400,8 +5488,8 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
-    minWidth: isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isFirstRunCapture
+    minWidth: isRedactionCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
+    minHeight: isRedactionCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
@@ -5447,6 +5535,7 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
       nodeIntegration: false,
       sandbox: true,
       devTools: !app.isPackaged,
+      ...(isRedactionCapture ? { backgroundThrottling: false } : {}),
       webviewTag: false,
     },
   });
@@ -7319,6 +7408,7 @@ function registerIpcHandlers() {
     "openadminos:get-audit-log-status",
     handleTrusted(() => store.getAuditLogStatus()),
   );
+  ipcMain.handle("openadminos:set-redaction", handleTrusted((_event, input: unknown) => store.setRedaction(input)));
   ipcMain.handle(
     "openadminos:get-self-training-settings",
     handleTrusted(() => store.getSelfTrainingSettings()),

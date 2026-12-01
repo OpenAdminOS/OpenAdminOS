@@ -1,5 +1,5 @@
 import type { RunLlmApi } from "@openadminos/agent-sdk";
-import { fenceTenantData } from "@openadminos/runtime";
+import { fenceTenantData, hasRedactionToken } from "@openadminos/runtime";
 
 import { cleanMcpDescription, cleanMcpSchema } from "../mcp/host.js";
 import type { McpChatTool } from "./tools.js";
@@ -91,6 +91,7 @@ export async function writeMcpQuery(input: McpQueryWriterInput): Promise<Record<
   if (!input.question.trim()) throw new McpQueryWriterError("no admin question was given to write it from");
   const completion = await input.llm.complete({
     system: MCP_QUERY_WRITER_SYSTEM,
+    preserveRedactionTokens: true,
     prompt: buildMcpQueryWriterPrompt(input),
     ...(input.model ? { model: input.model } : {}),
     temperature: 0,
@@ -98,6 +99,9 @@ export async function writeMcpQuery(input: McpQueryWriterInput): Promise<Record<
     ...(input.signal ? { signal: input.signal } : {}),
   });
   const params = parseMcpQueryParams(completion.text);
+  if (params && hasRedactionToken(JSON.stringify(params))) {
+    throw new McpQueryWriterError("the query contains a private redaction token. Remove tenant identifiers and try again");
+  }
   if (!params) throw new McpQueryWriterError("the model's reply was not one JSON object of params");
   return params;
 }
