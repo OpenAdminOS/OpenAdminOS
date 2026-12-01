@@ -37,6 +37,8 @@ In the portal, that's about ten minutes of jumping between Entra devices, Intune
 
 The answer was a short table of devices with their encryption state, compliance state and last sync, a cross-check against the Intune compliance policy that targets BitLocker, and a bottom line. The bottom line was honest about the gaps too: most devices had no encryption data in Intune at all, and to answer the backup question properly it needed the BitLocker recovery key data connected. That's exactly the kind of thing I'd want to know before trusting the answer.
 
+![OpenAdminOS Chat answering the BitLocker question: a table of devices with user, encryption state, compliance and last sync, followed by a cross-check against the Intune BitLocker compliance policy and a bottom line.](/blog/images/from-the-intune-portal-to-natural-language/bitlocker-query-example.webp "The answer in OpenAdminOS, from my test tenant. Open the image for the full-size screenshot.")
+
 ## What happens to the data?
 
 The real problem is what happens to your data when you use AI. With OpenAdminOS, we solved that.
