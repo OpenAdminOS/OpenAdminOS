@@ -261,6 +261,24 @@ describe("Ollama context size", () => {
   });
 
   for (const method of ["complete", "stream"] as const) {
+    it(`checks the destination before ${method} sends any prompt`, async () => {
+      const fake = await fakeOllama({ modelMax: 131072, limit: (numCtx) => numCtx ?? 16384 });
+      try {
+        const llm = createOllamaLlm({ endpoint: fake.endpoint, defaultModel: "m" });
+        const options = {
+          prompt: "Contoso device evidence",
+          beforeOllamaSend: async () => { throw new Error("The Ollama model destination changed."); },
+        };
+        await assert.rejects(async () => {
+          if (method === "complete") await llm.complete(options);
+          else for await (const _chunk of llm.stream(options)) { /* drain */ }
+        }, /Ollama model destination changed/);
+        assert.equal(fake.chats.length, 0);
+      } finally {
+        await fake.close();
+      }
+    });
+
     it(`rechecks an internal context retry from ${method} before resending the prompt`, async () => {
       const fake = await fakeOllama({ modelMax: 131072, limit: (numCtx) => numCtx ?? 16384 });
       try {

@@ -1546,3 +1546,7 @@ export { cliSpawn } from "./cli-invocation.js";
 
 export { classifyNetworkFailure, type NetworkFailureKind } from "./network-failure.js";
 export { describeModelServerCheckFailure, modelServerHttpFailure } from "./model-server-check-failure.js";
+
+export * from "./redaction.js";
+export * from "./canonical-egress.js";
+export * from "./redaction-stopwords.js";

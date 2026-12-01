@@ -229,6 +229,11 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
           const stopped = abortError();
           if (stopped) throw stopped;
         }
+        if (opts.beforeOllamaSend) {
+          await opts.beforeOllamaSend();
+          const stopped = abortError();
+          if (stopped) throw stopped;
+        }
         sentOnce = true;
         lastSentCtx = numCtx;
         const payload = numCtx === undefined ? body : { ...body, options: { ...optionsPayload, num_ctx: numCtx } };
