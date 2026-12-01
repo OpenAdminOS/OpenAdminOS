@@ -220,3 +220,37 @@ Write the file to `/etc/openadminos/policy.json` with your configuration managem
 ## Check a Deployment
 
 Open OpenAdminOS on a target device, then Settings, **Providers**. The **IT policy** panel lists the files it read (**Read** or **Not present**), each setting with **Locked** or **Default, can be changed** and the file it came from, and any problem with its line.
+
+
+### Redaction for model requests
+
+Use the `redaction` object to control which values leave the device in hosted
+text requests. A managed switch replaces the matching choice under Settings >
+Privacy > Redaction. Omitted switches remain editable.
+
+```json
+{
+  "version": 1,
+  "redaction": {
+    "forceOn": true,
+    "localModels": false,
+    "categories": {
+      "users": true,
+      "scripts": true,
+      "posture": false
+    }
+  }
+}
+```
+
+`forceOn: true` locks the organization switch on. `localModels` and each
+category accept `true` or `false`. Each provided redaction switch is enforced
+even if the top-level `lock` list omits `redaction`. The machine file takes
+precedence over the user file for the whole redaction object.
+
+The categories are `users`, `devices`, `groups`, `apps`, `policies`,
+`scripts`, `certificates`, `organization`, `network`, `hardwareIds`,
+`objectIds`, and `posture`. All default to on except `posture`. The app
+always removes recognized secrets from hosted text requests. Names typed
+in free text may be sent if they are missing from the cache and match no
+pattern.
