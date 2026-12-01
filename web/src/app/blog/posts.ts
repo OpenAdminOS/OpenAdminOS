@@ -22,6 +22,14 @@ export type MarkdownBlock =
       text: string;
     }
   | {
+      type: "image";
+      src: string;
+      alt: string;
+      caption?: string;
+      width: number;
+      height: number;
+    }
+  | {
       type: "unordered-list" | "ordered-list";
       items: string[];
     }
@@ -73,6 +81,7 @@ interface BlogPostFrontmatter {
 }
 
 const BLOG_CONTENT_DIR = resolveBlogContentDir();
+const BLOG_PUBLIC_DIR = path.resolve(BLOG_CONTENT_DIR, "../../public");
 const PUBLISHED_AT = "2026-06-05";
 const UPDATED_AT = "2026-06-05";
 const AUTHOR_NAME = "OpenAdminOS editorial";
@@ -279,7 +288,7 @@ function readBlogPost(filePath: string): BlogPost {
     ? frontmatter.secondary_keywords.filter((keyword): keyword is string => typeof keyword === "string")
     : [];
   const publishableMarkdown = stripInternalSections(stripFirstHeading(match[2]));
-  const blocks = parseMarkdownBlocks(publishableMarkdown);
+  const blocks = parseMarkdownBlocks(publishableMarkdown, filePath);
   const wordCount = countWords(publishableMarkdown);
 
   return {
@@ -306,7 +315,7 @@ function readBlogPost(filePath: string): BlogPost {
   };
 }
 
-function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
+function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[] {
   const lines = markdown.split("\n");
   const blocks: MarkdownBlock[] = [];
   let index = 0;
@@ -373,6 +382,12 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
+    if (line.trimStart().startsWith("![")) {
+      blocks.push(parseImage(line.trimStart(), filePath));
+      index += 1;
+      continue;
+    }
+
     const paragraphLines: string[] = [];
     while (index < lines.length && isParagraphLine(lines[index] ?? "")) {
       paragraphLines.push((lines[index] ?? "").trim());
@@ -382,6 +397,67 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   }
 
   return blocks;
+}
+
+function parseImage(line: string, filePath: string): Extract<MarkdownBlock, { type: "image" }> {
+  const match = line.match(/^!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)$/);
+  if (!match?.[2]) {
+    throw new Error(`Invalid blog image syntax in ${filePath}: ${line}`);
+  }
+
+  const [, rawAlt = "", src, caption] = match;
+  const alt = rawAlt.trim();
+  if (!alt) {
+    throw new Error(`Blog image requires alt text in ${filePath}: ${src}`);
+  }
+  if (!/^\/blog\/images\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.webp$/i.test(src)) {
+    throw new Error(`Blog image must be a WebP under /blog/images/ in ${filePath}: ${src}`);
+  }
+
+  const imagePath = path.join(BLOG_PUBLIC_DIR, src);
+  let data: Buffer;
+  try {
+    data = fs.readFileSync(imagePath);
+  } catch (error) {
+    throw new Error(`Cannot read blog image ${src} in ${filePath}: ${String(error)}`);
+  }
+
+  const dimensions = readWebpDimensions(data);
+  if (!dimensions?.width || !dimensions.height) {
+    throw new Error(`Invalid WebP dimensions for blog image ${src} in ${filePath}`);
+  }
+
+  return { type: "image", src, alt, caption, ...dimensions };
+}
+
+function readWebpDimensions(data: Buffer) {
+  if (data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WEBP") {
+    return;
+  }
+
+  // The first WebP chunk carries the canvas size. Its payload starts at byte 20.
+  switch (data.toString("ascii", 12, 16)) {
+    case "VP8X":
+      if (data.length < 30) return;
+      return {
+        width: data.readUIntLE(24, 3) + 1,
+        height: data.readUIntLE(27, 3) + 1,
+      };
+    case "VP8L": {
+      if (data.length < 25 || data[20] !== 0x2f) return;
+      const packed = data.readUInt32LE(21);
+      return {
+        width: (packed & 0x3fff) + 1,
+        height: ((packed >>> 14) & 0x3fff) + 1,
+      };
+    }
+    case "VP8 ":
+      if (data.length < 30 || data.readUIntBE(23, 3) !== 0x9d012a) return;
+      return {
+        width: data.readUInt16LE(26) & 0x3fff,
+        height: data.readUInt16LE(28) & 0x3fff,
+      };
+  }
 }
 
 function parseTable(lines: string[]): Extract<MarkdownBlock, { type: "table" }> | null {
@@ -413,6 +489,7 @@ function isParagraphLine(line: string) {
     !trimmed.startsWith("|") &&
     !trimmed.startsWith("- ") &&
     !trimmed.startsWith("> ") &&
+    !trimmed.startsWith("![") &&
     !/^\d+\.\s+/.test(trimmed)
   );
 }

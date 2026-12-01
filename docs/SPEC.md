@@ -355,7 +355,10 @@ display. Posts may set a named author and article dates in frontmatter using
 "OpenAdminOS editorial" byline and the date `2026-06-05`. Each public blog
 post has an article-specific 1200x630 preview image under `web/public/blog/og/`
 that is used in Open Graph metadata, Twitter metadata, JSON-LD, article headers,
-and blog index cards. Because Vercel mirrors `web/.next` to the repository root
+and blog index cards. Articles may embed WebP images from `web/public/blog/images/<slug>/`
+using `![alt](/blog/images/... "caption")` with required alt text and an optional
+caption, rendered as a figure linking to the full-size file.
+Because Vercel mirrors `web/.next` to the repository root
 for finalization, the blog loader must tolerate both `web/` and repo-root
 working directories, and the Vercel postbuild mirror must expose traced
 `web/content` Markdown files and missing website `node_modules` packages at
