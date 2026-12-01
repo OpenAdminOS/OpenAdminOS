@@ -78,6 +78,7 @@ const UPDATED_AT = "2026-06-05";
 const AUTHOR_NAME = "OpenAdminOS editorial";
 
 const POST_ORDER = [
+  "from-the-intune-portal-to-natural-language",
   "what-is-an-ai-agent-for-microsoft-365-admins",
   "powershell-vs-logic-apps-vs-ai-agents",
   "microsoft-graph-and-ai-agents",
@@ -86,6 +87,7 @@ const POST_ORDER = [
 ] as const;
 
 const CATEGORY_BY_SLUG: Record<string, string> = {
+  "from-the-intune-portal-to-natural-language": "Field notes",
   "what-is-an-ai-agent-for-microsoft-365-admins": "Definitions",
   "powershell-vs-logic-apps-vs-ai-agents": "Automation",
   "microsoft-graph-and-ai-agents": "Microsoft Graph",
@@ -94,6 +96,11 @@ const CATEGORY_BY_SLUG: Record<string, string> = {
 };
 
 const TAKEAWAYS_BY_SLUG: Record<string, string[]> = {
+  "from-the-intune-portal-to-natural-language": [
+    "Every search starts with a question, and plain language beats clicking through portal blades.",
+    "Query Microsoft Graph, cache it locally, keep only the fields that matter, then let AI reason on top.",
+    "Local LLMs keep data on the device; with Claude Code or Codex, OpenAdminOS redacts sensitive details first.",
+  ],
   "what-is-an-ai-agent-for-microsoft-365-admins": [
     "A Microsoft 365 admin agent is a declared workflow, not a chatbot with broad Graph access.",
     "The runtime contract matters: scopes, active tenant, model boundary, and write mode should be visible.",
@@ -122,6 +129,12 @@ const TAKEAWAYS_BY_SLUG: Record<string, string[]> = {
 };
 
 const RELATED_LINKS_BY_SLUG: Record<string, BlogPostLink[]> = {
+  "from-the-intune-portal-to-natural-language": [
+    { href: "/trust-model", label: "Trust model" },
+    { href: "/llm-providers", label: "LLM providers" },
+    { href: "/blog/why-run-microsoft-365-ai-agents-on-your-own-device", label: "Why run agents on your own device?" },
+    { href: "/blog/microsoft-graph-and-ai-agents", label: "Microsoft Graph and agents" },
+  ],
   "what-is-an-ai-agent-for-microsoft-365-admins": [
     { href: "/trust-model", label: "Trust model" },
     { href: "/registry", label: "Agent registry" },
