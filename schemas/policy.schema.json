@@ -108,6 +108,21 @@
       "enum": ["off"],
       "description": "\"off\" turns Nova's notes off: none are added, and saved notes are kept but never reach a prompt."
     },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forceOn": { "const": true },
+        "localModels": { "type": "boolean" },
+        "categories": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["users", "devices", "groups", "apps", "policies", "scripts", "certificates", "organization", "network", "hardwareIds", "objectIds", "posture"]
+          },
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
+    },
     "lock": {
       "type": "array",
       "description": "Setting keys the admin cannot change in the app. Without this key, every setting the file sets is locked. An empty list locks nothing.",
@@ -126,7 +141,7 @@
       "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai"]
     },
     "settingKey": {
-      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen"]
+      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "redaction"]
     }
   }
 }

@@ -100,6 +100,7 @@ describe("policy parsing", () => {
         novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
         novaMemory: "off",
         novaScreen: "local",
+        redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
       }),
     });
     assert.ok(policy);
@@ -118,6 +119,7 @@ describe("policy parsing", () => {
       novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
       novaMemory: "off",
       novaScreen: "local",
+      redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
     });
     // No lock list: every key the file sets is locked.
     assert.deepEqual(policy.locked, [...MANAGED_POLICY_SETTING_KEYS]);
