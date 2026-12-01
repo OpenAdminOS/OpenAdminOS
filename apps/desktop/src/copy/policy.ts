@@ -38,6 +38,7 @@ export const POLICY_COPY = {
       novaCapabilities: "Nova abilities",
       novaScreen: "Nova screen questions",
       novaMemory: "Nova notes",
+      redaction: "Redaction",
     })[key],
   novaVoiceMode: (mode: "local" | "openai") => (mode === "openai" ? "OpenAI voice" : "Local voice"),
   novaCapability: (name: "webSearch" | "connectorSends" | "startAgents" | "navigation" | "screenQuestions") =>

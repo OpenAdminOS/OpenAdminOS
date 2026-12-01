@@ -1,4 +1,4 @@
-import { activeOrganizationOf, isSophosRegionHost, providerForModel } from "@openadminos/agent-sdk";
+import { REDACTION_CATEGORIES, activeOrganizationOf, isSophosRegionHost, providerForModel } from "@openadminos/agent-sdk";
 import {
   createContext,
   useContext,
@@ -43,6 +43,7 @@ export type DataBoundary =
       model?: string;
       /** Who sees the prompt with this model, for a Copilot Fusion tier. */
       modelNote?: string;
+      redactionNote?: string;
       toolHosts?: string;
       toolHostsNote?: string;
       tooltip: string;
@@ -168,14 +169,20 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
       isVoiceHosted: false,
     };
   }
+  const redaction = state.redaction;
+  const redactionNote = !redaction ? undefined : !redaction.enabled ? "Identifier redaction off"
+    : REDACTION_CATEGORIES.some(category => category !== "posture" && redaction.categories[category])
+      ? "Selected identifiers replaced before sending"
+      : "Identifier categories off";
   return {
     kind: "hosted",
+    ...(redactionNote ? { redactionNote } : {}),
     label: `Hosted · ${providerDataLocation(provider)}`,
     ...(model ? { model } : {}),
     ...(modelNote ? { modelNote } : {}),
     ...toolHosts,
     // The tooltip adds what the location depends on (the account, the workspace, the deployment type).
-    tooltip: `${trust.boundary ?? trust.strip}${providerDataLocationDetail(provider) ? ` ${providerDataLocationDetail(provider)}` : ""}${modelNote ? ` ${modelNote}.` : ""}${toolDetail}`,
+    tooltip: `${trust.boundary ?? trust.strip}${providerDataLocationDetail(provider) ? ` ${providerDataLocationDetail(provider)}` : ""}${modelNote ? ` ${modelNote}.` : ""}${redactionNote ? ` ${redactionNote}.` : ""}${toolDetail}`,
     isVoiceHosted: false,
   };
 }

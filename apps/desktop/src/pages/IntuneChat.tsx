@@ -2647,7 +2647,7 @@ function ChatComposer({
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
+    if (value) textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
   }, [textareaRef, value]);
 
   useEffect(() => {
@@ -3035,14 +3035,14 @@ function ComposerModelPopover({
   }, []);
 
   return (
-    <details ref={detailsRef} className="group relative" onToggle={() => placeMenu()}>
+    <details ref={detailsRef} className="group relative min-w-0" onToggle={() => placeMenu()}>
       <summary
         aria-label={`Model: ${activeLabel ?? activeProvider?.name ?? "No model"}`}
         aria-disabled={disabled}
         onClick={(event) => {
           if (disabled) event.preventDefault();
         }}
-        className={`flex h-8 max-w-[240px] cursor-pointer list-none items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${disabled ? "pointer-events-none opacity-50" : ""}`}
+        className={`flex h-8 max-w-[240px] cursor-pointer list-none max-sm:max-w-[130px] items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${disabled ? "pointer-events-none opacity-50" : ""}`}
       >
         {providerForModel(activeProvider, activeModel)?.isLocal === false ? <IconCloud size={12} /> : <IconLock size={12} />}
         <span className="truncate">{activeLabel ?? activeProvider?.name ?? "Choose model"}</span>
@@ -3402,7 +3402,7 @@ function ComposerScopePopover({
   }, []);
 
   return (
-    <details ref={detailsRef} className="group relative">
+    <details ref={detailsRef} className="group relative min-w-0">
       <summary
         aria-label={`Scope: ${label}`}
         aria-disabled={disabled}
@@ -3416,7 +3416,7 @@ function ComposerScopePopover({
             event.preventDefault();
           }
         }}
-        className={`flex h-8 max-w-[260px] cursor-pointer list-none items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${
+        className={`flex h-8 max-w-[260px] cursor-pointer list-none max-sm:max-w-[140px] items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${
           disabled ? "pointer-events-none opacity-50" : ""
         }`}
       >
@@ -4720,7 +4720,12 @@ function ChatMessageBubble({
           <StepSummary message={message} details={<AnswerDetails message={message} />} />
         </>
       )}
-      {displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {message.status === "failed" && message.error === displayContent ? (
+        <div role="alert" className="rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
+          {message.error}
+        </div>
+      ) : displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {!progress && message.redaction ? <AnswerRedaction disclosure={message.redaction} /> : null}
       {message.dataTables?.map((table, index) => <ChatAnswerTable key={index} table={table} />)}
       <AnswerSources trace={message.toolTrace ?? []} />
       {!progress && displayContent ? <SourceList message={message} content={displayContent} /> : null}
@@ -4826,6 +4831,51 @@ function AnswerScopeDisclosure({
       </div>
     ) : null}
     </>
+  );
+}
+
+export function AnswerRedaction({ disclosure }: { disclosure: NonNullable<IntuneChatMessage["redaction"]> }) {
+  const count = disclosure.replacements.length + (disclosure.withheld ?? 0);
+  return (
+    <details className="group/redaction my-3 min-w-0 max-w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[length:calc(var(--text-answer)-1px)]">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 break-words font-medium text-[var(--color-text-soft)] [&::-webkit-details-marker]:hidden">
+        <IconChevronRight size={12} aria-hidden="true" className="shrink-0 group-open/redaction:rotate-90" />
+        <span>{count} {count === 1 ? "value" : "values"} replaced · View what was sent</span>
+      </summary>
+      <div className="mt-2 space-y-3 break-words text-[var(--color-text-muted)]">
+        <p>Prompt and system text passed to the provider. The key stays on this device.</p>
+        {disclosure.truncated && <p>Some calls are omitted because this answer reached the local recording limit.</p>}
+        {disclosure.replacements.length > 0 && (
+          <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+            <thead>
+              <tr className="border-b border-[var(--color-border)]">
+                <th scope="col" className="w-[36%] pb-1 pr-2 font-medium">Pseudonym</th>
+                <th scope="col" className="pb-1 font-medium">Real value (on this device only)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {disclosure.replacements.map(({ token, value }) => (
+                <tr key={token}>
+                  <td className="py-1 pr-2 align-top"><code className="rounded border border-[var(--color-border)] px-1 font-mono">{token}</code></td>
+                  <td className="py-1 align-top">{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {disclosure.calls.map((call, index) => (
+          <div key={index} className="space-y-1">
+            {disclosure.calls.length > 1 && <h4 className="font-medium">Call {index + 1} of {disclosure.calls.length}</h4>}
+            <p className="font-medium">Prompt</p>
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{call.prompt}</pre>
+            {call.system !== undefined && <>
+              <p className="font-medium">System instructions</p>
+              <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{call.system}</pre>
+            </>}
+          </div>
+        ))}
+      </div>
+    </details>
   );
 }
 
