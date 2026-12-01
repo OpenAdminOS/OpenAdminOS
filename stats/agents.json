@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T14:00:44.167Z",
+  "updatedAt": "2026-12-01T21:00:44.473Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 36,
@@ -42,8 +42,8 @@
       "installs7d": 1
     },
     "secure-score-prioritizer": {
-      "installs": 31,
-      "installs7d": 0
+      "installs": 32,
+      "installs7d": 1
     },
     "sign-in-failure-explainer": {
       "installs": 30,
