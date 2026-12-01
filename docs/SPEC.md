@@ -350,11 +350,15 @@ questions without generic AI-hype language. Markdown sections titled "Related
 reading" and "LinkedIn draft" are editorial notes and are not rendered on the
 public article page. Blog frontmatter may include `seo_title` when the on-page
 H1 should stay descriptive but the browser title should be shorter for search
-display. Public article pages show an "OpenAdminOS editorial" byline and author
-summary until a named author profile is intentionally added. Each public blog
+display. Posts may set a named author and article dates in frontmatter using
+`author`, `published_at`, and `updated_at`. Missing fields default to the
+"OpenAdminOS editorial" byline and the date `2026-06-05`. Each public blog
 post has an article-specific 1200x630 preview image under `web/public/blog/og/`
 that is used in Open Graph metadata, Twitter metadata, JSON-LD, article headers,
-and blog index cards. Because Vercel mirrors `web/.next` to the repository root
+and blog index cards. Articles may embed WebP images from `web/public/blog/images/<slug>/`
+using `![alt](/blog/images/... "caption")` with required alt text and an optional
+caption, rendered as a figure linking to the full-size file.
+Because Vercel mirrors `web/.next` to the repository root
 for finalization, the blog loader must tolerate both `web/` and repo-root
 working directories, and the Vercel postbuild mirror must expose traced
 `web/content` Markdown files and missing website `node_modules` packages at

@@ -6,6 +6,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
+
+- Added a blog post by Ugur Koc about moving from the Intune and Entra portals to asking questions in plain language.
+
 - Nova local voice offers hands-free conversations with interruption, a live microphone indicator, inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
 
 - The floating Nova window supports local voice setup, streamed playback and typed questions alongside screen questions.
