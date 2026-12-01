@@ -9,6 +9,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Hosted model requests replace tenant identifiers by default, with category switches, managed policy controls, and a local Chat inspector.
 - Blocked model requests explain how to recover, and Chat makes the local redaction key easier to review.
 
+- Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
+
+- Added a blog post by Ugur Koc about moving from the Intune and Entra portals to asking questions in plain language.
+
 - Nova local voice offers hands-free conversations with interruption, a live microphone indicator, inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
 
 - The floating Nova window supports local voice setup, streamed playback and typed questions alongside screen questions.
@@ -32,6 +36,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ### Removed
 
 ### Fixed
+
+- Fixed server errors on the blog index and article pages caused by missing embedded images in the website deployment.
 
 - Keep Chat’s privacy footer on one line and show model destinations, tool hosts, and privacy details on demand.
 - Nova keeps utterances together while a local answer is pending and keeps the floating microphone active when focus changes.
