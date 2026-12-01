@@ -54,7 +54,6 @@ So even when the AI reasons on top of your company's sensitive data, it still do
 - Which certificates are on your devices
 - Which scripts are running
 - Which remediation scripts are running
-- Whether you have passkeys enabled
 
 The AI can't know any of that, but it can still give you a logical answer from the context it has, on top of the data you allow it to reason on.
 
