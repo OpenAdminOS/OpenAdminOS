@@ -42,6 +42,7 @@ export interface BlogPost {
   description: string;
   category: string;
   authorName: string;
+  authorType: "Person" | "Organization";
   imagePath: string;
   imageAlt: string;
   publishedAt: string;
@@ -64,6 +65,9 @@ interface BlogPostFrontmatter {
   seo_title?: string;
   slug?: string;
   description?: string;
+  author?: string;
+  published_at?: string;
+  updated_at?: string;
   primary_keyword?: string;
   secondary_keywords?: string[];
 }
@@ -183,11 +187,9 @@ export function blogPostingSchema(post: BlogPost) {
     keywords: post.keywords.join(", "),
     image: [absoluteUrl(post.imagePath)],
     thumbnailUrl: absoluteUrl(post.imagePath),
-    author: {
-      "@type": "Organization",
-      name: post.authorName,
-      url: SITE_URL,
-    },
+    author: post.authorType === "Person"
+      ? { "@type": "Person", name: post.authorName }
+      : { "@type": "Organization", name: post.authorName, url: SITE_URL },
     publisher: {
       "@type": "Organization",
       "@id": `${SITE_URL}/#organization`,
@@ -254,6 +256,7 @@ function readBlogPost(filePath: string): BlogPost {
       ? frontmatter.seo_title
       : title;
   const description = requiredString(frontmatter.description, "description", filePath);
+  const author = optionalString(frontmatter.author, "author", filePath);
   const primaryKeyword = requiredString(
     frontmatter.primary_keyword,
     "primary_keyword",
@@ -272,11 +275,12 @@ function readBlogPost(filePath: string): BlogPost {
     seoTitle,
     description,
     category: CATEGORY_BY_SLUG[slug] ?? "Microsoft 365",
-    authorName: AUTHOR_NAME,
+    authorName: author ?? AUTHOR_NAME,
+    authorType: author === undefined ? "Organization" : "Person",
     imagePath: `/blog/og/${slug}.png`,
     imageAlt: `${title} - OpenAdminOS blog preview`,
-    publishedAt: PUBLISHED_AT,
-    updatedAt: UPDATED_AT,
+    publishedAt: optionalString(frontmatter.published_at, "published_at", filePath) ?? PUBLISHED_AT,
+    updatedAt: optionalString(frontmatter.updated_at, "updated_at", filePath) ?? UPDATED_AT,
     readingTime: `${Math.max(4, Math.ceil(wordCount / 220))} min read`,
     primaryKeyword,
     keywords: [primaryKeyword, ...secondaryKeywords],
@@ -437,6 +441,10 @@ function requiredString(value: unknown, field: string, filePath: string) {
   }
 
   return value;
+}
+
+function optionalString(value: unknown, field: string, filePath: string) {
+  return value === undefined ? undefined : requiredString(value, field, filePath);
 }
 
 function normalizeOrderIndex(index: number) {
