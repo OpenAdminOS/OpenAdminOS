@@ -6,6 +6,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Hosted model requests replace tenant identifiers by default, with category switches, managed policy controls, and a local Chat inspector.
+- Blocked model requests explain how to recover, and Chat makes the local redaction key easier to review.
+
 - Nova local voice offers hands-free conversations with interruption, a live microphone indicator, inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
 
 - The floating Nova window supports local voice setup, streamed playback and typed questions alongside screen questions.
