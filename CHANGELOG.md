@@ -6,6 +6,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
+
 - Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
 
 - Added a blog post by Ugur Koc about moving from the Intune and Entra portals to asking questions in plain language.
