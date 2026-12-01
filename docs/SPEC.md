@@ -358,11 +358,14 @@ that is used in Open Graph metadata, Twitter metadata, JSON-LD, article headers,
 and blog index cards. Articles may embed WebP images from `web/public/blog/images/<slug>/`
 using `![alt](/blog/images/... "caption")` with required alt text and an optional
 caption, rendered as a figure linking to the full-size file.
+The blog loader reads the WebP files to determine image dimensions.
+Next.js includes these files in the traces for the blog index, article pages,
+and sitemap so they are available when the loader runs on Vercel.
 Because Vercel mirrors `web/.next` to the repository root
 for finalization, the blog loader must tolerate both `web/` and repo-root
 working directories, and the Vercel postbuild mirror must expose traced
-`web/content` Markdown files and missing website `node_modules` packages at
-repository-root paths.
+`web/content` Markdown files, `web/public` images, and missing website
+`node_modules` packages at repository-root paths.
 
 The Vercel project is configured with `web/` as its Root Directory. As of the
 June 2026 Vercel Git Integration behavior, successful Next.js builds for
