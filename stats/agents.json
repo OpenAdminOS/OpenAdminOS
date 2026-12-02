@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-02T08:00:43.969Z",
+  "updatedAt": "2026-12-02T09:00:43.903Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 36,
@@ -14,16 +14,16 @@
       "installs7d": 0
     },
     "compliance-overview": {
-      "installs": 63,
-      "installs7d": 0
+      "installs": 64,
+      "installs7d": 1
     },
     "os-update-posture": {
       "installs": 26,
       "installs7d": 0
     },
     "tenant-health-report": {
-      "installs": 38,
-      "installs7d": 0
+      "installs": 39,
+      "installs7d": 1
     },
     "user-license-overview": {
       "installs": 41,
