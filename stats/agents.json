@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T21:00:44.473Z",
+  "updatedAt": "2026-12-02T08:00:43.969Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 36,
@@ -26,8 +26,8 @@
       "installs7d": 0
     },
     "user-license-overview": {
-      "installs": 40,
-      "installs7d": 0
+      "installs": 41,
+      "installs7d": 1
     },
     "conditional-access-explainer": {
       "installs": 63,
