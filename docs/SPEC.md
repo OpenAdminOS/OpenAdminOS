@@ -367,6 +367,14 @@ working directories, and the Vercel postbuild mirror must expose traced
 `web/content` Markdown files, `web/public` images, and missing website
 `node_modules` packages at repository-root paths.
 
+
+The IndexNow key lives in `web/public/<key>.txt` and is served at the
+canonical site's root. After a successful Vercel Production deployment, the
+IndexNow workflow compares the deployed commit with its first parent and
+submits the URLs of added, edited, or renamed published posts and the
+`/blog` index once the public key is reachable. Maintainers can also dispatch
+the workflow with a list of canonical URLs.
+
 The Vercel project is configured with `web/` as its Root Directory. As of the
 June 2026 Vercel Git Integration behavior, successful Next.js builds for
 subdirectory projects can fail during finalization while looking for
