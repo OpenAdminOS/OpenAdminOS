@@ -3916,6 +3916,32 @@ These are visible in the mockups and need to be built as proper React components
 
 The status strip and Chat composer explain where model processing happens. With a local model and no enabled public reference, the strip says "tenant data and prompts stay here" on wide windows. The note remains in the accessible name at narrower widths. With No organization and no public references, Chat privacy details say "Local model. No organization. Questions and answers stay on this device." The first-run model scan describes local prompts and responses. When a hosted model is selected, the derived trust state names its destination everywhere. When public references are enabled, show their query destinations even with a local model. Connections lists update checks, registry refresh, docs index and install counts under App traffic and links to the network calls reference.
 
+Text requests to hosted models redact tenant identifiers by default. Settings >
+Privacy > Redaction controls application-wide categories and an organization-level
+hosted switch. On-device text models use the same categories only when the
+local-model setting is enabled. Hosted requests always remove recognized
+secrets, including when organization redaction is off. Write confirmation
+continues to show the values that the admin will approve. Model output is
+restored before a template uses it to build the write plan.
+
+Detection uses structured fields, the local tenant cache, and patterns for
+common identifier formats. Pseudonyms stay stable in a Chat thread and are
+stored locally. Answers restore known values on this device. Chat can show
+the prompt and system text handed to the adapter and the local pseudonym key.
+The inspector keeps up to 256,000 characters and 50 calls per answer.
+Enabled categories are checked again before dispatch. If the check finds a
+known sensitive value or matching pattern, the model request is blocked. Chat
+marks the answer as failed. The error names the provider when known and explains
+how to rephrase the request, use a local model, or review the redaction category.
+Free-text names missing from the index may be sent if they match no pattern.
+Posture is visible by default. Enabling posture redaction withholds the values
+of covered fields, which limits questions the model can answer about posture.
+The scripts category replaces recognized script bodies with a hash, byte
+count and line count.
+
+IT can force organization redaction on with `redaction.forceOn`, set individual
+`redaction.categories` switches, and force `redaction.localModels` on or off.
+
 Ollama can list local and cloud models from the same on-device server. Cloud
 tags ending in `-cloud` or `:cloud`, and aliases with remote metadata in
 `/api/tags`, are hosted. The status strip, Chat, and run review name Ollama

@@ -16,6 +16,8 @@ import type {
 } from "@openadminos/agent-sdk";
 
 import { createQueuedRun, executeApply, executePlan, executeRun } from "./index.js";
+import { REDACTION_CATEGORIES, type RedactionCategories } from "@openadminos/agent-sdk";
+import { HostedRedactionResidueError, HostedRedactionSession, withHostedRedaction } from "./redaction.js";
 import { createSandboxBroker } from "./sandbox-broker.js";
 import { parseAgentTemplate, runAgentTemplateApply } from "./agent-template.js";
 
@@ -39,6 +41,43 @@ describe("write plan safety", () => {
         assert.ok(!progress.includes("awaiting-confirmation"));
         assert.deepEqual(fixture.retireCalls, []);
       } finally { fixture.cleanup(); }
+    });
+  }
+
+  for (const blocked of [false, true]) {
+    it(blocked ? "shows the redaction recovery when planning fails" : "restores model output before displaying the write confirmation", async () => {
+      const fixture = makeWriteAgentFixture({
+        devices: [managedDevice("contoso-device-id", "CONTOSO-LT-0042", "CONTOSO-SERIAL-42")],
+        llmText: "Review DEVICE_1.",
+      });
+      try {
+        const path = join(fixture.agent.registryPath!, "manifest.yaml");
+        const identity = blocked ? "CONTO&#83;O-LT-0042" : "CONTOSO-LT-0042";
+        writeFileSync(path, readFileSync(path, "utf8").replace("Explain the offboarding plan for {{ load.output | size }} devices.", `Explain the offboarding plan for ${identity}.`));
+        const providerId = "anthropic";
+        const llm = withHostedRedaction(fixture.llm, new HostedRedactionSession({
+          categories: Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, true])) as RedactionCategories,
+          values: [{ kind: "DEVICE", value: "CONTOSO-LT-0042" }],
+          providerName: "Claude Code",
+          redactSecrets: text => text,
+        }));
+        const plan = await executePlan({
+          run: createQueuedRun({ agent: fixture.agent, providerId }),
+          agent: fixture.agent, providerId, llm, createGraph: () => fixture.graph, onProgress() {},
+        });
+        if (blocked) {
+          assert.equal(plan.status, "failed");
+          assert.equal(plan.error, new HostedRedactionResidueError("Claude Code").message);
+          assert.equal(plan.plan, undefined);
+          assert.deepEqual(fixture.llmRequests, []);
+        } else {
+          assert.equal(plan.status, "awaiting-confirmation");
+          assert.equal(plan.plan?.summary, "Review CONTOSO-LT-0042.");
+        }
+        assert.deepEqual(fixture.retireCalls, []);
+      } finally {
+        fixture.cleanup();
+      }
     });
   }
 

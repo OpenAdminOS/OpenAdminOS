@@ -78,6 +78,20 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
       state,
     );
 
+  it("announces a blocked hosted request as an error in the transcript", async () => {
+    const error = "OpenAdminOS stopped this request. Nothing from this request was sent to Claude Code. Review Settings > Privacy > Redaction.";
+    const getIntuneChatMessages = vi.fn(async (): Promise<IntuneChatMessage[]> => [
+      cardMessages[0]!,
+      { ...cardMessages[1]!, status: "failed", content: error, error, notConnected: undefined },
+    ]);
+    renderRoute(<IntuneChat />, {
+      path: "/chat/:conversationId?",
+      route: `/chat/${guestConversation.id}`,
+      bridge: cardBridge({ getIntuneChatMessages }),
+    });
+    expect(await screen.findByText(error)).toHaveAttribute("role", "alert");
+  });
+
   it("opens with two columns of starters and reference suggestions, the destination once, and no setup dialog", async () => {
     const bridge = makeMockBridge({}, guestState());
     renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });

@@ -6,6 +6,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Hosted model requests replace tenant identifiers by default, with category switches, managed policy controls, and a local Chat inspector.
+- Blocked model requests explain how to recover, and Chat makes the local redaction key easier to review.
+
 - Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
 
 - Added a blog post by Ugur Koc about moving from the Intune and Entra portals to asking questions in plain language.

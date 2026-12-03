@@ -123,6 +123,8 @@ function valueText(policy: ManagedPolicyStatus, key: ManagedPolicySettingKey, re
     }
     case "novaScreen":
       return values.novaScreen ?? "";
+    case "redaction":
+      return "See Redaction in Privacy";
     case "novaMemory":
       return POLICY_COPY.novaMemoryOff;
   }

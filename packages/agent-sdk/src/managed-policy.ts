@@ -1,3 +1,4 @@
+import type { RedactionCategories } from "./redaction.js";
 import type { NovaVoiceMode, ProviderId } from "./index.js";
 
 /**
@@ -28,6 +29,7 @@ export const MANAGED_POLICY_KEYS = [
   "novaCapabilities",
   "novaMemory",
   "novaScreen",
+  "redaction",
   "lock",
 ] as const;
 
@@ -48,6 +50,7 @@ export const MANAGED_POLICY_SETTING_KEYS = [
   "novaCapabilities",
   "novaMemory",
   "novaScreen",
+  "redaction",
 ] as const;
 
 export type ManagedPolicySettingKey = (typeof MANAGED_POLICY_SETTING_KEYS)[number];
@@ -77,6 +80,7 @@ export interface ManagedNovaCapabilities {
 
 /** The values in force after both files were read, validated and merged. */
 export interface ManagedPolicyValues {
+  redaction?: { forceOn?: true; localModels?: boolean; categories?: Partial<RedactionCategories> };
   allowedProviders?: ProviderId[];
   defaultProvider?: ProviderId;
   defaultModel?: string;

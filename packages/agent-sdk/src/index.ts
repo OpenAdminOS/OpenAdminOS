@@ -1,9 +1,11 @@
+import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
 import type { ManagedPolicyStatus } from "./managed-policy.js";
 
 export * from "./services.js";
 export * from "./organizations.js";
 export * from "./managed-policy.js";
+export * from "./redaction.js";
 export * from "./splashtop.js";
 export * from "./sophos.js";
 
@@ -1368,6 +1370,7 @@ export interface TenantCleanupSummary {
 }
 
 export interface AppState {
+  redaction?: RedactionSettings;
   appVersion: string;
   activeProviderId: ProviderId;
   /**
@@ -1534,6 +1537,7 @@ export interface ChatDataTable {
 }
 
 export interface IntuneChatMessage {
+  redaction?: RedactionDisclosure;
   dataTables?: ChatDataTable[];
   id: string;
   conversationId: string;
@@ -3871,6 +3875,7 @@ export interface OpenAdminOSApi {
   getChatInvestigationSettings(): Promise<ChatInvestigationSettings>;
   setChatInvestigationMode(mode: ChatInvestigationMode): Promise<ChatInvestigationSettings>;
   getSelfTrainingSettings(): Promise<SelfTrainingSettings>;
+  setRedaction(input: RedactionSettingChange): Promise<RedactionSettings>;
   setSelfTrainingEnabled(enabled: boolean): Promise<SelfTrainingSettings>;
   listSelfTrainingSuggestions(status?: SelfTrainingSuggestionStatus): Promise<SelfTrainingSuggestion[]>;
   approveSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion>;
@@ -4792,6 +4797,8 @@ export interface GraphRequestInput {
 }
 
 export interface LlmOptions {
+  /** Keep response pseudonyms for queries bound for a public reference. */
+  preserveRedactionTokens?: boolean;
   prompt: string;
   system?: string;
   model?: string;
@@ -4809,6 +4816,8 @@ export interface LlmOptions {
    * of sending. Chat leaves it unset, so a provider may raise its context.
    */
   enforceContextWindow?: boolean;
+  /** Host check of the destination immediately before each Ollama prompt request. */
+  beforeOllamaSend?: () => Promise<void>;
   /** Host check before an Ollama adapter resends a request internally. */
   beforeOllamaResend?: () => Promise<void>;
 }

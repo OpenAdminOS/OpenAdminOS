@@ -1,3 +1,4 @@
+import { HostedRedactionResidueError } from "@openadminos/runtime";
 import { providerForModel } from "@openadminos/agent-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
@@ -595,6 +596,7 @@ export class OfficeService {
         agentSlugs = parsed.agentSlugs;
         planningReason = parsed.reason.slice(0, 1000);
       } catch (e) {
+        if (e instanceof HostedRedactionResidueError) throw e;
         planningReason = `Planner unavailable or invalid: ${message(e)} Using the approved ordered work list.`;
       }
     }

@@ -1,3 +1,4 @@
+import { REDACTION_CATEGORIES, type RedactionCategory } from "@openadminos/agent-sdk";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -458,6 +459,29 @@ export function parsePolicyFile(
           result.values.novaCapabilities = capabilities;
           result.keys.push(key);
         }
+        break;
+      }
+      case "redaction": {
+        if (node.kind !== "object") {
+          issue('"redaction" must be an object.', node, key);
+          break;
+        }
+        const value: NonNullable<ManagedPolicyValues["redaction"]> = {};
+        for (const property of node.entries) {
+          const { key: name, value: entry } = property;
+          if (name === "forceOn" && entry.kind === "boolean" && entry.value) value.forceOn = true;
+          else if (name === "localModels" && entry.kind === "boolean") value.localModels = entry.value;
+          else if (name === "categories" && entry.kind === "object") {
+            value.categories = {};
+            for (const category of entry.entries) {
+              if (REDACTION_CATEGORIES.includes(category.key as RedactionCategory) && category.value.kind === "boolean") {
+                value.categories[category.key as RedactionCategory] = category.value.value;
+              } else issue("Redaction category settings must name a supported category and be true or false.", category.value, key);
+            }
+          } else issue('Use "forceOn" with true, "localModels" with true or false, or "categories" with category switches.', entry, key);
+        }
+        result.values.redaction = value;
+        result.keys.push(key);
         break;
       }
       case "novaScreen":

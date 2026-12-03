@@ -178,7 +178,7 @@ export function OrganizationSwitcher() {
   return (
     <>
       <div ref={wrapperRef} className="app-region-no-drag relative min-w-0">
-        <Tooltip content={tooltip} side="bottom">
+        <Tooltip content={tooltip} side="bottom" className="max-w-full">
           <button
             ref={triggerRef}
             type="button"
@@ -197,7 +197,7 @@ export function OrganizationSwitcher() {
                 ? ORGANIZATION_COPY.chipLabel(active.name)
                 : ORGANIZATION_COPY.chipLabelNone(organizations.length > 0)
             }
-            className="flex h-9 max-w-[320px] items-center gap-2 rounded-[9px] px-2 text-left text-base text-[var(--color-text)] transition-colors hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
+            className="flex h-9 min-w-0 max-w-[320px] items-center gap-2 rounded-[9px] px-2 text-left text-base text-[var(--color-text)] transition-colors hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
           >
             {active && activeTenant ? <OrganizationAvatar name={active.name} /> : <NoOrganizationMark />}
             <span className="min-w-0 truncate font-medium">

@@ -1,3 +1,4 @@
+import type { RedactionScope } from "./hosted-redaction.js";
 import { isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
 import { guardModelFitLlm } from "./intune-chat/model-fit.js";
 import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
@@ -407,7 +408,7 @@ export interface RunServiceHost {
     provider: ProviderSummary | undefined,
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope): Promise<RunLlmApi>;
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   buildGraph(
@@ -1594,9 +1595,7 @@ export class RunService {
     }
     let llm: RunLlmApi;
     try {
-      llm = run.providerEndpointBinding
-        ? await this.host.buildLlm(providerId, model, run.providerEndpointBinding)
-        : await this.host.buildLlm(providerId, model);
+      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` });
     } catch (error) {
       if (run.providerEndpointBinding && error instanceof Error && error.name === "ProviderEndpointChangedError") {
         throw new Error("The provider's settings changed after this run was reviewed, so nothing was sent with the new settings. Review the run again.");

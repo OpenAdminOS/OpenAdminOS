@@ -1,3 +1,6 @@
+import { HostedRedactionResidueError } from "@openadminos/runtime";
+import type { RedactionScope } from "../hosted-redaction.js";
+import type { RedactionDisclosure } from "@openadminos/agent-sdk";
 import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheListLimitNotice } from "./cache-table.js";
 import type { ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import { hostedOllamaDestination, providerForModel } from "@openadminos/agent-sdk";
@@ -487,7 +490,7 @@ export interface ChatServiceHost {
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   /** With a binding, the model is built only for that endpoint (see ProviderEndpointBinding in state.ts). */
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" }): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" }, redaction?: RedactionScope): Promise<RunLlmApi>;
   buildGraph(
     pinnedTenantId?: string,
     agentScopes?: string[],
@@ -687,8 +690,8 @@ export class IntuneChatService {
    * starts closing, and stops with its signal. Agent Team does the same in
    * its host; runs stop through their lease-cancelled controller.
    */
-  private async tenantLlm(providerId: ProviderId, model: string | undefined, tenantIds: readonly string[], binding?: { endpoint: string | undefined; scope?: "model-fit" }): Promise<RunLlmApi> {
-    const llm = await this.host.buildLlm(providerId, model, binding);
+  private async tenantLlm(providerId: ProviderId, model: string | undefined, tenantIds: readonly string[], binding?: { endpoint: string | undefined; scope?: "model-fit" }, redaction: RedactionScope = { tenantIds }): Promise<RunLlmApi> {
+    const llm = await this.host.buildLlm(providerId, model, binding, redaction);
     const writable = this.host.tenantWritable;
     if (!writable) return llm;
     const signalOf = this.host.tenantSignal;
@@ -1302,7 +1305,9 @@ export class IntuneChatService {
     }
 
     const summary = buildMultiTenantSummary(comparisons);
+    const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
     const { text: assistantText, error: assistantError } = await this.buildMultiTenantAssistantText({
+      disclosure,
       tenantIds: [activeTenant.id, ...preflight.resolvedTenantIds],
       prompt: content,
       providerId,
@@ -1361,6 +1366,7 @@ export class IntuneChatService {
       createdAt: now,
     };
     const assistantMessage: IntuneChatMessage = {
+      ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: `msg_${randomUUID()}`,
       conversationId: conversation.id,
       role: "assistant",
@@ -1763,6 +1769,7 @@ export class IntuneChatService {
   }
 
   private async buildMultiTenantAssistantText(input: {
+    disclosure: RedactionDisclosure;
     /** Every tenant whose data is in the prompt. */
     tenantIds: readonly string[];
     prompt: string;
@@ -1773,7 +1780,7 @@ export class IntuneChatService {
     comparisons: MultiTenantChatJob["comparisons"];
   }): Promise<{ text: string; error?: string }> {
     const deterministic = summarizeMultiTenantResult(input.summary, input.comparisons);
-    const built = await this.tenantLlm(input.providerId, input.model, input.tenantIds);
+    const built = await this.tenantLlm(input.providerId, input.model, input.tenantIds, undefined, { tenantIds: input.tenantIds, disclosure: input.disclosure });
     const llm = withTenantDataOutputFilter(input.provider ? this.protectLocalOllama(built, input.provider, input.model) : built);
     if (!llm.available) return { text: deterministic };
     try {
@@ -1803,6 +1810,7 @@ export class IntuneChatService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const text = `${deterministic}\n\nThe selected LLM provider failed while summarizing this multi-tenant result. ${message}`;
+      if (error instanceof HostedRedactionResidueError) return { text: message, error: message };
       // Other provider failures keep the deterministic summary as the answer.
       return isReasoningWithoutAnswerError(error) ? { text, error: message } : { text };
     }
@@ -2377,6 +2385,7 @@ export class IntuneChatService {
     let usedDeterministic = false;
     let assistantStatus: IntuneChatMessage["status"] = "completed";
     let assistantError: string | undefined;
+    let redactionBlocked = false;
     let engineNotice: string | undefined;
     let responseModel = selectedModel;
     let toolTrace: IntuneChatMessage["toolTrace"];
@@ -2407,6 +2416,8 @@ export class IntuneChatService {
         )
       : undefined;
     const namedAgent = persisted.installedAgents.find(a => [a.name, a.slug].some(n => n.toLowerCase() === content.toLowerCase()));
+    const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
+    const redaction = { conversationId: conversation.id, tenantIds: noTenant ? [] : [tenant.id], disclosure };
     if (namedAgent) {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
@@ -2424,7 +2435,7 @@ export class IntuneChatService {
       responseModel = undefined;
     } else {
       // Tenant work goes through the model egress choke point; a send with no tenant has none to close.
-      const built = noTenant ? await this.host.buildLlm(providerId, selectedModel) : await this.tenantLlm(providerId, selectedModel, [tenant.id]);
+      const built = noTenant ? await this.host.buildLlm(providerId, selectedModel, undefined, redaction) : await this.tenantLlm(providerId, selectedModel, [tenant.id], undefined, redaction);
       const llm = withTenantDataOutputFilter(gateHostedLlm(this.protectLocalOllama(built, provider, selectedModel), verifyConsent));
       const withMemory = conversationMemory
         ? `Conversation so far (earliest first, may be truncated):\n${fenceTenantData(conversationMemory, "chat:history")}\n\nCurrent question: ${content}`
@@ -2582,7 +2593,9 @@ export class IntuneChatService {
             assistantStatus = "failed";
             assistantError = caught instanceof Error ? caught.message : String(caught);
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
-            assistantContent = [roadmapFailure, `The selected LLM provider failed while answering this chat message. ${assistantError}`].filter(Boolean).join(" ");
+            redactionBlocked = caught instanceof HostedRedactionResidueError;
+            assistantContent = redactionBlocked ? assistantError
+              : [roadmapFailure, `The selected LLM provider failed while answering this chat message. ${assistantError}`].filter(Boolean).join(" ");
           }
         }
       }
@@ -2608,10 +2621,11 @@ export class IntuneChatService {
       tableNotices.add(cacheListLimitNotice(computed.dataTable.totalCount));
     }
     const assistantMessage: IntuneChatMessage = {
+      ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: `msg_${randomUUID()}`,
       conversationId: conversation.id,
       role: "assistant",
-      content: cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
+      content: redactionBlocked ? assistantContent : cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
       status: assistantStatus,
       createdAt: new Date().toISOString(),
       providerId,
@@ -3168,6 +3182,7 @@ export class IntuneChatService {
     let usedDeterministic = false;
     let assistantStatus: IntuneChatMessage["status"] = "completed";
     let assistantError: string | undefined;
+    let redactionBlocked = false;
     let engineNotice: string | undefined;
     let modelFit: ModelFitIssue | undefined;
     // The model this turn runs on: the selected one, or the adapter's own default when none is named
@@ -3234,6 +3249,8 @@ export class IntuneChatService {
           this.host.timestampLocale,
         );
     const namedAgent = persisted.installedAgents.find(a => [a.name, a.slug].some(n => n.toLowerCase() === content.toLowerCase()));
+    const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
+    const redaction = { conversationId: conversation.id, tenantIds: noTenant ? [] : [tenant.id], disclosure };
     if (namedAgent) {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
@@ -3258,7 +3275,7 @@ export class IntuneChatService {
       // Tenant work goes through the model egress choke point; a send with no tenant has none to close.
       let built: RunLlmApi;
       try {
-        built = noTenant ? await this.host.buildLlm(providerId, selectedModel, options.providerBinding) : await this.tenantLlm(providerId, selectedModel, [tenant.id], options.providerBinding);
+        built = noTenant ? await this.host.buildLlm(providerId, selectedModel, options.providerBinding, redaction) : await this.tenantLlm(providerId, selectedModel, [tenant.id], options.providerBinding, redaction);
       } catch (error) {
         if (turn.switchedFrom && error instanceof Error && error.name === "ProviderEndpointChangedError") {
           throw new ModelOverrideError("The provider's settings changed after you chose it, so nothing was sent. Send the question again.");
@@ -3591,12 +3608,14 @@ export class IntuneChatService {
               : caught instanceof Error ? caught.message : String(caught);
             // Nova (voice or a follow-up's scope) never gets an offer: it cannot take an override.
             // A reply with reasoning and no answer has its own cause, whatever its text (a model name) matches.
-            modelFit = options.voice || options.scope || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
-            assistantContent = assistantContent.trim()
+            modelFit = options.voice || options.scope || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
+            redactionBlocked = caught instanceof HostedRedactionResidueError;
+            assistantContent = redactionBlocked ? assistantError
+              : assistantContent.trim()
               ? `${assistantContent.trim()}\n\nThe selected LLM provider failed while answering this chat message. ${assistantError}`
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
-            if (roadmapFailure) assistantContent = `${roadmapFailure} ${assistantContent}`;
+            if (roadmapFailure && !redactionBlocked) assistantContent = `${roadmapFailure} ${assistantContent}`;
           }
         }
       }
@@ -3620,16 +3639,16 @@ export class IntuneChatService {
 
     const webFailures = (toolTrace ?? []).filter(t => t.tool === "web_search" && t.error);
     const searched = (toolTrace ?? []).some(t => t.tool === "web_search" && !t.error);
-    if (webFailures.length && !searched) {
+    if (!redactionBlocked && webFailures.length && !searched) {
       assistantStatus = "failed";
       assistantError = `Public web research could not be verified. ${webFailures[0]!.error}`;
       assistantContent = assistantError;
       emitDelta(assistantContent, "");
-    } else if (webFailures.length) {
+    } else if (!redactionBlocked && webFailures.length) {
       assistantContent += "\n\nSome public searches failed; the web evidence is incomplete. See What ran for details.";
     }
     const webSources = [...new Map((toolTrace ?? []).flatMap(t => t.webSources ?? []).map(source => [source.url, source])).values()];
-    if (webSources.length) {
+    if (!redactionBlocked && webSources.length) {
       assistantContent += "\n\nPublic web sources:\n" + webSources.map(source =>
         `- [${source.title.replace(/[\[\]\\\n\r]/g, " ") || "Source"}](<${source.url.replace(/>/g, "%3E")}>)`
       ).join("\n");
@@ -3656,10 +3675,11 @@ export class IntuneChatService {
       tableNotices.add(cacheListLimitNotice(computed.dataTable.totalCount));
     }
     const assistantMessage: IntuneChatMessage = {
+      ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: assistantId,
       conversationId: conversation.id,
       role: "assistant",
-      content: cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
+      content: redactionBlocked ? assistantContent : cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
       status: assistantStatus,
       createdAt: new Date().toISOString(),
       providerId,

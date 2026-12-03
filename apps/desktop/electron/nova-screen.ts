@@ -1,3 +1,4 @@
+import { HostedRedactionResidueError } from "@openadminos/runtime";
 import type { BrowserWindow, WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { activeModelProvider, resolveProviderDefaultModel, NOVA_SCREEN_TEXT_BYTES, NOVA_SCREEN_QUESTION_BYTES, type NovaScreenRequest, type NovaScreenResponse } from "@openadminos/agent-sdk";
@@ -98,7 +99,8 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
             if (!result.text.trim()) throw new Error();
             if (pending.get(owner) === preview) pending.delete(owner);
             return { status: "answered", text: result.text };
-          } catch {
+          } catch (error) {
+            if (error instanceof HostedRedactionResidueError) throw error;
             throw new Error("Nova's provider could not answer the screen question. Check the provider in Settings, then retry Send.");
           }
         } finally {

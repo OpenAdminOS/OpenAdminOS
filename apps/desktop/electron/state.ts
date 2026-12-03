@@ -1,3 +1,7 @@
+import { isOllamaCloudModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
+import { collectRedactionValues, HostedRedactionSession, withHostedRedaction, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
+import { readRedactionPreferences, resolveRedactionSettings, type RedactionPreferences, type RedactionScope } from "./hosted-redaction.js";
+import { redactSupportSecrets } from "./support-issue-format.js";
 import type { ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { activeModelProvider, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { OfficeService } from "./office.js";
@@ -447,6 +451,7 @@ export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
 interface PersistedState {
+  redaction?: RedactionPreferences;
   activeProviderId: ProviderId;
   /**
    * Whether the user ever picked a provider. Only `false` lets the host
@@ -1904,6 +1909,7 @@ export class AppStateStore {
   private readonly openNovaDatabaseAt: (path: string) => import("node:sqlite").DatabaseSync;
   private novaFollowUpsFiring = false;
   /** The fingerprint of each run as last recorded in the audit log. */
+  private readonly redactionMaps = new Map<string, RedactionEntry[]>();
   private readonly auditedRuns = new Map<string, string>();
   /** Whether events stored before the audit log existed were imported in this process. */
   private auditLogImported = false;
@@ -2124,7 +2130,7 @@ export class AppStateStore {
       ...(!host.llmFactory ? { verifyLocalOllamaModel: ollamaModelIsOnDevice } : {}),
       providerTarget: (providerId) => host.providerTarget(providerId),
       now: () => host.clock(),
-      buildLlm: (providerId, model, binding) => host.buildLlm(providerId, model, binding),
+      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
       buildGraph: (pinnedTenantId, agentScopes) =>
         host.buildGraph(pinnedTenantId, agentScopes),
       startRun: (agentSlug, options) => host.startRun(agentSlug, options),
@@ -2214,7 +2220,7 @@ export class AppStateStore {
       providerTarget: (providerId) => host.providerTarget(providerId),
       providerCanRun: (provider) => host.providerCanRun(provider),
       validateOfficeApproval: run => host.officeService.validateApproval(run),
-      buildLlm: (providerId, model, binding) => host.buildLlm(providerId, model, binding),
+      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
       readConnectorConfigs: () => host.readConnectorConfigs(),
@@ -2323,7 +2329,7 @@ export class AppStateStore {
           ? resolveOllamaEndpoint().replace(/\/$/, "")
           : undefined;
         const llm = withTenantDataOutputFilter(await this.buildLlm(p.providerId, model,
-          localOllamaEndpoint ? { endpoint: localOllamaEndpoint } : undefined));
+          localOllamaEndpoint ? { endpoint: localOllamaEndpoint } : undefined, { tenantIds: [p.tenantId], sessionKey: `office:${p.id}` }));
 
         if (!llm.available) throw new Error("The assigned provider is unavailable. Open provider settings.");
         this.tenantLifecycle.assertWritable(p.tenantId, "agent team question");
@@ -4203,6 +4209,7 @@ export class AppStateStore {
     );
     const state: AppState = {
       activeProviderId: activeProvider?.id ?? "ollama",
+      redaction: this.redactionSettings(persisted, [persisted.activeTenantId]),
       appVersion: this.appVersion,
       providers,
       registryAgents,
@@ -6071,8 +6078,10 @@ export class AppStateStore {
   }
 
   /** Public voice reasoning uses only the session's model and endpoint. */
-  async novaPublicModel(providerId: ProviderId, model: string | undefined, endpoint: string | undefined, isLocal: boolean): Promise<RunLlmApi> {
-    const llm = await this.buildLlm(providerId, model, { endpoint });
+  async novaPublicModel(providerId: ProviderId, model: string | undefined, endpoint: string | undefined, isLocal: boolean, sessionId?: string): Promise<RunLlmApi> {
+    const llm = await this.buildLlm(providerId, model, { endpoint }, sessionId
+      ? { tenantIds: [], sessionKey: `nova:${sessionId}` }
+      : undefined);
     if (!isLocal || providerId !== "ollama" || this.llmFactory) return llm;
     return {
       ...llm,
@@ -6105,7 +6114,10 @@ export class AppStateStore {
     while (agents.length && Buffer.byteLength(novaCommandInstructions + prompt, "utf8") > budget) { agents.pop(); prompt = encode(); }
     if (Buffer.byteLength(novaCommandInstructions + prompt, "utf8") > budget)
       throw new Error("This command exceeds the reasoning model's input budget. Repeat it as one shorter request.");
-    const llm = await this.buildLlm(options.scope.providerId, options.scope.model);
+    const llm = await this.buildLlm(options.scope.providerId, options.scope.model, undefined, {
+      tenantIds: options.scope.tenantId ? [options.scope.tenantId] : [],
+      ...(options.scope.sessionId ? { sessionKey: `nova:${options.scope.sessionId}` } : {}),
+    });
     await check();
     const result = await llm.complete({ system: novaCommandInstructions, prompt,
       maxTokens: 400, temperature: 0, signal: options.signal });
@@ -9518,10 +9530,46 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     return this.runService.getRun(id);
   }
 
+  private redactionSettings(state: PersistedState, tenantIds: readonly (string | undefined)[]): RedactionSettings {
+    const organizations = tenantIds.map(id => organizationForTenant(state.organizations ?? [], id)?.id);
+    return resolveRedactionSettings(state.redaction, organizations, this.managedPolicy?.values.redaction);
+  }
+
+  async setRedaction(input: unknown): Promise<RedactionSettings> {
+    if (!input || typeof input !== "object") throw new Error("Choose a redaction setting and try again.");
+    const { setting, value, organizationId } = input as Partial<RedactionSettingChange>;
+    if (typeof value !== "boolean" || !setting ||
+        (setting !== "enabled" && setting !== "localModels" && !REDACTION_CATEGORIES.includes(setting))) {
+      throw new Error("Choose a valid redaction setting and try again.");
+    }
+    return this.serialize(async () => {
+      const current = await this.read();
+      const organization = organizationForTenant(current.organizations ?? [], current.activeTenantId);
+      const effective = this.redactionSettings(current, [current.activeTenantId]);
+      const preferences = readRedactionPreferences(current.redaction);
+      if (setting === "enabled") {
+        if (!organization || organizationId !== organization.id) throw new Error("The organization changed. Reopen Settings and try again.");
+        if (effective.locks.enabled) throw new ManagedPolicyError("Redaction is set by your IT department.");
+        preferences.disabledOrganizations = { ...preferences.disabledOrganizations, [organization.id]: !value };
+      } else if (setting === "localModels") {
+        if (effective.locks.localModels) throw new ManagedPolicyError("Redaction for local models is set by your IT department.");
+        preferences.localModels = value;
+      } else {
+        if (effective.locks.categories.includes(setting)) throw new ManagedPolicyError("This redaction category is set by your IT department.");
+        preferences.categories = { ...preferences.categories, [setting]: value };
+      }
+      const updated = { ...current, redaction: preferences };
+      await this.write(updated);
+      this.emitStateChanged("redaction-changed");
+      return this.redactionSettings(updated, [updated.activeTenantId]);
+    });
+  }
+
   private async buildLlm(
     providerId: ProviderId,
     model: string | undefined,
     binding?: ProviderEndpointBinding,
+    redaction?: RedactionScope,
   ): Promise<RunLlmApi> {
     // Chat, agents, Office, voice and drafts all build their model here, so the IT policy file is enforced here.
     this.requireProviderAllowed(providerId);
@@ -9545,11 +9593,98 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         throw new ProviderEndpointChangedError();
       }
     }
+    const persisted = await this.read();
+    const tenantIds = redaction?.tenantIds ?? (persisted.activeTenantId ? [persisted.activeTenantId] : []);
+    const settings = this.redactionSettings(persisted, tenantIds);
+    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string) => {
+      if (local && !settings.localModels && !localOllamaEndpoint) return base;
+      const intelligence = this.intelligenceStore;
+      const conversationId = redaction?.conversationId;
+      const mapKey = redaction?.sessionKey ? JSON.stringify([tenantIds, redaction.sessionKey]) : undefined;
+      const sessionMap = conversationId && intelligence ? {
+        load: () => intelligence.readChatRedactionMap(conversationId),
+        save: (entries: RedactionEntry[]) => intelligence.saveChatRedactionMap(conversationId, entries),
+      } : mapKey ? {
+        load: () => this.redactionMaps.get(mapKey) ?? [],
+        save: (entries: RedactionEntry[]) => {
+          this.redactionMaps.delete(mapKey);
+          this.redactionMaps.set(mapKey, entries);
+          if (this.redactionMaps.size > 64) {
+            const oldest = this.redactionMaps.keys().next().value;
+            if (oldest !== undefined) this.redactionMaps.delete(oldest);
+          }
+        },
+      } : {};
+      const identityValues: RedactionValue[] = [];
+      let sourceValues: readonly (readonly RedactionValue[] | undefined)[] | undefined;
+      let combinedValues: readonly RedactionValue[] = identityValues;
+      for (const id of tenantIds) {
+        const tenant = persisted.tenants.find(record => record.id === id);
+        const organization = organizationForTenant(persisted.organizations ?? [], id);
+        if (tenant) collectRedactionValues({
+          tenantDisplayName: tenant.displayName, id: tenant.id, userPrincipalName: tenant.username,
+          ...(organization ? { organizationName: organization.name } : {}),
+        }, "organization", value => identityValues.push(value));
+      }
+      const values = () => {
+        const current = tenantIds.map(id => intelligence?.redactionValues(id));
+        if (!sourceValues || current.some((cache, index) => cache !== sourceValues?.[index])) {
+          sourceValues = current;
+          combinedValues = [...current.flatMap(cache => cache ?? []), ...identityValues];
+        }
+        return combinedValues;
+      };
+      const wrap = (categories: RedactionCategories, hosted: boolean) => withHostedRedaction(base, new HostedRedactionSession({
+        categories, values,
+        providerName: hosted && localOllamaEndpoint ? "Ollama Cloud" : this.providerName(providerId),
+        redactSecrets: text => redactSupportSecrets(text, false),
+        ...(hosted && settings.enabled && redaction?.disclosure ? { disclosure: redaction.disclosure } : {}),
+        ...sessionMap,
+      }));
+      const disabled = Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, false])) as RedactionCategories;
+      const hosted = wrap(settings.enabled ? settings.categories : disabled, true);
+      const onDevice = settings.localModels ? wrap(settings.categories, false) : base;
+      if (!localOllamaEndpoint) return local ? onDevice : hosted;
+      const select = async (options: LlmOptions) => {
+        const actual = options.model ?? base.defaultModel;
+        if (!actual || await readLocalOllamaModelCloud(actual, localOllamaEndpoint) !== false) {
+          return { llm: hosted, options };
+        }
+        return {
+          llm: onDevice,
+          options: {
+            ...options,
+            beforeOllamaSend: async () => {
+              await options.beforeOllamaSend?.();
+              if (await readLocalOllamaModelCloud(actual, localOllamaEndpoint) !== false) {
+                throw new Error("OpenAdminOS could not confirm that the Ollama model still runs on this device. Review the model and try again.");
+              }
+            },
+          },
+        };
+      };
+      return {
+        ...base,
+        async complete(options) {
+          const selected = await select(options);
+          return selected.llm.complete(selected.options);
+        },
+        async *stream(options) {
+          const selected = await select(options);
+          yield* selected.llm.stream(selected.options);
+        },
+      } satisfies RunLlmApi;
+    };
     if (this.llmFactory) {
       // Test seam only: it returns before the in-branch endpoint comparison
       // below, so only the check above applies to it. Production adapters
       // must be built in the branches below, not through a factory like this.
-      return await this.llmFactory(providerId, model);
+      const base = await this.llmFactory(providerId, model);
+      const local = providerId === "apple-foundation" ||
+        (providerId === "ollama" && classifyOllamaEndpoint(resolveOllamaEndpoint()).isLocal && !isOllamaCloudModel(model ?? base.defaultModel ?? "")) ||
+        (providerId === "lm-studio" && classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal) ||
+        (providerId === "lemonade" && classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal);
+      return protect(base, local);
     }
     const providers = await this.listProviders();
     const provider = providers.find((entry) => entry.id === providerId);
@@ -9567,13 +9702,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       requireBound(endpoint.replace(/\/$/, ""));
       // The adapter reads the model's current family from /api/tags before
       // each request, so a model replaced under its name gets its own think value.
-      return createOllamaLlm({
+      return protect(createOllamaLlm({
         endpoint,
         ...(defaultModel ? { defaultModel } : {}),
-      });
+      }), false, classifyOllamaEndpoint(endpoint).isLocal ? endpoint : undefined);
     }
     if (providerId === "apple-foundation") {
-      return createAppleFoundationLlm({ defaultModel });
+      return protect(createAppleFoundationLlm({ defaultModel }), true);
     }
     if (providerId === "lm-studio") {
       const endpoint = resolveLmStudioEndpoint();
@@ -9582,25 +9717,26 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (defaultModel) {
         options.defaultModel = defaultModel;
       }
-      return createLmStudioLlm(options);
+      return protect(createLmStudioLlm(options), classifyLmStudioEndpoint(endpoint).isLocal);
     }
     if (providerId === "lemonade") {
+      const endpoint = resolveLemonadeEndpoint();
+      const local = classifyLemonadeEndpoint(endpoint).isLocal;
       // A model fit binding is checked on the address the adapter is built with.
       if (binding?.scope === "model-fit" || binding?.scope === "schedule") {
-        const endpoint = resolveLemonadeEndpoint();
         requireBound(endpoint.replace(/\/$/, ""));
-        return createLemonadeLlm({ endpoint, ...(defaultModel ? { defaultModel } : {}) });
+        return protect(createLemonadeLlm({ endpoint, ...(defaultModel ? { defaultModel } : {}) }), local);
       }
-      return createLemonadeLlm(defaultModel ? { defaultModel } : {});
+      return protect(createLemonadeLlm(defaultModel ? { defaultModel } : {}), local);
     }
     if (providerId === "anthropic") {
-      return createClaudeCodeLlm({ defaultModel });
+      return protect(createClaudeCodeLlm({ defaultModel }), false);
     }
     if (providerId === "openai") {
-      return createCodexLlm({ defaultModel });
+      return protect(createCodexLlm({ defaultModel }), false);
     }
-    if (providerId === "copilot") return createCopilotLlm({ defaultModel });
-    if (providerId === "gemini") return createGeminiLlm({ defaultModel });
+    if (providerId === "copilot") return protect(createCopilotLlm({ defaultModel }), false);
+    if (providerId === "gemini") return protect(createGeminiLlm({ defaultModel }), false);
     if (providerId === "azure-openai") {
       let options: Awaited<ReturnType<AppStateStore["azureOpenAIRuntimeOptions"]>>;
       try {
@@ -9611,7 +9747,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       }
       requireBound(`${options.endpoint.trim().replace(/\/$/, "")}#${options.deployment.trim()}`);
       if (binding?.scope === "model-fit" && model !== undefined && model.trim() !== options.deployment.trim()) throw new ProviderEndpointChangedError();
-      return createAzureOpenAiLlm(options);
+      return protect(createAzureOpenAiLlm(options), false);
     }
     return noopLlm;
   }
@@ -9964,6 +10100,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           : undefined;
 
       const state: PersistedState = {
+        ...(parsed.redaction ? { redaction: readRedactionPreferences(parsed.redaction) } : {}),
         activeProviderId: isProviderId(parsed.activeProviderId)
           ? parsed.activeProviderId
           : defaultState.activeProviderId,

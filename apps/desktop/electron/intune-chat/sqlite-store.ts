@@ -1,3 +1,4 @@
+import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
@@ -72,7 +73,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables">;
+type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -411,6 +412,7 @@ export class IntelligenceSqliteStore {
   private readonly graphInvalidatedAt = new Map<string, string>();
   // Identity values of the cached rows per tenant, built on the first MCP
   // call and dropped whenever that tenant's cache changes.
+  private readonly tenantRedactionValues = new Map<string, RedactionValue[]>();
   private readonly tenantIdentityIndexes = new Map<string, TenantValueIndex>();
 
   constructor(dbPath: string) {
@@ -751,6 +753,7 @@ export class IntelligenceSqliteStore {
     this.assertTenantWritable(input.tenantId, "graph cache");
     const snapshotId = `${input.resource}-${input.refreshedAt}-${randomUUID().slice(0, 8)}`;
     this.tenantIdentityIndexes.delete(input.tenantId);
+    this.tenantRedactionValues.delete(input.tenantId);
     this.db.exec("BEGIN");
     try {
       const normalizedRows = input.rows.map((row) => ({
@@ -2135,6 +2138,7 @@ export class IntelligenceSqliteStore {
 
   clearGraphCache(tenantId: string): void {
     this.tenantIdentityIndexes.delete(tenantId);
+    this.tenantRedactionValues.delete(tenantId);
     this.db.exec("BEGIN");
     try {
       this.db
@@ -2176,6 +2180,7 @@ export class IntelligenceSqliteStore {
       .map((row) => row.id);
 
     this.tenantIdentityIndexes.delete(tenantId);
+    this.tenantRedactionValues.delete(tenantId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const table of [
@@ -2382,6 +2387,39 @@ export class IntelligenceSqliteStore {
    * The identity values of the cache as one index, built once per tenant
    * and rebuilt after the tenant's cache changes. Callers must not add to it.
    */
+  readChatRedactionMap(conversationId: string): RedactionEntry[] {
+    const row = this.db.prepare("SELECT entries_json FROM chat_redaction_maps WHERE conversation_id = ?")
+      .get(conversationId) as { entries_json: string } | undefined;
+    return row ? JSON.parse(row.entries_json) as RedactionEntry[] : [];
+  }
+
+  saveChatRedactionMap(conversationId: string, entries: RedactionEntry[]): void {
+    this.assertConversationWritable(conversationId, "redaction map");
+    this.db.prepare(`INSERT INTO chat_redaction_maps (conversation_id, entries_json) VALUES (?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET entries_json = excluded.entries_json`)
+      .run(conversationId, JSON.stringify(entries));
+  }
+
+  redactionValues(tenantId: string): RedactionValue[] {
+    const cached = this.tenantRedactionValues.get(tenantId);
+    if (cached) return cached;
+    const values: RedactionValue[] = [];
+    const rows = this.db.prepare("SELECT resource, raw_json FROM graph_resources WHERE tenant_id = ?")
+      .iterate(tenantId) as Iterable<{ resource: string; raw_json: string }>;
+    const seen = new Set<string>();
+    for (const row of rows) {
+      collectRedactionValues(readJson<unknown>(row.raw_json, {}), row.resource, value => {
+        const key = `${value.kind}:${value.value.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          values.push(value);
+        }
+      });
+    }
+    this.tenantRedactionValues.set(tenantId, values);
+    return values;
+  }
+
   tenantIdentityValues(tenantId: string): TenantValueIndex {
     const cached = this.tenantIdentityIndexes.get(tenantId);
     if (cached) return cached;
@@ -3701,6 +3739,11 @@ export class IntelligenceSqliteStore {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS chat_redaction_maps (
+        conversation_id TEXT PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
+        entries_json TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS chat_conversations (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -4351,6 +4394,7 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
+    ...(message.redaction ? { redaction: message.redaction } : {}),
     ...(message.dataTables?.length ? { dataTables: message.dataTables } : {}),
     ...(message.questionKind ? { questionKind: message.questionKind } : {}),
     ...(message.steps?.length ? { steps: message.steps } : {}),

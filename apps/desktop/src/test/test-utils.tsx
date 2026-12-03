@@ -579,6 +579,10 @@ export function makeMockBridge(
     getChatInvestigationSettings: vi.fn(async () => ({ mode: "auto" as const })),
     setChatInvestigationMode: vi.fn(async (mode) => ({ mode, updatedAt: now })),
     getSelfTrainingSettings: vi.fn(async () => ({ enabled: false })),
+    setRedaction: vi.fn(async () => {
+      if (!appState.redaction) throw new Error("Redaction settings are unavailable.");
+      return appState.redaction;
+    }),
     setSelfTrainingEnabled: vi.fn(async (enabled: boolean) => ({ enabled, updatedAt: now })),
     listSelfTrainingSuggestions: vi.fn(async () => []),
     approveSelfTrainingSuggestion: vi.fn(async () => {

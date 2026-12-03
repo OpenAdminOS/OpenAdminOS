@@ -1,3 +1,4 @@
+import { HostedRedactionResidueError } from "./redaction.js";
 import { existsSync, realpathSync } from "node:fs";
 import {
   mkdir,
@@ -258,6 +259,9 @@ async function runScriptAgent(
           const ended = await readExitRecord(exitRecordPath);
           const reasoning = ended ? broker.llmFailureFor(ended) : undefined;
           const terminal = ended ? broker.failuresEndedWith(ended) : [];
+          const refusal = terminal.at(-1);
+          if (refusal instanceof HostedRedactionResidueError &&
+              terminal.every(error => error instanceof HostedRedactionResidueError)) throw refusal;
           // A script that ended on a refused model request fails with the
           // typed reason, not its stack trace. A script that caught the
           // refusal and failed later keeps its error. The recorded broker

@@ -399,6 +399,7 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-chat-investigation-settings"),
   setChatInvestigationMode: (mode) =>
     ipcRenderer.invoke("openadminos:set-chat-investigation-mode", mode),
+  setRedaction: (input) => ipcRenderer.invoke("openadminos:set-redaction", input),
   getSelfTrainingSettings: () =>
     ipcRenderer.invoke("openadminos:get-self-training-settings"),
   setSelfTrainingEnabled: (enabled: boolean) =>
