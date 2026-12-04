@@ -122,8 +122,8 @@ export const REGISTER = [
   {
     id: "confirm-run-crosses-organization",
     path: "apps/desktop/electron/runs.ts",
-    find: "if (boundary.activeOrganizationOnly && run.tenantId !== persisted.activeTenantId) {",
-    replace: "if (boundary.activeOrganizationOnly && false) {",
+    find: 'if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {',
+    replace: 'if ((boundary.activeOrganizationOnly || run.origin === "device-control") && false) {',
     tests: ["apps/desktop/electron/organizations.test.ts"],
     why: "A plan prepared in another organization must not be applied while a different one is active.",
   },
