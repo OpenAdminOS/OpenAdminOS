@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T11:00:43.708Z",
+  "updatedAt": "2026-12-04T18:00:43.974Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 38,
@@ -64,6 +64,14 @@
     "team-script-draft": {
       "installs": 16,
       "installs7d": 1
+    },
+    "intune-rbac-auditor": {
+      "installs": 0,
+      "installs7d": 0
+    },
+    "intune-rbac-hardener": {
+      "installs": 0,
+      "installs7d": 0
     }
   }
 }
