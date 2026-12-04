@@ -18,14 +18,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import type {
   AgentRunResult,
   AgentTemplate,
+  AgentModule,
   ReadAgentModule,
+  WriteAgentModule,
+  WritePlan,
   RunContext,
   SandboxBrokerRequest,
   SandboxBrokerResponse,
 } from "@openadminos/agent-sdk";
 import { ContextTooSmallError, contextTooSmallFromError } from "@openadminos/agent-sdk";
 
-import { agentTemplateToRegistrySummary } from "./agent-template.js";
+import { agentTemplateToRegistrySummary, runAgentTemplateApply } from "./agent-template.js";
 import {
   createMxcSandboxRunner,
   type SandboxBrokerEndpoint,
@@ -33,7 +36,7 @@ import {
   type SandboxRunResult,
   type SandboxRunner,
 } from "./sandbox.js";
-import { createSandboxBroker, type ScriptExitRecord } from "./sandbox-broker.js";
+import { createSandboxBroker, validateBrokeredWritePlan, type SandboxBrokerInput, type ScriptExitRecord } from "./sandbox-broker.js";
 
 const SCRIPT_RESULT_FILE = "result.json";
 const BROKER_DIR_ENV = "OPENADMINOS_BROKER_DIR";
@@ -109,11 +112,29 @@ export interface ScriptAgentModuleOptions {
   nodePath?: string;
 }
 
+interface BuiltInScriptWritePolicy {
+  validate: NonNullable<SandboxBrokerInput["validateScriptWritePlan"]>;
+  readonlyPaths?: string[];
+  apply?: WriteAgentModule["apply"];
+}
+
+export function scriptAgentTemplateToModule(
+  manifest: AgentTemplate,
+  agentDir: string,
+  options?: ScriptAgentModuleOptions,
+): ReadAgentModule;
+export function scriptAgentTemplateToModule(
+  manifest: AgentTemplate,
+  agentDir: string,
+  options: ScriptAgentModuleOptions,
+  writePolicy: BuiltInScriptWritePolicy,
+): AgentModule;
 export function scriptAgentTemplateToModule(
   manifest: AgentTemplate,
   agentDir: string,
   options: ScriptAgentModuleOptions = {},
-): ReadAgentModule {
+  writePolicy?: BuiltInScriptWritePolicy,
+): AgentModule {
   if (manifest.execution?.kind !== "script") {
     throw new Error(
       `Agent "${manifest.descriptor.id}" does not declare script execution.`,
@@ -124,19 +145,18 @@ export function scriptAgentTemplateToModule(
       `Agent "${manifest.descriptor.id}" declares unsupported script sandbox "${manifest.execution.sandbox}".`,
     );
   }
-  if (manifest.descriptor.mode !== "read") {
+  if (manifest.descriptor.mode === "write" && (!writePolicy || !manifest.descriptor.author.verified)) {
     throw new Error(
-      `Script execution currently supports read agents only. Agent "${manifest.descriptor.id}" is ${manifest.descriptor.mode}.`,
+      `Only verified bundled scripts can plan writes. Install the bundled version of "${manifest.descriptor.id}".`,
     );
   }
 
   const summary = agentTemplateToRegistrySummary(manifest);
-  return {
+  const metadata = {
     id: summary.id,
     slug: summary.slug,
     name: summary.name,
     description: summary.description,
-    mode: "read",
     category: summary.category,
     tier: summary.tier,
     requiresEntraTier: summary.requiresEntraTier,
@@ -147,22 +167,58 @@ export function scriptAgentTemplateToModule(
     execution: summary.execution,
     graphOperations: summary.graphOperations,
     connectors: summary.connectors,
+    services: summary.services,
+    writeLimits: summary.writeLimits,
+  };
+  if (manifest.descriptor.mode === "write" && writePolicy) {
+    const module: WriteAgentModule = {
+      ...metadata,
+      mode: "write",
+      plan: (ctx) => runScriptAgent(manifest, agentDir, ctx, options, writePolicy),
+      apply: async (ctx, plan) => {
+        validateBrokeredWritePlan(plan, { ...summary, mode: "write" });
+        await writePolicy.validate(plan, ctx);
+        return writePolicy.apply ? writePolicy.apply(ctx, plan) : runAgentTemplateApply(manifest, ctx, plan);
+      },
+    };
+    return module;
+  }
+  return {
+    ...metadata,
+    mode: "read",
     run: (ctx) => runScriptAgent(manifest, agentDir, ctx, options),
   };
 }
 
+function runScriptAgent(
+  manifest: AgentTemplate,
+  agentDir: string,
+  ctx: RunContext,
+  options: ScriptAgentModuleOptions,
+): Promise<AgentRunResult>;
+function runScriptAgent(
+  manifest: AgentTemplate,
+  agentDir: string,
+  ctx: RunContext,
+  options: ScriptAgentModuleOptions,
+  writePolicy: BuiltInScriptWritePolicy,
+): Promise<WritePlan>;
 async function runScriptAgent(
   manifest: AgentTemplate,
   agentDir: string,
   ctx: RunContext,
   options: ScriptAgentModuleOptions,
-): Promise<AgentRunResult> {
+  writePolicy?: BuiltInScriptWritePolicy,
+): Promise<AgentRunResult | WritePlan> {
   const execution = manifest.execution;
   if (execution?.kind !== "script") {
     throw new Error(`Agent "${manifest.descriptor.id}" is not a script agent.`);
   }
 
   const entrypoint = resolveEntrypoint(agentDir, execution.entrypoint);
+  if (writePolicy && entrypoint !== path.join(agentDir, "agent.mjs")) {
+    throw new Error("The verified bundled script entrypoint is unavailable. Reinstall OpenAdminOS.");
+  }
   if (!existsSync(entrypoint)) {
     throw new Error(
       `Script agent "${manifest.descriptor.id}" is missing entrypoint ${execution.entrypoint}.`,
@@ -193,6 +249,7 @@ async function runScriptAgent(
       connectors: policy.connectors,
     },
     ctx,
+    ...(writePolicy ? { allowWritePlan: true, validateScriptWritePlan: writePolicy.validate } : {}),
   });
 
   try {
@@ -225,6 +282,7 @@ async function runScriptAgent(
             commandLine,
             readonlyPaths: [
               agentDir,
+              ...(writePolicy?.readonlyPaths ?? []),
               ...guestRuntimeReadonlyPaths(nodePath),
             ],
             readwritePaths: [runRoot],
@@ -279,11 +337,16 @@ async function runScriptAgent(
           // records the Graph denial.
           const cause = reasoning ?? broker.graphDenialFor(detail);
           throw new Error(
-            `MXC script agent "${manifest.descriptor.id}" failed: ${truncate(detail, 600)}`,
+            writePolicy && ended ? ended.message : `MXC script agent "${manifest.descriptor.id}" failed: ${truncate(detail, 600)}`,
             cause ? { cause } : undefined,
           );
         }
 
+        if (writePolicy) {
+          const plan = broker.getWritePlan();
+          if (!plan) throw new Error("The script did not submit a valid write plan. Review the run log and retry.");
+          return plan;
+        }
         return await readScriptResult(resultPath, manifest.descriptor.id);
       },
     );

@@ -154,7 +154,7 @@ export function parseAgentTemplate(source: string): AgentTemplate {
       'read-mode agents cannot declare a write step; set descriptor.mode to "write"',
     );
   }
-  if (writeSteps.length > 1) {
+  if (writeSteps.length > 1 && execution?.kind !== "script") {
     throw new ManifestValidationError(
       "skills",
       "v0.1 supports at most one write step per agent template",
@@ -252,9 +252,15 @@ function validateSkill(skill: Record<string, unknown>, path: string, isScript: b
     case "map":
       validateMapStepSettings(settings as Record<string, unknown>, `${path}.settings`, isScript);
       return skill as unknown as MapStep;
-    case "write":
-      validateWriteStepSettings(settings as Record<string, unknown>, `${path}.settings`);
+    case "write": {
+      const write = settings as Record<string, unknown>;
+      validateWriteStepSettings(write, `${path}.settings`);
+      if (isScript && (write.kind !== "graph-write" || !Array.isArray(write.scopes) ||
+          write.scopes.length === 0 || !write.scopes.every(scope => typeof scope === "string" && scope.trim()))) {
+        throw new ManifestValidationError(`${path}.settings`, "script writes must declare graph-write and its Graph scopes");
+      }
       return skill as unknown as WriteStep;
+    }
     case "connector":
       validateConnectorStepSettings(settings as Record<string, unknown>, `${path}.settings`);
       return skill as unknown as ConnectorStep;

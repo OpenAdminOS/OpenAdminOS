@@ -120,12 +120,12 @@ definition: {}
     ]);
   });
 
-  it("does not add write operations to bundled script agent policies", () => {
+  it("limits bundled read script policies to read operations", () => {
     const scriptManifests = readdirSync(agentsRoot).flatMap((slug) => {
       const manifestPath = join(agentsRoot, slug, "manifest.yaml");
       if (!existsSync(manifestPath)) return [];
       const manifest = parseAgentTemplate(readFileSync(manifestPath, "utf8"));
-      return manifest.execution?.kind === "script" ? [manifest] : [];
+      return manifest.execution?.kind === "script" && manifest.descriptor.mode === "read" ? [manifest] : [];
     });
     assert.ok(scriptManifests.length > 0, "expected at least one bundled script agent");
     for (const manifest of scriptManifests) {

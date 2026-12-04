@@ -201,6 +201,10 @@ async function checkScopesAreKnown(
  * agent and must include only scopes that satisfy that endpoint.
  */
 const WELL_KNOWN_GRAPH_ENDPOINT_DOCS = new Map<string, EndpointDocLite>([
+  // The Beta assign action is documented but absent from the bundled OpenAPI export.
+  // https://learn.microsoft.com/graph/api/intune-rbac-rolescopetag-assign?view=graph-rest-beta
+  ["POST /deviceManagement/roleScopeTags/{createdScopeTagId}/assign",
+    endpointDoc("/deviceManagement/roleScopeTags/{createdScopeTagId}/assign", "POST", ["DeviceManagementRBAC.ReadWrite.All"])],
   [
     "GET /users",
     endpointDoc("/users", "GET", ["User.Read.All", "Directory.Read.All"]),

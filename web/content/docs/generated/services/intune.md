@@ -96,6 +96,7 @@ Agents in the registry that declare this service. An agent cannot run while a se
 | [Find inactive devices](../agents/find-inactive-devices.md) | `read` | `DeviceManagementManagedDevices.Read.All` |
 | [Intune Device Posture Auditor](../agents/intune-device-posture-auditor.md) | `read` | `DeviceManagementManagedDevices.Read.All` |
 | [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md) | `read` | `DeviceManagementManagedDevices.Read.All`<br>`DeviceManagementRBAC.Read.All`<br>`DeviceManagementScripts.Read.All`<br>`DeviceManagementApps.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`AuditLog.Read.All`<br>`DeviceManagementConfiguration.Read.All`<br>`GroupMember.Read.All`<br>`Application.Read.All` |
+| [Intune RBAC Hardener](../agents/intune-rbac-hardener.md) | `write` | `DeviceManagementRBAC.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`GroupMember.Read.All`<br>`DeviceManagementRBAC.ReadWrite.All` |
 | [Offboarding agent](../agents/offboarding-agent.md) | `write` | `DeviceManagementManagedDevices.Read.All`<br>`Device.Read.All`<br>`DeviceManagementManagedDevices.PrivilegedOperations.All` |
 | [OS update posture](../agents/os-update-posture.md) | `read` | `DeviceManagementManagedDevices.Read.All` |
 | [Tenant health report](../agents/tenant-health-report.md) | `read` | `DeviceManagementManagedDevices.Read.All` |

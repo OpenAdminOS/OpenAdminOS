@@ -68,6 +68,7 @@
 - [Find inactive devices](generated/agents/find-inactive-devices.md)
 - [Intune Device Posture Auditor](generated/agents/intune-device-posture-auditor.md)
 - [Intune RBAC & Blast-Radius Auditor](generated/agents/intune-rbac-auditor.md)
+- [Intune RBAC Hardener](generated/agents/intune-rbac-hardener.md)
 - [Offboarding agent](generated/agents/offboarding-agent.md)
 - [OS update posture](generated/agents/os-update-posture.md)
 - [Risky user triage](generated/agents/risky-sign-in-triage.md)

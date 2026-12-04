@@ -487,6 +487,8 @@ function RunPage({
   onCancel: () => Promise<RunRecord>;
   onRetargetCurrent: () => void;
 }) {
+  const navigate = useNavigate();
+  const hardenerFailure = run.agentSlug === "intune-rbac-hardener" && run.status === "failed" && run.error;
   const live = run.status === "queued" || run.status === "running";
   const toast = useToast();
   const [cancelling, setCancelling] = useState(false);
@@ -568,7 +570,15 @@ function RunPage({
             />
           ) : null}
 
-          {!modelFit || modelFit.issue.reason === "thinking-only" ? (
+          {hardenerFailure ? (
+            <div role="alert" className="rounded-[14px] bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)]">
+              <p className="font-medium">Intune RBAC run stopped</p>
+              <p className="mt-1 break-words">{hardenerFailure}</p>
+              <Button variant="secondary" size="sm" className="mt-3" onClick={() => navigate("/agents/intune-rbac-hardener?action=configure")}>
+                Open hardener settings
+              </Button>
+            </div>
+          ) : !modelFit || modelFit.issue.reason === "thinking-only" ? (
             <RunFailureRemediation
               run={run}
               hasReasoningModelFitOffer={!!modelFit && (modelFit.choices.local.length > 0 || modelFit.choices.hosted.length > 0)}
@@ -621,8 +631,10 @@ function RunPage({
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
-                ? <RbacAuditResult key={run.id} audit={run.result} />
-                : <ResultPanel run={run} />}
+                ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={step => navigate(`/agents/intune-rbac-hardener?action=configure&step=${encodeURIComponent(step)}`)} />
+                : run.agentSlug === "intune-rbac-hardener" && isHardenerOutcome(run.result)
+                  ? <HardenerOutcome result={run.result} />
+                  : <ResultPanel run={run} />}
             </div>
           ) : null}
 
@@ -630,6 +642,41 @@ function RunPage({
         </div>
       </PageBody>
     </>
+  );
+}
+
+type HardenerWriteOutcome = {
+  completed: Array<{ id: string; name: string }>;
+  failed: Array<{ id: string; name: string; error: string }>;
+};
+
+function isHardenerOutcome(result: unknown): result is HardenerWriteOutcome {
+  if (!result || typeof result !== "object") return false;
+  const outcome = result as Partial<HardenerWriteOutcome>;
+  return Array.isArray(outcome.completed) && Array.isArray(outcome.failed);
+}
+
+function HardenerOutcome({ result }: { result: HardenerWriteOutcome }) {
+  return (
+    <RunSection title="Change outcomes">
+      <ul className="divide-y divide-[var(--color-border-soft)]">
+        {result.completed.map(change => (
+          <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <span>{change.name}</span>
+            <Badge tone="neutral">Applied</Badge>
+          </li>
+        ))}
+        {result.failed.map(change => (
+          <li key={change.id} className="px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{change.name}</span>
+              <Badge tone="danger">Failed</Badge>
+            </div>
+            <p className="mt-1 break-words text-[var(--color-text-muted)]">{change.error}</p>
+          </li>
+        ))}
+      </ul>
+    </RunSection>
   );
 }
 
@@ -1149,7 +1196,7 @@ function ConfirmationPage({
               <Section title={plan.summary}>
                 <div className="divide-y divide-[var(--color-border-soft)] overflow-hidden rounded-[14px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border-soft)]">
                   {plan.actions.map((action, index) => (
-                    <ActionRow key={action.id} action={action} index={index}
+                    <ActionRow key={action.id} action={action} index={index} showDiff={run.agentSlug === "intune-rbac-hardener"}
                       flags={run.riskAssessment?.status === "complete" ? run.riskAssessment.flags.filter((flag) => flag.actionIds.includes(action.id)) : []} />
                   ))}
                 </div>
@@ -1299,7 +1346,7 @@ function TypedConfirmation({
   );
 }
 
-function ActionRow({ action, index, flags = [] }: { action: WriteAction; index: number; flags?: WritePlanRiskFlag[] }) {
+function ActionRow({ action, index, flags = [], showDiff = false }: { action: WriteAction; index: number; flags?: WritePlanRiskFlag[]; showDiff?: boolean }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const previewId = useId();
   const destructive = action.severity === "destructive";
@@ -1311,11 +1358,11 @@ function ActionRow({ action, index, flags = [] }: { action: WriteAction; index: 
           {String(index + 1).padStart(2, "0")}
         </div>
         <div className="min-w-0">
-          <div className="truncate text-base font-medium text-[var(--color-text)]">
+          <div className={`${showDiff ? "break-words" : "truncate"} text-base font-medium text-[var(--color-text)]`}>
             {action.label}
           </div>
           {action.description ? (
-            <div className="mt-0.5 truncate text-xs text-[var(--color-text-muted)]">
+            <div className={`mt-0.5 ${showDiff ? "break-words" : "truncate"} text-xs text-[var(--color-text-muted)]`}>
               {action.description}
             </div>
           ) : null}
@@ -1327,11 +1374,25 @@ function ActionRow({ action, index, flags = [] }: { action: WriteAction; index: 
             </ul>
           ) : null}
           <div className={`mt-1 whitespace-pre-wrap break-words font-mono text-xs ${destructive ? "text-[var(--color-danger)]" : "text-[var(--color-text-soft)]"}`}>
-            {actionRequestSummary(action)}
+            {showDiff ? `${action.request?.method ?? ""} ${action.request?.path ?? ""}` : actionRequestSummary(action)}
           </div>
         </div>
         <Badge tone={destructive ? "danger" : "neutral"}>{badgeLabel}</Badge>
       </div>
+      {showDiff && action.request ? (
+        <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <div className="min-w-0 rounded-md bg-[var(--color-bg-raised)] p-2">
+            <dt className="font-medium">Before</dt>
+            <dd className="mt-1 text-[var(--color-text-muted)]">{String(action.metadata?.before ?? "Object does not exist")}</dd>
+          </div>
+          <div className="min-w-0 rounded-md bg-[var(--color-bg-raised)] p-2">
+            <dt className="font-medium">After</dt>
+            <dd className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[var(--color-text-soft)]">
+              {String(action.metadata?.after ?? actionRequestSummary(action))}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
       {action.request ? (
         <div className="mt-2 pl-10">
           <button

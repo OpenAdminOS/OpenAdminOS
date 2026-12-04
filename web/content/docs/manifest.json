@@ -379,6 +379,13 @@
           "children": []
         },
         {
+          "title": "Intune RBAC Hardener",
+          "source": "generated/agents/intune-rbac-hardener.md",
+          "route": "agents/intune-rbac-hardener",
+          "path": "agents/intune-rbac-hardener",
+          "children": []
+        },
+        {
           "title": "Offboarding agent",
           "source": "generated/agents/offboarding-agent.md",
           "route": "agents/offboarding-agent",
@@ -617,6 +624,10 @@
     {
       "source": "generated/agents/intune-rbac-auditor",
       "destination": "agents/intune-rbac-auditor"
+    },
+    {
+      "source": "generated/agents/intune-rbac-hardener",
+      "destination": "agents/intune-rbac-hardener"
     },
     {
       "source": "generated/agents/offboarding-agent",

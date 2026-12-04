@@ -260,7 +260,8 @@ describe("agent matcher probe table (real registry)", () => {
 
   it("routes the probe prompts to the expected agents", async () => {
     const agents = await registryAgents();
-    assert.equal(agents.length, 17);
+    assert.equal(agents.length, 18);
+    assert.equal(agents.find(agent => agent.slug === "intune-rbac-hardener")?.mode, "write");
     assert.equal(matchAgentsToQuestion("Run the Intune RBAC & Blast-Radius Auditor", agents)[0]?.agentSlug, "intune-rbac-auditor");
 
     const inactive = matchAgentsToQuestion("Which devices have not synced in 45 days?", agents);
@@ -281,6 +282,7 @@ describe("agent matcher probe table (real registry)", () => {
     const retire = matchAgentsToQuestion("Retire the 47 devices that are not encrypted", agents);
     assert.equal(retire[0]?.agentSlug, "offboarding-agent");
     assert.equal(retire[0]?.mode, "write");
+    assert.equal(matchAgentsToQuestion("Configure the Intune RBAC Hardener for managed devices", agents)[0]?.agentSlug, "intune-rbac-hardener");
 
     assert.equal(planChatContext("Grant the finance group access to the VPN app").hasWriteIntent, true);
     assert.equal(planChatContext("Update the compliance policy to require encryption").hasWriteIntent, true);

@@ -157,6 +157,7 @@ export default function AgentDetail({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(true);
   const [configureOpen, setConfigureOpen] = useState(false);
+  const [hardeningStep, setHardeningStep] = useState<string>();
   const [editOpen, setEditOpen] = useState(false);
   const [editInvalidOpen, setEditInvalidOpen] = useState(false);
   const invalidEntry = agent?.manifestError
@@ -519,6 +520,7 @@ export default function AgentDetail({
     }
     const next = new URLSearchParams(searchParams);
     next.delete("action");
+    next.delete("step");
     next.delete("install");
     next.delete("add");
     navigate({
@@ -531,6 +533,7 @@ export default function AgentDetail({
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.delete("action");
+    next.delete("step");
       return next;
     }, { replace: true });
   }, [setSearchParams]);
@@ -543,6 +546,7 @@ export default function AgentDetail({
       return;
     }
     if (action === "configure") {
+      setHardeningStep(slug === "intune-rbac-hardener" ? searchParams.get("step") ?? undefined : undefined);
       setConfigureOpen(true);
       clearAction();
     } else if (action === "uninstall") {
@@ -1017,8 +1021,9 @@ export default function AgentDetail({
       {preview && (
         <ConfigureAgentModal
           open={configureOpen}
-          onClose={() => setConfigureOpen(false)}
+          onClose={() => { setConfigureOpen(false); setHardeningStep(undefined); }}
           agent={agent}
+          initialOverrides={hardeningStep ? { steps: hardeningStep } : undefined}
           manifest={preview.manifest}
           onSave={(values) => updateAgentSettings(agent.slug, values)}
         />

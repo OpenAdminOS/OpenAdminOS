@@ -1105,6 +1105,7 @@ async function brokerWritePlan(params: unknown) {
     },
   };
   const broker = createSandboxBroker({
+    allowWritePlan: true,
     agent: {
       slug: agent.slug,
       mode: "write",

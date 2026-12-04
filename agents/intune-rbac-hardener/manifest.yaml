@@ -1,0 +1,250 @@
+# yaml-language-server: $schema=../../schemas/agent-template.schema.json
+descriptor:
+  id: intune-rbac-hardener
+  name: Intune RBAC Hardener
+  description: >-
+    Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for
+    typed review.
+  version: 0.1.0
+  minAppVersion: 0.8.0
+  author:
+    name: OpenAdminOS
+    handle: openadminos
+    verified: true
+  category: devices
+  tier: agent
+  requiresEntraTier: free
+  services:
+    - intune
+    - entra
+  mode: write
+  writeLimits:
+    maxActions: 8
+execution:
+  kind: script
+  sandbox: mxc
+  entrypoint: agent.mjs
+  containment: process
+  timeoutMs: 180000
+skills:
+  - id: read_role_definitions
+    format: graph
+    label: Read roleDefinitions
+    settings:
+      method: GET
+      path: /deviceManagement/roleDefinitions
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_role_assignments
+    format: graph
+    label: Read roleAssignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_role_assignment
+    format: graph
+    label: Read role assignment details
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments/{id}
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_scope_tags
+    format: graph
+    label: Read scopeTags
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_maa_policies
+    format: graph
+    label: Read maaPolicies
+    settings:
+      method: GET
+      path: /deviceManagement/operationApprovalPolicies
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_entra_assignments
+    format: graph
+    label: Read entraAssignments
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleAssignments
+      scopes:
+        - RoleManagement.Read.Directory
+  - id: read_entra_definitions
+    format: graph
+    label: Read entraDefinitions
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleDefinitions
+      scopes:
+        - RoleManagement.Read.Directory
+  - id: read_users
+    format: graph
+    label: Read users
+    settings:
+      method: GET
+      path: /users
+      scopes:
+        - User.Read.All
+  - id: read_group
+    format: graph
+    label: Read group
+    settings:
+      method: GET
+      path: /groups/{id}
+      scopes:
+        - GroupMember.Read.All
+  - id: read_group_members
+    format: graph
+    label: Read groupMembers
+    settings:
+      method: GET
+      path: /groups/{id}/transitiveMembers
+      scopes:
+        - GroupMember.Read.All
+  - id: read_direct_group_members
+    format: graph
+    label: Read direct approver group members
+    settings:
+      method: GET
+      path: /groups/{id}/members
+      scopes:
+        - GroupMember.Read.All
+  - id: create_role
+    format: write
+    label: Create role
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create role
+        request:
+          method: POST
+          path: /deviceManagement/roleDefinitions
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_assignment
+    format: write
+    label: Create assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create assignment
+        request:
+          method: POST
+          path: /deviceManagement/roleAssignments
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_tag
+    format: write
+    label: Create tag
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create tag
+        request:
+          method: POST
+          path: /deviceManagement/roleScopeTags
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_auto_assignment
+    format: write
+    label: Create auto assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create auto assignment
+        request:
+          method: POST
+          path: /deviceManagement/roleScopeTags/{createdScopeTagId}/assign
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_policy
+    format: write
+    label: Create policy
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create policy
+        request:
+          method: POST
+          path: /deviceManagement/operationApprovalPolicies
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: summarize
+    format: llm
+    label: Summarize the verified change counts
+    settings:
+      prompt: Explain the verified counts without proposing other changes.
+      maxTokens: 120
+definition:
+  settings:
+    - id: steps
+      label: Hardening step IDs
+      type: string
+      default: ''
+      description: >-
+        Comma-separated IDs. Choose server-operations-role, workstation-helpdesk-role,
+        servers-scope-tag, maa-deviceAction, maa-script, or maa-role.
+    - id: memberGroupIds
+      label: Helpdesk member group IDs
+      type: string
+      default: ''
+      description: Comma-separated Entra object IDs for the administrators.
+    - id: workstationGroupId
+      label: Workstation device group ID
+      type: string
+      default: ''
+      description: Entra object ID for the workstation device group.
+    - id: workstationScopeTagId
+      label: Workstation scope tag ID
+      type: string
+      default: ''
+      description: Intune ID for an existing workstation scope tag.
+    - id: serverDeviceGroupId
+      label: Server device group ID
+      type: string
+      default: ''
+      description: Entra object ID for the server device group.
+    - id: approverGroupIds
+      label: Approver group IDs
+      type: string
+      default: ''
+      description: >-
+        Comma-separated Entra object IDs for approval groups. Device actions and Scripts need at least two distinct
+        enabled human approvers across the selected groups. Each Roles group needs at least two enabled direct
+        human members with approval access.
+    - id: policyPlatform
+      label: Approval policy platform
+      type: string
+      default: ''
+      description: >-
+        Choose notApplicable, androidDeviceAdministrator, androidEnterprise, iOSiPadOS, macOS,
+        windows10AndLater, windows81AndLater, or windows10X.
+    - id: breakGlass
+      label: Break-glass accounts
+      type: string
+      default: ''
+      description: Comma-separated Entra object IDs or user principal names.
+  triggers:
+    - id: manual
+      kind: manual

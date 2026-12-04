@@ -16,7 +16,8 @@ const userDataDir = await mkdtemp(join(tmpdir(), "openadminos-screenshot-capture
 // dark, realistic display values) into docs/screenshots/landing.
 const landing = process.argv.includes("--landing");
 const redaction = process.argv.includes("--redaction");
-// For --rbac on Linux, use xvfb-run -a -s "-screen 0 1600x2400x24".
+// --rbac captures the audit and hardener, including typed review and the Roles refusal.
+// On Linux, use xvfb-run -a -s "-screen 0 1600x2400x24".
 const rbac = process.argv.includes("--rbac");
 const outDir = resolve(root, rbac ? "docs/screenshots/rbac" : redaction
   ? process.env.OPENADMINOS_REDACTION_CAPTURE_OUT_DIR ?? "docs/screenshots/redaction"

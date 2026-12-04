@@ -33,7 +33,7 @@ export const APP_PERMISSIONS = {
   "DeviceManagementRBAC.ReadWrite.All": ["roles"],
 };
 
-const ROLE_IDS = {
+export const ROLE_IDS = {
   "62e90394-69f5-4237-9190-012177145e10": "Global Administrator",
   "3a2c62db-5318-420d-8d74-23affee5d9d5": "Intune Administrator",
   "e8611ab8-c189-46e8-94e1-60213ab1f814": "Privileged Role Administrator",
@@ -205,7 +205,7 @@ function activityEvidence(input) {
   return evidence;
 }
 
-function hardeningPlan(settings, policies) {
+export function hardeningPlan(settings, policies) {
   const step = (id, title, detail, blueprint) => ({ id, title, detail, automatable: Boolean(blueprint), ...(blueprint ? { blueprint } : {}) });
   const policyStep = (kind, title, detail) => step(`maa-${kind}`, title, detail,
     { kind: "operationApprovalPolicy", policyType: kind, requires: ["approverGroupIds", "policyPlatform"] });
@@ -243,6 +243,10 @@ export function resolveTarget(devices, target) {
   if (matches.length > 1) throw new Error("More than one device has that name. Use the managed device ID.");
   if (!matches.length) throw new Error("Device was not found in the managed device evidence. Verify the name or ID and refresh the audit.");
   return matches;
+}
+
+export function hasEmergencyAccountName(displayName, upn) {
+  return /break[ ._-]*glass|emergency/i.test(`${displayName ?? ""} ${upn ?? ""}`);
 }
 
 export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, action } = {}) {
@@ -345,7 +349,7 @@ export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, 
       entries.push({ person, path, mode: assignmentMode });
       roleMembers.set(role, entries);
       if (role === bypass[0] && activity(person).status === "unknown" &&
-        /break[ ._-]*glass|emergency/i.test(`${person.displayName} ${person.upn ?? ""}`)) protectedIds.add(person.id.toLowerCase());
+        hasEmergencyAccountName(person.displayName, person.upn)) protectedIds.add(person.id.toLowerCase());
       if (bypass.includes(role)) add(person, "entra-bypass", path, assignmentMode, directActions, deployable);
       if (role === "Privileged Role Administrator") add(person, "escalation", path, assignmentMode, directActions, deployable);
     }

@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Routes, Route, useLocation } from "react-router";
 
+import { buildPlan } from "../../../../agents/intune-rbac-hardener/plan.mjs";
+import { contosoHardenerEvidence, contosoHardenerSettings } from "../../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
+
 import { RERUN_COPY } from "../copy";
 import RunResult from "./RunResult";
 import Agents from "./Agents";
@@ -18,6 +21,34 @@ import {
 import { readPendingIntent } from "../setup/pending-intent";
 
 describe("RunResult write confirmation", () => {
+  it("renders the hardener before and after rows and the expiry warning before typed confirmation", async () => {
+    const plan = buildPlan(contosoHardenerEvidence(), contosoHardenerSettings);
+    const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", plan });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findAllByText("Before")).toHaveLength(2);
+    expect(screen.getAllByText("After")).toHaveLength(2);
+    expect(screen.getByText(/Approval requests expire after 3 days/)).toBeInTheDocument();
+    expect(screen.getByText(/Permissions: ManagedDevices/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeDisabled();
+  });
+
+  it("shows a partial hardener outcome with recovery for the failed object", async () => {
+    const run = createAwaitingConfirmationRun({
+      agentSlug: "intune-rbac-hardener", status: "completed", plan: undefined,
+      result: {
+        completed: [{ id: "role", name: "Create Server Operations (No Wipe)" }],
+        failed: [{ id: "policy", name: "Require approval for Device actions", error: "Check pending approvals in Intune before retrying." }],
+      },
+    });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const outcomes = within(await screen.findByRole("region", { name: /Change outcomes/ }));
+    expect(outcomes.getByText("Applied")).toBeInTheDocument();
+    expect(outcomes.getByText("Failed")).toBeInTheDocument();
+    expect(outcomes.getByText("Check pending approvals in Intune before retrying.")).toBeInTheDocument();
+  });
+
   it("requires danger acknowledgement and the exact phrase, and marks the affected action", async () => {
     const user = userEvent.setup();
     const run = createAwaitingConfirmationRun();

@@ -37,6 +37,7 @@ export const SOURCES = {
   groupEligibility: ["/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances", ["PrivilegedEligibilitySchedule.Read.AzureADGroup"], {}, true],
   group: ["/groups/{id}", [group], { $select: "id,displayName,isAssignableToRole" }],
   groupMembers: ["/groups/{id}/transitiveMembers", [group], { $select: "id,displayName,userPrincipalName,deviceId,appId" }],
+  directGroupMembers: ["/groups/{id}/members", [group], { $select: "id,displayName,userPrincipalName" }],
   groupOwners: ["/groups/{id}/owners", [group], { $select: "id,displayName,userPrincipalName,appId" }],
   graphApp: ["/servicePrincipals", [app], { $filter: "appId eq '00000003-0000-0000-c000-000000000000'", $select: "id,appId,appRoles" }],
   intuneGrants: ["/servicePrincipals/{id}/appRoleAssignedTo", [app]],
@@ -76,7 +77,7 @@ function reasonFor(error) {
   return "The beta read did not complete";
 }
 
-export async function collectEvidence(request, rawSettings, { now = Date.now(), cached = {} } = {}) {
+export async function collectEvidence(request, rawSettings, { now = Date.now(), cached = {}, rbacOnly = false, extraGroupIds = [], directMemberGroupIds = [] } = {}) {
   const settings = normalizeSettings(rawSettings);
   const since = new Date(now - settings.activityWindowDays * 86400000).toISOString();
   const coverageGaps = [];
@@ -132,6 +133,8 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
   const baseKeys = ["devices", "roleDefinitions", "roleAssignments", "scopeTags", "maaPolicies", "scriptPolicies",
     "remediations", "win32Apps", "entraAssignments", "entraDefinitions", "users", "signIns", "auditEvents",
     "directoryAudits", "entraEligible", "entraActive", "graphApp"];
+  if (rbacOnly) baseKeys.splice(0, baseKeys.length, "roleDefinitions", "roleAssignments", "scopeTags",
+    "maaPolicies", "entraAssignments", "entraDefinitions", "users");
   const values = await batch(baseKeys, key => {
     if (Object.hasOwn(cached, key)) return cached[key];
     const field = ["auditEvents", "directoryAudits"].includes(key) ? "activityDateTime" : undefined;
@@ -179,13 +182,13 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
     .map(row => row.principalId);
   const targetedGroups = [...array(result.scopeTags), ...result.scripts, ...array(result.win32Apps)]
     .flatMap(item => array(item.assignments).map(assignment => assignment.target?.groupId ?? assignment.targetGroupId));
-  const groupIds = distinct([...settings.serverGroupIds, ...settings.tier0GroupIds, ...assignmentGroupIds, ...directoryGroupIds,
+  const groupIds = distinct([...extraGroupIds, ...settings.serverGroupIds, ...settings.tier0GroupIds, ...assignmentGroupIds, ...directoryGroupIds,
     ...targetedGroups, ...array(result.maaPolicies).flatMap(policy => array(policy.approverGroupIds))]);
   const excluded = distinct(array(result.maaPolicies).flatMap(excludedApps));
   const graphApp = result.graphApp?.[0];
   const wantedRoles = new Map(array(graphApp?.appRoles).filter(role => Object.hasOwn(APP_PERMISSIONS, role.value)).map(role => [role.id, role.value]));
   const grants = graphApp?.id ? await read("intuneGrants", { id: graphApp.id }) : undefined;
-  if (!graphApp?.id) gap("Graph application permissions", "Microsoft Graph service principal unavailable", "Verify application read access.");
+  if (!rbacOnly && !graphApp?.id) gap("Graph application permissions", "Microsoft Graph service principal unavailable", "Verify application read access.");
   const byApp = new Map();
   for (const grant of array(grants)) {
     const permission = wantedRoles.get(grant.appRoleId);
@@ -202,7 +205,9 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
   // Count each planned relationship query, including the optional PIM group query.
   let budget = FANOUT_LIMIT - relationshipRequests;
   const withinBudget = references.filter(reference => {
-    const cost = reference.kind === "group" ? 4 : 2;
+    const cost = reference.kind === "app" ? 2 : rbacOnly
+      ? 2 + Number(directMemberGroupIds.includes(reference.id))
+      : 4;
     if (budget < cost) return false;
     budget -= cost;
     return true;
@@ -214,16 +219,21 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
   result.apps = [];
   result.groupEligibility = [];
   await batch(withinBudget, async ({ id, kind }) => {
-    const object = await read(kind, { id, single: true, detail: `Referenced ${kind} ${id}` });
+    const object = await read(kind, {
+      id, single: true, detail: `Referenced ${kind} ${id}`,
+      ...(rbacOnly && kind === "group" ? { query: { $select: `${SOURCES.group[2].$select},securityEnabled,mailEnabled` } } : {}),
+    });
     if (!object) return;
     if (kind === "group") {
       const members = await read("groupMembers", { id, detail: `Group members ${id}` });
-      const owners = await read("groupOwners", { id, detail: `Group owners ${id}` });
+      const directMembers = directMemberGroupIds.includes(id)
+        ? await read("directGroupMembers", { id, detail: `Direct group members ${id}` }) : undefined;
+      const owners = rbacOnly ? [] : await read("groupOwners", { id, detail: `Group owners ${id}` });
       // Only groups whose membership grants or bounds RBAC access need PIM eligibility.
-      const eligibility = assignmentGroupIds.includes(id) || directoryGroupIds.includes(id)
+      const eligibility = !rbacOnly && (assignmentGroupIds.includes(id) || directoryGroupIds.includes(id))
         ? await read("groupEligibility", { query: { $filter: `groupId eq '${id}'` } }) : [];
       result.groupEligibility.push(...array(eligibility));
-      result.groups.push({ ...object, members: array(members), owners: array(owners) });
+      result.groups.push({ ...object, members: array(members), directMembers, owners: array(owners) });
     } else {
       const owners = await read("appOwners", { id, detail: `Service principal owners ${id}` });
       result.apps.push({ ...object, permissions: array(byApp.get(id)), owners: array(owners) });

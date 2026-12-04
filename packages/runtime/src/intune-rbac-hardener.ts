@@ -1,0 +1,67 @@
+import { isDeepStrictEqual } from "node:util";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { AgentRunResult, RunContext, WritePlan } from "@openadminos/agent-sdk";
+
+const scopeTagPath = "/deviceManagement/roleScopeTags";
+const rolePath = "/deviceManagement/roleDefinitions";
+const resourceId = /^[a-z0-9-]+$/i;
+
+export function intuneRbacWritePolicy(agentDir: string, auditorDir: string) {
+  return {
+    readonlyPaths: [auditorDir],
+    async validate(plan: WritePlan, ctx: RunContext): Promise<void> {
+      // Reconstruct the entire plan from host-owned settings and fresh tenant evidence.
+      // Even a valid Graph operation is refused if its body or diff differs.
+      const moduleUrl = pathToFileURL(join(agentDir, "plan.mjs")).href;
+      const { planFromTenant } = await import(moduleUrl) as typeof import("../../../agents/intune-rbac-hardener/plan.mjs");
+      const expected = await planFromTenant(input => ctx.graph.request(input), ctx.settings ?? {});
+      if (!isDeepStrictEqual(plan, expected)) {
+        throw new Error("The write plan differs from the verified Intune RBAC changes. Run the hardener again and review the new plan.");
+      }
+    },
+    apply: applyIntuneRbacPlan,
+  };
+}
+
+async function applyIntuneRbacPlan(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult> {
+  const created = new Map<string, string>();
+  const failed: Array<{ id: string; name: string; error: string }> = [];
+  const completed: Array<{ id: string; name: string }> = [];
+
+  for (const { id, label, description, request } of plan.actions) {
+    ctx.signal?.throwIfAborted();
+    try {
+      await ctx.step(label, description, async () => {
+        if (!ctx.realWrites) return;
+        if (!request) throw new Error("The reviewed request is missing.");
+        let { path, body } = request;
+        if (path === scopeTagPath + "/{createdScopeTagId}/assign") {
+          const tagId = created.get("servers-scope-tag");
+          if (!tagId) throw new Error("The Servers tag could not be created in this run.");
+          path = path.replace("{createdScopeTagId}", tagId);
+        }
+        if (id === "workstation-helpdesk-role-assignment") {
+          const roleId = created.get("workstation-helpdesk-role");
+          if (!roleId) throw new Error("The Helpdesk role could not be created in this run.");
+          const assignment = body as Record<string, unknown>;
+          body = { ...assignment, "roleDefinition@odata.bind": `https://graph.microsoft.com/beta${rolePath}/${roleId}` };
+        }
+        const result = await ctx.graph.request({ method: "POST", path, body }) as { id?: string } | undefined;
+        if (result?.id && resourceId.test(result.id)) created.set(id, result.id);
+      });
+      completed.push({ id, name: label });
+    } catch (error) {
+      ctx.signal?.throwIfAborted();
+      const reason = error instanceof Error ? error.message : String(error);
+      const recovery = "Check Intune for this object and review permissions or pending approvals before starting a new run.";
+      failed.push({ id, name: label, error: `${reason} ${recovery}` });
+      ctx.log("error", `${label}: ${reason} ${recovery}`);
+    }
+  }
+
+  return {
+    summary: `${ctx.realWrites ? "Applied" : "Simulated"} ${completed.length} of ${plan.actions.length} Intune RBAC changes.${failed.length ? ` ${failed.length} failed. Review each failed change before retrying.` : ""}`,
+    result: { completed, failed, total: plan.actions.length, successCount: completed.length, failureCount: failed.length },
+  };
+}

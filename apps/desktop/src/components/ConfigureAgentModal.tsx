@@ -23,12 +23,14 @@ export function ConfigureAgentModal({
   onClose,
   agent,
   manifest,
+  initialOverrides,
   onSave,
 }: {
   open: boolean;
   onClose: () => void;
   agent: AgentSummary;
   manifest: AgentTemplate;
+  initialOverrides?: Record<string, unknown>;
   onSave: (values: Record<string, unknown>) => Promise<void>;
 }) {
   const declared = useMemo(
@@ -45,7 +47,7 @@ export function ConfigureAgentModal({
 
   useEffect(() => {
     if (!open) return;
-    setValues(seedFormValues(declared, persisted));
+    setValues(seedFormValues(declared, { ...persisted, ...initialOverrides }));
     setError(null);
     setSubmitting(false);
     // We deliberately reset every time the modal opens. If the user
