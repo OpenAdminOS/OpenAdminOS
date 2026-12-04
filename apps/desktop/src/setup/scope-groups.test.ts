@@ -18,7 +18,7 @@ describe("setup scope groups", () => {
     const grouped = groupRequestedScopes(rows);
     expect(grouped.map((group) => [group.id, group.scopes.length])).toEqual([
       ["intune", 10],
-      ["entra", 11],
+      ["entra", 14],
       ["defender", 3],
     ]);
     for (const group of grouped) {

@@ -287,7 +287,7 @@ function ServiceAccessBody({
   const [selected, setSelected] = useState<Set<string>>(
     () =>
       new Set(
-        (initialPartIds ?? missing.map((part) => part.id)).filter((id) =>
+        (initialPartIds ?? missing.filter((part) => !part.optional).map((part) => part.id)).filter((id) =>
           missing.some((part) => part.id === id),
         ),
       ),
