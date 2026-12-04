@@ -1190,6 +1190,7 @@ function compareAuditEvents(left: AuditLogEventSeed, right: AuditLogEventSeed): 
     "graph-write": 4,
     gateway: 5,
     nova: 6,
+    "device-control": 7,
   };
   const sourceDiff = sourceOrder[left.source] - sourceOrder[right.source];
   if (sourceDiff !== 0) return sourceDiff;

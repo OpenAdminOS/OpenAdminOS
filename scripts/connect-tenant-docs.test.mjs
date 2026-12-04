@@ -10,8 +10,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 
 // Load the service registry source, so this test needs no build step.
-async function registry() {
-  return tsImport("../packages/agent-sdk/src/services.ts", import.meta.url);
+let registryPromise;
+function registry() {
+  return (registryPromise ??= tsImport("../packages/agent-sdk/src/services.ts", import.meta.url));
 }
 
 function ownRegistrationDoc() {

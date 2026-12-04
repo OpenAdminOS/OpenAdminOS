@@ -17,8 +17,9 @@ const catalog = {
   publicReferenceIds: schema.$defs.publicReferenceId.enum,
 };
 
-async function parser() {
-  return tsImport("../apps/desktop/electron/managed-policy.ts", import.meta.url);
+let parserPromise;
+function parser() {
+  return (parserPromise ??= tsImport("../apps/desktop/electron/managed-policy.ts", import.meta.url));
 }
 
 /** Problems the app reports for one machine file, after the merge checks. */

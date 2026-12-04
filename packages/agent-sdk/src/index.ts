@@ -1065,7 +1065,8 @@ export interface RunRecord {
    * deterministically from drift; "external-proposal" plans arrive
    * through the MCP gateway and can never self-apply.
    */
-  origin?: "baseline-rollback" | "external-proposal" | "splashtop-change" | "sophos-change";
+  origin?: "baseline-rollback" | "external-proposal" | "splashtop-change" | "sophos-change" | "device-control";
+  deviceControl?: { sessionId: string; mcpId: "windows" | "macos"; portal: string };
   rollback?: {
     baselineId: string;
     requiredScopes: string[];
@@ -1171,7 +1172,7 @@ export interface RunRecord {
  * Who started a run: a person in the app, a schedule, an Agent Team
  * assignment, a write-gateway client, or a baseline rollback.
  */
-export type RunInitiator = "person" | "schedule" | "office" | "gateway" | "rollback";
+export type RunInitiator = "person" | "schedule" | "office" | "gateway" | "rollback" | "device-control";
 
 /**
  * The initiator of a run. A record written before runs carried one is
@@ -1185,6 +1186,7 @@ export function runInitiator(
   if (run.initiator) return run.initiator;
   if (run.office) return "office";
   if (run.origin === "external-proposal") return "gateway";
+  if (run.origin === "device-control") return "device-control";
   if (run.origin === "baseline-rollback") return "rollback";
   return run.trigger === "schedule" ? "schedule" : "person";
 }

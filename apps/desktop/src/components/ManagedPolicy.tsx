@@ -5,7 +5,6 @@ import {
   MANAGED_POLICY_SETTING_KEYS,
   providerCatalog,
   type ManagedPolicyIssue,
-  type ManagedPolicySettingKey,
   type ManagedPolicyStatus,
 } from "../shared/openAdminOS";
 import { useAppState } from "../state";
@@ -79,7 +78,7 @@ function providerName(id: string): string {
   return providerCatalog.find((provider) => provider.id === id)?.name ?? id;
 }
 
-function valueText(policy: ManagedPolicyStatus, key: ManagedPolicySettingKey, referenceName: (id: string) => string): string {
+function valueText(policy: ManagedPolicyStatus, key: Parameters<typeof POLICY_COPY.keyLabel>[0], referenceName: (id: string) => string): string {
   const { values } = policy;
   switch (key) {
     case "allowedProviders":
@@ -134,7 +133,9 @@ function valueText(policy: ManagedPolicyStatus, key: ManagedPolicySettingKey, re
 export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) {
   const { state } = useAppState();
   const referenceName = (id: string) => state.mcpServers?.find((server) => server.id === id)?.name ?? id;
-  const keys = MANAGED_POLICY_SETTING_KEYS.filter((key) => policy.values[key] !== undefined);
+  const keys = MANAGED_POLICY_SETTING_KEYS
+    .filter((key) => key !== "windowsMcp" && key !== "macosMcp")
+    .filter((key) => policy.values[key] !== undefined);
   return (
     <section
       id="it-policy"

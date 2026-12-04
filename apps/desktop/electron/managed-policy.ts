@@ -9,6 +9,7 @@ import {
   MANAGED_POLICY_SETTING_KEYS,
   MANAGED_POLICY_VERSION,
   type ManagedNovaCapabilities,
+  type ManagedDeviceControlPolicy,
   type ManagedPolicyAppRegistration,
   type ManagedPolicyIssue,
   type ManagedPolicyScope,
@@ -18,6 +19,8 @@ import {
   type NovaVoiceMode,
   type ProviderId,
 } from "@openadminos/agent-sdk";
+
+import { PORTAL_IDS } from "./device-control/portals.js";
 
 /**
  * Reads the IT policy file (managed configuration) from its documented
@@ -484,6 +487,13 @@ export function parsePolicyFile(
         result.keys.push(key);
         break;
       }
+      case "windowsMcp":
+      case "macosMcp": {
+        const value = parseDeviceControlPolicy(node, (message, position) => issue(message, position, key), key);
+        result.values[key] = value;
+        result.keys.push(key);
+        break;
+      }
       case "novaScreen":
         if (node.kind === "string" && (node.value === "off" || node.value === "local" || node.value === "any")) {
           result.values.novaScreen = node.value;
@@ -630,6 +640,51 @@ function parseRegistration(
 // ---------------------------------------------------------------------------
 // Both files merged: the machine file wins, key by key.
 // ---------------------------------------------------------------------------
+
+function parseDeviceControlPolicy(
+  node: JsonNode,
+  issue: (message: string, position: JsonPosition) => void,
+  key: "windowsMcp" | "macosMcp",
+): ManagedDeviceControlPolicy {
+  if (node.kind !== "object") {
+    issue(`"${key}" must be an object. Portal and desktop control are off until this is corrected.`, node);
+    return { portal: "off", desktop: "off" };
+  }
+  const policy: ManagedDeviceControlPolicy = {};
+  let invalidApps = false;
+  for (const { key: field, keyPosition, value } of node.entries) {
+    if (field === "portal" || field === "desktop") {
+      if (value.kind === "string" && (value.value === "off" || value.value === "read" || value.value === "write")) {
+        policy[field] = value.value;
+      } else {
+        issue(`"${key}.${field}" must be "off", "read" or "write". This surface is off until corrected.`, value);
+        policy[field] = "off";
+      }
+    } else if (field === "portals" || field === "blockedApps") {
+      const entries: string[] = [];
+      let valid = value.kind === "array";
+      if (value.kind === "array") {
+        for (const item of value.items) {
+          if (item.kind === "string" && item.value.trim() && item.value.length <= 256 &&
+              (field !== "portals" || PORTAL_IDS.some((id) => id === item.value))) {
+            entries.push(item.value);
+          } else {
+            issue(`"${key}.${field}" has an invalid entry. Use ${field === "portals" ? PORTAL_IDS.join(", ") : "nonempty app identifiers"}.`, item);
+            valid = false;
+          }
+        }
+      } else {
+        issue(`"${key}.${field}" must be an array of strings.`, value);
+      }
+      policy[field] = field === "portals" || valid ? [...new Set(entries)] : [];
+      if (field === "blockedApps" && !valid) invalidApps = true;
+    } else {
+      issue(`"${key}" does not read "${field}". Use portal, desktop, blockedApps or portals.`, keyPosition);
+    }
+  }
+  if (invalidApps) policy.desktop = "off";
+  return policy;
+}
 
 export interface ManagedPolicyFileRead {
   scope: ManagedPolicyScope;
