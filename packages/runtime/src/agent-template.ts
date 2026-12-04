@@ -1821,6 +1821,8 @@ function collectGraphOperations(manifest: AgentTemplate): GraphOperation[] {
       const operation: GraphOperation = {
         method: skill.settings.method,
         path: skill.settings.path,
+        ...(manifest.execution?.kind === "script" && skill.settings.optionalScopes?.length
+          ? { optionalScopes: [...skill.settings.optionalScopes] } : {}),
       };
       if (skill.settings.select && skill.settings.select.length > 0) {
         operation.select = [...skill.settings.select];

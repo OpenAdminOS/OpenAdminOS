@@ -41,6 +41,7 @@ interface ParsedSkill {
     path?: string;
     select?: unknown;
     scopes?: unknown;
+    optionalScopes?: unknown;
   };
   detail?: string;
 }
@@ -76,6 +77,7 @@ function parseManifest(manifestPath: string): AgentManifest {
         const path = skill.settings.path;
         if (isGraphMethod(method) && typeof path === "string") {
           const op: GraphOperation = { method, path };
+          if (Array.isArray(skill.settings.optionalScopes)) op.optionalScopes = skill.settings.optionalScopes.filter((scope): scope is string => typeof scope === "string");
           const select = skill.settings.select;
           if (Array.isArray(select)) {
             const stringSelect = select.filter((item): item is string => typeof item === "string");

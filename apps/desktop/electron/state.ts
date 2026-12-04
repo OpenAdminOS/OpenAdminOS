@@ -9895,20 +9895,41 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
             return recordTokenScopes({ accessToken: result.accessToken, scopes: result.scopes });
           };
     return {
-      createGraph: (log) => this.graphFactory
-        ? this.graphFactory({ tenantId: tenant.id, scopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
-        : createGraphAdapter({ tokenProvider, log, signal: execution?.signal,
-            // The Graph egress choke point: every request and retry for a
-            // closing tenant is refused and aborted with its signal.
-            fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
-            // Every write is in the audit log before it is sent.
-            writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
-            accessContext: (method, path) => ({
-              requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
-              entraTier: tenant.entraTier,
-              intuneLicensed: tenant.intuneLicensed,
-            }),
-          }),
+      createGraph: (log) => {
+        const adapter = (requestedScopes: string[], provideToken: typeof tokenProvider) => this.graphFactory
+          ? this.graphFactory({ tenantId: tenant.id, scopes: requestedScopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
+          : createGraphAdapter({ tokenProvider: provideToken, log, signal: execution?.signal,
+              fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
+              writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
+              accessContext: (method, path) => ({
+                requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
+                entraTier: tenant.entraTier,
+                intuneLicensed: tenant.intuneLicensed,
+              }),
+            });
+        const graph = adapter(scopes, tokenProvider);
+        return {
+          ...graph,
+          request: async ({ optionalScopes, ...request }) => {
+            if (!optionalScopes?.length) return graph.request(request);
+            const granted = grantedScopeSet(tenant);
+            if (request.method !== "GET" || optionalScopes.some(scope => !granted.has(scope))) {
+              throw new Error("Optional Graph read consent was not granted.");
+            }
+            const optionalGraph = adapter(optionalScopes, async () => {
+              const result = await acquireTokenSilent({
+                client,
+                account: connectedAccountOf(tenant),
+                authority: tenant.appRegistration?.authority,
+                scopes: optionalScopes,
+                signal: execution?.signal,
+              });
+              return recordTokenScopes({ accessToken: result.accessToken, scopes: result.scopes });
+            });
+            return optionalGraph.request(request);
+          },
+        };
+      },
       tenantId: tenant.id,
       tenantSession,
     };

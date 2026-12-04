@@ -1,0 +1,63 @@
+import { ACTIONS, PERMISSIONS } from "../../../agents/intune-rbac-auditor/access.mjs";
+
+export const observedAt = Date.parse("2026-12-04T12:00:00Z");
+export const settings = { tier0GroupIds: ["tier0-group"], breakGlass: "emergency@contoso.onmicrosoft.com" };
+
+const snapshot = {
+  "devices": [
+    {"id":"srv","deviceName":"SRV-SQL01","operatingSystem":"Windows","skuFamily":"Server","roleScopeTagIds":["servers"],"azureADDeviceId":"entra-srv"},
+    {"id":"dc","deviceName":"DC-01","operatingSystem":"Windows","azureADDeviceId":"entra-dc"},
+    {"id":"pc","deviceName":"PC-01","operatingSystem":"Windows","userId":"primary-user","roleScopeTagIds":["workstations"]},
+    {"id":"mde","deviceName":"SRV-MDE","operatingSystem":"Windows Server","managementAgent":"msSense"}
+  ],
+  "users": [
+    {"id":"global-admin","displayName":"Contoso global admin","userPrincipalName":"ga@contoso.onmicrosoft.com","signInActivity":{"lastSignInDateTime":"2026-12-01T10:00:00Z"}},
+    {"id":"eligible","displayName":"Contoso eligible admin","userPrincipalName":"eligible@contoso.onmicrosoft.com"},
+    {"id":"emergency","displayName":"Contoso Emergency Access","userPrincipalName":"emergency@contoso.onmicrosoft.com"},
+    {"id":"helpdesk","displayName":"Contoso Help Desk","userPrincipalName":"helpdesk@contoso.onmicrosoft.com"},
+    {"id":"merge","displayName":"Contoso scoped operator","userPrincipalName":"scoped@contoso.onmicrosoft.com"},
+    {"id":"owner","displayName":"Contoso group owner","userPrincipalName":"owner@contoso.onmicrosoft.com"},
+    {"id":"primary-user","displayName":"Contoso workstation user","assignedLicenses":[{"skuId":"contoso-license"}]}
+  ],
+  "groups": [
+    {"id":"ga-group","displayName":"Contoso Global Administrators","isAssignableToRole":true,"members":[{"id":"global-admin"}],"owners":[]},
+    {"id":"helpdesk-operators","displayName":"Contoso Help Desk Operators","isAssignableToRole":false,"members":[{"id":"helpdesk"}],"owners":[{"id":"owner"}]},
+    {"id":"scoped-operators","displayName":"Contoso scoped operators","isAssignableToRole":true,"members":[{"id":"merge"}],"owners":[]},
+    {"id":"workstations","displayName":"Contoso workstation devices","isAssignableToRole":false,"members":[{"id":"primary-user"}],"owners":[]},
+    {"id":"server-group","displayName":"Contoso servers","isAssignableToRole":false,"members":[{"id":"server-obj","deviceId":"entra-srv","@odata.type":"#microsoft.graph.device"}],"owners":[]},
+    {"id":"tier0-group","displayName":"Contoso Tier-0","isAssignableToRole":false,"members":[{"id":"domain-controller","deviceId":"entra-dc","@odata.type":"#microsoft.graph.device"}],"owners":[]}
+  ],
+  "roleAssignments": [
+    {"id":"helpdesk-global","displayName":"Default help desk assignment","roleDefinitionId":"helpdesk-role","scopeType":"allDevices","roleScopeTagIds":[],"members":["helpdesk-operators"]},
+    {"id":"helpdesk-workstations","displayName":"Workstation help desk assignment","roleDefinitionId":"helpdesk-role","scopeType":"resourceScope","resourceScopes":["workstations"],"roleScopeTagIds":["workstations"],"members":["scoped-operators"]},
+    {"id":"server-view","displayName":"Server remote operations","roleDefinitionId":"remote-view","scopeType":"resourceScope","resourceScopes":["server-group"],"roleScopeTagIds":["servers"],"members":["scoped-operators"]}
+  ],
+  "entraAssignments": [
+    {"directoryScopeId":"/","roleDefinitionId":"62e90394-69f5-4237-9190-012177145e10","principalId":"ga-group"},
+    {"directoryScopeId":"/","roleDefinitionId":"62e90394-69f5-4237-9190-012177145e10","principalId":"emergency"}
+  ],
+  "entraEligible": [
+    {"directoryScopeId":"/","roleDefinitionId":"3a2c62db-5318-420d-8d74-23affee5d9d5","principalId":"eligible","scheduleInfo":{"expiration":{"type":"noExpiration"}}}
+  ],
+  "auditEvents": [{"actor":{"userId":"helpdesk"},"activityDateTime":"2026-11-28T00:00:00Z"}],
+  "apps": [
+    {"id":"app-sp","appId":"contoso-app","displayName":"Contoso device automation","permissions":["DeviceManagementManagedDevices.PrivilegedOperations.All"],"owners":[{"id":"owner"}]}
+  ],
+  "maaPolicies": [
+    {"id":"maa-device","displayName":"Contoso device approvals","policyType":"deviceAction","policyPlatform":"windows10AndLater","excludedAppIds":["app-sp"]}
+  ]
+};
+
+export function contosoRbacEvidence() {
+  return {
+    ...structuredClone(snapshot),
+    roleDefinitions: [
+      { id: "helpdesk-role", displayName: "Help Desk Operator", rolePermissions: [
+        { resourceActions: [{ allowedResourceActions: [ACTIONS.wipe, ACTIONS.retire, ACTIONS.freshStart, PERMISSIONS.remediation] }] },
+      ] },
+      { id: "remote-view", displayName: "Remote Operations", permissions: [
+        { allowedResourceActions: [PERMISSIONS.serverOperations.find(permission => permission.endsWith("_RebootNow"))] },
+      ] },
+    ],
+  };
+}

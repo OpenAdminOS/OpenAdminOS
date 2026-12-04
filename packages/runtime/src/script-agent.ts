@@ -236,6 +236,7 @@ async function runScriptAgent(
               ...process.env,
               ELECTRON_RUN_AS_NODE: "1",
               [BROKER_DIR_ENV]: brokerDir,
+              OPENADMINOS_AGENT_SETTINGS: JSON.stringify(ctx.settings ?? {}),
               [EXIT_RECORD_ENV]: exitRecordPath,
             },
           });
@@ -332,10 +333,11 @@ async function processBrokerRequestFiles(
     .filter((file) => file.endsWith(BROKER_REQUEST_SUFFIX))
     .sort();
 
-  for (const file of requestFiles) {
-    const id = file.slice(0, -BROKER_REQUEST_SUFFIX.length);
-    if (!isSafeBrokerFileId(id)) continue;
-    await processBrokerRequestFile(brokerDir, broker, id, file);
+  for (let offset = 0; offset < requestFiles.length; offset += 4) {
+    await Promise.all(requestFiles.slice(offset, offset + 4).map(async (file) => {
+      const id = file.slice(0, -BROKER_REQUEST_SUFFIX.length);
+      if (isSafeBrokerFileId(id)) await processBrokerRequestFile(brokerDir, broker, id, file);
+    }));
   }
 }
 

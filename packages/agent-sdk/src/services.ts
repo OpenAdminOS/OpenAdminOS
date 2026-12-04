@@ -52,6 +52,8 @@ export interface ServicePart {
   chatExamples: readonly string[];
   /** Documented only. A planned part is never requested. */
   planned?: true;
+  /** Requested only when explicitly selected in Connections. */
+  optional?: true;
 }
 
 export interface ServiceRole {
@@ -100,6 +102,9 @@ export const GRAPH_DELEGATED_PERMISSION_IDS: Readonly<Record<string, string>> = 
   "AuditLog.Read.All": "e4c9e354-4dc5-45b8-9e7c-e1393b0b1a20",
   "IdentityRiskyUser.Read.All": "d04bb851-cb7c-4146-97c7-ca3e71baf56c",
   "SecurityEvents.Read.All": "64733abd-851e-478a-bffb-e47a14b18235",
+  "RoleEligibilitySchedule.Read.Directory": "eb0788c2-6d4e-4658-8c9e-c0fb8053f03d",
+  "RoleAssignmentSchedule.Read.Directory": "344a729c-0285-42c6-9014-f12b9b8d6129",
+  "PrivilegedEligibilitySchedule.Read.AzureADGroup": "8f44f93d-ecef-46ae-a9bf-338508d44d6b",
   "RoleManagement.Read.Directory": "741c54c3-0c1e-44a1-818b-3f97ab4e8c83",
   "AdministrativeUnit.Read.All": "3361d15d-be43-4de6-b441-3c746d05163d",
   "Domain.Read.All": "2f9ee017-59c1-4f1d-9472-bd5529a7b311",
@@ -209,6 +214,9 @@ export const SERVICES: readonly ServiceDefinition[] = [
           "groupPolicyConfigurations",
           "assignmentFilters",
           "roleScopeTags",
+          "intuneRoleDefinitions",
+          "intuneRoleAssignments",
+          "operationApprovalPolicies",
           "deviceHealthScripts",
           "deviceManagementScripts",
           "intuneAuditEvents",
@@ -284,6 +292,20 @@ export const SERVICES: readonly ServiceDefinition[] = [
           "Which guests have not signed in for 90 days?",
           "Which users have no licence assigned?",
         ],
+      },
+      {
+        id: "entra.pim",
+        service: "entra",
+        title: "PIM eligibility reads",
+        optional: true,
+        chatExamples: [],
+        summary: "Optional access for the Intune RBAC auditor. Requires Entra ID P2 or Governance.",
+        scopes: [
+          graph("RoleEligibilitySchedule.Read.Directory", "Reads eligible Entra role schedules."),
+          graph("RoleAssignmentSchedule.Read.Directory", "Reads active Entra role schedules."),
+          graph("PrivilegedEligibilitySchedule.Read.AzureADGroup", "Reads eligible membership in referenced groups."),
+        ],
+        cacheResources: ["rbacPimEligible", "rbacPimActive"],
       },
       {
         id: "entra.devices",
@@ -532,7 +554,7 @@ export function isServiceId(value: unknown): value is ServiceId {
 /** Requestable part IDs of the given services, in registry order. */
 export function partIdsFor(serviceIds: readonly ServiceId[]): string[] {
   const selected = new Set(serviceIds);
-  return SERVICE_PARTS.filter((part) => selected.has(part.service)).map((part) => part.id);
+  return SERVICE_PARTS.filter((part) => selected.has(part.service) && !part.optional).map((part) => part.id);
 }
 
 /**
@@ -610,12 +632,12 @@ export function normalizeGraphScopeName(scope: string): string {
 }
 
 /**
- * Union of every requestable part scope. Tenants connected before grants
+ * Union of non-optional service part scopes. Tenants connected before grants
  * were recorded count as having all of these.
  * `Directory.Read.All` is not among them.
  */
 export const DEFAULT_GRAPH_READ_SCOPE_NAMES: readonly string[] = [
-  ...new Set(SERVICE_PARTS.flatMap((part) => part.scopes.map((scope) => scope.name))),
+  ...new Set(SERVICE_PARTS.filter(part => !part.optional).flatMap(part => part.scopes.map(scope => scope.name))),
 ];
 
 interface GrantSource {
@@ -673,10 +695,10 @@ export function availableScopeSet(input: GrantSource): Set<string> {
 export type ServiceConnectionStatus = "connected" | "partial" | "missing";
 
 export function serviceStatus(input: GrantSource, serviceId: ServiceId): ServiceConnectionStatus {
-  const parts = SERVICE_PARTS.filter((part) => part.service === serviceId);
-  const granted = parts.filter((part) => partIsGranted(part, input)).length;
-  if (parts.length > 0 && granted === parts.length) return "connected";
-  return granted > 0 ? "partial" : "missing";
+  const parts = SERVICE_PARTS.filter(part => part.service === serviceId);
+  const required = parts.filter(part => !part.optional);
+  if (required.length > 0 && required.every(part => partIsGranted(part, input))) return "connected";
+  return parts.some(part => partIsGranted(part, input)) ? "partial" : "missing";
 }
 
 /**

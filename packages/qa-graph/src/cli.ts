@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { intuneRbacAssignmentFixture } from "./fixtures.js";
 import {
   checkFixtureAgainstResource,
   formatReport,
@@ -26,7 +27,10 @@ async function main(): Promise<void> {
     agents.push({ slug: manifest.slug, name: manifest.name, results });
   }
 
-  const fixtureResults = await checkFixtureAgainstResource(managedDeviceFixture, client);
+  const fixtures = await Promise.all([managedDeviceFixture, intuneRbacAssignmentFixture].map(async fixture => ({
+    name: fixture.fixtureName,
+    results: await checkFixtureAgainstResource(fixture, client),
+  })));
   const schemas = runManifestSchemaChecks();
   const stats = runStatsChecks();
   const content = runContentSafetyChecks(manifests);
@@ -34,7 +38,7 @@ async function main(): Promise<void> {
 
   const report: ProjectReport = {
     agents,
-    fixtures: [{ name: managedDeviceFixture.fixtureName, results: fixtureResults }],
+    fixtures,
     schemas,
     stats,
     content,
