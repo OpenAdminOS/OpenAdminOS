@@ -4,7 +4,9 @@ import { describe, it } from "node:test";
 
 import { PERMISSIONS } from "../../../agents/intune-rbac-auditor/access.mjs";
 import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
-import { approverGroup, approverOne, contosoHardenerEvidence, contosoHardenerSettings } from "../fixtures/intune-rbac-hardener-contoso.mjs";
+import {
+  approverGroup, approverOne, contosoHardenerEvidence, contosoHardenerSettings, contosoScopeTagSettings, serverDeviceGroup,
+} from "../fixtures/intune-rbac-hardener-contoso.mjs";
 
 describe("Intune RBAC hardener plans", () => {
   const roleSettings = { ...contosoHardenerSettings, steps: "maa-role" };
@@ -136,21 +138,29 @@ describe("Intune RBAC hardener plans", () => {
     assert.deepEqual(plan.actions.map(action => action.id), ["maa-deviceAction"]);
   });
 
-  it("requires explicit scope targets and builds dependent create-only actions", () => {
+  it("plans the exact scope-tag auto-assignment request for the selected device group", () => {
     const evidence = contosoHardenerEvidence();
-    const settings = { steps: "servers-scope-tag" };
-    assert.throws(() => buildPlan(evidence, settings), /server device group object ID/);
-    const plan = buildPlan(evidence, { ...settings, serverDeviceGroupId: approverGroup });
-    assert.equal(plan.actions[1]?.request?.path, "/deviceManagement/roleScopeTags/{createdScopeTagId}/assign");
-    assert.deepEqual(plan.actions[1]?.request?.body, {
-      assignments: [{
-        "@odata.type": "#microsoft.graph.roleScopeTagAutoAssignment",
-        target: {
-          "@odata.type": "#microsoft.graph.scopeTagGroupAssignmentTarget",
-          deviceAndAppManagementAssignmentFilterType: "none", targetType: "device", entraObjectId: approverGroup,
-        },
-      }],
+    assert.throws(() => buildPlan(evidence, { steps: "servers-scope-tag" }), /server device group object ID/);
+    const plan = buildPlan(evidence, contosoScopeTagSettings);
+    const assignment = plan.actions[1];
+    assert.deepEqual(assignment?.request, {
+      method: "POST",
+      path: "/deviceManagement/roleScopeTags/{createdScopeTagId}/assign",
+      body: {
+        assignments: [{
+          "@odata.type": "#microsoft.graph.roleScopeTagAutoAssignment",
+          target: { "@odata.type": "#microsoft.graph.groupAssignmentTarget", groupId: serverDeviceGroup },
+        }],
+      },
     });
+    assert.deepEqual(assignment?.metadata, {
+      before: "New tag has no auto-assignment",
+      after: `Device group: ${serverDeviceGroup}`,
+    });
+  });
+
+  it("builds a workstation role and dependent create-only assignment", () => {
+    const evidence = contosoHardenerEvidence();
     evidence.scopeTags.push({ id: "1", displayName: "Workstations" });
     const helpdesk = buildPlan(evidence, { steps: "workstation-helpdesk-role",
       memberGroupIds: approverGroup, workstationGroupId: approverGroup, workstationScopeTagId: "1" });

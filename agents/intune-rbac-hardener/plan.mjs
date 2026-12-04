@@ -180,16 +180,15 @@ export function buildPlan(evidence, settings) {
     } else if (blueprint.kind === "scopeTag") {
       const name = blueprint.displayName;
       if (duplicate(requireCollection("scopeTags"), name)) { skippedName(name); continue; }
-      const [entraObjectId] = ids(settings, "serverDeviceGroupId", "server device group", true);
-      checkGroups([entraObjectId]);
+      const [groupId] = ids(settings, "serverDeviceGroupId", "server device group", true);
+      checkGroups([groupId]);
       create(id, `Create ${name} scope tag`, PATHS.tag, { displayName: name }, `Scope tag: ${name}`);
       create(id + "-assignment", `Assign ${name} scope tag`, PATHS.autoAssignment, {
         assignments: [{
           "@odata.type": "#microsoft.graph.roleScopeTagAutoAssignment",
-          target: { "@odata.type": "#microsoft.graph.scopeTagGroupAssignmentTarget",
-            deviceAndAppManagementAssignmentFilterType: "none", targetType: "device", entraObjectId },
+          target: { "@odata.type": "#microsoft.graph.groupAssignmentTarget", groupId },
         }],
-      }, `Device group: ${entraObjectId}`);
+      }, `Device group: ${groupId}`);
     } else {
       const { policyType } = blueprint;
       const policyPlatform = String(settings.policyPlatform ?? "").trim();

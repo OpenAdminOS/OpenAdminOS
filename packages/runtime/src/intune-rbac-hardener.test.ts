@@ -5,7 +5,9 @@ import { test } from "node:test";
 
 import type { GraphRequestInput, RunContext, RunGraphApi, WritePlan } from "@openadminos/agent-sdk";
 import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
-import { approverGroup, contosoHardenerEvidence, contosoHardenerSettings } from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
+import {
+  approverGroup, contosoHardenerEvidence, contosoHardenerSettings, contosoScopeTagSettings, serverDeviceGroup,
+} from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
 import { agentTemplateToRegistrySummary, parseAgentTemplate } from "./agent-template.js";
 import { loadAgentModule } from "./index.js";
 import { noopLlm } from "./llm-ollama.js";
@@ -29,19 +31,35 @@ function context(writes: GraphRequestInput[], users = evidence.users): RunContex
     ["/users", users],
     [`/groups/${approverGroup}/transitiveMembers`, evidence.users],
     [`/groups/${approverGroup}/members`, evidence.users],
+    [`/groups/${serverDeviceGroup}/transitiveMembers`, []],
   ]);
   const graph = {
     async request(input: GraphRequestInput) {
       if (input.method !== "GET") {
         writes.push(input);
         if (input.path.endsWith("operationApprovalPolicies")) throw new Error("Intune refused the policy.");
+        if (input.path === "/deviceManagement/roleScopeTags") return { id: "contoso-tag-id" };
+        if (input.path === "/deviceManagement/roleScopeTags/contoso-tag-id/assign") {
+          return {
+            value: [{
+              id: `${serverDeviceGroup}_0`,
+              target: {
+                "@odata.type": "#microsoft.graph.groupAssignmentTarget",
+                deviceAndAppManagementAssignmentFilterId: null,
+                deviceAndAppManagementAssignmentFilterType: "none",
+                groupId: serverDeviceGroup,
+              },
+            }],
+          };
+        }
         return { id: "created-role-id" };
       }
       if (input.path === "/deviceManagement/roleAssignments/contoso-approver-assignment") {
         assert.equal(input.query?.$expand, "roleDefinition");
         return { ...evidence.roleAssignments[0], roleDefinition: { id: "contoso-role", rolePermissions: [] } };
       }
-      if (input.path === `/groups/${approverGroup}`) return evidence.groups[0];
+      const group = evidence.groups.find(group => input.path === `/groups/${group.id}`);
+      if (group) return group;
       if (!values.has(input.path)) throw new Error(`Unexpected fixture read ${input.path}`);
       return { value: values.get(input.path) };
     },
@@ -95,6 +113,31 @@ test("host validation refuses unreviewable Intune writes and preserves per-objec
   assert.equal(writes.length, 2);
   assert.match(outcome.summary, /Applied 1 of 2.*1 failed/);
   assert.match(JSON.stringify(outcome.result), /Intune refused the policy.*Check Intune for this object/);
+});
+
+test("the host posts the reviewed scope-tag assignment to the newly created tag", async () => {
+  const module = await loadAgentModule(agent);
+  assert.equal(module.mode, "write");
+  const writes: GraphRequestInput[] = [];
+  const ctx = { ...context(writes), settings: contosoScopeTagSettings };
+  const plan = buildPlan(evidence, contosoScopeTagSettings);
+  const outcome = await module.apply(ctx, plan);
+
+  assert.deepEqual(writes, [{
+    method: "POST",
+    path: "/deviceManagement/roleScopeTags",
+    body: { displayName: "Servers" },
+  }, {
+    method: "POST",
+    path: "/deviceManagement/roleScopeTags/contoso-tag-id/assign",
+    body: {
+      assignments: [{
+        "@odata.type": "#microsoft.graph.roleScopeTagAutoAssignment",
+        target: { "@odata.type": "#microsoft.graph.groupAssignmentTarget", groupId: serverDeviceGroup },
+      }],
+    },
+  }]);
+  assert.equal(outcome.summary, "Applied 2 of 2 Intune RBAC changes.");
 });
 
 test("host validation blocks apply if the device-action policy loses an enabled approver", async () => {

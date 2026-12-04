@@ -1,6 +1,8 @@
 export const approverGroup: string;
 export const approverOne: string;
 export const approverTwo: string;
+export const serverDeviceGroup: string;
+export const contosoScopeTagSettings: Record<string, string>;
 export const contosoHardenerSettings: Record<string, string>;
 export function contosoHardenerEvidence(): {
   roleDefinitions: Array<Record<string, unknown>>;
