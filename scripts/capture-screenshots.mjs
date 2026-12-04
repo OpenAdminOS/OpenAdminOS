@@ -16,7 +16,9 @@ const userDataDir = await mkdtemp(join(tmpdir(), "openadminos-screenshot-capture
 // dark, realistic display values) into docs/screenshots/landing.
 const landing = process.argv.includes("--landing");
 const redaction = process.argv.includes("--redaction");
-const outDir = resolve(root, redaction
+// For --rbac on Linux, use xvfb-run -a -s "-screen 0 1600x2400x24".
+const rbac = process.argv.includes("--rbac");
+const outDir = resolve(root, rbac ? "docs/screenshots/rbac" : redaction
   ? process.env.OPENADMINOS_REDACTION_CAPTURE_OUT_DIR ?? "docs/screenshots/redaction"
   : landing ? "docs/screenshots/landing" : "docs/screenshots");
 let renderer;
@@ -44,8 +46,8 @@ try {
   // The landing set renders a 2560 x 1600 window, so it must run on the Xvfb
   // display with room for the window frame (xvfb-run -s "-screen 0 2880x1800x24").
   // Force X11 so a Wayland session cannot clamp it to its own screen size.
-  if ((landing || redaction) && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
-  if (redaction && process.platform === "linux") electronArgs.push("--disable-gpu");
+  if ((landing || redaction || rbac) && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
+  if ((redaction || rbac) && process.platform === "linux") electronArgs.push("--disable-gpu");
   electron = spawn(resolve(root, "node_modules/.bin/electron"), electronArgs, {
     cwd: root,
     env: {
@@ -54,6 +56,7 @@ try {
       OPENADMINOS_SCREENSHOT_CAPTURE: "1",
       OPENADMINOS_SCREENSHOT_CAPTURE_USER_DATA: userDataDir,
       OPENADMINOS_SCREENSHOT_OUT_DIR: outDir,
+      ...(rbac ? { OPENADMINOS_RBAC_CAPTURE: "1" } : {}),
       ...(redaction ? { OPENADMINOS_REDACTION_CAPTURE: "1" } : {}),
       ...(landing
         ? { OPENADMINOS_WEBSITE_CAPTURE: "1", OPENADMINOS_LANDING_CAPTURE: "1" }
