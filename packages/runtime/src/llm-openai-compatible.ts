@@ -59,6 +59,8 @@ export interface OpenAiCompatibleServer {
    */
   stringErrors?: boolean;
   acceptsImages?: (endpoint: string, model: string) => Promise<boolean>;
+  /** Image support advertised in a server's required pre-send model list. */
+  listedModelAcceptsImages?: (entry: OpenAiCompatibleModel) => boolean;
 }
 
 export interface OpenAiCompatibleFailure {
@@ -156,11 +158,12 @@ export function createOpenAiCompatibleLlm(
     return new Error(`${name} not reachable at ${target}: ${describe(error)}`);
   };
 
-  const ensureListed = async (model: string, signal: AbortSignal, callerSignal: AbortSignal | undefined) => {
-    if (!server.unlistedModelMessage) return;
+  const readModelList = async (signal: AbortSignal, callerSignal: AbortSignal | undefined, imageCatalog = false) => {
     let response: Response;
     try {
-      response = await fetchLocal(modelsUrl, { signal });
+      response = imageCatalog && options.imageFetch
+        ? await options.imageFetch(modelsUrl, { signal, redirect: "error" })
+        : await fetchLocal(modelsUrl, { signal });
     } catch (error) {
       throw requestError(error, modelsUrl, callerSignal);
     }
@@ -175,15 +178,34 @@ export function createOpenAiCompatibleLlm(
     try {
       const payload = (await response.json()) as ModelsResponse;
       if (!Array.isArray(payload.data)) throw new TypeError("The model list is not an array.");
+      if (imageCatalog && payload.data.some((entry) => typeof entry?.id !== "string" || !entry.id.trim())) {
+        throw new TypeError("The model list has an unexpected shape.");
+      }
       data = payload.data;
     } catch (error) {
       // A stopped or timed-out read is that, not a missing model.
       if (error instanceof Error && error.name === "AbortError") throw requestError(error, modelsUrl, callerSignal);
       throw new Error(`${name} answered ${modelsUrl} with a model list OpenAdminOS could not read. Try again.`);
     }
-    if ((server.chatModelIds ?? allModelIds)(data).includes(model)) return;
-    throw new Error(server.unlistedModelMessage(model, data.find((entry) => entry.id === model)));
+    return data;
   };
+
+  let listedImageModels: Set<string> | undefined;
+  let pendingImageModels: Promise<Set<string>> | undefined;
+  const getListedImageModels = (data: OpenAiCompatibleModel[]) =>
+    new Set((server.chatModelIds ?? allModelIds)(data.filter((entry) => server.listedModelAcceptsImages?.(entry))));
+  const ensureListed = async (model: string, images: boolean, signal: AbortSignal, callerSignal: AbortSignal | undefined) => {
+    if (!server.unlistedModelMessage) return;
+    const data = await readModelList(signal, callerSignal, images);
+    if (images && server.listedModelAcceptsImages) listedImageModels = getListedImageModels(data);
+    if (!(server.chatModelIds ?? allModelIds)(data).includes(model)) {
+      throw new Error(server.unlistedModelMessage(model, data.find((entry) => entry.id === model)));
+    }
+    if (images && listedImageModels && !listedImageModels.has(model)) {
+      throw new Error(`The selected ${name} model does not advertise image input. Select a model with vision support or remove the image.`);
+    }
+  };
+  const supportsImageInput = server.acceptsImages || server.listedModelAcceptsImages;
 
   /** The server's own error for a prompt larger than the loaded context, if it is one. */
   const contextOverflow = async (detail: string, model: string, opts: LlmOptions): Promise<Error | undefined> => {
@@ -204,8 +226,19 @@ export function createOpenAiCompatibleLlm(
     available: true,
     defaultModel,
     streamsIncrementally: true,
-    // Servers without an image capability probe only accept text.
-    acceptsImages: async (model = defaultModel) => model ? (await server.acceptsImages?.(endpoint, model)) === true : false,
+    async acceptsImages(model = defaultModel) {
+      if (!model) return false;
+      if (!server.listedModelAcceptsImages) return (await server.acceptsImages?.(endpoint, model)) === true;
+      if (listedImageModels) return listedImageModels.has(model);
+      try {
+        const catalog = await (pendingImageModels ??= readModelList(AbortSignal.timeout(1500), undefined, true)
+          .then(getListedImageModels)
+          .finally(() => { pendingImageModels = undefined; }));
+        return (listedImageModels ??= catalog).has(model);
+      } catch {
+        return false;
+      }
+    },
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       const model = opts.model ?? defaultModel;
       if (!model) {
@@ -221,11 +254,11 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       }
 
-      const images = server.acceptsImages && opts.images?.length ? opts.images : undefined;
+      const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
       const send = images ? options.imageFetch ?? fetch : fetch;
       let response: Response;
       try {
-        await ensureListed(model, controller.signal, opts.signal);
+        await ensureListed(model, Boolean(images), controller.signal, opts.signal);
         try {
           response = await send(url, {
             method: "POST",
@@ -279,11 +312,11 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       }
 
-      const images = server.acceptsImages && opts.images?.length ? opts.images : undefined;
+      const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
       const send = images ? options.imageFetch ?? fetch : fetch;
       let response: Response;
       try {
-        await ensureListed(model, controller.signal, opts.signal);
+        await ensureListed(model, Boolean(images), controller.signal, opts.signal);
         try {
           response = await send(url, {
             method: "POST",

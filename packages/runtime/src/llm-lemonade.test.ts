@@ -109,6 +109,59 @@ describe("probeLemonadeLlm", () => {
 });
 
 describe("createLemonadeLlm", () => {
+  it("caches vision labels by model and rechecks the catalog before sending images", async () => {
+    let vision = true;
+    let reads = 0;
+    const requests: string[] = [];
+    const imageFetch: typeof fetch = async (url, init) => {
+      assert.equal(init?.redirect, "error");
+      if (String(url).endsWith("/models")) {
+        reads++;
+        return jsonResponse({ data: [
+          { id: "vision-model", labels: vision ? ["chat", "vision"] : ["chat"] },
+          { id: "text-model", labels: ["chat"] },
+          { id: "cloud-model", labels: ["chat", "vision"], recipe: "cloud" },
+          { id: "remote-model", labels: ["chat", "vision"], downloaded: false },
+          { id: "image-generator", labels: ["image"] },
+          { id: "missing-labels" },
+        ] });
+      }
+      requests.push(String(init?.body));
+      return JSON.parse(String(init?.body)).stream
+        ? new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+        : jsonResponse({ choices: [{ message: { content: "OK" } }] });
+    };
+    await withFetch(async () => assert.fail("Image requests use the direct transport."), async () => {
+      const llm = createLemonadeLlm({ defaultModel: "vision-model", imageFetch });
+      assert.equal(await llm.acceptsImages?.(), true);
+      for (const model of ["text-model", "cloud-model", "remote-model", "image-generator", "missing-labels", "unknown"]) {
+        assert.equal(await llm.acceptsImages?.(model), false);
+      }
+      assert.equal(reads, 1);
+      const input = {
+        system: "Use supplied evidence.",
+        prompt: "Describe the image.",
+        images: [{ mimeType: "image/png", base64: "c2FtcGxl" }] as const,
+      };
+      assert.equal((await llm.complete(input)).text, "OK");
+      for await (const _chunk of llm.stream(input)) {}
+      assert.deepEqual(requests.map(body => JSON.parse(body)), [false, true].map(stream => ({
+        model: "vision-model", stream, messages: [
+          { role: "system", content: input.system },
+          { role: "user", content: [
+            { type: "text", text: input.prompt },
+            { type: "image_url", image_url: { url: "data:image/png;base64,c2FtcGxl" } },
+          ] },
+        ],
+      })));
+      vision = false;
+      await assert.rejects(llm.complete(input), /does not advertise image input/);
+      assert.equal(await llm.acceptsImages?.(), false);
+      assert.equal(requests.length, 2);
+      assert.equal(reads, 4);
+    });
+  });
+
   it("posts chat completions and names errors after Lemonade", async () => {
     const bodies: string[] = [];
     let capturedUrl = "";

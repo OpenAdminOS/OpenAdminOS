@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, rm, chmod } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, chmod, stat } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { createCopilotLlm, probeCopilotLlm } from "./llm-copilot.js";
@@ -27,9 +27,9 @@ if (${JSON.stringify(provider)} === 'gemini') {
   const settings = JSON.parse(fs.readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, 'utf8'));
   const system = fs.readFileSync(process.env.GEMINI_SYSTEM_MD, 'utf8');
   const policy = fs.readFileSync(args[args.indexOf('--admin-policy')+1], 'utf8');
-  fs.writeFileSync(capture, JSON.stringify({args,settings,system,policy,pid:process.pid,cwd:process.cwd()}));
   let prompt=''; process.stdin.on('data',d=>prompt+=d);
   process.stdin.on('end',()=>{
+    fs.writeFileSync(capture, JSON.stringify({args,settings,system,policy,pid:process.pid,cwd:process.cwd(),prompt}));
     if(scenario==='hang'){setInterval(()=>{},1000);return;}
     if(scenario==='auth'){console.error('Authentication required SECRET_SHOULD_NOT_LEAK');process.exit(1);}
     if(scenario==='tool'){console.log(JSON.stringify({type:'tool_use',tool_name:'run_shell_command'}));setInterval(()=>{},1000);return;}
@@ -49,9 +49,28 @@ if (${JSON.stringify(provider)} === 'gemini') {
       const reply=result=>emit({jsonrpc:'2.0',id:request.id,result});
       if(request.method==='ping')reply({protocolVersion:2});
       else if(request.method==='auth.getStatus')reply({isAuthenticated:scenario!=='auth'});
+      else if(request.method==='models.list' && scenario.startsWith('vision')) {
+        const capabilities = {supports:{vision:true}};
+        reply({models:[
+          {id:'vision-model',capabilities},
+          {id:'disabled-model',capabilities,policy:{state:'disabled'}},
+          {id:'text-model',capabilities:{supports:{vision:false}}},
+          {id:'unknown-model'},
+        ]});
+      }
       else if(request.method==='models.list') { if(scenario==='denied')emit({jsonrpc:'2.0',id:request.id,error:{code:403,message:'policy denied SECRET_SHOULD_NOT_LEAK'}});else if(scenario==='empty')reply({models:[]});else if(scenario.startsWith('fusion'))reply({models:scenario==='fusion-paid'?[{id:'copilot-test-model'},{id:'mai-code-2',name:'MAI Code 2'},{id:'mai-code-2-flash',name:'MAI Code 2 Flash',policy:{state:'disabled'}},{id:'mai-code-2-flash',name:'MAI Code 2 Flash'},{id:'mai-code-2',name:'MAI Code 2'}]:[],auto:{defaultTier:'balance',tiers:[{id:'balance',displayName:'Standard',type:'auto',fusionTier:'standard',status:scenario==='fusion-none'?{enabled:false,reason:'policy_disabled'}:{enabled:true,pickerVisible:true}},{id:'hydrafusion',displayName:'High',type:'fusion',fusionTier:'high',status:scenario==='fusion-paid'?{enabled:true}:{enabled:false,pickerVisible:true,reason:'user_not_eligible',message:'This tier is not available for the user SECRET_SHOULD_NOT_LEAK'}},{id:'hydrafusion-max',displayName:'Max',type:'fusion',fusionTier:'max',status:scenario==='fusion-free'?{enabled:false,pickerVisible:true,reason:'user_not_eligible'}:{enabled:false,reason:'policy_disabled'}},{id:'fast',displayName:'Fast',type:'auto',status:{enabled:true,pickerVisible:false}}]}});else reply({models:[{id:'copilot-test-model'}]}); }
       else if(request.method==='session.create'){sessionId=request.params.sessionId;fs.writeFileSync(capture,JSON.stringify({...request.params,pid:process.pid}));const tier=request.params.capi&&request.params.capi.fusionTier;reply(tier?{sessionId,modelState:{modelId:'auto',fusionTier:scenario==='fusion-wrong-tier'?'standard':tier}}:{sessionId});}
       else if(request.method==='session.send'){
+        const recorded = JSON.parse(fs.readFileSync(capture, 'utf8'));
+        const files = (request.params.attachments || []).map(({path}) => ({
+          path, data:fs.readFileSync(path).toString('base64'), mode:fs.statSync(path).mode & 0o777,
+        }));
+        fs.writeFileSync(capture, JSON.stringify({...recorded,send:JSON.stringify(request.params),
+          files,dirMode:fs.statSync(process.cwd()).mode & 0o777}));
+        if(scenario==='vision-error'){
+          emit({jsonrpc:'2.0',id:request.id,error:{code:500,message:'fixture send failed'}});
+          continue;
+        }
         reply({messageId:'user-1'});
         const event=(type,data)=>emit({jsonrpc:'2.0',method:'session.event',params:{sessionId,event:{type,data}}});
         if(scenario==='hang')continue;
@@ -196,13 +215,17 @@ for (const provider of ["copilot", "gemini"] as const) {
       await llm.complete({ ...options, images: [] });
       const second = await f.capture();
       if (provider === "copilot") {
-        const request = ({ pid, sessionId, configDir, workingDirectory, ...fields }: typeof capture) => fields;
-        assert.deepEqual(request(second), request(capture));
+        const { send, sessionId, pid, configDir, workingDirectory, ...fields } = capture;
+        const { send: secondSend, sessionId: secondId, pid: secondPid, configDir: secondConfig, workingDirectory: secondDir, ...secondFields } = second;
+        assert.deepEqual(secondFields, fields);
+        assert.equal(secondSend.replace(secondId, "<session>"), send.replace(sessionId, "<session>"));
+        assert.equal(send, JSON.stringify({ sessionId, prompt: options.prompt }));
       } else {
         const request = ({ pid, cwd, args, ...fields }: typeof capture) => ({
           ...fields, args: args.map((arg: string) => arg.replace(cwd, "<working directory>")),
         });
         assert.deepEqual(request(second), request(capture));
+        assert.equal(capture.prompt, options.prompt);
       }
       if (provider === "copilot") {
         assert.deepEqual(capture.availableTools, []); assert.equal(capture.enableFileHooks, false); assert.equal(capture.enableConfigDiscovery, false); assert.equal(capture.enableSkills, false); assert.equal(capture.remoteSession, "off");
@@ -232,6 +255,51 @@ for (const provider of ["copilot", "gemini"] as const) {
     finally { await truncated.cleanup(); }
   });
 }
+
+it("Copilot attaches private PNGs for catalogued vision models and cleans up after success and error", async () => {
+  for (const scenario of ["vision", "vision-error"]) {
+    const f = await fixture("copilot", scenario);
+    try {
+      const llm = createCopilotLlm({ binaryPath: f.binaryPath, defaultModel: "vision-model" });
+      assert.equal(await llm.acceptsImages?.(), true);
+      for (const model of ["disabled-model", "text-model", "unknown-model", "missing", "fusion-standard"]) {
+        assert.equal(await llm.acceptsImages?.(model), false);
+      }
+      const input = {
+        prompt: "Describe the images.",
+        images: [
+          { mimeType: "image/png", base64: "c2FtcGxl" },
+          { mimeType: "image/png", base64: "c2Vjb25k" },
+        ] as const,
+      };
+      await assert.rejects(llm.complete({ ...input, model: "text-model" }), /image input is unavailable/i);
+      const request = llm.complete(input);
+      if (scenario === "vision-error") await assert.rejects(request, /could not complete the request/);
+      else assert.equal((await request).text, "Hello 🌍");
+      const { send, files, dirMode, workingDirectory, sessionId } = await f.capture();
+      const paths = input.images.map((_, index) => join(workingDirectory, `capture-${index}.png`));
+      assert.deepEqual(JSON.parse(send), {
+        sessionId, prompt: input.prompt, attachments: paths.map(path => ({ type: "file", path })),
+      });
+      assert.deepEqual(files.map((file: { data: string }) => file.data), input.images.map(image => image.base64));
+      if (process.platform !== "win32") {
+        assert.equal(dirMode, 0o700);
+        assert.deepEqual(files.map((file: { mode: number }) => file.mode), [0o600, 0o600]);
+      }
+      await assert.rejects(stat(workingDirectory), { code: "ENOENT" });
+      for (const path of paths) await assert.rejects(stat(path), { code: "ENOENT" });
+    } finally { await f.cleanup(); }
+  }
+});
+
+it("Gemini refuses an image before launching the headless CLI", async () => {
+  const llm = createGeminiLlm({ binaryPath: "/does/not/need/to/exist" });
+  assert.equal(await llm.acceptsImages?.(GEMINI_DEFAULT_MODEL), false);
+  await assert.rejects(llm.complete({
+    prompt: "Describe the image.",
+    images: [{ mimeType: "image/png", base64: "c2FtcGxl" }],
+  }), /image input is unavailable/i);
+});
 
 it("Gemini remains unverified until a successful request, and sign-in errors clear readiness without leaking stderr", async () => {
   const f = await fixture("gemini", "auth");
