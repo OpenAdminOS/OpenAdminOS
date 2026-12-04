@@ -70,6 +70,7 @@ export interface DeviceControlActionConfirmation {
   text?: string;
   key?: string;
   screenshot?: string;
+  screenshotFocus?: { x: number; y: number };
   requiresTypedPhrase: boolean;
   typedPhrase?: string;
   expiresAt: string;

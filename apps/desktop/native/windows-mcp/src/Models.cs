@@ -26,7 +26,7 @@ internal sealed record Element(int Id, int? ParentId, string Role, string Name, 
     internal ExplorerItem? ExplorerItem { get; init; }
 }
 internal sealed record Snapshot(string WindowId, Element[] Elements, bool Truncated);
-internal sealed record Capture(string MimeType, string Png, int Width, int Height);
+internal sealed record Capture(string MimeType, string Png, int Width, int Height, Rect? Outline = null);
 internal sealed record App(string AppId, string Name, string? Image);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,

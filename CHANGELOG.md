@@ -6,6 +6,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added inline Windows MCP desktop approvals and action reviews in Chat, including capture previews and confirmation for Delete and Backspace in supported apps.
+
 - Added the Windows MCP desktop control core for Chat, with per-app Allow, action review, and a Stop control. Live desktop use remains gated on Windows verification.
 
 - Added the Windows MCP native desktop helper with window snapshots, capture, input safeguards, and a visible Stop control ahead of Chat integration. The helper resolves File Explorer items with hidden extensions and refuses scripts and shortcuts.
@@ -20,12 +22,15 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Clarified Windows MCP desktop permissions in Marketplace and made active session status and typed confirmations easier to read in Chat.
+
 - Made the portal approval countdown shorter and the active-session Stop control more compact in Chat.
 
 ### Removed
 
 ### Fixed
 
+- Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
 - Fixed the Intune RBAC audit to include scope tag auto-assignment groups and report unread assignments as coverage gaps.
 - Fixed Intune RBAC role and device scope-tag reads, and reported when unread tags make device access results an upper bound.
 - The Intune RBAC Hardener recognizes delegated approval roles with Default scope tag access and uses the Intune device and app management role type when creating roles.

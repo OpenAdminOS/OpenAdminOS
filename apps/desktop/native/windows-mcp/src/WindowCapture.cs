@@ -46,9 +46,9 @@ internal static class WindowCapture
         if (!StretchBlt(scaled.Dc, 0, 0, width, height, source.Dc, 0, 0, bounds.Width, bounds.Height, 0x00cc0020) ||
             !GdiFlush())
             throw Failed();
-        if (outline is { } element && Outline(element, bounds, width, height) is { } rectangle)
-            DrawOutline(scaled, rectangle);
-        return new("image/png", Convert.ToBase64String(Encode(scaled)), width, height);
+        var drawnOutline = outline is { } element ? Outline(element, bounds, width, height) : null;
+        if (drawnOutline is { } rectangle) DrawOutline(scaled, rectangle);
+        return new("image/png", Convert.ToBase64String(Encode(scaled)), width, height, drawnOutline);
     }
 
     private static void DrawOutline(Bitmap bitmap, Rect rectangle)

@@ -183,6 +183,7 @@ for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] 
     assert.equal(request.sessionId, f.session.id);
     assert.deepEqual(waiting, [DESKTOP_WAITING]);
     assert.match(request.screenshot ?? "", /^data:image\/png;base64,/);
+    assert.deepEqual(request.screenshotFocus, { x: 0.5, y: 0.5 });
     assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company", outline: 2 });
     assert.ok(!f.sent.some(call => call.name === "desktop_invoke"));
     const failure = {
@@ -242,6 +243,42 @@ for (const [fileName, code] of [["setup.msi", undefined], ["setup.ps1", "script-
     assert.equal(request.typedPhrase, "OPEN SETUP.MSI");
     f.interaction.decideAction(request.id, true, request.typedPhrase);
     assert.deepEqual(await result, { ok: true });
+  });
+}
+
+for (const key of ["Delete", "Backspace"] as const) {
+  for (const moved of [false, true]) {
+    test(`desktop ${key} confirms and ${moved ? "refuses a moved target" : "uses the rechecked target"}`, async t => {
+      const f = await fixture(t);
+      await f.message({ scenario: { moveAfter: moved ? 3 : undefined } });
+      await f.snapshot();
+      f.clock.advance();
+      const result = f.session.call("desktop_key", { windowId: "company", key });
+      const request = await until(() => f.interaction.actions.list()[0]);
+      assert.equal(request.key, key);
+      assert.equal(request.verb, "desktop_key");
+      assert.equal(f.sent.some(call => call.name === "desktop_key"), false);
+      const verified = moved ? assert.rejects(result, { code: "window-changed" }) : result;
+      f.interaction.decideAction(request.id, true);
+      const outcome = await verified;
+      if (moved) {
+        assert.equal(f.sent.some(call => call.name === "desktop_key"), false);
+      } else {
+        assert.deepEqual(outcome, { ok: true });
+        await until(() => f.sent.find(call => call.name === "desktop_key"));
+        assert.deepEqual(f.sent.map(call => call.name).filter(Boolean).slice(-3), ["desktop_focus", "desktop_snapshot", "desktop_key"]);
+      }
+    });
+  }
+
+  test(`Explorer refuses ${key} before review`, async t => {
+    const f = await fixture(t);
+    await assert.rejects(f.session.call("desktop_key", { windowId: "explorer", key }), {
+      code: "not-allowed", message: "Use Delete and Backspace yourself in File Explorer.",
+    });
+    assert.deepEqual(f.interaction.approvals.list(), []);
+    assert.deepEqual(f.interaction.actions.list(), []);
+    assert.equal(f.sent.some(call => ["desktop_capture", "desktop_key"].includes(call.name ?? "")), false);
   });
 }
 

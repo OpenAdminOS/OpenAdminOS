@@ -804,8 +804,8 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isWebsiteCapture || isRbacCapture || isDeviceControlCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
-            username: isWebsiteCapture
+            displayName: isDeviceControlCapture ? "Demo workspace" : isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            username: isDeviceControlCapture ? "admin@demo.invalid" : isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
             homeAccountId: isWebsiteCapture ? "contoso-home-account" : "contoso-demo-home-account",
@@ -1500,6 +1500,35 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
         block: ${JSON.stringify(block)},
         container: "nearest",
       })`);
+      if (slug === "chat-desktop-confirm" || slug === "chat-desktop-typed-phrase") {
+        await window.webContents.executeJavaScript(`(async () => {
+          const card = document.querySelector("[data-device-control-desktop-action]");
+          const preview = card?.querySelector("img");
+          if (!preview) throw new Error("Missing desktop capture preview.");
+          await preview.decode();
+          const label = [...card.querySelectorAll("label")].find(label => label.textContent.trim() === "Confirmation phrase");
+          const phrase = label?.control;
+          if (${slug === "chat-desktop-typed-phrase"} && (!label?.getClientRects().length || !(phrase instanceof HTMLInputElement) || phrase.value !== "")) {
+            throw new Error("Missing labeled, empty desktop confirmation phrase field.");
+          }
+          const transcript = card.closest('[role="log"]');
+          if (!transcript) throw new Error("Missing desktop capture conversation.");
+          let visibleSince;
+          for (let attempt = 0; attempt < 30; attempt++) {
+            const viewport = transcript.getBoundingClientRect();
+            const review = card.getBoundingClientRect();
+            if (review.top >= viewport.top && review.bottom <= viewport.bottom - 28) {
+              visibleSince ??= performance.now();
+              if (performance.now() - visibleSince >= 200) return;
+            } else {
+              visibleSince = undefined;
+              transcript.scrollTo({ top: transcript.scrollHeight, behavior: "instant" });
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          throw new Error("The desktop review is clipped in the conversation at " + innerWidth + "px.");
+        })()`);
+      }
       await window.webContents.executeJavaScript(`document.activeElement?.blur()`);
       await writeWindowScreenshot(window, join(outDir, `${slug}-${width}.png`));
     }
@@ -1507,8 +1536,8 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
 
   await store.setChatInvestigationMode("always-agentic");
   await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "Runs on macOS"], '[data-mcp-server="windows"]');
-  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Desktop mode", "Write"], '[role="dialog"][aria-label="Windows MCP details"]');
-  await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["Install Windows MCP?", "I understand Chat can operate these portals"], '[role="dialog"] input[type="checkbox"]');
+  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Available", "Desktop mode", "Write"], '[role="dialog"][aria-label="Windows MCP details"]');
+  await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["Install Windows MCP?", "each desktop action waits for my confirmation"], '[role="dialog"] input[type="checkbox"]');
 
   await store.installMcpServer("windows", true);
   const state = await store.getAppState();
@@ -1558,18 +1587,25 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
 
   const desktop = {
     ...active, id: randomUUID(), surface: "desktop", portal: undefined, organization: null,
-    target: { kind: "app", name: "Company Portal", image: "CompanyPortal.exe" },
+    target: { kind: "app", name: "Sample Notes", image: "SampleNotes.exe" },
   } as const satisfies ActiveDeviceControlSession;
   let current = active.id;
   const setSession = (session: ActiveDeviceControlSession) => {
     current = session.id;
     deviceControlInteraction.setSession(session, async () => deviceControlInteraction.clearSession(session.id));
   };
-  const indicatorShot = async (slug: string) => {
+  const indicatorShot = async (slug: string, expected = "Windows MCP is using Intune") => {
     window.setContentSize(1440, 900);
     const indicator = deviceControlIndicator.captureWindow;
     if (!indicator) throw new Error("The device control capture indicator did not open.");
     if (indicator.webContents.isLoading()) await new Promise<void>(resolve => indicator.webContents.once("did-finish-load", () => resolve()));
+    await indicator.webContents.executeJavaScript(`(async () => {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (document.querySelector("#activity")?.textContent === ${JSON.stringify(expected)}) return;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error("The capture indicator did not display the active session.");
+    })()`);
     await writeWindowScreenshot(indicator, join(outDir, `${slug}.png`));
   };
 
@@ -1586,16 +1622,13 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       await click;
     }
 
-    setSession(desktop);
-    await indicatorShot("desktop-indicator");
-
+    deviceControlInteraction.clearSession(active.id);
     const allow = deviceControlInteraction.approvals.request({
       sessionId: desktop.id, mcp: desktop.mcp, surface: "desktop", target: desktop.target, mode: desktop.mode,
       organization: null, conversationId, provider: { name: "Ollama", kind: "local" },
     }, desktop.id);
     try {
-      // TODO(ugur): Wire the selector to the desktop Allow card in part C.
-      await shot("chat-desktop-allow", route, ["Windows MCP wants to use Company Portal", "This device"], '[data-device-control-desktop-allow]');
+      await shot("chat-desktop-allow", route, ["Windows MCP wants to use Sample Notes", "This device"], '[data-device-control-desktop-allow]');
     } finally {
       deviceControlInteraction.approvals.cancel(desktop.id);
       await allow;
@@ -1609,17 +1642,20 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       setSession(session);
       const confirmation = deviceControlInteraction.actions.request({
         sessionId: session.id, conversationId, surface: "desktop", target: session.target,
-        verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button", screenshot, ...fields,
+        verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button", screenshot,
+        screenshotFocus: { x: 318 / 400, y: 175 / 220 }, ...fields,
       }, session.id);
       try {
-        // TODO(ugur): Wire the selector to the desktop action confirmation card in part C.
-        await shot(slug, route, [session.target.name, fields.typedPhrase ?? fields.name ?? ""], '[data-device-control-desktop-action]');
+        const expected = [`Confirm: ${fields.name}`, `Windows MCP is controlling ${session.target.name} · Read and write`];
+        if (fields.typedPhrase) expected.push(`Type ${fields.typedPhrase} to confirm.`);
+        await shot(slug, route, expected, '[data-device-control-desktop-action]');
       } finally {
         deviceControlInteraction.actions.cancel(session.id);
         await confirmation;
       }
     };
-    await confirmShot("chat-desktop-confirm", desktop, { name: "Sync", requiresTypedPhrase: false });
+    await confirmShot("chat-desktop-confirm", desktop, { name: "Save note", requiresTypedPhrase: false });
+    await indicatorShot("desktop-indicator", "Windows MCP is controlling Sample Notes · Read and write");
     await confirmShot("chat-desktop-typed-phrase", {
       ...desktop, id: randomUUID(), target: { kind: "app", name: "File Explorer", image: "explorer.exe" },
     }, { name: "setup.msi", fileName: "setup.msi", fileType: "Windows Installer Package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.MSI" });

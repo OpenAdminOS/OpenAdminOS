@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { ipcErrorMessage } from "../../shared/ipc-error";
-import type { DeviceControlApproval, DeviceControlClickConfirmation } from "../../shared/openAdminOS";
+import type { DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation } from "../../shared/openAdminOS";
 import { useDeviceControlList } from "../use-device-control-list";
 import { Button } from "../Button";
+import { Modal, ModalHeader } from "../Modal";
 import { IconCheck, IconShield } from "../icons";
 import { PropertyChip, PropertyPanel } from "../PropertyPanel";
 
 const REOPEN = "Ask Chat to open the portal again.";
+const RETRY_DESKTOP = "Ask Chat to try again.";
+const ALLOW_EXPIRED = "The Allow request expired after two minutes.";
+const DESKTOP_ALLOW_EXPIRED = "This Allow request has expired.";
+const ACTION_EXPIRED = "The confirmation expired.";
 
 export function deviceControlMode(mode: "read" | "write") {
   return mode === "read" ? "Read only" : "Read and write";
@@ -75,39 +80,51 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
   const api = window.openAdminOS;
   const approvals = useDeviceControlList(api?.listDeviceControlApprovals);
   const clicks = useDeviceControlList(api?.listDeviceControlClickConfirmations);
-  const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
-  const [expired, setExpired] = useState(false);
+  const actions = useDeviceControlList(api?.listDeviceControlActionConfirmations);
+  const [failed, setFailed] = useState<{ id: string; message: string; recovery?: string } | null>(null);
+  const [expired, setExpired] = useState<{ message: string; recovery?: string } | null>(null);
   const region = useRef<HTMLDivElement>(null);
-  const pendingApprovals = approvals.items.filter((item): item is PortalApproval => item.surface === "portal" && item.conversationId === conversationId);
+  const pendingApprovals = approvals.items.filter((item) => item.conversationId === conversationId);
   const pendingClicks = clicks.items.filter((item) => item.session.conversationId === conversationId);
-  const lastApproval = useRef<DeviceControlApproval | undefined>(undefined);
-  const lastId = pendingClicks.at(-1)?.id ?? pendingApprovals.at(-1)?.id;
+  const pendingActions = actions.items.filter((item) => item.conversationId === conversationId);
+  const lastReview = useRef<{ expiresAt: string; kind: "portal" | "desktop" | "action" } | undefined>(undefined);
+  const latestReview = pendingActions.at(-1) ?? pendingApprovals.at(-1);
+  const latestId = latestReview?.id;
+  const latestExpiry = latestReview?.expiresAt;
+  const latestKind = latestReview && ("verb" in latestReview ? "action" : latestReview.surface);
+  const lastId = pendingActions.at(-1)?.id ?? pendingClicks.at(-1)?.id ?? latestReview?.id;
 
   useEffect(() => {
-    const previous = lastApproval.current;
-    const next = approvals.items.filter((item) => item.surface === "portal" && item.conversationId === conversationId).at(-1);
-    if (next) setExpired(false);
-    else if (previous && Date.parse(previous.expiresAt) <= Date.now()) setExpired(true);
-    lastApproval.current = next;
-  }, [approvals.items, conversationId]);
+    const previous = lastReview.current;
+    if (latestId) setExpired(null);
+    else if (previous && Date.parse(previous.expiresAt) <= Date.now()) {
+      setExpired(previous.kind === "action" ? { message: ACTION_EXPIRED, recovery: RETRY_DESKTOP }
+        : previous.kind === "desktop" ? { message: DESKTOP_ALLOW_EXPIRED, recovery: RETRY_DESKTOP }
+        : { message: ALLOW_EXPIRED });
+    }
+    lastReview.current = latestExpiry && latestKind ? { expiresAt: latestExpiry, kind: latestKind } : undefined;
+  }, [latestId, latestExpiry, latestKind]);
 
   useEffect(() => {
     if (lastId) region.current?.scrollIntoView?.({ block: "end" });
   }, [lastId]);
 
-  function failedDecision(id: string, message: string | null) {
-    setExpired(false);
-    setFailed(message === null ? null : { id, message });
+  function failedDecision(id: string, message: string | null, recovery?: string) {
+    setExpired(null);
+    setFailed(message === null ? null : { id, message, recovery });
   }
 
-  if (!lastId && !failed && !expired && !approvals.error && !clicks.error) return null;
-  const activeFailure = failed && !pendingApprovals.some(({ id }) => id === failed.id) && !pendingClicks.some(({ id }) => id === failed.id);
+  if (!lastId && !failed && !expired && !approvals.error && !clicks.error && !actions.error) return null;
+  const activeFailure = failed && ![...pendingApprovals, ...pendingClicks, ...pendingActions].some(({ id }) => id === failed.id)
+    ? failed : null;
+  const notice = activeFailure ?? expired;
   return (
-    <div ref={region} className="mt-4 grid gap-2">
+    <div ref={region} className={pendingActions.length ? "mt-4 grid scroll-mb-8 gap-2" : "mt-4 grid gap-2"}>
       {pendingApprovals.map((approval) => <ApprovalCard key={approval.id} approval={approval} onError={failedDecision} />)}
       {pendingClicks.map((click) => <ClickCard key={click.id} click={click} onError={failedDecision} />)}
-      {activeFailure || expired ? <ReviewError message={(activeFailure ? failed?.message : undefined) ?? "The Allow request expired after two minutes."} onDismiss={() => { setExpired(false); setFailed(null); }} /> : null}
-      {[approvals, clicks].map((list, index) => list.error ? (
+      {pendingActions.map((action) => <ActionCard key={action.id} action={action} onError={failedDecision} />)}
+      {notice ? <ReviewError {...notice} onDismiss={() => { setExpired(null); setFailed(null); }} /> : null}
+      {[approvals, clicks, actions].map((list, index) => list.error ? (
         <div key={index} role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
           <span className="text-pretty">{list.error}</span>
           <Button size="sm" variant="secondary" className="text-xs!" onClick={list.reload}>Retry</Button>
@@ -117,52 +134,160 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
   );
 }
 
-function ReviewError({ message, onDismiss }: { message: string; onDismiss?: () => void }) {
+function ReviewError({ message, recovery = REOPEN, onDismiss }: { message: string; recovery?: string; onDismiss?: () => void }) {
   return (
     <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
-      <span className="text-pretty">{message.includes(REOPEN) ? message : `${message} ${REOPEN}`}</span>
+      <span className="text-pretty">{message.includes(recovery) ? message : `${message} ${recovery}`}</span>
       {onDismiss ? <Button size="sm" variant="ghost" className="text-xs!" onClick={onDismiss}>Dismiss</Button> : null}
     </div>
   );
 }
 
-type ReportError = (id: string, message: string | null) => void;
+type ReportError = (id: string, message: string | null, recovery?: string) => void;
 
-type PortalApproval = Extract<DeviceControlApproval, { surface: "portal" }>;
-
-function ApprovalCard({ approval, onError }: { approval: PortalApproval; onError: ReportError }) {
-  const destination = approval.provider.destination ?? approval.provider.name;
-  const hosted = approval.provider.kind === "hosted";
-  const expiry = Date.parse(approval.expiresAt);
+function useReviewCountdown(expiresAt: string) {
+  const expiry = Date.parse(expiresAt);
   const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((expiry - Date.now()) / 1000)));
   useEffect(() => {
     const timer = window.setInterval(() => setSeconds(Math.max(0, Math.ceil((expiry - Date.now()) / 1000))), 1000);
     return () => window.clearInterval(timer);
   }, [expiry]);
 
-  const countdown = seconds > 0
-    ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`
-    : "Expired";
+  return {
+    expired: seconds === 0,
+    label: seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left` : "Expired",
+  };
+}
+
+function appProperty(app: { name: string; image: string }) {
+  return <><PropertyChip>{app.name}</PropertyChip><code className="font-mono">{app.image}</code></>;
+}
+
+function ApprovalCard({ approval, onError }: { approval: DeviceControlApproval; onError: ReportError }) {
+  const desktop = approval.surface === "desktop";
+  const destination = approval.provider.destination ?? approval.provider.name;
+  const hosted = approval.provider.kind === "hosted";
+  const countdown = useReviewCountdown(approval.expiresAt);
+  const recovery = desktop ? RETRY_DESKTOP : undefined;
   return (
     <ReviewCard
-      title={`${approval.mcp.name} wants to use ${approval.portal.name}`}
-      meta="Portal session request"
-      description="Allow Chat to use this portal in a managed browser for this session."
+      desktopKind={desktop ? "allow" : undefined}
+      title={`${approval.mcp.name} wants to use ${desktop ? approval.target.name : approval.portal.name}`}
+      meta={desktop ? "Desktop session request" : "Portal session request"}
+      description={desktop ? undefined : "Allow Chat to use this portal in a managed browser for this session."}
       accept="Allow"
       reject="Deny"
-      disabled={seconds === 0}
+      disabled={countdown.expired}
+      recovery={recovery}
       onDecide={(allowed) => window.openAdminOS?.decideDeviceControlApproval?.(approval.id, allowed ? "allow" : "deny")}
-      onError={(message) => onError(approval.id, message)}
+      onError={(message) => onError(approval.id, message, recovery)}
     >
       <PropertyPanel rows={[
-        ["Portal", <PropertyChip>{approval.portal.name}</PropertyChip>],
+        desktop ? ["App", appProperty(approval.target)] : ["Portal", <PropertyChip>{approval.portal.name}</PropertyChip>],
         ["Mode", <PropertyChip>{deviceControlMode(approval.mode)}</PropertyChip>],
-        ["Organization", <PropertyChip>{approval.organization.name}</PropertyChip>],
+        desktop ? ["Scope", <PropertyChip>This device</PropertyChip>] : ["Organization", <PropertyChip>{approval.organization.name}</PropertyChip>],
         ["Model", <><PropertyChip>{approval.provider.name}</PropertyChip><span>{hosted ? destination : "On this device"}</span></>],
-        ["Expires", <span className="tabular-nums">{countdown}</span>],
+        ["Expires", <span className="tabular-nums">{countdown.label}</span>],
       ]} />
-      {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">Page text goes to {destination} after redaction.</p> : null}
-      {seconds === 0 ? <ReviewError message="The Allow request expired after two minutes." /> : null}
+      {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text goes to {destination} after redaction.</p> : null}
+      {countdown.expired ? <ReviewError message={desktop ? DESKTOP_ALLOW_EXPIRED : ALLOW_EXPIRED} recovery={recovery} /> : null}
+    </ReviewCard>
+  );
+}
+
+function centerCapture(image: HTMLImageElement, focus: { x: number; y: number }) {
+  const { naturalWidth, naturalHeight, clientWidth, clientHeight } = image;
+  if (!naturalWidth || !naturalHeight || !clientWidth || !clientHeight) return;
+  const scale = Math.max(clientWidth / naturalWidth, clientHeight / naturalHeight);
+  const position = (frame: number, content: number, center: number) =>
+    Math.max(frame - content, Math.min(0, frame / 2 - content * center));
+  image.style.objectPosition = `${position(clientWidth, naturalWidth * scale, focus.x)}px ${position(clientHeight, naturalHeight * scale, focus.y)}px`;
+}
+
+function CapturePreview({ screenshot, focus, app }: {
+  screenshot: string;
+  focus: DeviceControlActionConfirmation["screenshotFocus"];
+  app: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const preview = useRef<HTMLImageElement>(null);
+  const alt = `Outlined capture of ${app}`;
+  useEffect(() => {
+    const image = preview.current;
+    if (!image || !focus || !Number.isFinite(focus.x) || !Number.isFinite(focus.y)) return;
+    const center = () => centerCapture(image, focus);
+    image.addEventListener("load", center);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(center);
+    observer?.observe(image);
+    center();
+    return () => {
+      image.removeEventListener("load", center);
+      observer?.disconnect();
+    };
+  }, [failed, focus]);
+  if (failed) return <ReviewError message="The window capture could not be displayed." recovery={RETRY_DESKTOP} />;
+  return (
+    <>
+      <button type="button" aria-label={`Open full capture of ${app}`} onClick={() => setOpen(true)} className="w-full cursor-zoom-in overflow-hidden rounded-md border border-[var(--color-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)]">
+        <img ref={preview} src={screenshot} alt={alt} onError={() => setFailed(true)} className="block h-[220px] w-full object-cover object-top max-sm:h-[160px]" />
+      </button>
+      <Modal open={open} onClose={() => setOpen(false)} size="lg">
+        <ModalHeader title={alt} onClose={() => setOpen(false)} />
+        <div className="min-h-0 overflow-auto">
+          <img src={screenshot} alt={alt} className="block max-w-none" />
+        </div>
+      </Modal>
+    </>
+  );
+}
+
+function ActionCard({ action, onError }: { action: DeviceControlActionConfirmation; onError: ReportError }) {
+  const [typed, setTyped] = useState("");
+  const phraseId = useId();
+  const countdown = useReviewCountdown(action.expiresAt);
+  const target = action.name || action.target.name;
+  const title = {
+    desktop_invoke: `Confirm: ${target}`,
+    desktop_type: `Confirm typing in ${target}`,
+    desktop_key: `Confirm key ${action.key}`,
+    desktop_launch: `Confirm: open ${action.target.name}`,
+  }[action.verb];
+  return (
+    <ReviewCard
+      desktopKind="action"
+      title={title}
+      meta="Windows MCP · Desktop action"
+      accept="Confirm"
+      reject="Cancel"
+      disabled={countdown.expired}
+      acceptDisabled={action.requiresTypedPhrase && typed.trim() !== action.typedPhrase}
+      recovery={RETRY_DESKTOP}
+      onDecide={(confirmed) => {
+        const api = window.openAdminOS;
+        return confirmed && action.requiresTypedPhrase
+          ? api?.decideDeviceControlActionConfirmation?.(action.id, "confirm", typed.trim())
+          : api?.decideDeviceControlActionConfirmation?.(action.id, confirmed ? "confirm" : "cancel");
+      }}
+      onError={(message) => onError(action.id, message, RETRY_DESKTOP)}
+    >
+      {action.screenshot ? <CapturePreview screenshot={action.screenshot} focus={action.screenshotFocus} app={action.target.name} /> : null}
+      <PropertyPanel rows={[
+        ["App", appProperty(action.target)],
+        ...(action.role || action.name ? [["Element", <>{action.role ? <PropertyChip>{action.role}</PropertyChip> : null}{action.name ? <span>{action.name}</span> : null}</>]] as const : []),
+        ...(action.fileName || action.fileType ? [["File", <>{action.fileName ? <code className="font-mono">{action.fileName}</code> : null}{action.fileType ? <span>{action.fileType}</span> : null}</>]] as const : []),
+        ...(action.text !== undefined ? [["Text", <code className="whitespace-pre-wrap font-mono">{action.text}</code>]] as const : []),
+        ...(action.key ? [["Key", <PropertyChip>{action.key}</PropertyChip>]] as const : []),
+        ["Expires", <span className="tabular-nums">{countdown.label}</span>],
+      ]} />
+      {action.requiresTypedPhrase ? (
+        <div className="grid gap-1 text-xs text-[var(--color-text-soft)]">
+          <p id={`${phraseId}-hint`}>Type <code className="font-mono">{action.typedPhrase}</code> to confirm.</p>
+          <label htmlFor={phraseId} className="font-medium">Confirmation phrase</label>
+          <input id={phraseId} aria-describedby={`${phraseId}-hint`} className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-2 py-1.5 font-mono text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]" autoComplete="off" spellCheck={false} value={typed} onChange={(event) => setTyped(event.target.value)} />
+        </div>
+      ) : null}
+      {countdown.expired ? <ReviewError message={ACTION_EXPIRED} recovery={RETRY_DESKTOP} /> : null}
     </ReviewCard>
   );
 }
@@ -191,13 +316,16 @@ function ClickCard({ click, onError }: { click: DeviceControlClickConfirmation; 
   );
 }
 
-function ReviewCard({ title, meta, description, accept, reject, disabled, onDecide, onError, children }: {
+function ReviewCard({ title, meta, description, accept, reject, disabled, acceptDisabled, desktopKind, recovery, onDecide, onError, children }: {
   title: string;
   meta: string;
-  description: string;
+  description?: string;
   accept: string;
   reject: string;
   disabled?: boolean;
+  acceptDisabled?: boolean;
+  desktopKind?: "allow" | "action";
+  recovery?: string;
   onDecide: (accepted: boolean) => Promise<void> | undefined;
   onError: (message: string | null) => void;
   children: ReactNode;
@@ -211,7 +339,7 @@ function ReviewCard({ title, meta, description, accept, reject, disabled, onDeci
     onError(null);
     try {
       const pending = onDecide(accepted);
-      if (!pending) throw new Error("Update OpenAdminOS to respond to portal requests.");
+      if (!pending) throw new Error(desktopKind ? "Update OpenAdminOS to respond to desktop requests." : "Update OpenAdminOS to respond to portal requests.");
       await pending;
     } catch (caught) {
       const message = ipcErrorMessage(caught);
@@ -223,7 +351,7 @@ function ReviewCard({ title, meta, description, accept, reject, disabled, onDeci
   }
 
   return (
-    <section aria-label={title} className="grid gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+    <section aria-label={title} data-device-control-desktop-allow={desktopKind === "allow" ? "" : undefined} data-device-control-desktop-action={desktopKind === "action" ? "" : undefined} className="grid min-w-0 gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
       <div className="flex flex-wrap-reverse items-start justify-between gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1">
           <h2 className="text-balance break-words text-xs font-medium">{title}</h2>
@@ -231,12 +359,12 @@ function ReviewCard({ title, meta, description, accept, reject, disabled, onDeci
         </div>
         <div className="ml-auto flex shrink-0 gap-1.5">
           <Button size="sm" variant="secondary" className="text-xs! max-sm:px-2!" disabled={busy || disabled} onClick={() => void decide(false)}>{reject}</Button>
-          <Button size="sm" variant="primary" className="text-xs! max-sm:px-2!" leadingIcon={<IconCheck size={13} />} disabled={busy || disabled} onClick={() => void decide(true)}>{accept}</Button>
+          <Button size="sm" variant="primary" className="text-xs! max-sm:px-2!" leadingIcon={<IconCheck size={13} />} disabled={busy || disabled || acceptDisabled} onClick={() => void decide(true)}>{accept}</Button>
         </div>
       </div>
-      <p className="text-pretty text-xs text-[var(--color-text-soft)]">{description}</p>
+      {description ? <p className="text-pretty text-xs text-[var(--color-text-soft)]">{description}</p> : null}
       {children}
-      {failure ? <ReviewError message={failure} /> : null}
+      {failure ? <ReviewError message={failure} recovery={recovery} /> : null}
     </section>
   );
 }

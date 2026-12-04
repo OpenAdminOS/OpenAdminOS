@@ -79,7 +79,7 @@ lines.on("line", (line) => {
             break;
           }
           case "desktop_capture":
-            result = { mimeType: "image/png", width: 1, height: 1, png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKTUAAAAASUVORK5CYII=" };
+            result = { mimeType: "image/png", width: 1, height: 1, outline: { left: 0, top: 0, right: 1, bottom: 1 }, png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKTUAAAAASUVORK5CYII=" };
             break;
           case "desktop_focus":
             if (scenario.focusFails) {

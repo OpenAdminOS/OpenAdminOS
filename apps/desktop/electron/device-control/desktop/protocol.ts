@@ -56,7 +56,7 @@ export interface DesktopElement {
 }
 
 export interface DesktopSnapshot { windowId: string; elements: DesktopElement[]; truncated: boolean }
-export interface DesktopCapture { mimeType: "image/png"; png: string; width: number; height: number }
+export interface DesktopCapture { mimeType: "image/png"; png: string; width: number; height: number; outline?: DesktopBounds | null }
 export interface DesktopApp { appId: string; name: string; image?: string }
 export interface DesktopToolDefinition { name: string; description: string; inputSchema: object }
 

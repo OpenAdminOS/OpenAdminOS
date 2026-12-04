@@ -306,6 +306,13 @@ export class DesktopControlSession {
         if (capture.mimeType !== "image/png" || typeof capture.png !== "string") throw new Error("Invalid capture");
         screenshotSha256 = await saveDeviceControlPng(capture.png, this.options.appDataDir, this.clock.now(), 1600);
         action.screenshot = `data:image/png;base64,${capture.png}`;
+        if (capture.outline && capture.width > 0 && capture.height > 0) {
+          const { left, top, right, bottom } = capture.outline;
+          action.screenshotFocus = {
+            x: (left + right) / (2 * capture.width),
+            y: (top + bottom) / (2 * capture.height),
+          };
+        }
       } catch {
         throw new DeviceControlRefusal("screenshot", "The desktop screenshot could not be saved. Check free disk space and app data folder permissions, then try again.");
       }
@@ -362,6 +369,11 @@ export class DesktopControlSession {
       kind: "app", image: window.processImage,
       name: window.appName || (window.processImage.toLowerCase() === "explorer.exe" ? "File Explorer" : win32.parse(window.processImage).name),
     } as const;
+    const key = "key" in args ? args.key : undefined;
+    const editingKey = key === "Delete" || key === "Backspace";
+    if (editingKey && target.image.toLowerCase() === "explorer.exe") {
+      throw new DeviceControlRefusal("not-allowed", "Use Delete and Backspace yourself in File Explorer.");
+    }
     await this.allow(helper, target, window);
     this.ensureActive();
     if (tool === "desktop_snapshot" || tool === "desktop_find") {
@@ -373,8 +385,7 @@ export class DesktopControlSession {
     }
     if (tool === "desktop_focus") return helper.call(tool, { windowId });
 
-    const key = "key" in args ? args.key : undefined;
-    const confirmsKey = key === "Enter" || key === "Space";
+    const confirmsKey = key === "Enter" || key === "Space" || editingKey;
     const snapshot = confirmsKey ? await helper.call("desktop_snapshot", { windowId }) : this.snapshot;
     if (!snapshot || snapshot.windowId !== windowId) throw stale();
     if (tool === "desktop_invoke" || tool === "desktop_type" || (tool === "desktop_key" && confirmsKey)) {
