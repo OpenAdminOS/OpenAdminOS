@@ -3,8 +3,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { REDACTION_CATEGORIES, type RedactionCategories } from "@openadminos/agent-sdk";
 
 import { createCodexProcessEnv, createCodexLlm, probeCodexLlm } from "./llm-codex.js";
+import { CodexCliError } from "./codex-failure.js";
+import { HostedRedactionSession, withHostedRedaction } from "./redaction.js";
 import { CliWatchdogError } from "./cli-watchdog.js";
 
 describe("createCodexProcessEnv", () => {
@@ -85,7 +88,9 @@ describe("Codex sign-in detection", () => {
       try {
         const script = `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('codex-cli 0.100.0'); }
-else if (process.argv.slice(2).join(' ') === 'login status') { process.exit(${loggedIn ? 0 : 1}); }
+else if (process.argv.slice(2).join(' ') === 'login status') {
+  if (!${loggedIn}) { console.error('Not logged in'); process.exitCode = 1; }
+}
 else { process.exit(99); }
 `;
         let binaryPath = join(root, "codex");
@@ -103,11 +108,59 @@ else { process.exit(99); }
         const probe = await probeCodexLlm({ binaryPath, homePath: root });
         assert.equal(probe.installed, true);
         assert.equal(probe.ready, loggedIn);
+        if (!loggedIn) {
+          assert.equal(probe.failure, "signed-out");
+          assert.match(probe.detail ?? "", /Run `codex login` in a terminal, then test the provider again in Settings/);
+        }
       } finally { await rm(root, { recursive: true, force: true }); }
     });
   }
 });
 
+
+it("reports a failed JSON turn through hosted redaction with empty stderr", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-failure-"));
+  try {
+    const script = `#!/usr/bin/env node
+if (process.argv.includes('--version')) {
+  console.log('codex-cli 0.100.0');
+} else {
+  process.stdin.resume();
+  console.log('CLI diagnostic before the failed turn');
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Partial response content' } }));
+  process.stdout.write(JSON.stringify({
+    type: 'turn.failed',
+    error: { message: 'HTTP 403: {"detail":"Workspace policy disabled Codex for ORG_1."}' }
+  }));
+  process.exitCode = 1;
+}
+`;
+    let binaryPath = join(root, "codex");
+    if (process.platform === "win32") {
+      binaryPath += ".cmd";
+      const folder = join(root, "node_modules/@openai/codex/bin");
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "codex.js"), script);
+      await writeFile(binaryPath, "@exit /b 99\r\n");
+    } else {
+      await writeFile(binaryPath, script);
+      await chmod(binaryPath, 0o755);
+    }
+    const categories = Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, true])) as RedactionCategories;
+    const redaction = new HostedRedactionSession({ categories, redactSecrets: (text) => text });
+    const llm = withHostedRedaction(createCodexLlm({ binaryPath, homePath: root }), redaction);
+    await assert.rejects(llm.complete({ prompt: "Reply with a short greeting." }), (error) => {
+      assert.ok(error instanceof CodexCliError);
+      assert.equal(error.failure, "access-denied");
+      assert.match(error.message, /Ask your workspace admin to allow Codex/);
+      assert.doesNotMatch(error.message, /failed with code 1|ORG_1/);
+      assert.match(error.detail, /Workspace policy disabled Codex for \[identifier redacted\]/);
+      assert.match(error.detail, /CLI diagnostic before the failed turn/);
+      assert.doesNotMatch(error.detail, /Partial response content/);
+      return true;
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 it("isolates app completions from user hooks and tools while preserving the auth backend", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-isolation-"));

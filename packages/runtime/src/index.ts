@@ -93,6 +93,7 @@ export {
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
 export { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
+export { CodexCliError } from "./codex-failure.js";
 export {
   createClaudeCodeLlm,
   createClaudeCodeProcessEnv,

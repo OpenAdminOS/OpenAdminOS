@@ -37,6 +37,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Codex CLI failures in Chat and Settings explain what failed and how to recover.
+
 - Fixed server errors on the blog index and article pages caused by missing embedded images in the website deployment.
 
 - Keep Chat’s privacy footer on one line and show model destinations, tool hosts, and privacy details on demand.
