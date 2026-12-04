@@ -91,6 +91,8 @@ export function createAppleFoundationLlm(
     available: true,
     defaultModel,
     streamsIncrementally: true,
+    // This adapter only sends text.
+    acceptsImages: async () => false,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(opts)) {

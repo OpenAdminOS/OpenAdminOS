@@ -187,9 +187,23 @@ for (const provider of ["copilot", "gemini"] as const) {
     const f = await fixture(provider);
     try {
       const chunks = [];
-      for await (const chunk of create({ binaryPath: f.binaryPath }).stream({ prompt: '"A & B" | %PATH% $HOME', system: "Only supplied tenant evidence." })) chunks.push(chunk);
+      const llm = create({ binaryPath: f.binaryPath });
+      assert.equal(await llm.acceptsImages?.(), false);
+      const options = { prompt: '"A & B" | %PATH% $HOME', system: "Only supplied tenant evidence." };
+      for await (const chunk of llm.stream(options)) chunks.push(chunk);
       assert.equal(chunks.at(-1)?.accumulated, "Hello 🌍"); assert.equal(chunks.at(-1)?.done, true); assert.equal(chunks[0]?.done, false);
       const capture = await f.capture();
+      await llm.complete({ ...options, images: [] });
+      const second = await f.capture();
+      if (provider === "copilot") {
+        const request = ({ pid, sessionId, configDir, workingDirectory, ...fields }: typeof capture) => fields;
+        assert.deepEqual(request(second), request(capture));
+      } else {
+        const request = ({ pid, cwd, args, ...fields }: typeof capture) => ({
+          ...fields, args: args.map((arg: string) => arg.replace(cwd, "<working directory>")),
+        });
+        assert.deepEqual(request(second), request(capture));
+      }
       if (provider === "copilot") {
         assert.deepEqual(capture.availableTools, []); assert.equal(capture.enableFileHooks, false); assert.equal(capture.enableConfigDiscovery, false); assert.equal(capture.enableSkills, false); assert.equal(capture.remoteSession, "off");
         assert.equal(capture.systemMessage.content, "Only supplied tenant evidence.");

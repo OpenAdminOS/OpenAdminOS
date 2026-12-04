@@ -58,6 +58,7 @@ export interface OpenAiCompatibleServer {
    * the request for either server. Defaults to false.
    */
   stringErrors?: boolean;
+  acceptsImages?: (endpoint: string, model: string) => Promise<boolean>;
 }
 
 export interface OpenAiCompatibleFailure {
@@ -80,6 +81,8 @@ export interface OpenAiCompatibleModel {
 }
 
 export interface OpenAiCompatibleProviderOptions {
+  /** Optional direct transport for image-bearing requests to the on-device server. */
+  imageFetch?: typeof fetch;
   endpoint?: string;
   /** Stops the request, for the first-launch scan timeout. */
   signal?: AbortSignal;
@@ -201,6 +204,8 @@ export function createOpenAiCompatibleLlm(
     available: true,
     defaultModel,
     streamsIncrementally: true,
+    // Servers without an image capability probe only accept text.
+    acceptsImages: async (model = defaultModel) => model ? (await server.acceptsImages?.(endpoint, model)) === true : false,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       const model = opts.model ?? defaultModel;
       if (!model) {
@@ -216,16 +221,18 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       }
 
+      const images = server.acceptsImages && opts.images?.length ? opts.images : undefined;
+      const send = images ? options.imageFetch ?? fetch : fetch;
       let response: Response;
       try {
         await ensureListed(model, controller.signal, opts.signal);
         try {
-          response = await fetch(url, {
+          response = await send(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(createChatRequestBody({ ...opts, model, stream: false })),
+            body: JSON.stringify(createChatRequestBody({ ...opts, images, model, stream: false })),
             signal: controller.signal,
-            redirect: modelServerRedirect(url),
+            redirect: images ? "error" : modelServerRedirect(url),
           });
         } catch (error) {
           throw requestError(error, url, opts.signal);
@@ -272,16 +279,18 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       }
 
+      const images = server.acceptsImages && opts.images?.length ? opts.images : undefined;
+      const send = images ? options.imageFetch ?? fetch : fetch;
       let response: Response;
       try {
         await ensureListed(model, controller.signal, opts.signal);
         try {
-          response = await fetch(url, {
+          response = await send(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(createChatRequestBody({ ...opts, model, stream: true })),
+            body: JSON.stringify(createChatRequestBody({ ...opts, images, model, stream: true })),
             signal: controller.signal,
-            redirect: modelServerRedirect(url),
+            redirect: images ? "error" : modelServerRedirect(url),
           });
         } catch (error) {
           throw requestError(error, url, opts.signal);
@@ -557,11 +566,18 @@ function allModelIds(data: OpenAiCompatibleModel[]): string[] {
 function createChatRequestBody(
   opts: LlmOptions & { model: string; stream: boolean },
 ): Record<string, unknown> {
-  const messages: { role: string; content: string }[] = [];
+  type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+  const messages: { role: string; content: string | ContentPart[] }[] = [];
   if (opts.system) {
     messages.push({ role: "system", content: opts.system });
   }
-  messages.push({ role: "user", content: opts.prompt });
+  const content: string | ContentPart[] = opts.images?.length ? [
+    { type: "text", text: opts.prompt },
+    ...opts.images.map((image): ContentPart => ({
+      type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.base64}` },
+    })),
+  ] : opts.prompt;
+  messages.push({ role: "user", content });
 
   const body: Record<string, unknown> = {
     model: opts.model,

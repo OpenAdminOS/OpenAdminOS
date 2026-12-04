@@ -54,7 +54,7 @@ describe("IT policy in the renderer", () => {
     const managedPolicy: ManagedPolicyStatus = {
       files, issues: [], sources: { windowsMcp: "machine", macosMcp: "user" }, locked: ["windowsMcp"],
       values: {
-        windowsMcp: { portal: "write", desktop: "off", portals: ["intune"], blockedApps: ["example.exe"] },
+        windowsMcp: { portal: "write", desktop: "off", portals: ["intune"], blockedApps: ["example.exe"], hostedCaptures: "off" },
         macosMcp: { portal: "read" },
       },
     };
@@ -66,7 +66,8 @@ describe("IT policy in the renderer", () => {
     const panel = within(await screen.findByRole("region", { name: "IT policy" }));
     for (const [label, value] of [
       ["Windows MCP portal", "Write"], ["Windows MCP desktop", "Off"], ["Windows MCP portals", "Intune"],
-      ["Windows MCP blocked apps", "example.exe"], ["macOS MCP portal", "Read"],
+      ["Windows MCP blocked apps", "example.exe"], ["Windows MCP hosted captures", "Off"],
+      ["macOS MCP portal", "Read"], ["macOS MCP hosted captures", "Ask each time"],
     ]) {
       expect(panel.getByText(label).nextElementSibling).toHaveTextContent(value);
     }

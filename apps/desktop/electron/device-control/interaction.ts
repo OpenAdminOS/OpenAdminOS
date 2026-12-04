@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlActionConfirmation,
+  ActiveDeviceControlSession, DeviceControlCaptureConsent, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlActionConfirmation,
 } from "@openadminos/agent-sdk";
 import { DeviceControlRefusal } from "./refusal.js";
 import { systemClock, type SessionClock } from "./write-gate.js";
@@ -64,6 +64,7 @@ export class DeviceControlInteraction {
   readonly approvals: PendingDecisions<DeviceControlApproval>;
   readonly clicks: PendingDecisions<DeviceControlClickConfirmation>;
   readonly actions: PendingDecisions<DeviceControlActionConfirmation>;
+  readonly captures: PendingDecisions<DeviceControlCaptureConsent>;
   private active?: ActiveDeviceControlSession;
   private stopActive?: (reason?: "app-quit") => Promise<void>;
   bounds?: Electron.Rectangle;
@@ -72,6 +73,7 @@ export class DeviceControlInteraction {
     this.approvals = new PendingDecisions(clock, changed, "This Allow request has expired. Ask Chat to open the app or portal again.");
     this.clicks = new PendingDecisions(clock, changed, "This portal request has expired. Ask Chat to open the portal again.");
     this.actions = new PendingDecisions(clock, changed, "The confirmation expired. Ask Chat to prepare the action again.");
+    this.captures = new PendingDecisions(clock, changed, "The capture request expired. Ask Chat to try again.");
   }
 
   sessions(): ActiveDeviceControlSession[] {
@@ -94,6 +96,7 @@ export class DeviceControlInteraction {
     this.approvals.cancel(id);
     this.clicks.cancel(id);
     this.actions.cancel(id);
+    this.captures.cancel(id);
     this.changed();
   }
 

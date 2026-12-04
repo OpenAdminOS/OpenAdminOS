@@ -143,6 +143,7 @@
         "portal": { "enum": ["off", "read", "write"], "default": "write" },
         "desktop": { "enum": ["off", "read", "write"], "default": "write" },
         "blockedApps": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "hostedCaptures": { "enum": ["ask", "off"], "default": "ask" },
         "portals": {
           "type": "array",
           "items": { "enum": ["intune", "entra", "m365-admin", "azure", "defender", "purview", "exchange-admin", "teams-admin"] }

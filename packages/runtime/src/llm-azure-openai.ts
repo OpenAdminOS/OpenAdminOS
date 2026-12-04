@@ -69,6 +69,8 @@ export function createAzureOpenAiLlm(
     available: Boolean(endpoint && deployment && apiVersion && apiKey),
     defaultModel,
     streamsIncrementally: true,
+    // This adapter only sends text.
+    acceptsImages: async () => false,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       assertConfigured({ endpoint, deployment, apiVersion, apiKey });
       const url = buildChatCompletionsUrl({ endpoint, deployment, apiVersion });

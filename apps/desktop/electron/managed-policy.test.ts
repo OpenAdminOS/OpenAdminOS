@@ -100,8 +100,8 @@ describe("policy parsing", () => {
         novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
         novaMemory: "off",
         novaScreen: "local",
-        windowsMcp: { portal: "read", portals: ["intune"] },
-        macosMcp: { desktop: "off", blockedApps: ["example"] },
+        windowsMcp: { portal: "read", portals: ["intune"], hostedCaptures: "ask" },
+        macosMcp: { desktop: "off", blockedApps: ["example"], hostedCaptures: "off" },
         redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
       }),
     });
@@ -121,8 +121,8 @@ describe("policy parsing", () => {
       novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
       novaMemory: "off",
       novaScreen: "local",
-      windowsMcp: { portal: "read", portals: ["intune"] },
-      macosMcp: { desktop: "off", blockedApps: ["example"] },
+      windowsMcp: { portal: "read", portals: ["intune"], hostedCaptures: "ask" },
+      macosMcp: { desktop: "off", blockedApps: ["example"], hostedCaptures: "off" },
       redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
     });
     // No lock list: every key the file sets is locked.
@@ -336,4 +336,15 @@ describe("policy schema", () => {
     assert.deepEqual(schema.$defs.publicReferenceId!.enum, catalog.publicReferenceIds);
     assert.deepEqual(schema.$defs.settingKey!.enum, [...MANAGED_POLICY_SETTING_KEYS]);
   });
+});
+
+it("invalid hosted capture policy fails closed for both device controls", () => {
+  const parsed = parsePolicyFile("machine", MACHINE, JSON.stringify({
+    windowsMcp: { desktop: "read", hostedCaptures: true },
+    macosMcp: { hostedCaptures: "allow" },
+  }), catalog);
+  assert.deepEqual(parsed.values.windowsMcp, { desktop: "read", hostedCaptures: "off" });
+  assert.deepEqual(parsed.values.macosMcp, { hostedCaptures: "off" });
+  assert.equal(parsed.issues.length, 2);
+  assert.ok(parsed.issues.every(issue => issue.message.includes('must be "ask" or "off"')));
 });

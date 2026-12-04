@@ -1452,6 +1452,7 @@ export function withSelfTrainingOverlay(base: RunLlmApi, overlay: string): RunLl
       return base.streamsIncrementally;
     },
     ...(base.contextWindow ? { contextWindow: (model?: string) => base.contextWindow!(model) } : {}),
+    ...(base.acceptsImages ? { acceptsImages: (model?: string) => base.acceptsImages!(model) } : {}),
     // The run's size check counts this, so it sees the request as sent.
     systemSuffix: [base.systemSuffix, overlay].filter(Boolean).join("\n\n"),
     complete: (options) => base.complete({ ...options, system: composeSystem(options.system) }),

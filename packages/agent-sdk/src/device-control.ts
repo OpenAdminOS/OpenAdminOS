@@ -78,3 +78,16 @@ export interface DeviceControlActionConfirmation {
 
 export type DeviceControlApprovalDecision = "allow" | "deny";
 export type DeviceControlClickDecision = "confirm" | "cancel";
+
+export interface DeviceControlCaptureConsent {
+  id: string;
+  sessionId: string;
+  conversationId: string;
+  surface: "desktop";
+  target: DeviceControlApp;
+  screenshot: string;
+  provider: { name: string; kind: "hosted"; destination: string };
+  expiresAt: string;
+}
+
+export type DeviceControlCaptureDecision = "send" | "skip";

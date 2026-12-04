@@ -114,6 +114,8 @@ export async function probeCopilotLlm(options: CopilotProviderOptions = {}): Pro
 export function createCopilotLlm(options: CopilotProviderOptions = {}): RunLlmApi {
   return {
     available: true, defaultModel: options.defaultModel, streamsIncrementally: true,
+    // This adapter only sends text.
+    acceptsImages: async () => false,
     async complete(input) {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(input)) last = chunk;

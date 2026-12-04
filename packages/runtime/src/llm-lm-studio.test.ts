@@ -687,3 +687,39 @@ describe("parseLmStudioContextOverflow", () => {
     assert.equal(parseLmStudioContextOverflow("Invalid model identifier"), undefined);
   });
 });
+
+it("recognizes v0 vision models and sends OpenAI-compatible image parts", async () => {
+  const bodies: string[] = [];
+  await withFetch(async (input, init) => {
+    if (String(input).endsWith("/api/v0/models")) {
+      return jsonResponse({ data: [{ id: "vision-model", type: "vlm" }, { id: "text-model", type: "llm" }] });
+    }
+    assert.match(String(input), /\/v1\/chat\/completions$/);
+    bodies.push(String(init?.body));
+    return jsonResponse({ choices: [{ message: { content: "OK" } }] });
+  }, async () => {
+    let direct = 0;
+    const llm = createLmStudioLlm({
+      defaultModel: "vision-model",
+      imageFetch: (input, init) => { direct++; return fetch(input, init); },
+    });
+    assert.equal(await llm.acceptsImages?.(), true);
+    assert.equal(await llm.acceptsImages?.("text-model"), false);
+    assert.equal(await llm.acceptsImages?.("missing-model"), false);
+    const options = { prompt: "Describe the capture", system: "Use supplied evidence" };
+    await llm.complete(options);
+    await llm.complete({ ...options, images: [] });
+    await llm.complete({ ...options, images: [{ mimeType: "image/png", base64: "c2FtcGxl" }] });
+    assert.equal(direct, 1);
+    const baseline = { model: "vision-model", messages: [
+      { role: "system", content: options.system }, { role: "user", content: options.prompt },
+    ], stream: false };
+    assert.equal(bodies[0], JSON.stringify(baseline));
+    assert.equal(bodies[0], bodies[1]);
+    assert.deepEqual(JSON.parse(bodies[2] ?? ""), {
+      ...baseline, messages: [baseline.messages[0], { role: "user", content: [
+        { type: "text", text: options.prompt }, { type: "image_url", image_url: { url: "data:image/png;base64,c2FtcGxl" } },
+      ] }],
+    });
+  });
+});

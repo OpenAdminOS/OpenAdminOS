@@ -2,6 +2,7 @@ import { useNavigate } from "react-router";
 
 import { POLICY_COPY } from "../copy";
 import {
+  DEFAULT_HOSTED_CAPTURES,
   MANAGED_POLICY_SETTING_KEYS,
   providerCatalog,
   type ManagedPolicyIssue,
@@ -139,7 +140,12 @@ export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) 
     if (key === "windowsMcp" || key === "macosMcp") {
       const devicePolicy = policy.values[key];
       if (!devicePolicy) return [];
-      return (["portal", "desktop", "portals", "blockedApps"] as const).flatMap((setting) => {
+      const captures = {
+        key,
+        label: `${label} ${POLICY_COPY.deviceControlSetting.hostedCaptures}`,
+        text: POLICY_COPY.hostedCaptures[devicePolicy.hostedCaptures ?? DEFAULT_HOSTED_CAPTURES],
+      };
+      const surfaces = (["portal", "desktop", "portals", "blockedApps"] as const).flatMap((setting) => {
         const value = devicePolicy[setting];
         if (value === undefined) return [];
         const text = Array.isArray(value)
@@ -147,6 +153,7 @@ export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) 
           : POLICY_COPY.deviceControlMode[value];
         return [{ key, label: `${label} ${POLICY_COPY.deviceControlSetting[setting]}`, text }];
       });
+      return [...surfaces, captures];
     }
     return policy.values[key] === undefined ? [] : [{ key, label, text: valueText(policy, key, referenceName) }];
   });

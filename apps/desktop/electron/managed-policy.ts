@@ -660,6 +660,13 @@ function parseDeviceControlPolicy(
         issue(`"${key}.${field}" must be "off", "read" or "write". This surface is off until corrected.`, value);
         policy[field] = "off";
       }
+    } else if (field === "hostedCaptures") {
+      if (value.kind === "string" && (value.value === "ask" || value.value === "off")) {
+        policy.hostedCaptures = value.value;
+      } else {
+        issue(`"${key}.hostedCaptures" must be "ask" or "off". Hosted captures are off until corrected.`, value);
+        policy.hostedCaptures = "off";
+      }
     } else if (field === "portals" || field === "blockedApps") {
       const entries: string[] = [];
       let valid = value.kind === "array";
@@ -679,7 +686,7 @@ function parseDeviceControlPolicy(
       policy[field] = field === "portals" || valid ? [...new Set(entries)] : [];
       if (field === "blockedApps" && !valid) invalidApps = true;
     } else {
-      issue(`"${key}" does not read "${field}". Use portal, desktop, blockedApps or portals.`, keyPosition);
+      issue(`"${key}" does not read "${field}". Use portal, desktop, blockedApps, hostedCaptures or portals.`, keyPosition);
     }
   }
   if (invalidApps) policy.desktop = "off";

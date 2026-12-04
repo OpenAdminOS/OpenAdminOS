@@ -84,10 +84,14 @@ export interface ManagedNovaCapabilities {
 
 export type ManagedDeviceControlMode = "off" | "read" | "write";
 
+// TODO(ugur): confirm the hosted capture default ("ask")
+export const DEFAULT_HOSTED_CAPTURES = "ask";
+
 export interface ManagedDeviceControlPolicy {
   portal?: ManagedDeviceControlMode;
   desktop?: ManagedDeviceControlMode;
   blockedApps?: string[];
+  hostedCaptures?: "ask" | "off";
   portals?: string[];
 }
 
