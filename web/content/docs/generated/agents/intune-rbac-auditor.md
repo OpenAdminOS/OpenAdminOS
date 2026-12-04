@@ -21,7 +21,7 @@ Reviews effective Intune device access, approval coverage, and scoped hardening 
 | Preferred model | `not pinned` |
 | Minimum app version | `0.8.0` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-04 · `0c6f4410` |
+| Last changed | 2026-12-04 · `346bda4f` |
 
 ## Execution
 
@@ -37,7 +37,6 @@ This agent runs `agent.mjs` inside the experimental `mxc` sandbox. The Graph and
 | Read roleAssignments | `GET /deviceManagement/roleAssignments` | `DeviceManagementRBAC.Read.All` |
 | Read role assignment details | `GET /deviceManagement/roleAssignments/{id}` | `DeviceManagementRBAC.Read.All` |
 | Read scopeTags | `GET /deviceManagement/roleScopeTags` | `DeviceManagementRBAC.Read.All` |
-| Read scope tag assignments | `GET /deviceManagement/roleScopeTags/{id}/assignments` | `DeviceManagementRBAC.Read.All` |
 | Read maaPolicies | `GET /deviceManagement/operationApprovalPolicies` | `DeviceManagementRBAC.Read.All` |
 | Read scriptPolicies | `GET /deviceManagement/deviceManagementScripts` | `DeviceManagementScripts.Read.All` |
 | Read remediations | `GET /deviceManagement/deviceHealthScripts` | `DeviceManagementScripts.Read.All` |
