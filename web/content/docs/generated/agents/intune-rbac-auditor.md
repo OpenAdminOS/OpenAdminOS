@@ -21,7 +21,7 @@ Reviews effective Intune device access, approval coverage, and scoped hardening 
 | Preferred model | `not pinned` |
 | Minimum app version | `0.8.0` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-04 · `345206b7` |
+| Last changed | 2026-12-04 · `b1f231a9` |
 
 ## Execution
 
