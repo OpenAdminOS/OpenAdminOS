@@ -6,6 +6,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Integrated macOS MCP desktop control with Chat approvals, Finder confirmation rules, and permission notices. Live desktop use remains gated on macOS verification.
+
+- Added the native macOS MCP desktop helper with window snapshots, capture, input safeguards and a Stop control ahead of Chat integration.
+
 - Added per-capture consent for Windows MCP window images sent from Chat to hosted vision models.
 
 - Added inline Windows MCP desktop approvals and action reviews in Chat, including capture previews and confirmation for Delete and Backspace in supported apps.

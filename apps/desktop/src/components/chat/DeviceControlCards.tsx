@@ -1,3 +1,4 @@
+import type { DeviceControlPermission, DeviceControlPermissionNotice } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { ipcErrorMessage } from "../../shared/ipc-error";
@@ -83,19 +84,22 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
   const clicks = useDeviceControlList(api?.listDeviceControlClickConfirmations);
   const actions = useDeviceControlList(api?.listDeviceControlActionConfirmations);
   const captures = useDeviceControlList(api?.listDeviceControlCaptureConsents);
+  const permissions = useDeviceControlList(api?.listDeviceControlPermissionNotices);
   const [failed, setFailed] = useState<{ id: string; message: string; recovery?: string } | null>(null);
   const [expired, setExpired] = useState<{ message: string; recovery?: string } | null>(null);
   const region = useRef<HTMLDivElement>(null);
   const pendingApprovals = approvals.items.filter((item) => item.conversationId === conversationId);
   const pendingClicks = clicks.items.filter((item) => item.session.conversationId === conversationId);
   const pendingActions = actions.items.filter((item) => item.conversationId === conversationId);
+  const permissionNotices = permissions.items.filter((item) => item.conversationId === conversationId);
   const pendingCaptures = captures.items.filter((item) => item.conversationId === conversationId);
   const lastReview = useRef<{ expiresAt: string; kind: "portal" | "desktop" | "action" | "capture" } | undefined>(undefined);
   const latestReview = pendingCaptures.at(-1) ?? pendingActions.at(-1) ?? pendingApprovals.at(-1);
   const latestId = latestReview?.id;
   const latestExpiry = latestReview?.expiresAt;
-  const latestKind = latestReview && ("verb" in latestReview ? "action" : "mcp" in latestReview ? latestReview.surface : "capture");
-  const lastId = pendingCaptures.at(-1)?.id ?? pendingActions.at(-1)?.id ?? pendingClicks.at(-1)?.id ?? latestReview?.id;
+  const latestKind = latestReview && ("verb" in latestReview ? "action" : "mode" in latestReview ? latestReview.surface : "capture");
+  const lastId = pendingCaptures.at(-1)?.id ?? pendingActions.at(-1)?.id ?? pendingClicks.at(-1)?.id
+    ?? latestReview?.id ?? permissionNotices.at(-1)?.id;
 
   useEffect(() => {
     const previous = lastReview.current;
@@ -118,7 +122,7 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
     setFailed(message === null ? null : { id, message, recovery });
   }
 
-  if (!lastId && !failed && !expired && !approvals.error && !clicks.error && !actions.error && !captures.error) return null;
+  if (!lastId && !failed && !expired && !approvals.error && !clicks.error && !actions.error && !captures.error && !permissions.error) return null;
   const activeFailure = failed && ![...pendingApprovals, ...pendingClicks, ...pendingActions, ...pendingCaptures].some(({ id }) => id === failed.id)
     ? failed : null;
   const notice = activeFailure ?? expired;
@@ -128,8 +132,9 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
       {pendingClicks.map((click) => <ClickCard key={click.id} click={click} onError={failedDecision} />)}
       {pendingActions.map((action) => <ActionCard key={action.id} action={action} onError={failedDecision} />)}
       {pendingCaptures.map((capture) => <CaptureConsentCard key={capture.id} capture={capture} onError={failedDecision} />)}
+      {permissionNotices.map((notice) => <PermissionCard key={notice.id} notice={notice} />)}
       {notice ? <ReviewError {...notice} onDismiss={() => { setExpired(null); setFailed(null); }} /> : null}
-      {[approvals, clicks, actions, captures].map((list, index) => list.error ? (
+      {[approvals, clicks, actions, captures, permissions].map((list, index) => list.error ? (
         <div key={index} role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
           <span className="text-pretty">{list.error}</span>
           <Button size="sm" variant="secondary" className="text-xs!" onClick={list.reload}>Retry</Button>
@@ -264,7 +269,7 @@ function ActionCard({ action, onError }: { action: DeviceControlActionConfirmati
     <ReviewCard
       desktopKind="action"
       title={title}
-      meta="Windows MCP · Desktop action"
+      meta={`${action.mcp?.name ?? "Windows MCP"} · Desktop action`}
       accept="Confirm"
       reject="Cancel"
       disabled={countdown.expired}
@@ -278,7 +283,9 @@ function ActionCard({ action, onError }: { action: DeviceControlActionConfirmati
       }}
       onError={(message) => onError(action.id, message, RETRY_DESKTOP)}
     >
-      {action.screenshot ? <CapturePreview screenshot={action.screenshot} focus={action.screenshotFocus} app={action.target.name} /> : null}
+      {action.screenshot ? <CapturePreview screenshot={action.screenshot} focus={action.screenshotFocus} app={action.target.name} />
+        : action.noCaptureReason === "screen-recording-denied"
+          ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">No capture: Screen Recording is off.</p> : null}
       <PropertyPanel rows={[
         ["App", appProperty(action.target)],
         ...(action.role || action.name ? [["Element", <>{action.role ? <PropertyChip>{action.role}</PropertyChip> : null}{action.name ? <span>{action.name}</span> : null}</>]] as const : []),
@@ -306,7 +313,7 @@ function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptur
     <ReviewCard
       desktopKind="capture"
       title={`Send this capture to ${capture.provider.name}?`}
-      meta="Windows MCP · Window capture"
+      meta={`${capture.mcp?.name ?? "Windows MCP"} · Window capture`}
       accept="Send"
       reject="Skip"
       disabled={countdown.expired}
@@ -325,6 +332,49 @@ function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptur
       <p className="text-pretty text-xs text-[var(--color-text-muted)]">Check the preview for names, IDs and other data before you send it.</p>
       {countdown.expired ? <ReviewError message={CAPTURE_EXPIRED} recovery={RETRY_DESKTOP} /> : null}
     </ReviewCard>
+  );
+}
+
+function PermissionCard({ notice }: { notice: DeviceControlPermissionNotice }) {
+  const title = "macOS MCP needs permission to control this Mac";
+  const api = window.openAdminOS;
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const rows = [
+    { permission: "accessibility", label: "Accessibility", granted: notice.permissions.accessibility === "granted" },
+    { permission: "screen-recording", label: "Screen Recording", granted: notice.permissions.screenRecording === "granted" },
+  ] satisfies { permission: DeviceControlPermission; label: string; granted: boolean }[];
+
+  async function run(permission?: DeviceControlPermission) {
+    setBusy(true);
+    setFailure(null);
+    try {
+      const pending = permission ? api?.openDeviceControlPermissionSettings?.(permission) : api?.recheckDeviceControlPermissions?.(notice.id);
+      if (!pending) throw new Error("Update OpenAdminOS to manage these permission settings from Chat.");
+      await pending;
+    } catch (caught) {
+      setFailure(ipcErrorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label={title} data-device-control-permissions="" className="grid min-w-0 gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+      <div>
+        <h2 className="text-balance break-words text-xs font-medium">{title}</h2>
+        <p className="mt-0.5 text-pretty text-[11px] leading-4 text-[var(--color-text-muted)]">macOS MCP · System Settings</p>
+      </div>
+      <PropertyPanel rows={rows.map(({ label, granted }) => [label, <PropertyChip>{granted ? "On" : "Off"}</PropertyChip>])} />
+      <p className="text-pretty text-xs text-[var(--color-text-muted)]">macOS asks for these once for OpenAdminOS. Turn them on in System Settings, then check again.</p>
+      <div className="flex flex-wrap gap-1.5">
+        {rows.filter(({ granted }) => !granted).map(({ permission, label }) => (
+          <Button key={permission} size="sm" variant="secondary" className="text-xs!" disabled={busy} onClick={() => void run(permission)}>Open {label} settings</Button>
+        ))}
+        <Button size="sm" variant="primary" className="text-xs!" disabled={busy} onClick={() => void run()}>Check again</Button>
+      </div>
+      {failure ? <div role="alert" className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-pretty text-xs text-[var(--color-danger)]">{failure}</div> : null}
+    </section>
   );
 }
 

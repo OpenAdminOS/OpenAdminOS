@@ -1,4 +1,5 @@
-import { DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase } from "./device-control/interaction.js";
+import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
+import { DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
 import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
@@ -389,6 +390,10 @@ let mainWindowLoad: Promise<void> | undefined;
 let companionWindow: BrowserWindow | null = null;
 let menuBarTray: Tray | null = null;
 let store: AppStateStore;
+const openDeviceControlPermissionSettings = deviceControlPermissionSettings(
+  process.platform, prompt => systemPreferences.isTrustedAccessibilityClient(prompt), url => shell.openExternal(url),
+);
+
 const deviceControlInteraction = new DeviceControlInteraction(() => {
   try {
     deviceControlIndicator.sync();
@@ -1503,7 +1508,13 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
         block: ${JSON.stringify(block)},
         container: "nearest",
       })`);
-      if (slug === "chat-desktop-confirm" || slug === "chat-desktop-typed-phrase" || slug === "chat-capture-consent") {
+      if (slug === "macos-details" && width === 390) {
+        await window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.querySelector("section")?.scrollIntoView({
+          block: "end",
+          container: "nearest",
+        })`);
+      }
+      if (slug === "chat-desktop-confirm" || slug.endsWith("typed-phrase") || slug === "chat-capture-consent") {
         await window.webContents.executeJavaScript(`(async () => {
           const card = document.querySelector(${JSON.stringify(selector)});
           const preview = card?.querySelector("img");
@@ -1511,7 +1522,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
           await preview.decode();
           const label = [...card.querySelectorAll("label")].find(label => label.textContent.trim() === "Confirmation phrase");
           const phrase = label?.control;
-          if (${slug === "chat-desktop-typed-phrase"} && (!label?.getClientRects().length || !(phrase instanceof HTMLInputElement) || phrase.value !== "")) {
+          if (${slug.endsWith("typed-phrase")} && (!label?.getClientRects().length || !(phrase instanceof HTMLInputElement) || phrase.value !== "")) {
             throw new Error("Missing labeled, empty desktop confirmation phrase field.");
           }
           const transcript = card.closest('[role="log"]');
@@ -1642,18 +1653,20 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     const screenshot = syntheticDesktopConfirmationPng();
     const confirmShot = async (
       slug: string, session: Extract<ActiveDeviceControlSession, { surface: "desktop" }> & { target: DeviceControlApp },
-      fields: Pick<DeviceControlActionConfirmation, "name" | "fileName" | "fileType" | "requiresTypedPhrase" | "typedPhrase">,
+      fields: Pick<DeviceControlActionConfirmation, "name" | "fileName" | "fileType" | "requiresTypedPhrase" | "typedPhrase" | "noCaptureReason">,
     ) => {
       setSession(session);
       const confirmation = deviceControlInteraction.actions.request({
-        sessionId: session.id, conversationId, surface: "desktop", target: session.target,
-        verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button", screenshot,
-        screenshotFocus: { x: 318 / 400, y: 175 / 220 }, ...fields,
+        sessionId: session.id, conversationId: session.conversationId, surface: "desktop", mcp: session.mcp, target: session.target,
+        verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button",
+        ...(fields.noCaptureReason ? {} : { screenshot, screenshotFocus: { x: 318 / 400, y: 175 / 220 } }),
+        ...fields,
       }, session.id);
       try {
-        const expected = [`Confirm: ${fields.name}`, `Windows MCP is controlling ${session.target.name} · Read and write`];
+        const expected = [`Confirm: ${fields.name}`, `${session.mcp.name} is controlling ${session.target.name} · Read and write`];
+        if (fields.noCaptureReason) expected.push("No capture: Screen Recording is off.");
         if (fields.typedPhrase) expected.push(`Type ${fields.typedPhrase} to confirm.`);
-        await shot(slug, route, expected, '[data-device-control-desktop-action]');
+        await shot(slug, `/chat/${session.conversationId}`, expected, '[data-device-control-desktop-action]');
       } finally {
         deviceControlInteraction.actions.cancel(session.id);
         await confirmation;
@@ -1679,6 +1692,49 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       deviceControlInteraction.captures.cancel(desktop.id);
       await consent;
     }
+
+    deviceControlInteraction.clearSession(current);
+    store.setDeviceControlCapturePlatform("darwin");
+    await store.setActiveProviderAndModel("ollama", smokeModelName);
+    if (!state.activeTenantId) throw new Error("The macOS capture needs the demo organization.");
+    const openNotes = store.seedDeviceControlCaptureConversation("Open Sample Notes on this Mac.", state.activeTenantId);
+    const openInstaller = store.seedDeviceControlCaptureConversation("Open Setup.pkg in Finder.", state.activeTenantId);
+    const saveNote = store.seedDeviceControlCaptureConversation("Save the current note in Sample Notes.", state.activeTenantId);
+    const macRoute = `/chat/${openNotes}`;
+    const windowsCaptureWindow = window;
+    window = await createWindow({ show: false, waitForLoad: true, captureMacDesktop: true });
+    window.show();
+    window.focus();
+    windowsCaptureWindow.destroy();
+    await shot("macos-details", "/marketplace?kind=mcp&server=macos", ["macOS MCP", "Confirmation rules", "Available", "Desktop mode", "Write", "Approve each window capture"], '[role="dialog"][aria-label="macOS MCP details"]');
+    await store.installMcpServer("macos", true);
+    const mac = {
+      ...desktop, id: randomUUID(), conversationId: openNotes, mcp: { id: "macos", name: "macOS MCP" },
+      target: { kind: "app", name: "Sample Notes", image: "com.example.SampleNotes" },
+    } as const satisfies ActiveDeviceControlSession;
+    deviceControlInteraction.noticePermissions(openNotes, { accessibility: "denied", screenRecording: "denied" }, "accessibility");
+    try {
+      await shot("macos-chat-permissions", macRoute, ["macOS MCP needs permission to control this Mac", "Open Accessibility settings", "Open Screen Recording settings", "Check again"], "[data-device-control-permissions]");
+    } finally {
+      deviceControlInteraction.clearPermissionNotice(openNotes);
+    }
+    const macAllow = deviceControlInteraction.approvals.request({
+      sessionId: mac.id, mcp: mac.mcp, surface: "desktop", target: mac.target, mode: mac.mode,
+      organization: null, conversationId: openNotes, provider: { name: "Ollama", kind: "local" },
+    }, mac.id);
+    try {
+      await shot("macos-chat-desktop-allow", macRoute, ["macOS MCP wants to use Sample Notes", "com.example.SampleNotes"], "[data-device-control-desktop-allow]");
+    } finally {
+      deviceControlInteraction.approvals.cancel(mac.id);
+      await macAllow;
+    }
+    await confirmShot("macos-chat-typed-phrase", {
+      ...mac, id: randomUUID(), conversationId: openInstaller, target: { kind: "app", name: "Finder", image: "com.apple.finder" },
+    }, { name: "Setup.pkg", fileName: "Setup.pkg", fileType: "Installer package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.PKG" });
+    await confirmShot("macos-chat-confirm-no-capture", { ...mac, conversationId: saveNote }, {
+      name: "Save note", requiresTypedPhrase: false, noCaptureReason: "screen-recording-denied",
+    });
+    await indicatorShot("macos-desktop-indicator", "macOS MCP is controlling Sample Notes · Read and write");
   } finally {
     deviceControlInteraction.clearSession(current);
   }
@@ -5871,7 +5927,9 @@ function armMainWindowRevealFallback(window: BrowserWindow, show: boolean): void
 
 let officeWindowMode: ReturnType<typeof officeFullscreen> | undefined;
 
-async function createWindow({ show = true, route, persistState = true, waitForLoad = false }: { show?: boolean; route?: string; persistState?: boolean; waitForLoad?: boolean } = {}) {
+async function createWindow({
+  show = true, route, persistState = true, waitForLoad = false, captureMacDesktop = false,
+}: { show?: boolean; route?: string; persistState?: boolean; waitForLoad?: boolean; captureMacDesktop?: boolean } = {}) {
   const persisted = await loadWindowState();
   const initialThemeColors =
     NATIVE_THEME_COLORS[nativeTheme.shouldUseDarkColors ? "dark" : "light"];
@@ -5934,7 +5992,10 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
     autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {
       preload: join(currentDir, "preload.cjs"),
-      additionalArguments: [...chatDateTimeArguments(), ...(isDeviceControlCapture ? ["--openadminos-device-control-capture"] : [])],
+      additionalArguments: [
+        ...chatDateTimeArguments(),
+        ...(isDeviceControlCapture ? [captureMacDesktop ? "--openadminos-mac-device-control-capture" : "--openadminos-device-control-capture"] : []),
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -5996,7 +6057,7 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
     : createdWindow.loadURL(initialRoute ? `${devServerUrl}/#${initialRoute}` : devServerUrl);
   if (isIntuneChatSmokeLaunch) void loadPromise.then(runIntuneChatSmoke).catch(failIntuneChatSmoke);
   if (isReportIssueSmokeLaunch) void loadPromise.then(runReportIssueSmoke).catch(failReportIssueSmoke);
-  if (isScreenshotCaptureLaunch) void loadPromise.then(runScreenshotCapture).catch(failScreenshotCapture);
+  if (isScreenshotCaptureLaunch && !captureMacDesktop) void loadPromise.then(runScreenshotCapture).catch(failScreenshotCapture);
   if (waitForLoad) {
     try {
       await loadPromise;
@@ -7627,12 +7688,7 @@ function registerIpcHandlers() {
   );
   const handleDeviceControl = (channel: string, arity: number | readonly number[], call: (...args: unknown[]) => unknown) => {
     ipcMain.handle(`openadminos:${channel}`, handleTrusted((event, ...args: unknown[]) => {
-      if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
-        throw new Error("Open the main window to review device control.");
-      }
-      if (typeof arity === "number" ? args.length !== arity : !arity.includes(args.length)) {
-        throw new Error("This device control request is invalid. Refresh Chat and try again.");
-      }
+      validateDeviceControlIpc(event, mainWindow?.webContents, args.length, arity);
       return call(...args);
     }));
   };
@@ -7642,6 +7698,9 @@ function registerIpcHandlers() {
   handleDeviceControl("list-device-control-click-confirmations", 0, () => deviceControlInteraction.clicks.list());
   handleDeviceControl("decide-device-control-click-confirmation", 2, (id, decision) =>
     deviceControlInteraction.clicks.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel")));
+  handleDeviceControl("list-device-control-permission-notices", 0, () => deviceControlInteraction.permissionNotices());
+  handleDeviceControl("open-device-control-permission-settings", 1, permission => openDeviceControlPermissionSettings(permission));
+  handleDeviceControl("recheck-device-control-permissions", 1, id => store.recheckDeviceControlPermissions(deviceControlIpcId(id)));
   handleDeviceControl("list-device-control-capture-consents", 0, () => deviceControlInteraction.captures.list());
   handleDeviceControl("decide-device-control-capture-consent", 2, (id, decision) =>
     deviceControlInteraction.captures.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "send", "skip")));
@@ -8786,12 +8845,13 @@ if (!gotLock) {
             const status = await readDevicePolicy();
             // The desktop cannot tell whether an unreadable file adds a restriction.
             if (status?.issues.some(issue => issue.key === undefined)) {
-              return { windowsMcp: { desktop: "off" as const } };
+              return { windowsMcp: { desktop: "off" as const }, macosMcp: { desktop: "off" as const } };
             }
             return status?.values;
           },
         } : {}),
       },
+      ...(process.platform === "darwin" ? { macosVersion: process.getSystemVersion() } : {}),
       ...(isDeviceControlCapture ? { deviceControlPlatform: "win32", deviceControlCapture: true } : {}),
       openBrowser: async (url: string) => {
         await shell.openExternal(url);

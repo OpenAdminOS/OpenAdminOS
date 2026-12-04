@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ActiveDeviceControlSession, DeviceControlCaptureConsent, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlActionConfirmation,
+  DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlPermissions, ActiveDeviceControlSession, DeviceControlCaptureConsent, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlActionConfirmation,
 } from "@openadminos/agent-sdk";
 import { DeviceControlRefusal } from "./refusal.js";
 import { systemClock, type SessionClock } from "./write-gate.js";
@@ -65,6 +65,7 @@ export class DeviceControlInteraction {
   readonly clicks: PendingDecisions<DeviceControlClickConfirmation>;
   readonly actions: PendingDecisions<DeviceControlActionConfirmation>;
   readonly captures: PendingDecisions<DeviceControlCaptureConsent>;
+  private readonly permissions = new Map<string, { notice: DeviceControlPermissionNotice; required: Set<DeviceControlPermission> }>();
   private active?: ActiveDeviceControlSession;
   private stopActive?: (reason?: "app-quit") => Promise<void>;
   bounds?: Electron.Rectangle;
@@ -74,6 +75,55 @@ export class DeviceControlInteraction {
     this.clicks = new PendingDecisions(clock, changed, "This portal request has expired. Ask Chat to open the portal again.");
     this.actions = new PendingDecisions(clock, changed, "The confirmation expired. Ask Chat to prepare the action again.");
     this.captures = new PendingDecisions(clock, changed, "The capture request expired. Ask Chat to try again.");
+  }
+
+  noticePermissions(conversationId: string, permissions: DeviceControlPermissions, required: DeviceControlPermission): void {
+    const current = this.permissions.get(conversationId);
+    const notice: DeviceControlPermissionNotice = {
+      kind: "permissions", id: current?.notice.id ?? randomUUID(), conversationId, permissions,
+    };
+    const requiredPermissions = current?.required ?? new Set<DeviceControlPermission>();
+    requiredPermissions.add(required);
+    this.permissions.set(conversationId, { notice, required: requiredPermissions });
+    this.changed();
+  }
+
+  permissionNotices(): DeviceControlPermissionNotice[] {
+    return [...this.permissions.values()].map(({ notice }) => structuredClone(notice));
+  }
+
+  async recheckPermissions(
+    id: string,
+    read: () => Promise<DeviceControlPermissions>,
+    audit: (result: { conversationId: string; outcome: "granted" | "denied" | "failed"; permissions?: DeviceControlPermissions }) => void,
+  ): Promise<void> {
+    const current = [...this.permissions.values()].find(({ notice }) => notice.id === id);
+    if (!current) throw new DeviceControlRefusal("notice-missing", "This permission notice has cleared. Ask Chat to try again.");
+    const { conversationId } = current.notice;
+    let permissions: DeviceControlPermissions;
+    try {
+      permissions = await read();
+    } catch (error) {
+      audit({ conversationId, outcome: "failed" });
+      throw error;
+    }
+    const granted = [...current.required].every(permission =>
+      permissions[permission === "accessibility" ? "accessibility" : "screenRecording"] === "granted");
+    audit({ conversationId, outcome: granted ? "granted" : "denied", permissions });
+    if (this.permissions.get(conversationId) === current) {
+      if (granted) this.clearPermissionNotice(conversationId);
+      else {
+        current.notice = { ...current.notice, permissions };
+        this.changed();
+      }
+    }
+    if (!granted) {
+      throw new DeviceControlRefusal("permission-denied", "The required permission is still off. Turn it on in System Settings, then check again.");
+    }
+  }
+
+  clearPermissionNotice(conversationId: string): void {
+    if (this.permissions.delete(conversationId)) this.changed();
   }
 
   sessions(): ActiveDeviceControlSession[] {
@@ -129,6 +179,20 @@ export class DeviceControlInteraction {
     const result = await this.clicks.request(fields, fields.session.id);
     if (result === "timeout") throw new DeviceControlRefusal("click-timeout", "The click confirmation expired after two minutes. Take a new snapshot before trying again.");
     return result === "accept";
+  }
+}
+
+export function validateDeviceControlIpc(
+  event: Pick<Electron.IpcMainInvokeEvent, "sender" | "senderFrame">,
+  mainContents: Electron.WebContents | null | undefined,
+  argCount: number,
+  arity: number | readonly number[],
+): void {
+  if (!mainContents || event.sender !== mainContents || event.senderFrame !== mainContents.mainFrame) {
+    throw new Error("Open the main window to review device control.");
+  }
+  if (typeof arity === "number" ? argCount !== arity : !arity.includes(argCount)) {
+    throw new Error("This device control request is invalid. Refresh Chat and try again.");
   }
 }
 

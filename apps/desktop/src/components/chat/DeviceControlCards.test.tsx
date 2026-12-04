@@ -1,3 +1,4 @@
+import type { DeviceControlPermissionNotice } from "@openadminos/agent-sdk";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -333,5 +334,60 @@ describe("desktop capture consent", () => {
     renderWithAppState(<DeviceControlReviewBanner />, { bridge });
     expect(await screen.findByText("Windows MCP is waiting for 2 desktop reviews.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-2");
+  });
+});
+
+const macPermissions: DeviceControlPermissionNotice = {
+  kind: "permissions", id: "mac-permissions", conversationId: "chat-1",
+  permissions: { accessibility: "denied", screenRecording: "granted" },
+};
+
+describe("macOS desktop permission notices", () => {
+  it("shows each permission, opens only the settings for denied permissions, and shows the recheck error", async () => {
+    const openDeviceControlPermissionSettings = vi.fn(async () => {});
+    const recheckDeviceControlPermissions = vi.fn(async () => {
+      throw new Error("Accessibility is still off. Turn it on and check again.");
+    });
+    const bridge = makeMockBridge({
+      listDeviceControlPermissionNotices: async () => [macPermissions, { ...macPermissions, id: "elsewhere", conversationId: "chat-2" }],
+      openDeviceControlPermissionSettings, recheckDeviceControlPermissions,
+    });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const region = await screen.findByRole("region", { name: "macOS MCP needs permission to control this Mac" });
+    expect(region).toHaveAttribute("data-device-control-permissions");
+    const card = within(region);
+    expect(card.getByText("macOS MCP · System Settings")).toBeInTheDocument();
+    expect(card.getByText("Accessibility").nextElementSibling).toHaveTextContent("Off");
+    expect(card.getByText("Screen Recording").nextElementSibling).toHaveTextContent("On");
+    expect(card.queryByRole("button", { name: "Open Screen Recording settings" })).toBeNull();
+    await userEvent.click(card.getByRole("button", { name: "Open Accessibility settings" }));
+    expect(openDeviceControlPermissionSettings).toHaveBeenCalledExactlyOnceWith("accessibility");
+    await userEvent.click(card.getByRole("button", { name: "Check again" }));
+    expect(recheckDeviceControlPermissions).toHaveBeenCalledExactlyOnceWith(macPermissions.id);
+    expect(await card.findByRole("alert")).toHaveTextContent("Accessibility is still off. Turn it on and check again.");
+  });
+
+  it("counts permission notices in the Review banner", async () => {
+    const bridge = makeMockBridge({
+      listDeviceControlPermissionNotices: async () => [macPermissions, { ...macPermissions, id: "mac-permissions-2", conversationId: "chat-2" }],
+    });
+    renderWithAppState(<DeviceControlReviewBanner />, { bridge, route: "/settings/providers" });
+    expect(await screen.findByText("macOS MCP is waiting for 2 permission notices.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-1");
+  });
+
+  it("shows the macOS app and the missing capture reason on the action card", async () => {
+    const bridge = makeMockBridge({
+      listDeviceControlActionConfirmations: async () => [desktopAction({
+        mcp: { id: "macos", name: "macOS MCP" }, noCaptureReason: "screen-recording-denied",
+        target: { kind: "app", name: "Sample Notes", image: "com.example.SampleNotes" },
+      })],
+    });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const card = within(await screen.findByRole("region", { name: "Confirm: Save note" }));
+    expect(card.getByText("macOS MCP · Desktop action")).toBeInTheDocument();
+    expect(card.getByText("No capture: Screen Recording is off.")).toBeInTheDocument();
+    expect(card.getByText("com.example.SampleNotes").tagName).toBe("CODE");
+    expect(card.queryByRole("img")).toBeNull();
   });
 });

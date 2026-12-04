@@ -1,0 +1,215 @@
+import Darwin
+import CoreFoundation
+import AppKit
+import CoreGraphics
+import Foundation
+
+struct WindowIdentity: Equatable {
+    let pid: pid_t
+    let bundle: String
+    let launched: Date?
+}
+
+struct DesktopWindow {
+    let id: CGWindowID
+    let identity: WindowIdentity
+    let title: String
+    let appName: String
+    let bounds: CGRect
+    let available: Bool
+    var pid: pid_t { identity.pid }
+    var isFinder: Bool { identity.bundle.lowercased() == AppPolicy.finder }
+    var key: String { String(id) }
+
+    var wire: JSON {
+        var result: JSON = [
+            "id": key, "title": available ? cap(title) : "Not available",
+            "processImage": identity.bundle, "elevated": false,
+            "bounds": wireBounds(bounds), "available": available
+        ]
+        if available { result["appName"] = cap(appName) }
+        return result
+    }
+}
+
+@MainActor
+final class Windows {
+    private let policy: AppPolicy
+    private let parentPid: pid_t
+    private var listed: [CGWindowID: WindowIdentity] = [:]
+    private var retired: Set<CGWindowID> = []
+
+    init(policy: AppPolicy, parentPid: pid_t) {
+        self.policy = policy
+        self.parentPid = parentPid
+    }
+
+    private func rows(_ option: CGWindowListOption) -> [JSON]? {
+        CGWindowListCopyWindowInfo(option, kCGNullWindowID) as? [JSON]
+    }
+
+    private func number(_ row: JSON) -> CGWindowID? {
+        guard let value = row[kCGWindowNumber as String] as? NSNumber else { return nil }
+        return value.uint32Value
+    }
+
+    private func inspect(_ row: JSON, visible: Bool) -> DesktopWindow? {
+        guard let id = number(row), id != kCGNullWindowID,
+              integer(row[kCGWindowLayer as String]) == 0,
+              let owner = integer(row[kCGWindowOwnerPID as String]), owner > 0,
+              let raw = row[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: raw as CFDictionary),
+              let bounds = validRect(rect), let app = NSRunningApplication(processIdentifier: pid_t(owner)),
+              app.activationPolicy == .regular else { return nil }
+        let bundle = app.bundleIdentifier ?? ""
+        let name = app.localizedName ?? row[kCGWindowOwnerName as String] as? String ?? bundle
+        let available = visible && app.isHidden == false && app.isTerminated == false &&
+            bundle.isEmpty == false && owner != Int(parentPid) && policy.blocks(bundle, name) == false && retired.contains(id) == false
+        return DesktopWindow(id: id, identity: WindowIdentity(pid: pid_t(owner), bundle: bundle, launched: app.launchDate),
+                             title: row[kCGWindowName as String] as? String ?? "", appName: name,
+                             bounds: bounds, available: available)
+    }
+
+    func list() -> [JSON] {
+        let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+        guard let windows = rows(options) else { return [] }
+        let onScreen = Set((rows([.optionOnScreenOnly, .excludeDesktopElements]) ?? []).compactMap { number($0) })
+        retireMissing(from: windows)
+        var result: [JSON] = []
+        for row in windows {
+            guard let id = number(row), let window = inspect(row, visible: onScreen.contains(id)) else { continue }
+            if let prior = listed[id], prior != window.identity {
+                retired.insert(id)
+                listed.removeValue(forKey: id)
+                continue
+            }
+            if listed.count < 1024 && retired.contains(id) == false { listed[id] = window.identity }
+            result.append(window.wire)
+            if result.count == 128 { break }
+        }
+        return result
+    }
+
+    func track() -> Bool {
+        guard let windows = rows([.optionAll, .excludeDesktopElements]) else { return false }
+        retireMissing(from: windows)
+        return true
+    }
+
+    private func retireMissing(from windows: [JSON]) {
+        let live = Set(windows.compactMap { number($0) })
+        for id in listed.keys where live.contains(id) == false {
+            retired.insert(id)
+            listed.removeValue(forKey: id)
+        }
+    }
+
+    func require(_ key: String) throws -> DesktopWindow {
+        let gone = Refusal("not-found", "The window is gone. List windows and choose an available target.")
+        guard let id = CGWindowID(key), String(id) == key, let known = listed[id], retired.contains(id) == false,
+              let windowRows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [JSON],
+              let row = windowRows.first(where: { number($0) == id }),
+              let window = inspect(row, visible: row[kCGWindowIsOnscreen as String] as? Bool == true) else { throw gone }
+        guard window.identity == known else {
+            retired.insert(id)
+            listed.removeValue(forKey: id)
+            throw Refusal.stale
+        }
+        guard window.available else {
+            throw Refusal("blocked-app", "Choose an available app from the window list.")
+        }
+        return window
+    }
+
+    func isPresent(_ id: CGWindowID, identity: WindowIdentity) -> Bool {
+        guard let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [JSON] else { return false }
+        return rows.contains { row in
+            number(row) == id && inspect(row, visible: false)?.identity == identity
+        }
+    }
+
+    func isTopWindow(_ window: DesktopWindow, at point: CGPoint) -> Bool {
+        guard let onScreen = rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return false }
+        let covering = onScreen.first { row in
+            guard let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: raw as CFDictionary), rect.contains(point),
+                  let pid = integer(row[kCGWindowOwnerPID as String]) else { return false }
+            return pid != Int(getpid())
+        }
+        return covering.flatMap { number($0) } == window.id
+    }
+}
+
+@MainActor
+final class AppCatalog {
+    private struct Entry {
+        let id: String
+        let name: String
+        let url: URL
+
+        var wire: JSON { ["appId": id, "name": cap(name), "image": id] }
+    }
+
+    private let policy: AppPolicy
+    private var listed: [String: Entry] = [:]
+
+    init(policy: AppPolicy) { self.policy = policy }
+
+    private func inspect(_ url: URL) -> Entry? {
+        guard url.pathExtension.lowercased() == "app",
+              let options = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey]),
+              options.isDirectory == true, options.isSymbolicLink == false, options.isAliasFile == false,
+              let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? JSON,
+              info["CFBundlePackageType"] as? String == "APPL",
+              let id = boundedText(info["CFBundleIdentifier"], 512), id.isEmpty == false,
+              let bundle = Bundle(url: url), bundle.executableURL != nil else { return nil }
+        let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ??
+            bundle.object(forInfoDictionaryKey: "CFBundleName") as? String ?? url.deletingPathExtension().lastPathComponent
+        guard policy.blocks(id, name) == false, policy.blocks(id, url.deletingPathExtension().lastPathComponent) == false else { return nil }
+        return Entry(id: id, name: name, url: url)
+    }
+
+    func list() -> [JSON] {
+        let roots = [URL(fileURLWithPath: "/Applications", isDirectory: true),
+                     URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+                     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)]
+        listed.removeAll()
+        for root in roots {
+            let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey]
+            guard let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
+                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            for case let url as URL in entries {
+                if entries.level >= 4 { entries.skipDescendants() }
+                if url.pathExtension.lowercased() == "app" {
+                    entries.skipDescendants()
+                    if let app = inspect(url), listed[app.id] == nil { listed[app.id] = app }
+                }
+                if listed.count == 512 { break }
+            }
+            if listed.count == 512 { break }
+        }
+        return listed.values.sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }.map(\.wire)
+    }
+
+    func launch(_ id: String, expectedImage: String?) async throws {
+        guard let old = listed[id] else {
+            throw Refusal("not-found", "List apps and choose an app by its returned ID.")
+        }
+        guard let live = inspect(old.url), live.id == old.id,
+              expectedImage.map({ $0.caseInsensitiveCompare(live.id) == .orderedSame }) ?? true else {
+            throw Refusal("app-changed", "List apps again and choose an available app with a matching bundle ID.")
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.promptsUserIfNeeded = false
+        configuration.allowsRunningApplicationSubstitution = false
+        let running: NSRunningApplication
+        do {
+            running = try await NSWorkspace.shared.openApplication(at: live.url, configuration: configuration)
+        } catch {
+            throw Refusal("launch-failed", "macOS could not open that app. Open it yourself and list windows again.")
+        }
+        guard running.bundleIdentifier == live.id else {
+            throw Refusal("app-changed", "Check the app that opened, then list apps again.")
+        }
+    }
+}

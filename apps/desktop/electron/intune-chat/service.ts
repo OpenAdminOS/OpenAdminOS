@@ -235,8 +235,8 @@ const NO_TENANT_GRAPH_REFUSAL =
   "No organization is active, so Chat reads no tenant data. Connect Microsoft 365 to answer this.";
 
 function asksAboutThisDesktop(content: string): boolean {
-  if (/\b(?:desktop app|file explorer|start menu|open windows)\b/i.test(content)) return true;
-  return /\b(?:windows mcp|(?:this|my|local) (?:windows (?:device|pc)|device|pc|computer|desktop))\b/i.test(content) &&
+  if (/\b(?:desktop app|file explorer|start menu|open windows|finder)\b/i.test(content)) return true;
+  return /\b(?:(?:windows|macos) mcp|(?:this|my|local) (?:windows (?:device|pc)|mac(?:book)?|device|pc|computer|desktop))\b/i.test(content) &&
     !/\b(?:tenant|intune|entra|defender for endpoint|managed devices)\b/i.test(content);
 }
 

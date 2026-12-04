@@ -1,14 +1,15 @@
+import type { DeviceControlPermissions } from "@openadminos/agent-sdk";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { desktopMcpName, desktopPlatform, type DeviceControlPlatform } from "../policy.js";
 import { DeviceControlRefusal } from "../refusal.js";
 import {
   DESKTOP_EVENT_METHOD, DESKTOP_PROTOCOL_VERSION, DESKTOP_TOOLS,
   type DesktopEvent, type DesktopHello, type DesktopToolArgs, type DesktopToolDefinition, type DesktopToolResults,
 } from "./protocol.js";
 
-const EXE = "oaos-windows-mcp.exe";
 const STOP_TIMEOUT = 2000;
 const RESPONSE_CHAR_LIMIT = 24 * 1024 * 1024;
 const REQUEST_BYTE_LIMIT = 64 * 1024;
@@ -17,6 +18,7 @@ export interface HelperOptions {
   isPackaged: boolean;
   appPath: string;
   blockedApps: readonly string[];
+  platform?: NodeJS.Platform;
 }
 
 interface HelperEnvironment {
@@ -27,17 +29,17 @@ interface HelperEnvironment {
   captureTimeoutMs?: number;
 }
 
-const missing = () => new DeviceControlRefusal(
-  "helper-missing", "The Windows MCP desktop helper is missing from this install. Reinstall OpenAdminOS.",
+const missing = (name: string) => new DeviceControlRefusal(
+  "helper-missing", `The ${name} desktop helper is missing from this install. Reinstall OpenAdminOS.`,
 );
-const crashed = () => new DeviceControlRefusal(
-  "helper-crashed", "The Windows MCP desktop helper stopped unexpectedly. Start a new desktop control session.",
+const crashed = (name: string) => new DeviceControlRefusal(
+  "helper-crashed", `The ${name} desktop helper stopped unexpectedly. Start a new desktop control session.`,
 );
-const stopped = () => new DeviceControlRefusal(
-  "helper-stopped", "The desktop control session has ended. Start a new session to use Windows MCP.",
+const stopped = (name: string) => new DeviceControlRefusal(
+  "helper-stopped", `The desktop control session has ended. Start a new session to use ${name}.`,
 );
-const badProtocol = () => new DeviceControlRefusal(
-  "helper-protocol", "The Windows MCP desktop helper returned an incompatible response. Reinstall OpenAdminOS.",
+const badProtocol = (name: string) => new DeviceControlRefusal(
+  "helper-protocol", `The ${name} desktop helper returned an incompatible response. Reinstall OpenAdminOS.`,
 );
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -67,13 +69,24 @@ function readEvent(value: unknown): DesktopEvent | undefined {
   }
 }
 
-export function desktopHelperPath(options: Pick<HelperOptions, "isPackaged" | "appPath">, resourcesPath = process.resourcesPath): string {
-  return options.isPackaged
-    ? join(resourcesPath, "native", "windows-mcp", EXE)
-    : join(options.appPath, "electron", "native", "windows-mcp", EXE);
+function decodePermissions(value: unknown, name: string): DeviceControlPermissions {
+  const permissions = record(record(record(value)?._meta)?.oaosPermissions);
+  const accessibility = permissions?.accessibility;
+  const screenRecording = permissions?.screenRecording;
+  if ((accessibility !== "granted" && accessibility !== "denied") ||
+      (screenRecording !== "granted" && screenRecording !== "denied" && screenRecording !== "unknown")) {
+    throw badProtocol(name);
+  }
+  return { accessibility, screenRecording };
 }
 
-export class WindowsMcpHelperClient extends EventEmitter<{
+export function desktopHelperPath(options: Pick<HelperOptions, "isPackaged" | "appPath" | "platform">, resourcesPath = process.resourcesPath): string {
+  const platform = (options.platform ?? process.platform) === "darwin" ? "macos" : "windows";
+  const base = options.isPackaged ? resourcesPath : join(options.appPath, "electron");
+  return join(base, "native", `${platform}-mcp`, platform === "macos" ? "oaos-macos-mcp" : "oaos-windows-mcp.exe");
+}
+
+export class DesktopMcpHelperClient extends EventEmitter<{
   event: [DesktopEvent];
   closed: [DeviceControlRefusal];
 }> {
@@ -88,35 +101,44 @@ export class WindowsMcpHelperClient extends EventEmitter<{
   #partial = "";
   #failure?: DeviceControlRefusal;
   #stopPromise?: Promise<void>;
+  #permissions?: DeviceControlPermissions;
   #tools: readonly DesktopToolDefinition[] = [];
 
   private constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly environment: HelperEnvironment,
+    private readonly platform: DeviceControlPlatform,
   ) {
     super();
     this.#exit = new Promise((resolve) => child.once("close", () => {
-      this.#fail(crashed());
+      this.#fail(crashed(this.name));
       resolve();
     }));
     child.on("error", (error: NodeJS.ErrnoException) => {
-      this.#fail(error.code === "ENOENT" ? missing() : crashed());
+      this.#fail(error.code === "ENOENT" ? missing(this.name) : crashed(this.name));
     });
-    child.stdin.on("error", () => this.#fail(crashed()));
-    child.stdout.on("error", () => this.#fail(crashed()));
+    child.stdin.on("error", () => this.#fail(crashed(this.name)));
+    child.stdout.on("error", () => this.#fail(crashed(this.name)));
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => this.#accept(chunk));
     // Keep diagnostics off stdout and out of Chat. Drain to avoid stalling the child.
     child.stderr.resume();
   }
 
+  private get name(): string { return desktopMcpName(this.platform); }
+
+  get initialPermissions(): DeviceControlPermissions | undefined { return this.#permissions; }
+
   get tools(): readonly DesktopToolDefinition[] { return this.#tools; }
 
-  static async start(options: HelperOptions, environment: HelperEnvironment = {}): Promise<WindowsMcpHelperClient> {
-    if ((environment.platform ?? process.platform) !== "win32") {
-      throw new DeviceControlRefusal("unsupported-platform", "Windows MCP desktop control requires Windows.");
+  static async start(options: HelperOptions, environment: HelperEnvironment = {}): Promise<DesktopMcpHelperClient> {
+    const os = environment.platform ?? options.platform ?? process.platform;
+    const platform = desktopPlatform(os);
+    if (!platform) {
+      throw new DeviceControlRefusal("unsupported-platform", "Desktop control requires Windows or macOS. Use a supported device.");
     }
 
-    const file = desktopHelperPath(options, environment.resourcesPath);
+    const name = desktopMcpName(platform);
+    const file = desktopHelperPath({ ...options, platform: os }, environment.resourcesPath);
     const start = environment.spawn ?? ((path: string) => spawn(path, [], {
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     }));
@@ -124,9 +146,9 @@ export class WindowsMcpHelperClient extends EventEmitter<{
     try {
       child = start(file);
     } catch (error) {
-      throw (error as NodeJS.ErrnoException).code === "ENOENT" ? missing() : crashed();
+      throw (error as NodeJS.ErrnoException).code === "ENOENT" ? missing(name) : crashed(name);
     }
-    const helper = new WindowsMcpHelperClient(child, environment);
+    const helper = new DesktopMcpHelperClient(child, environment, platform);
 
     try {
       const hello: DesktopHello = {
@@ -138,18 +160,19 @@ export class WindowsMcpHelperClient extends EventEmitter<{
         capabilities: {},
         clientInfo: { name: "OpenAdminOS", version: "1" },
       }));
-      if (initialized?.protocolVersion !== DESKTOP_PROTOCOL_VERSION || !record(initialized.capabilities)) throw badProtocol();
+      if (initialized?.protocolVersion !== DESKTOP_PROTOCOL_VERSION || !record(initialized.capabilities)) throw badProtocol(name);
+      if (platform === "macos") helper.#permissions = decodePermissions(initialized, name);
       helper.#notify("notifications/initialized");
       const list = record(await helper.#request("tools/list"));
-      if (!Array.isArray(list?.tools) || list.tools.length !== DESKTOP_TOOLS.length) throw badProtocol();
+      if (!Array.isArray(list?.tools) || list.tools.length !== DESKTOP_TOOLS.length) throw badProtocol(name);
       const names = new Set(list.tools.map((value: unknown) => {
         const tool = record(value);
         if (!tool || typeof tool.name !== "string" || typeof tool.description !== "string" || !record(tool.inputSchema)) {
-          throw badProtocol();
+          throw badProtocol(name);
         }
         return tool.name;
       }));
-      if (!DESKTOP_TOOLS.every((name) => names.has(name))) throw badProtocol();
+      if (!DESKTOP_TOOLS.every((name) => names.has(name))) throw badProtocol(name);
       helper.#tools = list.tools as DesktopToolDefinition[];
       return helper;
     } catch (error) {
@@ -158,16 +181,22 @@ export class WindowsMcpHelperClient extends EventEmitter<{
     }
   }
 
+  async recheckPermissions(): Promise<DeviceControlPermissions> {
+    if (this.platform !== "macos") throw new DeviceControlRefusal("unsupported-platform", "Check these permissions on a Mac.");
+    const result = await this.#request("oaos/permissions", { _meta: { oaosNonce: this.#nonce } });
+    return decodePermissions(result, this.name);
+  }
+
   async call<K extends keyof DesktopToolArgs>(tool: K, args: DesktopToolArgs[K], expectedImage?: string): Promise<DesktopToolResults[K]> {
     const timeout = tool === "desktop_capture" ? this.environment.captureTimeoutMs ?? 15_000 : this.environment.timeoutMs ?? 10_000;
     const result = record(await this.#request("tools/call", {
       name: tool, arguments: args, _meta: { oaosNonce: this.#nonce, expectedImage },
     }, timeout));
     const data = record(result?.structuredContent);
-    if (!data) throw badProtocol();
+    if (!data) throw badProtocol(this.name);
     if (tool === "desktop_list_windows" || tool === "desktop_list_apps") {
       const items = data[tool === "desktop_list_windows" ? "windows" : "apps"];
-      if (!Array.isArray(items)) throw badProtocol();
+      if (!Array.isArray(items)) throw badProtocol(this.name);
       return items as DesktopToolResults[K];
     }
     return data as unknown as DesktopToolResults[K];
@@ -175,7 +204,7 @@ export class WindowsMcpHelperClient extends EventEmitter<{
 
   async reviewPending(pending: boolean): Promise<void> {
     const result = record(await this.#request("oaos/review-pending", { pending, _meta: { oaosNonce: this.#nonce } }));
-    if (result?.ok !== true) throw badProtocol();
+    if (result?.ok !== true) throw badProtocol(this.name);
   }
 
   overlay(windowId: string): void { this.#notify("notifications/oaos/overlay", { windowId }); }
@@ -193,7 +222,7 @@ export class WindowsMcpHelperClient extends EventEmitter<{
         resolve();
       });
     });
-    this.#fail(stopped());
+    this.#fail(stopped(this.name));
     this.child.stdin.end();
     return this.#stopPromise;
   }
@@ -207,7 +236,7 @@ export class WindowsMcpHelperClient extends EventEmitter<{
       const id = ++this.#nextId;
       const timer = setTimeout(() => {
         const error = new DeviceControlRefusal(
-          "helper-timeout", "The Windows MCP desktop helper did not respond in time. Check the target window and start a new session.",
+          "helper-timeout", `The ${this.name} desktop helper did not respond in time. Check the target window and start a new session.`,
         );
         this.#fail(error);
         this.child.kill("SIGKILL");
@@ -258,7 +287,7 @@ export class WindowsMcpHelperClient extends EventEmitter<{
       if (error) {
         const code = record(error.data)?.code;
         const description = error.message;
-        pending.reject(typeof code === "string" && typeof description === "string" ? new DeviceControlRefusal(code, description) : badProtocol());
+        pending.reject(typeof code === "string" && typeof description === "string" ? new DeviceControlRefusal(code, description) : badProtocol(this.name));
       } else {
         pending.resolve(message.result);
       }
@@ -267,7 +296,7 @@ export class WindowsMcpHelperClient extends EventEmitter<{
   }
 
   #protocolFailed(): void {
-    this.#fail(badProtocol());
+    this.#fail(badProtocol(this.name));
     this.child.kill("SIGKILL");
   }
 

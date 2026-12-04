@@ -39,8 +39,9 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
 }) {
   const { refresh } = useAppState();
   const restriction = localMcpRestriction(server);
-  const desktopAvailable = server.platform === "win32" && server.availableOnThisDevice
-    && server.surfaces.desktop === "available" && server.desktopMode !== "off" && !server.desktopUnavailableReason;
+  const desktopAvailable = server.availableOnThisDevice && server.surfaces.desktop === "available"
+    && server.desktopMode !== "off" && !server.desktopUnavailableReason;
+  const showDesktopRules = desktopAvailable || (server.id === "macos" && server.availableOnThisDevice && server.surfaces.desktop === "available");
   const [review, setReview] = useState(startWithInstall && !server.installed && restriction === undefined);
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -96,13 +97,13 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
           <h3 className="text-balance font-medium text-[var(--color-text)]">Confirmation rules</h3>
           <ul className="mt-1 list-disc space-y-1 pl-4 text-pretty">
             {server.confirmationRules.map((rule) => <li key={rule}>{rule}</li>)}
-            {desktopAvailable ? (
+            {showDesktopRules ? (
               <>
                 <li>Allow each app before Chat controls it.</li>
                 <li>Confirm every click, typed text, key press and app launch on this device. Installers and destructive names need a typed phrase.</li>
               </>
             ) : null}
-            {server.id === "windows" ? <li>Approve each window capture before it goes to a hosted model.</li> : null}
+            {server.id === "windows" || showDesktopRules ? <li>Approve each window capture before it goes to a hosted model.</li> : null}
           </ul>
         </section>
         {server.installed && server.portalUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.portalUnavailableReason}</p> : null}
@@ -110,7 +111,7 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
         {review ? (
           <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3">
             <input type="checkbox" className="mt-0.5" checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)} />
-            <span className="text-pretty">{server.platform === "win32"
+            <span className="text-pretty">{server.surfaces.desktop === "available"
               ? "I understand Chat can operate these portals in a managed browser and apps on this device after I allow each session, and that each desktop action waits for my confirmation."
               : "I understand Chat can operate these portals in a managed browser after I allow each session."}</span>
           </label>

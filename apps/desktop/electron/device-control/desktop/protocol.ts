@@ -52,7 +52,7 @@ export interface DesktopElement {
   fileName?: string;
   extension?: string;
   itemType?: string;
-  fileKind?: "folder" | "file" | "shortcut";
+  fileKind?: "folder" | "file" | "shortcut" | "alias" | "symlink";
 }
 
 export interface DesktopSnapshot { windowId: string; elements: DesktopElement[]; truncated: boolean }

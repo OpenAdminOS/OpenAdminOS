@@ -1,4 +1,4 @@
-import type { DeviceControlCaptureConsent, DeviceControlCaptureDecision, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
+import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlCaptureDecision, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
@@ -3831,6 +3831,9 @@ export interface OpenAdminOSApi {
   decideDeviceControlApproval?(id: string, decision: DeviceControlApprovalDecision): Promise<void>;
   listDeviceControlClickConfirmations?(): Promise<DeviceControlClickConfirmation[]>;
   decideDeviceControlClickConfirmation?(id: string, decision: DeviceControlClickDecision): Promise<void>;
+  listDeviceControlPermissionNotices?(): Promise<DeviceControlPermissionNotice[]>;
+  openDeviceControlPermissionSettings?(permission: DeviceControlPermission): Promise<void>;
+  recheckDeviceControlPermissions?(id: string): Promise<void>;
   listDeviceControlCaptureConsents?(): Promise<DeviceControlCaptureConsent[]>;
   decideDeviceControlCaptureConsent?(id: string, decision: DeviceControlCaptureDecision): Promise<void>;
   listDeviceControlActionConfirmations?(): Promise<DeviceControlActionConfirmation[]>;

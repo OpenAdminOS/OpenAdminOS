@@ -11,6 +11,8 @@ release/
 packages/runtime/native/**/.build/
 apps/desktop/electron/native/apple-foundation-helper/openadminos-apple-foundation-helper
 apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
+apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
+apps/desktop/native/macos-mcp/.build/
 apps/desktop/native/windows-mcp/**/bin/
 apps/desktop/native/windows-mcp/**/obj/
 

@@ -1,0 +1,181 @@
+import CoreFoundation
+import Foundation
+
+typealias JSON = [String: Any]
+
+struct Refusal: Error {
+    let code: String
+    let message: String
+
+    init(_ code: String, _ message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    static let invalid = Refusal("invalid-arguments", "The tool arguments are invalid. Use the fields and values in tools/list.")
+    static let stale = Refusal("stale-element", "The window or element changed. Bring the window forward and take a new snapshot.")
+    static let secure = Refusal("secure-field", "Enter passwords and other secure input yourself in the target window.")
+    static let unavailable = Refusal("not-allowed", "macOS did not allow this action. Check the target window and try again.")
+    static let accessibility = Refusal("accessibility-denied", "Turn on OpenAdminOS in System Settings, Privacy and Security, Accessibility, then try again.")
+    static let screenRecording = Refusal("screen-recording-denied", "Turn on OpenAdminOS in System Settings, Privacy and Security, Screen Recording, then try again.")
+    static let capture = Refusal("capture-failed", "macOS could not capture that window. Bring it forward and try again.")
+}
+
+func boolean(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+}
+
+func integer(_ value: Any?) -> Int? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+          let result = Int(exactly: number.doubleValue), Int32(exactly: result) != nil else { return nil }
+    return result
+}
+
+func boundedText(_ value: Any?, _ max: Int) -> String? {
+    guard let text = value as? String, text.utf16.count <= max else { return nil }
+    return text
+}
+
+func cap(_ value: String?, _ limit: Int = 256) -> String {
+    String(decoding: (value ?? "").utf16.prefix(limit), as: UTF16.self)
+}
+
+// Quartz keyboard events carry small UTF-16 payloads. Keep surrogate pairs together.
+func unicodeChunks(_ text: String) -> [String] {
+    var chunks: [String] = []
+    var chunk = String.UnicodeScalarView()
+    var units = 0
+    for scalar in text.unicodeScalars {
+        let width = scalar.value > 0xffff ? 2 : 1
+        if units + width > 20 {
+            chunks.append(String(chunk))
+            chunk.removeAll(keepingCapacity: true)
+            units = 0
+        }
+        chunk.append(scalar)
+        units += width
+    }
+    if chunk.isEmpty == false { chunks.append(String(chunk)) }
+    return chunks
+}
+
+struct Hello {
+    let nonce: String
+    let blockedApps: [String]
+    let parentPid: Int32
+
+    init(_ json: JSON) throws {
+        guard json["oaos"] as? String == "hello", let nonce = json["nonce"] as? String,
+              Self.validNonce(nonce), let pid = integer(json["parentPid"]), pid > 0,
+              let blocked = json["blockedApps"] as? [String], blocked.count <= 512,
+              blocked.allSatisfy({ (1...256).contains($0.utf16.count) }) else {
+            throw Refusal("hello-required", "Send the helper hello with a valid nonce, block list and parent process ID first.")
+        }
+        self.nonce = nonce
+        self.blockedApps = blocked
+        self.parentPid = Int32(pid)
+    }
+
+    static func validNonce(_ nonce: String) -> Bool {
+        guard nonce.utf8.count == 43, let last = nonce.last, "AEIMQUYcgkosw048".contains(last),
+              nonce.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 })
+        else { return false }
+        let base64 = nonce.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "="
+        return Data(base64Encoded: base64)?.count == 32
+    }
+
+    func requireNonce(_ meta: JSON) throws {
+        let supplied = Array((meta["oaosNonce"] as? String ?? "").utf8)
+        let expected = Array(nonce.utf8)
+        if supplied.count == expected.count {
+            let mismatch = zip(supplied, expected).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) }
+            if mismatch == 0 { return }
+        }
+        throw Refusal("bad-nonce", "Restart the desktop control session to reconnect the helper.")
+    }
+}
+
+struct Field {
+    let name: String
+    var max: Int = 0
+    var optional = false
+    var choices: [String]? = nil
+    var numeric = false
+
+    var schema: JSON {
+        var properties: JSON = ["type": numeric ? "integer" : "string"]
+        if numeric { properties["minimum"] = 1 }
+        if max > 0 { properties["maxLength"] = max }
+        if let choices { properties["enum"] = choices }
+        return properties
+    }
+
+    func accepts(_ value: Any?) -> Bool {
+        guard let value else { return optional }
+        if numeric { return (integer(value) ?? 0) > 0 }
+        guard let text = boundedText(value, max > 0 ? max : 32) else { return false }
+        return choices?.contains(text) ?? true
+    }
+}
+
+enum Catalog {
+    static let keys: [String: UInt16] = [
+        "Enter": 36, "Tab": 48, "Shift+Tab": 48, "Escape": 53,
+        "Left": 123, "Up": 126, "Right": 124, "Down": 125,
+        "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121,
+        "Space": 49, "Delete": 117, "Backspace": 51
+    ]
+
+    static let tools: [(String, String, [Field])] = {
+        let window = Field(name: "windowId", max: 80)
+        let element = Field(name: "elementId", numeric: true)
+        return [
+            ("desktop_list_windows", "List visible top-level windows.", []),
+            ("desktop_snapshot", "Read the accessibility tree of one window.", [window]),
+            ("desktop_find", "Find elements in a fresh snapshot.", [window, Field(name: "text", max: 256, optional: true), Field(name: "role", max: 80, optional: true)]),
+            ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
+            ("desktop_focus", "Bring an available window forward.", [window]),
+            ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
+            ("desktop_type", "Enter text in a non-secure field.", [window, element, Field(name: "text", max: 2000)]),
+            ("desktop_key", "Send one allowed key to the target window.", [window, Field(name: "key", choices: keys.keys.sorted())]),
+            ("desktop_scroll", "Scroll the target window or an element.", [window, Field(name: "elementId", optional: true, numeric: true), Field(name: "direction", choices: ["up", "down", "left", "right"])]),
+            ("desktop_list_apps", "List available macOS apps.", []),
+            ("desktop_launch", "Launch an available macOS app.", [Field(name: "appId", max: 512)])
+        ]
+    }()
+
+    static var list: JSON {
+        let schemas: [JSON] = tools.map { name, description, fields in
+            ["name": name, "description": description, "inputSchema": [
+                "type": "object",
+                "properties": Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.schema) }),
+                "required": fields.filter { $0.optional == false }.map(\.name),
+                "additionalProperties": false
+            ] as JSON]
+        }
+        return ["tools": schemas]
+    }
+
+    static func validate(_ name: String?, _ args: Any?) throws -> (String, JSON) {
+        guard let name, let tool = tools.first(where: { $0.0 == name }) else {
+            throw Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.")
+        }
+        let fields = tool.2
+        if fields.isEmpty, args == nil { return (name, [:]) }
+        guard let args = args as? JSON,
+              args.keys.allSatisfy({ key in fields.contains { $0.name == key } }),
+              fields.allSatisfy({ $0.accepts(args[$0.name]) }) else { throw Refusal.invalid }
+        return (name, args)
+    }
+
+    static func toolResult(_ name: String, data: JSON) throws -> JSON {
+        let content: String
+        if name == "desktop_capture" {
+            content = "Window captured as PNG."
+        } else {
+            content = String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self)
+        }
+        return ["content": [["type": "text", "text": content]], "structuredContent": data]
+    }
+}

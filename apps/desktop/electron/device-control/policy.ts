@@ -3,6 +3,20 @@ import { PORTAL_IDS } from "./portals.js";
 
 export type DeviceControlPlatform = "windows" | "macos";
 
+export function desktopPlatform(platform: NodeJS.Platform): DeviceControlPlatform | undefined {
+  return platform === "win32" ? "windows" : platform === "darwin" ? "macos" : undefined;
+}
+
+export function desktopMcpName(platform: DeviceControlPlatform): string {
+  return platform === "macos" ? "macOS MCP" : "Windows MCP";
+}
+
+export const MACOS_DESKTOP_MINIMUM_REASON = "macOS MCP desktop control needs macOS 14 or later.";
+
+export function macosDesktopSupported(version: string | undefined): boolean {
+  return Number(version?.split(".")[0]) >= 14;
+}
+
 export function effectivePortalMode(platform: DeviceControlPlatform, policy?: ManagedPolicyValues) {
   return (platform === "windows" ? policy?.windowsMcp : policy?.macosMcp)?.portal ?? "write";
 }
@@ -33,7 +47,7 @@ export function eligiblePortalMode(input: {
   return mode === "off" ? undefined : mode;
 }
 
-// Enable Windows after live desktop boundary checks.
+// Enable each OS after live desktop boundary checks.
 export const VERIFIED_DESKTOP_CONTROL_PLATFORMS: readonly DeviceControlPlatform[] = [];
 
 export function eligibleDesktopMode(input: {
@@ -41,6 +55,7 @@ export function eligibleDesktopMode(input: {
   installed: boolean;
   enabled: boolean;
   helperExists: boolean;
+  macosVersion?: string;
   pilot: boolean;
   scheduled?: boolean;
   voice?: boolean;
@@ -49,9 +64,11 @@ export function eligibleDesktopMode(input: {
   verified?: readonly DeviceControlPlatform[];
   capture?: boolean;
 }): "read" | "write" | undefined {
-  if (input.platform !== "win32" || !input.installed || !input.enabled || !input.helperExists ||
+  const platform = desktopPlatform(input.platform);
+  if (!platform || !input.installed || !input.enabled || !input.helperExists ||
       input.pilot || input.scheduled || input.voice || input.scoped) return undefined;
-  if (!input.capture && !(input.verified ?? VERIFIED_DESKTOP_CONTROL_PLATFORMS).includes("windows")) return undefined;
-  const mode = effectiveDesktopMode("windows", input.policy);
+  if (platform === "macos" && !macosDesktopSupported(input.macosVersion)) return undefined;
+  if (!input.capture && !(input.verified ?? VERIFIED_DESKTOP_CONTROL_PLATFORMS).includes(platform)) return undefined;
+  const mode = effectiveDesktopMode(platform, input.policy);
   return mode === "off" ? undefined : mode;
 }

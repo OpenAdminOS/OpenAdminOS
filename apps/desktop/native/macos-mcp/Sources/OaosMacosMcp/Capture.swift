@@ -1,0 +1,89 @@
+import CoreFoundation
+import CoreGraphics
+import Foundation
+import ImageIO
+@preconcurrency import ScreenCaptureKit
+import UniformTypeIdentifiers
+
+enum Capture {
+    static func dimensions(width: CGFloat, height: CGFloat, pointScale: CGFloat) -> (Int, Int) {
+        let scale = min(pointScale, 1600 / max(width, height))
+        return (max(1, Int((width * scale).rounded())), max(1, Int((height * scale).rounded())))
+    }
+
+    static func outline(_ element: CGRect, in window: CGRect, width: Int, height: Int) -> CGRect? {
+        let visible = element.intersection(window)
+        guard visible.isNull == false, visible.isEmpty == false else { return nil }
+        let scaleX = CGFloat(width) / window.width
+        let scaleY = CGFloat(height) / window.height
+        let left = floor((visible.minX - window.minX) * scaleX)
+        let top = floor((visible.minY - window.minY) * scaleY)
+        let right = ceil((visible.maxX - window.minX) * scaleX)
+        let bottom = ceil((visible.maxY - window.minY) * scaleY)
+        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    @MainActor
+    static func read(_ target: DesktopWindow, element: CGRect?, revalidate: () throws -> Void) async throws -> JSON {
+        let filtered: SCContentFilter
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let window = content.windows.first(where: { $0.windowID == target.id }),
+                  window.owningApplication?.processID == target.pid,
+                  window.owningApplication?.bundleIdentifier == target.identity.bundle,
+                  AX.sameGeometry(window.frame, target.bounds) else { throw Refusal.capture }
+            filtered = SCContentFilter(desktopIndependentWindow: window)
+        } catch {
+            if CGPreflightScreenCaptureAccess() == false { throw Refusal.screenRecording }
+            throw Refusal.capture
+        }
+        try revalidate()
+        let config = SCStreamConfiguration()
+        let (width, height) = dimensions(width: target.bounds.width, height: target.bounds.height,
+                                         pointScale: max(1, CGFloat(filtered.pointPixelScale)))
+        config.width = width
+        config.height = height
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        let captured: CGImage
+        do {
+            captured = try await SCScreenshotManager.captureImage(contentFilter: filtered, configuration: config)
+        } catch {
+            if CGPreflightScreenCaptureAccess() == false { throw Refusal.screenRecording }
+            throw Refusal.capture
+        }
+        try revalidate()
+        guard captured.width <= 1600, captured.height <= 1600 else { throw Refusal.capture }
+        let rect = element.flatMap { outline($0, in: target.bounds, width: captured.width, height: captured.height) }
+        let image = try rect.map { try draw($0, on: captured) } ?? captured
+        let png = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+            throw Refusal.capture
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw Refusal.capture }
+        var result: JSON = ["mimeType": "image/png", "png": png.base64EncodedString(), "width": image.width, "height": image.height]
+        if let rect { result["outline"] = wireBounds(rect) }
+        return result
+    }
+
+    private static func draw(_ outline: CGRect, on image: CGImage) throws -> CGImage {
+        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Refusal.capture }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let rect = CGRect(x: outline.minX, y: CGFloat(image.height) - outline.maxY, width: outline.width, height: outline.height)
+        let border: CGFloat = 3
+        context.setFillColor(red: 34 / 255, green: 136 / 255, blue: 1, alpha: 1)
+        if rect.width <= border * 2 || rect.height <= border * 2 {
+            context.fill(rect)
+        } else {
+            context.fill([CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: border),
+                          CGRect(x: rect.minX, y: rect.maxY - border, width: rect.width, height: border),
+                          CGRect(x: rect.minX, y: rect.minY + border, width: border, height: rect.height - border * 2),
+                          CGRect(x: rect.maxX - border, y: rect.minY + border, width: border, height: rect.height - border * 2)])
+        }
+        guard let output = context.makeImage() else { throw Refusal.capture }
+        return output
+    }
+}
