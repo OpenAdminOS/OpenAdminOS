@@ -170,21 +170,22 @@ function useReviewCountdown(expiresAt: string) {
 }
 
 function appProperty(app: { name: string; image: string }) {
-  return <><PropertyChip>{app.name}</PropertyChip><code className="font-mono">{app.image}</code></>;
+  return <><PropertyChip>{app.name}</PropertyChip>{app.image ? <code className="font-mono">{app.image}</code> : null}</>;
 }
 
-function ApprovalCard({ approval, onError }: { approval: DeviceControlApproval; onError: ReportError }) {
+export function ApprovalCard({ approval, onError }: { approval: DeviceControlApproval; onError: ReportError }) {
   const desktop = approval.surface === "desktop";
   const destination = approval.provider.destination ?? approval.provider.name;
   const hosted = approval.provider.kind === "hosted";
   const countdown = useReviewCountdown(approval.expiresAt);
-  const recovery = desktop ? RETRY_DESKTOP : undefined;
+  const gateway = approval.origin.kind === "gateway";
+  const recovery = gateway ? "Ask the client to try again." : desktop ? RETRY_DESKTOP : undefined;
   return (
     <ReviewCard
       desktopKind={desktop ? "allow" : undefined}
       title={`${approval.mcp.name} wants to use ${desktop ? approval.target.name : approval.portal.name}`}
       meta={desktop ? "Desktop session request" : "Portal session request"}
-      description={desktop ? undefined : "Allow Chat to use this portal in a managed browser for this session."}
+      description={desktop ? undefined : gateway ? "Allow this paired client to use this portal in a managed browser for this session." : "Allow Chat to use this portal in a managed browser for this session."}
       accept="Allow"
       reject="Deny"
       disabled={countdown.expired}
@@ -196,10 +197,10 @@ function ApprovalCard({ approval, onError }: { approval: DeviceControlApproval; 
         desktop ? ["App", appProperty(approval.target)] : ["Portal", <PropertyChip>{approval.portal.name}</PropertyChip>],
         ["Mode", <PropertyChip>{deviceControlMode(approval.mode)}</PropertyChip>],
         desktop ? ["Scope", <PropertyChip>This device</PropertyChip>] : ["Organization", <PropertyChip>{approval.organization.name}</PropertyChip>],
-        ["Model", <><PropertyChip>{approval.provider.name}</PropertyChip><span>{hosted ? destination : "On this device"}</span></>],
+        gateway ? ["Destination", destination] : ["Model", <><PropertyChip>{approval.provider.name}</PropertyChip><span>{hosted ? destination : "On this device"}</span></>],
         ["Expires", <span className="tabular-nums">{countdown.label}</span>],
       ]} />
-      {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text goes to {destination} after redaction.</p> : null}
+      {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text goes to {destination}{gateway ? "." : " after redaction."}</p> : null}
       {countdown.expired ? <ReviewError message={desktop ? DESKTOP_ALLOW_EXPIRED : ALLOW_EXPIRED} recovery={recovery} /> : null}
     </ReviewCard>
   );
@@ -254,9 +255,10 @@ function CapturePreview({ screenshot, focus, app, inlineReview, onReady }: {
   );
 }
 
-function ActionCard({ action, onError }: { action: DeviceControlActionConfirmation; onError: ReportError }) {
+export function ActionCard({ action, onError }: { action: DeviceControlActionConfirmation; onError: ReportError }) {
   const [typed, setTyped] = useState("");
   const phraseId = useId();
+  const recovery = action.origin.kind === "gateway" ? "Ask the client to try again." : RETRY_DESKTOP;
   const countdown = useReviewCountdown(action.expiresAt);
   const target = action.name || action.target.name;
   const title = {
@@ -264,6 +266,8 @@ function ActionCard({ action, onError }: { action: DeviceControlActionConfirmati
     desktop_type: `Confirm typing in ${target}`,
     desktop_key: `Confirm key ${action.key}`,
     desktop_launch: `Confirm: open ${action.target.name}`,
+    desktop_focus: `Confirm: bring ${action.target.name} forward`,
+    desktop_scroll: `Confirm: ${target}`,
   }[action.verb];
   return (
     <ReviewCard
@@ -274,14 +278,14 @@ function ActionCard({ action, onError }: { action: DeviceControlActionConfirmati
       reject="Cancel"
       disabled={countdown.expired}
       acceptDisabled={action.requiresTypedPhrase && typed.trim() !== action.typedPhrase}
-      recovery={RETRY_DESKTOP}
+      recovery={recovery}
       onDecide={(confirmed) => {
         const api = window.openAdminOS;
         return confirmed && action.requiresTypedPhrase
           ? api?.decideDeviceControlActionConfirmation?.(action.id, "confirm", typed.trim())
           : api?.decideDeviceControlActionConfirmation?.(action.id, confirmed ? "confirm" : "cancel");
       }}
-      onError={(message) => onError(action.id, message, RETRY_DESKTOP)}
+      onError={(message) => onError(action.id, message, recovery)}
     >
       {action.screenshot ? <CapturePreview screenshot={action.screenshot} focus={action.screenshotFocus} app={action.target.name} />
         : action.noCaptureReason === "screen-recording-denied"
@@ -301,12 +305,13 @@ function ActionCard({ action, onError }: { action: DeviceControlActionConfirmati
           <input id={phraseId} aria-describedby={`${phraseId}-hint`} className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-2 py-1.5 font-mono text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]" autoComplete="off" spellCheck={false} value={typed} onChange={(event) => setTyped(event.target.value)} />
         </div>
       ) : null}
-      {countdown.expired ? <ReviewError message={ACTION_EXPIRED} recovery={RETRY_DESKTOP} /> : null}
+      {countdown.expired ? <ReviewError message={ACTION_EXPIRED} recovery={recovery} /> : null}
     </ReviewCard>
   );
 }
 
-function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptureConsent; onError: ReportError }) {
+export function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptureConsent; onError: ReportError }) {
+  const recovery = capture.origin.kind === "gateway" ? "Ask the client to try again." : RETRY_DESKTOP;
   const countdown = useReviewCountdown(capture.expiresAt);
   const [previewReady, setPreviewReady] = useState(false);
   return (
@@ -318,9 +323,9 @@ function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptur
       reject="Skip"
       disabled={countdown.expired}
       acceptDisabled={!previewReady}
-      recovery={RETRY_DESKTOP}
+      recovery={recovery}
       onDecide={(send) => window.openAdminOS?.decideDeviceControlCaptureConsent?.(capture.id, send ? "send" : "skip")}
-      onError={(message) => onError(capture.id, message, RETRY_DESKTOP)}
+      onError={(message) => onError(capture.id, message, recovery)}
     >
       <CapturePreview screenshot={capture.screenshot} app={capture.target.name} inlineReview onReady={setPreviewReady} />
       <PropertyPanel rows={[
@@ -330,12 +335,12 @@ function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptur
         ["Expires", <span className="tabular-nums">{countdown.label}</span>],
       ]} />
       <p className="text-pretty text-xs text-[var(--color-text-muted)]">Check the preview for names, IDs and other data before you send it.</p>
-      {countdown.expired ? <ReviewError message={CAPTURE_EXPIRED} recovery={RETRY_DESKTOP} /> : null}
+      {countdown.expired ? <ReviewError message={CAPTURE_EXPIRED} recovery={recovery} /> : null}
     </ReviewCard>
   );
 }
 
-function PermissionCard({ notice }: { notice: DeviceControlPermissionNotice }) {
+export function PermissionCard({ notice }: { notice: DeviceControlPermissionNotice }) {
   const title = "macOS MCP needs permission to control this Mac";
   const api = window.openAdminOS;
   const [busy, setBusy] = useState(false);
@@ -378,19 +383,25 @@ function PermissionCard({ notice }: { notice: DeviceControlPermissionNotice }) {
   );
 }
 
-const actionLabel = { portal_click: "Click", portal_submit: "Submit", portal_navigate: "Navigate" };
+const actionLabel = {
+  portal_open: "Open", portal_click: "Click", portal_submit: "Submit", portal_navigate: "Navigate",
+  portal_fill: "Enter text", portal_choose: "Select option", portal_scroll: "Scroll", portal_highlight: "Highlight",
+};
 
-function ClickCard({ click, onError }: { click: DeviceControlClickConfirmation; onError: ReportError }) {
+export function ClickCard({ click, onError }: { click: DeviceControlClickConfirmation; onError: ReportError }) {
+  const gateway = click.origin.kind === "gateway";
+  const recovery = gateway ? "Ask the client to try again." : undefined;
   const page = URL.canParse(click.url) ? new URL(click.url) : null;
   return (
     <ReviewCard
       title={`Confirm: ${click.name}`}
-      meta={`${click.session.mcp.name} · Destructive click`}
+      meta={`${click.session.mcp.name} · ${gateway ? "Portal action" : "Destructive click"}`}
       description="Confirm to send this input to the portal. Any held write still waits for review in Runs."
       accept="Confirm"
+      recovery={recovery}
       reject="Cancel"
       onDecide={(confirmed) => window.openAdminOS?.decideDeviceControlClickConfirmation?.(click.id, confirmed ? "confirm" : "cancel")}
-      onError={(message) => onError(click.id, message)}
+      onError={(message) => onError(click.id, message, recovery)}
     >
       <PropertyPanel rows={[
         ["Portal", <PropertyChip>{click.portal.name}</PropertyChip>],

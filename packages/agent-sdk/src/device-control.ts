@@ -14,13 +14,20 @@ export interface DeviceControlMcp {
   name: string;
 }
 
+export type DeviceControlOrigin =
+  | { kind: "chat"; conversationId: string }
+  | { kind: "gateway"; clientId: string; clientName: string };
+
+export type DeviceControlOriginFields =
+  | { origin: Extract<DeviceControlOrigin, { kind: "chat" }>; conversationId: string }
+  | { origin: Extract<DeviceControlOrigin, { kind: "gateway" }>; conversationId?: never };
+
 interface DeviceControlSessionBase {
   mcp: DeviceControlMcp;
   mode: "read" | "write";
-  conversationId: string;
 }
 
-export type DeviceControlSessionContext = DeviceControlSessionBase & (
+export type DeviceControlSessionContext = DeviceControlSessionBase & DeviceControlOriginFields & (
   | {
       surface: "portal";
       target: DeviceControlPortal & { kind: "portal" };
@@ -50,25 +57,24 @@ export type ActiveDeviceControlSession = DeviceControlSessionContext & {
   startedAt: string;
 };
 
-export interface DeviceControlClickConfirmation {
+export type DeviceControlClickConfirmation = DeviceControlOriginFields & {
   id: string;
   session: Extract<ActiveDeviceControlSession, { surface: "portal" }>;
   portal: DeviceControlPortal;
   url: string;
   role: string;
   name: string;
-  verb: "portal_navigate" | "portal_click" | "portal_submit";
+  verb: "portal_open" | "portal_navigate" | "portal_click" | "portal_submit" | "portal_fill" | "portal_choose" | "portal_scroll" | "portal_highlight";
   expiresAt: string;
 }
 
-export interface DeviceControlActionConfirmation {
+export type DeviceControlActionConfirmation = DeviceControlOriginFields & {
   id: string;
   sessionId: string;
-  conversationId: string;
   surface: "desktop";
   mcp?: DeviceControlMcp;
   target: DeviceControlApp;
-  verb: "desktop_invoke" | "desktop_type" | "desktop_key" | "desktop_launch";
+  verb: "desktop_invoke" | "desktop_type" | "desktop_key" | "desktop_launch" | "desktop_focus" | "desktop_scroll";
   role?: string;
   name?: string;
   fileName?: string;
@@ -86,10 +92,9 @@ export interface DeviceControlActionConfirmation {
 export type DeviceControlApprovalDecision = "allow" | "deny";
 export type DeviceControlClickDecision = "confirm" | "cancel";
 
-export interface DeviceControlCaptureConsent {
+export type DeviceControlCaptureConsent = DeviceControlOriginFields & {
   id: string;
   sessionId: string;
-  conversationId: string;
   surface: "desktop";
   mcp?: DeviceControlMcp;
   target: DeviceControlApp;
@@ -108,9 +113,8 @@ export interface DeviceControlPermissions {
   screenRecording: "granted" | "denied" | "unknown";
 }
 
-export interface DeviceControlPermissionNotice {
+export type DeviceControlPermissionNotice = DeviceControlOriginFields & {
   kind: "permissions";
   id: string;
-  conversationId: string;
   permissions: DeviceControlPermissions;
 }

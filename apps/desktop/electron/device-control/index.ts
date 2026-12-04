@@ -16,11 +16,11 @@ export function createDeviceControl(options: DeviceControlOptions) {
   const portals = effectivePortals(options.platform, options.policy);
   let current: DeviceControlSession | undefined;
   let generation = 0;
-  let starting = false;
+  let starting: Promise<DeviceControlSession> | undefined;
 
   async function stop(reason: SessionStopReason = "requested"): Promise<void> {
     generation++;
-    const active = current;
+    const active = current ?? await starting?.catch(() => undefined);
     if (active) await active.stop(reason);
     if (current === active) current = undefined;
   }
@@ -60,23 +60,23 @@ export function createDeviceControl(options: DeviceControlOptions) {
             throw new DeviceControlRefusal("organization", "Connect and select an organization before opening a portal.");
           }
           if (starting) throw new DeviceControlRefusal("busy", "A portal session is starting. Wait for it to finish.");
-          starting = true;
           const startingAt = generation;
           try {
-            session = await DeviceControlSession.start({
+            starting = DeviceControlSession.start({
               ...options, organization, portals, mode, firstPortal: parsed.data.portal,
               organizationIsActive: (expected) => {
                 const active = options.activeOrganization();
                 return active?.id === expected.id && active.tenantId === expected.tenantId && startingAt === generation;
               },
             });
+            session = await starting;
             if (startingAt !== generation) {
               await session.stop("requested");
               throw new DeviceControlRefusal("session-ended", "The portal session ended. Re-open the portal to start another session.");
             }
             current = session;
           } finally {
-            starting = false;
+            starting = undefined;
           }
         }
         const active = session;

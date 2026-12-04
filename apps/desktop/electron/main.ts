@@ -1490,8 +1490,12 @@ function syntheticDesktopConfirmationPng(outline = true): string {
 async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
   const shot = async (slug: string, route: string, waitFor: string[], selector: string) => {
     for (const [width, height] of [[1440, 900], [390, 900]] as const) {
+      console.info(`[screenshot-capture] preparing ${slug} at ${width}px`);
       window.setContentSize(width, height);
-      await runScreenshotCaptureStep(window, { kind: "route", route, waitFor, reducedMotion: true, selector });
+      // Let the compositor settle after switching between the two widths.
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const drawer = slug.startsWith("gateway-drawer-");
+      await runScreenshotCaptureStep(window, { kind: "route", route, waitFor: drawer ? [] : waitFor, reducedMotion: true, selector: drawer ? "[data-gateway-review]" : selector });
       const sidebarAction = width === 390 ? "Collapse sidebar" : "Expand sidebar";
       await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="${sidebarAction}"]')?.click()`);
       if (slug === "marketplace") {
@@ -1503,11 +1507,48 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
           await new Promise(resolve => setTimeout(resolve, 100));
         })()`);
       }
+      if (drawer) {
+        await window.webContents.executeJavaScript(`document.querySelector("[data-gateway-review]").click()`);
+        await window.webContents.executeJavaScript(`(async () => {
+          const until = performance.now() + 3000;
+          while (performance.now() < until) {
+            const card = document.querySelector(${JSON.stringify(selector)});
+            const dialog = card?.closest('[role="dialog"]');
+            if (dialog && ${JSON.stringify(waitFor)}.every(text => dialog.innerText.includes(text))) {
+              const preview = card.querySelector("img");
+              if (preview) await preview.decode();
+              return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          throw new Error("The paired client request did not open.");
+        })()`);
+      }
       const block = slug === "marketplace" || slug === "settings-policy" ? "start" : "nearest";
       await window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({
         block: ${JSON.stringify(block)},
         container: "nearest",
       })`);
+      if (slug === "gateway-settings" && width === 390) {
+        await window.webContents.executeJavaScript(`(async () => {
+          const toggle = document.querySelector("[data-gateway-device-control]");
+          if (!toggle) throw new Error("Missing paired client device control toggle.");
+          const row = toggle.closest("li");
+          let visibleSince;
+          for (let attempt = 0; attempt < 30; attempt++) {
+            const rect = row.getBoundingClientRect();
+            if (rect.top >= 230 && rect.bottom <= innerHeight - 80) {
+              visibleSince ??= performance.now();
+              if (performance.now() - visibleSince >= 200) return;
+            } else {
+              visibleSince = undefined;
+              row.scrollIntoView({ block: "center", behavior: "instant" });
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          throw new Error("The paired client toggle is clipped.");
+        })()`);
+      }
       if (slug === "macos-details" && width === 390) {
         await window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.querySelector("section")?.scrollIntoView({
           block: "end",
@@ -1547,6 +1588,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       }
       await window.webContents.executeJavaScript(`document.activeElement?.blur()`);
       await writeWindowScreenshot(window, join(outDir, `${slug}-${width}.png`));
+      if (drawer) await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Close drawer"]').click()`);
     }
   };
 
@@ -1573,6 +1615,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
   }
   await store.setChatInvestigationMode("always-agentic");
   const conversationId = answer.conversation.id;
+  const chatOrigin = (id: string) => ({ origin: { kind: "chat" as const, conversationId: id }, conversationId: id });
   const route = `/chat/${conversationId}`;
   // The host seeded this conversation outside Chat, so refresh the shell's conversation list.
   const loaded = new Promise<void>((resolve) => window.webContents.once("did-finish-load", () => resolve()));
@@ -1581,16 +1624,16 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
   await shot("chat-intro", route, [question, "Portal tools in Chat", "Ctrl+Alt+Shift+X"], '[aria-label="Portal tools in Chat"]');
   await window.webContents.executeJavaScript(`[...document.querySelectorAll('[aria-label="Portal tools in Chat"] button')].find((button) => button.textContent.trim() === "Got it")?.click()`);
 
-  const active: ActiveDeviceControlSession = {
+  const active = {
     id: randomUUID(), mcp: { id: "windows", name: "Windows MCP" }, surface: "portal",
     target: { kind: "portal", id: "intune", name: "Intune" }, portal: { id: "intune", name: "Intune" },
-    mode: "write", organization: { id: organization.id, name: organization.name }, conversationId,
+    mode: "write", organization: { id: organization.id, name: organization.name }, ...chatOrigin(conversationId),
     startedAt: new Date().toISOString(),
-  };
+  } as const satisfies ActiveDeviceControlSession;
   const approval = deviceControlInteraction.approvals.request({
     sessionId: active.id, mcp: active.mcp, surface: active.surface, target: active.target,
     portal: active.portal, mode: active.mode, organization: active.organization,
-    conversationId, provider: { name: "Ollama", kind: "local" },
+    ...chatOrigin(conversationId), provider: { name: "Ollama", kind: "local" },
   }, active.id);
   try {
     await shot("chat-allow", route, ["Windows MCP wants to use Intune", "left"], '[aria-label="Windows MCP wants to use Intune"]');
@@ -1605,7 +1648,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     ...active, id: randomUUID(), surface: "desktop", portal: undefined, organization: null,
     target: { kind: "app", name: "Sample Notes", image: "SampleNotes.exe" },
   } as const satisfies ActiveDeviceControlSession;
-  let current = active.id;
+  let current: string = active.id;
   const setSession = (session: ActiveDeviceControlSession) => {
     current = session.id;
     deviceControlInteraction.setSession(session, async () => deviceControlInteraction.clearSession(session.id));
@@ -1628,7 +1671,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
   setSession(active);
   try {
     const click = deviceControlInteraction.clicks.request({
-      session: active, portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
+      session: active, ...chatOrigin(conversationId), portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
     }, active.id);
     try {
       await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune"], '[aria-label="Confirm: Retire"]');
@@ -1641,7 +1684,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     deviceControlInteraction.clearSession(active.id);
     const allow = deviceControlInteraction.approvals.request({
       sessionId: desktop.id, mcp: desktop.mcp, surface: "desktop", target: desktop.target, mode: desktop.mode,
-      organization: null, conversationId, provider: { name: "Ollama", kind: "local" },
+      organization: null, ...chatOrigin(conversationId), provider: { name: "Ollama", kind: "local" },
     }, desktop.id);
     try {
       await shot("chat-desktop-allow", route, ["Windows MCP wants to use Sample Notes", "This device"], '[data-device-control-desktop-allow]');
@@ -1652,12 +1695,12 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
 
     const screenshot = syntheticDesktopConfirmationPng();
     const confirmShot = async (
-      slug: string, session: Extract<ActiveDeviceControlSession, { surface: "desktop" }> & { target: DeviceControlApp },
+      slug: string, session: Extract<ActiveDeviceControlSession, { surface: "desktop"; conversationId: string }> & { target: DeviceControlApp },
       fields: Pick<DeviceControlActionConfirmation, "name" | "fileName" | "fileType" | "requiresTypedPhrase" | "typedPhrase" | "noCaptureReason">,
     ) => {
       setSession(session);
       const confirmation = deviceControlInteraction.actions.request({
-        sessionId: session.id, conversationId: session.conversationId, surface: "desktop", mcp: session.mcp, target: session.target,
+        sessionId: session.id, ...chatOrigin(session.conversationId), surface: "desktop", mcp: session.mcp, target: session.target,
         verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button",
         ...(fields.noCaptureReason ? {} : { screenshot, screenshotFocus: { x: 318 / 400, y: 175 / 220 } }),
         ...fields,
@@ -1683,7 +1726,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     await hostedLoaded;
     setSession({ ...desktop, mode: "read" });
     const consent = deviceControlInteraction.captures.request({
-      sessionId: desktop.id, conversationId, surface: "desktop", target: desktop.target, screenshot: syntheticDesktopConfirmationPng(false),
+      sessionId: desktop.id, ...chatOrigin(conversationId), surface: "desktop", target: desktop.target, screenshot: syntheticDesktopConfirmationPng(false),
       provider: { name: "Claude Code", kind: "hosted", destination: "Claude Code · location set by your account" },
     }, desktop.id);
     try {
@@ -1709,18 +1752,18 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     await shot("macos-details", "/marketplace?kind=mcp&server=macos", ["macOS MCP", "Confirmation rules", "Available", "Desktop mode", "Write", "Approve each window capture"], '[role="dialog"][aria-label="macOS MCP details"]');
     await store.installMcpServer("macos", true);
     const mac = {
-      ...desktop, id: randomUUID(), conversationId: openNotes, mcp: { id: "macos", name: "macOS MCP" },
+      ...desktop, id: randomUUID(), ...chatOrigin(openNotes), mcp: { id: "macos", name: "macOS MCP" },
       target: { kind: "app", name: "Sample Notes", image: "com.example.SampleNotes" },
     } as const satisfies ActiveDeviceControlSession;
-    deviceControlInteraction.noticePermissions(openNotes, { accessibility: "denied", screenRecording: "denied" }, "accessibility");
+    deviceControlInteraction.noticePermissions(chatOrigin(openNotes).origin, { accessibility: "denied", screenRecording: "denied" }, "accessibility");
     try {
       await shot("macos-chat-permissions", macRoute, ["macOS MCP needs permission to control this Mac", "Open Accessibility settings", "Open Screen Recording settings", "Check again"], "[data-device-control-permissions]");
     } finally {
-      deviceControlInteraction.clearPermissionNotice(openNotes);
+      deviceControlInteraction.clearPermissionNotice(chatOrigin(openNotes).origin);
     }
     const macAllow = deviceControlInteraction.approvals.request({
       sessionId: mac.id, mcp: mac.mcp, surface: "desktop", target: mac.target, mode: mac.mode,
-      organization: null, conversationId: openNotes, provider: { name: "Ollama", kind: "local" },
+      organization: null, ...chatOrigin(openNotes), provider: { name: "Ollama", kind: "local" },
     }, mac.id);
     try {
       await shot("macos-chat-desktop-allow", macRoute, ["macOS MCP wants to use Sample Notes", "com.example.SampleNotes"], "[data-device-control-desktop-allow]");
@@ -1729,12 +1772,46 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       await macAllow;
     }
     await confirmShot("macos-chat-typed-phrase", {
-      ...mac, id: randomUUID(), conversationId: openInstaller, target: { kind: "app", name: "Finder", image: "com.apple.finder" },
+      ...mac, id: randomUUID(), ...chatOrigin(openInstaller), target: { kind: "app", name: "Finder", image: "com.apple.finder" },
     }, { name: "Setup.pkg", fileName: "Setup.pkg", fileType: "Installer package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.PKG" });
-    await confirmShot("macos-chat-confirm-no-capture", { ...mac, conversationId: saveNote }, {
+    await confirmShot("macos-chat-confirm-no-capture", { ...mac, ...chatOrigin(saveNote) }, {
       name: "Save note", requiresTypedPhrase: false, noCaptureReason: "screen-recording-denied",
     });
     await indicatorShot("macos-desktop-indicator", "macOS MCP is controlling Sample Notes · Read and write");
+
+    deviceControlInteraction.clearSession(current);
+    await store.enableGateway({ boundTenantId: state.activeTenantId, port: 0 });
+    try {
+      const { client } = await store.pairGatewayClient({ name: "Sample Client" });
+      await shot("gateway-settings", "/settings/gateway", ["Sample Client", "Device control: Off"], "[data-gateway-device-control]");
+      await store.setGatewayClientDeviceControl(client.id, true);
+      const origin = { kind: "gateway", clientId: client.id, clientName: client.name } as const;
+      const provider = { name: client.name, kind: "hosted", destination: "Sample Client (paired client)" } as const;
+      const sessionId = randomUUID();
+      const request = deviceControlInteraction.approvals.request({
+        origin, sessionId, mcp: desktop.mcp, surface: "desktop", target: desktop.target,
+        mode: "write", organization: null, provider,
+      }, sessionId);
+      try {
+        await shot("gateway-drawer-allow", route, ["Requests from paired clients", "From Sample Client via gateway", "Windows MCP wants to use Sample Notes"], "[data-device-control-desktop-allow]");
+      } finally {
+        deviceControlInteraction.approvals.cancel(sessionId);
+        await request;
+      }
+
+      const capture = deviceControlInteraction.captures.request({
+        origin, sessionId, mcp: desktop.mcp, surface: "desktop", target: desktop.target,
+        screenshot: syntheticDesktopConfirmationPng(false), provider,
+      }, sessionId);
+      try {
+        await shot("gateway-drawer-capture", route, ["Requests from paired clients", "Send this capture to Sample Client?", provider.destination], "[data-device-control-capture-consent]");
+      } finally {
+        deviceControlInteraction.captures.cancel(sessionId);
+        await capture;
+      }
+    } finally {
+      await store.disableGateway();
+    }
   } finally {
     deviceControlInteraction.clearSession(current);
   }
@@ -7692,6 +7769,12 @@ function registerIpcHandlers() {
       return call(...args);
     }));
   };
+  handleDeviceControl("set-gateway-client-device-control", 2, (clientId, enabled) => {
+    if (typeof clientId !== "string" || !/^client_[a-f0-9]{12}$/.test(clientId) || typeof enabled !== "boolean") {
+      throw new Error("This client setting is invalid. Refresh Gateway settings and try again.");
+    }
+    return store.setGatewayClientDeviceControl(clientId, enabled);
+  });
   handleDeviceControl("list-device-control-approvals", 0, () => deviceControlInteraction.approvals.list());
   handleDeviceControl("decide-device-control-approval", 2, (id, decision) =>
     deviceControlInteraction.approvals.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "allow", "deny")));

@@ -1,3 +1,5 @@
+import type { DeviceControlOrigin } from "@openadminos/agent-sdk";
+import { originFields } from "../origin.js";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { DeviceControlActionConfirmation, DeviceControlApp, DeviceControlApproval, DeviceControlPermission, DeviceControlPermissions, LlmImage } from "@openadminos/agent-sdk";
@@ -18,11 +20,12 @@ import { DESKTOP_READ_TOOLS, DESKTOP_WAITING, desktopTools, type DesktopTool } f
 
 type DesktopHelper = Pick<DesktopMcpHelperClient, "call" | "on" | "overlay" | "clearOverlay" | "reviewPending" | "stop">;
 type PermissionHelper = Partial<Pick<DesktopMcpHelperClient, "initialPermissions" | "recheckPermissions">>;
-type Action = Omit<DeviceControlActionConfirmation, "id" | "expiresAt">;
+type PendingAction<T = DeviceControlActionConfirmation> = T extends DeviceControlActionConfirmation ? Omit<T, "id" | "expiresAt"> : never;
+type Action = PendingAction;
 interface SessionOptions {
   interaction: DeviceControlInteraction;
   appDataDir: string;
-  conversationId: string;
+  origin: DeviceControlOrigin;
   mode: "read" | "write";
   provider: DeviceControlApproval["provider"];
   captureAllowed?: boolean;
@@ -103,6 +106,7 @@ export class DesktopControlSession {
   private lastAction: number;
   private count = 0;
   private captureCount = 0;
+  private discoveryAllowed = false;
   private lastCapture?: number;
   private busy = false;
   private stopped = false;
@@ -125,7 +129,7 @@ export class DesktopControlSession {
   private publish(): void {
     this.options.interaction.setSession({
       id: this.id, surface: "desktop", target: this.target, organization: null, mcp: this.mcp, mode: this.options.mode,
-      startedAt: new Date(this.started).toISOString(), conversationId: this.options.conversationId,
+      startedAt: new Date(this.started).toISOString(), ...originFields(this.options.origin),
     }, reason => this.stop(reason ?? "stopped-by-admin"));
   }
 
@@ -256,6 +260,9 @@ export class DesktopControlSession {
     } catch (error) {
       const outcome = error instanceof DeviceControlRefusal ? error.code : "failed";
       await this.audit("tool", outcome, { tool: name });
+      if (this.options.origin.kind === "gateway" && !this.target && !this.discoveryAllowed) {
+        await this.stop("request-refused");
+      }
       if (!(error instanceof DeviceControlRefusal)) {
         throw new DeviceControlRefusal("desktop-failed", "The desktop tool could not finish. Check the target app before trying again.");
       }
@@ -302,7 +309,7 @@ export class DesktopControlSession {
     if (notice && this.permissions) {
       await this.audit("permission-notice", "denied", { permission, permissions: this.permissions });
       this.ensureActive();
-      this.options.interaction.noticePermissions(this.options.conversationId, this.permissions, permission);
+      this.options.interaction.noticePermissions(this.options.origin, this.permissions, permission);
     }
     throw new DeviceControlRefusal(code, `macOS MCP needs the ${name} permission. The admin can turn it on from the notice in Chat. Ask the admin before trying again.`);
   }
@@ -358,7 +365,7 @@ export class DesktopControlSession {
       const outcome = await this.review(helper, async () => {
         const decision = await this.options.interaction.approvals.request({
           sessionId: this.id, surface: "desktop", mcp: this.mcp, target, organization: null, mode: this.options.mode,
-          conversationId: this.options.conversationId, provider: this.options.provider,
+          ...originFields(this.options.origin), provider: this.options.provider,
         }, this.id);
         await this.audit("session-approval", decision === "accept" ? "allowed" : decision === "reject" ? "denied" : decision, { app: target });
         return decision;
@@ -476,7 +483,7 @@ export class DesktopControlSession {
       await this.audit("capture-consent", "requested", details);
       const outcome = await this.review(helper, async () => {
         const pending = this.options.interaction.captures.request({
-          sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", mcp: this.mcp, target,
+          sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", mcp: this.mcp, target,
           screenshot: `data:image/png;base64,${capture.png}`,
           provider: { name: provider.name, kind: "hosted", destination },
         }, this.id);
@@ -485,6 +492,8 @@ export class DesktopControlSession {
         await this.audit("capture-consent", decision === "accept" ? "send" : decision === "reject" ? "skip" : decision, details);
         return decision;
       });
+      if (outcome === "reject" && this.options.origin.kind === "gateway") throw new DeviceControlRefusal("capture-skipped", "The admin did not share this capture. Continue without it.");
+      if (outcome === "timeout" && this.options.origin.kind === "gateway") throw new DeviceControlRefusal("capture-timeout", "The capture request expired. Ask the admin before trying again.");
       if (outcome === "reject") return { content: "The admin did not share this capture. Continue without it or ask the admin." };
       if (outcome === "timeout") return { content: "The capture request expired. Ask the admin before trying again." };
       if (outcome === "session-ended") throw ended();
@@ -504,6 +513,14 @@ export class DesktopControlSession {
       if (permissions?.accessibility === "denied") return this.denyPermission("accessibility", true);
       if (permissions?.screenRecording !== "granted") return this.denyPermission("screen-recording", true);
     }
+    if (this.options.origin.kind === "gateway" && !this.target && !this.discoveryAllowed &&
+        (tool === "desktop_list_windows" || tool === "desktop_list_apps")) {
+      const target = { kind: "app", name: "This device", image: "" } as const;
+      await this.allow(helper, target);
+      this.discoveryAllowed = true;
+      this.target = null;
+      this.publish();
+    }
     if (tool === "desktop_list_windows") return { windows: await this.callHelper(helper, tool, {}) };
     if (tool === "desktop_list_apps") return { apps: await this.callHelper(helper, tool, {}) };
     if (tool === "desktop_launch" && "appId" in args) {
@@ -514,7 +531,7 @@ export class DesktopControlSession {
       const target = { kind: "app", name: app.name, image: app.image } as const;
       await this.allow(helper, target);
       await this.confirm(helper, {
-        sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", target,
+        sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
         verb: tool, requiresTypedPhrase: false,
       }, undefined, undefined, waiting);
       const current = await entry();
@@ -550,9 +567,20 @@ export class DesktopControlSession {
       } : { windowId };
       return this.snapshot = await this.callHelper(helper, tool, query);
     }
+    const confirmsKey = key === "Enter" || key === "Space" || editingKey;
+    if (this.options.origin.kind === "gateway" &&
+        (tool === "desktop_focus" || tool === "desktop_scroll" || (tool === "desktop_key" && !confirmsKey))) {
+      const element = tool === "desktop_scroll" && "elementId" in args && args.elementId !== undefined
+        ? requireElement(this.snapshot?.elements.find(candidate => candidate.id === args.elementId), this.mcp.name)
+        : undefined;
+      await this.confirm(helper, {
+        sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target, verb: tool,
+        key, role: element?.role, name: "direction" in args ? `Scroll ${args.direction}` : element?.name,
+        requiresTypedPhrase: false,
+      }, undefined, undefined, waiting);
+    }
     if (tool === "desktop_focus") return this.callHelper(helper, tool, { windowId });
 
-    const confirmsKey = key === "Enter" || key === "Space" || editingKey;
     const snapshot = confirmsKey ? await this.callHelper(helper, "desktop_snapshot", { windowId }) : this.snapshot;
     if (!snapshot || snapshot.windowId !== windowId) throw stale();
     if (tool === "desktop_invoke" || tool === "desktop_type" || (tool === "desktop_key" && confirmsKey)) {
@@ -567,7 +595,7 @@ export class DesktopControlSession {
       const full = confirmsKey ? snapshot : await this.callHelper(helper, "desktop_snapshot", { windowId });
       const outlined = requireElement(unique(full.elements.filter(candidate => sameElement(element, candidate))), this.mcp.name);
       await this.confirm(helper, {
-        sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", target,
+        sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
         verb: tool, role: element.role, name: element.name, fileName: element.fileName, fileType: element.itemType,
         text, key, requiresTypedPhrase: phrase !== undefined, typedPhrase: phrase,
       }, full, outlined, waiting);

@@ -418,6 +418,7 @@ export function agentNameForRun(
   if (run.origin === "baseline-rollback") return "Baseline rollback";
   if (run.origin === "sophos-change") return "Sophos Central change";
   if (run.origin === "splashtop-change") return "Splashtop change";
+  if (run.deviceControl?.clientName) return `Portal change from ${run.deviceControl.clientName}`;
   if (run.origin === "external-proposal") {
     return `External proposal from ${run.external?.clientName ?? "unknown client"}`;
   }

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
-  DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlPermissions, ActiveDeviceControlSession, DeviceControlCaptureConsent, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlActionConfirmation,
+  DeviceControlOrigin, DeviceControlOriginFields, DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlPermissions, ActiveDeviceControlSession, DeviceControlCaptureConsent, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlActionConfirmation,
 } from "@openadminos/agent-sdk";
+import { originFields, originKey } from "./origin.js";
 import { DeviceControlRefusal } from "./refusal.js";
 import { systemClock, type SessionClock } from "./write-gate.js";
 
@@ -77,14 +78,15 @@ export class DeviceControlInteraction {
     this.captures = new PendingDecisions(clock, changed, "The capture request expired. Ask Chat to try again.");
   }
 
-  noticePermissions(conversationId: string, permissions: DeviceControlPermissions, required: DeviceControlPermission): void {
-    const current = this.permissions.get(conversationId);
+  noticePermissions(origin: DeviceControlOrigin, permissions: DeviceControlPermissions, required: DeviceControlPermission): void {
+    const key = originKey(origin);
+    const current = this.permissions.get(key);
     const notice: DeviceControlPermissionNotice = {
-      kind: "permissions", id: current?.notice.id ?? randomUUID(), conversationId, permissions,
+      kind: "permissions", id: current?.notice.id ?? randomUUID(), ...originFields(origin), permissions,
     };
     const requiredPermissions = current?.required ?? new Set<DeviceControlPermission>();
     requiredPermissions.add(required);
-    this.permissions.set(conversationId, { notice, required: requiredPermissions });
+    this.permissions.set(key, { notice, required: requiredPermissions });
     this.changed();
   }
 
@@ -95,23 +97,24 @@ export class DeviceControlInteraction {
   async recheckPermissions(
     id: string,
     read: () => Promise<DeviceControlPermissions>,
-    audit: (result: { conversationId: string; outcome: "granted" | "denied" | "failed"; permissions?: DeviceControlPermissions }) => void,
+    audit: (result: DeviceControlOriginFields & { outcome: "granted" | "denied" | "failed"; permissions?: DeviceControlPermissions }) => void,
   ): Promise<void> {
     const current = [...this.permissions.values()].find(({ notice }) => notice.id === id);
     if (!current) throw new DeviceControlRefusal("notice-missing", "This permission notice has cleared. Ask Chat to try again.");
-    const { conversationId } = current.notice;
+    const { origin } = current.notice;
+    const key = originKey(origin);
     let permissions: DeviceControlPermissions;
     try {
       permissions = await read();
     } catch (error) {
-      audit({ conversationId, outcome: "failed" });
+      audit({ ...originFields(origin), outcome: "failed" });
       throw error;
     }
     const granted = [...current.required].every(permission =>
       permissions[permission === "accessibility" ? "accessibility" : "screenRecording"] === "granted");
-    audit({ conversationId, outcome: granted ? "granted" : "denied", permissions });
-    if (this.permissions.get(conversationId) === current) {
-      if (granted) this.clearPermissionNotice(conversationId);
+    audit({ ...originFields(origin), outcome: granted ? "granted" : "denied", permissions });
+    if (this.permissions.get(key) === current) {
+      if (granted) this.clearPermissionNotice(origin);
       else {
         current.notice = { ...current.notice, permissions };
         this.changed();
@@ -122,8 +125,8 @@ export class DeviceControlInteraction {
     }
   }
 
-  clearPermissionNotice(conversationId: string): void {
-    if (this.permissions.delete(conversationId)) this.changed();
+  clearPermissionNotice(origin: DeviceControlOrigin): void {
+    if (this.permissions.delete(originKey(origin))) this.changed();
   }
 
   sessions(): ActiveDeviceControlSession[] {
@@ -175,7 +178,7 @@ export class DeviceControlInteraction {
     });
   }
 
-  async confirm(fields: Omit<DeviceControlClickConfirmation, "id" | "expiresAt">): Promise<boolean> {
+  async confirm(fields: DecisionFields<DeviceControlClickConfirmation>): Promise<boolean> {
     const result = await this.clicks.request(fields, fields.session.id);
     if (result === "timeout") throw new DeviceControlRefusal("click-timeout", "The click confirmation expired after two minutes. Take a new snapshot before trying again.");
     return result === "accept";

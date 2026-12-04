@@ -8,10 +8,12 @@ import { makeMockBridge, renderWithAppState } from "../../test/test-utils";
 import { DeviceControlReviewBanner, DeviceControlStatus } from "../DeviceControlStatus";
 import { DeviceControlIntro, DeviceControlReviews } from "./DeviceControlCards";
 
-const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+const chatOrigin = (conversationId: string) => ({ origin: { kind: "chat" as const, conversationId }, conversationId });
+
+const session: Extract<ActiveDeviceControlSession, { surface: "portal"; conversationId: string }> = {
     surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
   id: "session-1",
-  conversationId: "chat-1",
+  ...chatOrigin("chat-1"),
   mcp: { id: "windows", name: "Windows MCP" },
   portal: { id: "intune", name: "Intune" },
   organization: { id: "org-1", name: "Contoso Demo" },
@@ -19,13 +21,13 @@ const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
   startedAt: "",
 };
 
-function approval(provider: DeviceControlApproval["provider"]): DeviceControlApproval {
+function approval(provider: DeviceControlApproval["provider"]): Extract<DeviceControlApproval, { conversationId: string }> {
   return { ...session, sessionId: session.id, id: "request-1", provider, expiresAt: new Date(Date.now() + 102_000).toISOString() };
 }
 
 function click(): DeviceControlClickConfirmation {
   return {
-    id: "click-1", session, portal: session.portal, url: "https://intune.microsoft.com/devices?param=private",
+    id: "click-1", ...chatOrigin("chat-1"), session, portal: session.portal, url: "https://intune.microsoft.com/devices?param=private",
     role: "button", name: "Retire", verb: "portal_click", expiresAt: new Date(Date.now() + 120_000).toISOString(),
   };
 }
@@ -35,9 +37,9 @@ const desktopSession = {
   target: { kind: "app", name: "Sample Notes", image: "SampleNotes.exe" },
 } as const satisfies ActiveDeviceControlSession;
 
-function desktopAction(fields: Partial<DeviceControlActionConfirmation> = {}): DeviceControlActionConfirmation {
+function desktopAction(fields: Partial<Extract<DeviceControlActionConfirmation, { conversationId: string }>> = {}): Extract<DeviceControlActionConfirmation, { conversationId: string }> {
   return {
-    id: "action-1", sessionId: desktopSession.id, conversationId: desktopSession.conversationId,
+    id: "action-1", sessionId: desktopSession.id, ...chatOrigin(desktopSession.conversationId),
     target: desktopSession.target, surface: "desktop", verb: "desktop_invoke", name: "Save note", role: "button",
     expiresAt: new Date(Date.now() + 120_000).toISOString(), requiresTypedPhrase: false, ...fields,
   };
@@ -75,7 +77,7 @@ describe("desktop reviews in Chat", () => {
     const action = desktopAction({ name: undefined, role: undefined, ...fields });
     const decideDeviceControlActionConfirmation = vi.fn(async () => {});
     const bridge = makeMockBridge({
-      listDeviceControlActionConfirmations: async () => [action, { ...action, id: "other", name: "Other", conversationId: "chat-2" }],
+      listDeviceControlActionConfirmations: async () => [action, { ...action, id: "other", name: "Other", ...chatOrigin("chat-2") }],
       decideDeviceControlActionConfirmation,
     });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
@@ -150,7 +152,7 @@ describe("device control in Chat", () => {
     const request = approval(provider);
     const decideDeviceControlApproval = vi.fn(async () => {});
     const bridge = makeMockBridge({
-      listDeviceControlApprovals: async () => [request, { ...request, id: "other", conversationId: "chat-2" }],
+      listDeviceControlApprovals: async () => [request, { ...request, id: "other", ...chatOrigin("chat-2") }],
       decideDeviceControlApproval,
     });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
@@ -283,9 +285,9 @@ describe("device control in the shell", () => {
   });
 });
 
-function captureConsent(fields: Partial<DeviceControlCaptureConsent> = {}): DeviceControlCaptureConsent {
+function captureConsent(fields: Partial<Extract<DeviceControlCaptureConsent, { conversationId: string }>> = {}): DeviceControlCaptureConsent {
   return {
-    id: "capture-1", sessionId: desktopSession.id, conversationId: "chat-1", surface: "desktop",
+    id: "capture-1", sessionId: desktopSession.id, ...chatOrigin("chat-1"), surface: "desktop",
     target: desktopSession.target, screenshot: "data:image/png;base64,c2FtcGxl",
     provider: { name: "Claude Code", kind: "hosted", destination: "Claude Code · location set by your account" },
     expiresAt: new Date(Date.now() + 120_000).toISOString(), ...fields,
@@ -297,7 +299,7 @@ describe("desktop capture consent", () => {
     const capture = captureConsent();
     const decideDeviceControlCaptureConsent = vi.fn(async () => {});
     const bridge = makeMockBridge({
-      listDeviceControlCaptureConsents: async () => [capture, captureConsent({ conversationId: "chat-2" })],
+      listDeviceControlCaptureConsents: async () => [capture, captureConsent({ ...chatOrigin("chat-2") })],
       decideDeviceControlCaptureConsent,
     });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
@@ -329,7 +331,7 @@ describe("desktop capture consent", () => {
   it("counts window capture consents and desktop actions in the shell", async () => {
     const bridge = makeMockBridge({
       listDeviceControlCaptureConsents: async () => [captureConsent()],
-      listDeviceControlActionConfirmations: async () => [desktopAction({ conversationId: "chat-2" })],
+      listDeviceControlActionConfirmations: async () => [desktopAction({ ...chatOrigin("chat-2") })],
     });
     renderWithAppState(<DeviceControlReviewBanner />, { bridge });
     expect(await screen.findByText("Windows MCP is waiting for 2 desktop reviews.")).toBeInTheDocument();
@@ -337,8 +339,8 @@ describe("desktop capture consent", () => {
   });
 });
 
-const macPermissions: DeviceControlPermissionNotice = {
-  kind: "permissions", id: "mac-permissions", conversationId: "chat-1",
+const macPermissions: Extract<DeviceControlPermissionNotice, { conversationId: string }> = {
+  kind: "permissions", id: "mac-permissions", ...chatOrigin("chat-1"),
   permissions: { accessibility: "denied", screenRecording: "granted" },
 };
 
@@ -349,7 +351,7 @@ describe("macOS desktop permission notices", () => {
       throw new Error("Accessibility is still off. Turn it on and check again.");
     });
     const bridge = makeMockBridge({
-      listDeviceControlPermissionNotices: async () => [macPermissions, { ...macPermissions, id: "elsewhere", conversationId: "chat-2" }],
+      listDeviceControlPermissionNotices: async () => [macPermissions, { ...macPermissions, id: "elsewhere", ...chatOrigin("chat-2") }],
       openDeviceControlPermissionSettings, recheckDeviceControlPermissions,
     });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
@@ -369,7 +371,7 @@ describe("macOS desktop permission notices", () => {
 
   it("counts permission notices in the Review banner", async () => {
     const bridge = makeMockBridge({
-      listDeviceControlPermissionNotices: async () => [macPermissions, { ...macPermissions, id: "mac-permissions-2", conversationId: "chat-2" }],
+      listDeviceControlPermissionNotices: async () => [macPermissions, { ...macPermissions, id: "mac-permissions-2", ...chatOrigin("chat-2") }],
     });
     renderWithAppState(<DeviceControlReviewBanner />, { bridge, route: "/settings/providers" });
     expect(await screen.findByText("macOS MCP is waiting for 2 permission notices.")).toBeInTheDocument();
@@ -389,5 +391,36 @@ describe("macOS desktop permission notices", () => {
     expect(card.getByText("No capture: Screen Recording is off.")).toBeInTheDocument();
     expect(card.getByText("com.example.SampleNotes").tagName).toBe("CODE");
     expect(card.queryByRole("img")).toBeNull();
+  });
+});
+
+describe("paired client reviews", () => {
+  it("opens only gateway requests in the drawer and dismisses without deciding", async () => {
+    const { conversationId: _conversation, origin: _chatOrigin, ...desktop } = desktopSession;
+    const origin = { kind: "gateway", clientId: "client_sample", clientName: "Sample Client" } as const;
+    const provider = { name: "Sample Client", kind: "hosted", destination: "Sample Client (paired client)" } as const;
+    const decideDeviceControlApproval = vi.fn(async () => {});
+    const bridge = makeMockBridge({
+      listDeviceControlApprovals: async () => [{
+        ...desktop, origin, sessionId: desktop.id, id: "gateway-allow", provider,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      }, approval({ name: "Chat model", kind: "local" })],
+      listDeviceControlActionConfirmations: async () => [desktopAction(chatOrigin("chat-2"))],
+      decideDeviceControlApproval,
+    });
+    renderWithAppState(<DeviceControlReviewBanner />, { bridge });
+    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const drawer = screen.getByRole("dialog", { name: "Requests from paired clients" });
+    expect(within(drawer).getByText("From Sample Client via gateway")).toBeInTheDocument();
+    expect(within(drawer).getByText("Windows MCP wants to use Sample Notes")).toBeInTheDocument();
+    expect(within(drawer).queryByText("Chat model")).not.toBeInTheDocument();
+    expect(within(drawer).queryByText("Save note")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-2");
+    fireEvent.mouseDown(drawer.parentElement!);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(decideDeviceControlApproval).not.toHaveBeenCalled();
   });
 });

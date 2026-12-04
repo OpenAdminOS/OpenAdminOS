@@ -31,6 +31,7 @@ export interface DrawerProps {
   actions?: ReactNode;
   children: ReactNode;
   closeOnScrim?: boolean;
+  widthClassName?: string;
 }
 
 export function Drawer({
@@ -40,6 +41,7 @@ export function Drawer({
   actions,
   children,
   closeOnScrim = true,
+  widthClassName = "w-[min(560px,45vw)]",
 }: DrawerProps) {
   const overlayId = useId();
   const titleId = useId();
@@ -111,7 +113,7 @@ export function Drawer({
         aria-labelledby={titleId}
         tabIndex={-1}
         onKeyDown={trapFocus}
-        className="flex h-full w-[min(560px,45vw)] max-w-full flex-col overflow-hidden rounded-l-[18px] bg-[var(--color-bg-elevated)] shadow-[var(--shadow-modal)] ring-1 ring-[var(--color-border-soft)] transition-transform duration-200 ease-out motion-reduce:transition-none"
+        className={`flex h-full ${widthClassName} max-w-full flex-col overflow-hidden rounded-l-[18px] bg-[var(--color-bg-elevated)] shadow-[var(--shadow-modal)] ring-1 ring-[var(--color-border-soft)] transition-transform duration-200 ease-out motion-reduce:transition-none`}
       >
         <DrawerTitleContext.Provider value={titleId}>
           <header className="flex min-h-16 shrink-0 items-center gap-3 border-b border-[var(--color-border-soft)] px-5 py-4">

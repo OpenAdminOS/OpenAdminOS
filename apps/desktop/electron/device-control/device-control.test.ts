@@ -1,8 +1,11 @@
 import { DeviceControlIndicator, PORTAL_STOP_SHORTCUT } from "./indicator.js";
 import { AppStateStore } from "../state.js";
-import type { ActiveDeviceControlSession } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlOrigin } from "@openadminos/agent-sdk";
 import { DeviceControlInteraction, DEVICE_CONTROL_DECISION_MS, deviceControlIpcDecision, deviceControlIpcId } from "./interaction.js";
-import { eligiblePortalMode } from "./policy.js";
+import { eligiblePortalMode, VERIFIED_DESKTOP_CONTROL_PLATFORMS, VERIFIED_DEVICE_CONTROL_PLATFORMS, type DeviceControlPlatform } from "./policy.js";
+import type { GatewayDeviceTool } from "../gateway/device-control.js";
+import type { GatewayClientIdentity } from "../gateway/server.js";
+import type { PortalChatContext, DesktopChatContext } from "../intune-chat/tools.js";
 import { portalToolDefinitions } from "./tools.js";
 import { DESKTOP_OPEN_EXTENSIONS } from "./desktop-policy.js";
 import assert from "node:assert/strict";
@@ -783,7 +786,7 @@ for (const control of ["ipc", "shortcut"] as const) {
           id: session.id, mcp: { id: "windows", name: "Windows MCP" },
           portal: { id: session.portal, name: "Intune" }, mode: session.mode,
           organization: { id: organization.id, name: "Fixture organization" },
-          conversationId: "chat-fixture", startedAt: session.startedAt,
+          origin: { kind: "chat", conversationId: "chat-fixture" }, conversationId: "chat-fixture", startedAt: session.startedAt,
         }, () => session.stop("stopped-by-admin"));
       },
       runs: {
@@ -814,18 +817,18 @@ test("approval and destructive click cards resolve by decision or by expiry", as
   const clock = new FakeClock();
   let changes = 0;
   const interaction = new DeviceControlInteraction(() => { changes++; }, clock);
-  const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+  const session: Extract<ActiveDeviceControlSession, { surface: "portal"; conversationId: string }> = {
     surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
     id: "session-fixture", mcp: { id: "windows", name: "Windows MCP" },
     portal: { id: "intune", name: "Intune" }, mode: "write",
     organization: { id: organization.id, name: "Fixture organization" },
-    conversationId: "chat-fixture", startedAt: new Date(clock.now()).toISOString(),
+    origin: { kind: "chat", conversationId: "chat-fixture" }, conversationId: "chat-fixture", startedAt: new Date(clock.now()).toISOString(),
   };
   const approval = {
     ...session, sessionId: session.id, provider: { name: "Ollama", kind: "local" as const },
   };
   const click = {
-    session, portal: session.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click" as const,
+    session, origin: session.origin, conversationId: session.conversationId, portal: session.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click" as const,
   };
 
   for (const accept of [true, false]) {
@@ -977,10 +980,10 @@ test("the indicator and stop shortcut exist only while a portal session is activ
   indicator.sync();
   assert.equal(opened, 0);
   assert.equal(shortcuts, 0);
-  const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+  const session: Extract<ActiveDeviceControlSession, { surface: "portal"; conversationId: string }> = {
     surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
     id: "fixture", mcp: { id: "windows", name: "Windows MCP" }, portal: { id: "intune", name: "Intune" },
-    mode: "read", conversationId: "chat-fixture", organization: { id: "org-fixture", name: "Fixture organization" },
+    mode: "read", origin: { kind: "chat", conversationId: "chat-fixture" }, conversationId: "chat-fixture", organization: { id: "org-fixture", name: "Fixture organization" },
     startedAt: new Date().toISOString(),
   };
   interaction.setSession(session, async () => interaction.clearSession(session.id));
@@ -991,4 +994,78 @@ test("the indicator and stop shortcut exist only while a portal session is activ
   assert.equal(closed, 1);
   assert.equal(shortcuts, 0);
   assert.equal(indicator.captureWindow, undefined);
+});
+
+test("the gateway shares Chat eligibility and refuses cross-origin preemption", async t => {
+  const appDataDir = await folder(t);
+  const filePath = join(appDataDir, "state.json");
+  const now = new Date().toISOString();
+  const client = { id: "client_sample", name: "Sample Client", deviceControl: true };
+  const chat = { kind: "chat", conversationId: "chat-fixture" } as const;
+  const gateway = { kind: "gateway", clientId: client.id, clientName: client.name } as const;
+  const provider = { name: "Fixture model", kind: "local" } as const;
+  const persisted = {
+    activeTenantId: tenant,
+    tenants: [{ id: tenant, displayName: "Sample Organization", username: "admin@example.test", homeAccountId: "sample", addedAt: now }],
+    mcpServers: { windows: { enabled: true, installedAt: now, tools: [] } },
+    gateway: {
+      enabled: true, port: 0, boundTenantId: tenant,
+      clients: [{ id: client.id, name: client.name, createdAt: now, tokenHash: "fixture" }],
+    },
+  };
+  await writeFile(filePath, JSON.stringify(persisted));
+  const nativeFolder = join(appDataDir, "electron", "native", "windows-mcp");
+  await mkdir(nativeFolder, { recursive: true });
+  await writeFile(join(nativeFolder, "oaos-windows-mcp.exe"), "");
+  let captures: "ask" | "off" = "ask";
+  const store = new AppStateStore({
+    filePath,
+    userDataPath: appDataDir,
+    deviceControlPlatform: "win32",
+    deviceControlInteraction: new DeviceControlInteraction(() => {}),
+    desktopControlEnvironment: {
+      appPath: appDataDir, isPackaged: false, isAppFocused: () => true,
+      readPolicy: async () => ({ windowsMcp: { hostedCaptures: captures } }),
+    },
+    tokenStore: { read: async () => "", write: async () => undefined },
+  });
+  t.after(() => store.close());
+  const host = store as unknown as {
+    gatewayDeviceTools(tenantId: string, client: GatewayClientIdentity): Promise<GatewayDeviceTool[]>;
+    desktopControlContext(origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"]): Promise<DesktopChatContext | undefined>;
+    portalControlContext(tenantId: string, origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"]): Promise<PortalChatContext | undefined>;
+    desktopController?: { key: string; origin: DeviceControlOrigin; session: { stop(): Promise<void> } };
+  };
+  assert.equal((await store.getGatewayStatus()).clients[0]?.deviceControl, false);
+  assert.deepEqual(await host.gatewayDeviceTools(tenant, client), []);
+  await store.setGatewayClientDeviceControl(client.id, true);
+  assert.deepEqual(await host.gatewayDeviceTools(tenant, client), []);
+
+  const platforms = [VERIFIED_DEVICE_CONTROL_PLATFORMS, VERIFIED_DESKTOP_CONTROL_PLATFORMS] as DeviceControlPlatform[][];
+  for (const verified of platforms) verified.push("windows");
+  t.after(() => { for (const verified of platforms) verified.pop(); });
+  const tools = () => host.gatewayDeviceTools(tenant, client);
+  const advertised = await tools();
+  assert.ok(advertised.some(tool => tool.name === "portal_open"));
+  assert.ok(advertised.some(tool => tool.name === "desktop_capture"));
+  assert.deepEqual(await host.gatewayDeviceTools(foreignTenant, client), []);
+  captures = "off";
+  assert.ok((await tools()).some(tool => tool.name === "desktop_snapshot"));
+  assert.ok(!(await tools()).some(tool => tool.name === "desktop_capture"));
+
+  const fakeSession = { stop: async () => assert.fail("The other origin's session was preempted") };
+  host.desktopController = { key: "chat-session", origin: chat, session: fakeSession };
+  await assert.rejects(advertised.find(tool => tool.name === "portal_open")!.call({ portal: "intune" }, new AbortController().signal), { code: "other-session" });
+  await assert.rejects(advertised.find(tool => tool.name === "desktop_list_windows")!.call({}, new AbortController().signal), { code: "other-session" });
+
+  host.desktopController = { key: "gateway-session", origin: gateway, session: fakeSession };
+  const chatPortal = await host.portalControlContext(tenant, chat, provider);
+  const chatDesktop = await host.desktopControlContext(chat, provider);
+  assert.ok(chatPortal && chatDesktop);
+  await assert.rejects(chatPortal.call("mcp__windows__portal_open", { portal: "intune" }), { code: "other-session" });
+  await assert.rejects(chatDesktop.call("mcp__windows__desktop_list_windows", {}), { code: "other-session" });
+  host.desktopController = undefined;
+
+  await store.setMcpServerEnabled("windows", false);
+  assert.deepEqual(await tools(), []);
 });

@@ -6,7 +6,8 @@ import { setTimeout } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { DeviceControlApproval, LlmImage } from "@openadminos/agent-sdk";
+import type { DeviceControlApproval, DeviceControlOrigin, LlmImage } from "@openadminos/agent-sdk";
+import { gatewayAudit } from "../origin.js";
 import { permitsDesktopCapture } from "../desktop-policy.js";
 import type { AuditLogEventSeed } from "../../audit-log.js";
 import {
@@ -56,6 +57,7 @@ const hostedProvider = { kind: "hosted", name: "Fixture model", destination: "Ho
 
 async function fixture(
   t: TestContext, mode: "read" | "write" = "write", provider: DeviceControlApproval["provider"] = hostedProvider, platform: "windows" | "macos" = "windows",
+  origin: DeviceControlOrigin = { kind: "chat", conversationId: "fixture-chat" },
 ) {
   const appDataDir = await mkdtemp(join(tmpdir(), "oaos-desktop-session-"));
   const { helper, child } = await startFakeDesktopHelper("session", false, platform === "macos" ? "darwin" : "win32");
@@ -71,11 +73,11 @@ async function fixture(
   let policyAllows = true;
   let stopped = false;
   const session = new DesktopControlSession({
-    clock, appDataDir, interaction, conversationId: "fixture-chat", mode,
+    clock, appDataDir, interaction, origin, mode,
     provider, platform, captureAllowed: permitsDesktopCapture(provider, undefined, platform),
     startHelper: async () => helper, eligible: () => eligible, isAppFocused: () => focused,
     verifyPolicy: async () => policyAllows,
-    audit: event => { audit.push(event); }, onStopped: () => { stopped = true; },
+    audit: event => { audit.push(gatewayAudit(event, origin)); }, onStopped: () => { stopped = true; },
   });
   t.after(async () => {
     await session.stop("test-ended");
@@ -642,4 +644,43 @@ test("permission IPC requires the main frame, exact arity, and a notice UUID", (
   assert.throws(() => validateDeviceControlIpc({ ...mainEvent, senderFrame: {} as Electron.WebFrameMain }, sender, 1, 1), /main window/);
   assert.throws(() => validateDeviceControlIpc(mainEvent, { mainFrame } as Electron.WebContents, 1, 1), /main window/);
   assert.throws(() => deviceControlIpcId({ id: "mac-permissions" }), /invalid/);
+});
+
+test("gateway discovery and window capture require local approval and audit the paired client", async t => {
+  const origin = { kind: "gateway", clientId: "client_sample", clientName: "Sample Client" } as const;
+  const provider = { name: origin.clientName, kind: "hosted", destination: "Sample Client (paired client)" } as const;
+  const f = await fixture(t, "read", provider, "windows", origin);
+  const discovery = f.session.call("desktop_list_windows", {});
+  const allowDiscovery = await until(() => f.interaction.approvals.list()[0]);
+  assert.deepEqual(allowDiscovery.origin, origin);
+  assert.equal(allowDiscovery.conversationId, undefined);
+  assert.equal(f.sent.some(event => event.name === "desktop_list_windows"), false);
+  f.interaction.approvals.decide(allowDiscovery.id, true);
+  await discovery;
+  f.clock.advance();
+
+  const images: LlmImage[] = [];
+  const capture = () => f.session.call("desktop_capture", { windowId: "company" }, undefined, image => images.push(image));
+  const pending = capture();
+  const allowWindow = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(allowWindow.id, true);
+  const consent = await until(() => f.interaction.captures.list()[0]);
+  assert.deepEqual(consent.origin, origin);
+  assert.deepEqual(consent.provider, provider);
+  assert.equal(images.length, 0);
+  f.interaction.captures.decide(consent.id, true);
+  await pending;
+  assert.equal(images[0]?.mimeType, "image/png");
+  const base64 = images[0]?.base64;
+  assert.ok(base64);
+  await f.session.stop("stopped-by-admin");
+  for (const event of f.audit) {
+    assert.equal(event.source, "gateway");
+    assert.equal(event.details.clientId, origin.clientId);
+    assert.equal(event.details.clientName, origin.clientName);
+  }
+  assert.ok(f.audit.some(event => event.type === "device-control.capture-consent" && event.details.outcome === "send"));
+  assert.ok(f.audit.some(event => event.type === "device-control.session-start"));
+  assert.ok(f.audit.some(event => event.type === "device-control.session-stop"));
+  assert.ok(!JSON.stringify(f.audit).includes(base64));
 });

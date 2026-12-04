@@ -1177,7 +1177,10 @@ export class RunService {
       const queuedAt = new Date().toISOString();
       const run: RunRecord = {
         id: `run_${randomUUID()}`, agentSlug: "device-control", origin: "device-control",
-        deviceControl: { sessionId: input.sessionId, mcpId: input.mcpId, portal: input.portal },
+        deviceControl: {
+          sessionId: input.sessionId, mcpId: input.mcpId, portal: input.portal,
+          ...(input.clientId && input.clientName ? { clientId: input.clientId, clientName: input.clientName } : {}),
+        },
         tenantId: input.tenantId, status: "awaiting-confirmation", queuedAt, trigger: "manual",
         initiator: input.initiator, summary: input.plan.summary, steps: [], logs: [],
         plan: input.plan, riskAssessment: input.riskAssessment,
