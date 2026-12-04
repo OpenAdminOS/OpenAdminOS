@@ -80,6 +80,7 @@ test("only an unfiltered deployment exclusion removes the SYSTEM path", () => {
     "@odata.type": "#microsoft.graph.exclusionGroupAssignmentTarget",
     groupId: "contoso-deployment-exclusions",
   };
+  assert(Array.isArray(evidence.groups));
   const groups = [...evidence.groups, { id: exclusion.groupId, members: [{ id: "srv", "@odata.type": "#microsoft.graph.device" }] }];
   for (const [target, expected] of [[{ ...exclusion, ...deploymentFilter }, true], [exclusion, false]] as const) {
     const report = buildAudit({
