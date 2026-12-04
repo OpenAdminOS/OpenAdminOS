@@ -90,7 +90,7 @@ export async function contosoRbacEvidenceWithoutPim() {
   };
   return collectEvidence(async ({ path, query }, _scopes, optional) => {
     if (optional) throw new Error("HTTP 400 AadPremiumLicenseRequired");
-    const id = path.split("/")[2];
+    const id = path.split("/")[path.startsWith("/deviceManagement/") ? 3 : 2];
     if (path === SOURCES.roleAssignment[0].replace("{id}", id)) {
       return snapshot.roleAssignments.find(entry => entry.id === id);
     }

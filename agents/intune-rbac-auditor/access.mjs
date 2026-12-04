@@ -260,8 +260,8 @@ export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, 
   if (unreadTags) {
     coverageGaps.push({
       source: "Device scope tags",
-      reason: `${unreadTags} ${unreadTags === 1 ? "device has" : "devices have"} unread scope tags. Tag-scoped results for these devices are upper bounds.` +
-        (settings.serverScopeTagIds.length ? " Server classification by scope tag could not be evaluated for these devices." : ""),
+      reason: `${unreadTags} ${unreadTags === 1 ? "device has" : "devices have"} unread scope tags. Tag-scoped results for these devices are upper bounds` +
+        (settings.serverScopeTagIds.length ? ". Server classification by scope tag could not be evaluated for these devices" : ""),
       recovery: "Verify device scope tags in Intune. To prioritize a specific device, select it and rerun the audit.",
     });
   }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ACTIONS, PERMISSIONS, buildAudit, coversDevice } from "../../../agents/intune-rbac-auditor/access.mjs";
 import { collectEvidence, SOURCES } from "../../../agents/intune-rbac-auditor/collect.mjs";
-import { contosoRbacEvidence, observedAt, settings } from "../fixtures/intune-rbac-contoso.mjs";
+import { contosoRbacEvidence, contosoRbacEvidenceWithoutPim, observedAt, settings } from "../fixtures/intune-rbac-contoso.mjs";
 
 test("Contoso server evidence resolves all five buckets and MAA app exclusions", () => {
   const report = buildAudit(contosoRbacEvidence(), settings, observedAt);
@@ -238,4 +238,12 @@ test("cloud-attach script permission grants a possible SYSTEM path on Configurat
   }, settings, observedAt);
   assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.bucket === "escalation"));
   assert(!report.access["any-tier0"]?.some(row => row.principal.id === "helpdesk" && row.bucket === "escalation"));
+});
+
+test("Contoso Graph responses resolve item role definitions and distinguish unread device tags", async () => {
+  const evidence = await contosoRbacEvidenceWithoutPim();
+  const report = buildAudit(evidence, settings, observedAt);
+  assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.bucket === "direct-intune"));
+  assert.match(report.coverageGaps.find(gap => gap.source === "Device scope tags")?.reason ?? "", /1 device has unread/);
+  assert(!report.coverageGaps.some(gap => gap.source.startsWith("Intune role assignment")));
 });

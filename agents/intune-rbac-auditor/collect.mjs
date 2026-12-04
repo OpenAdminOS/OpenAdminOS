@@ -46,7 +46,7 @@ export const SOURCES = {
 const LABELS = {
   entraEligible: "PIM eligibility", entraActive: "PIM activations", groupEligibility: "PIM group eligibility",
   signIns: "Entra sign-ins", directoryAudits: "Entra directory audits", auditEvents: "Intune audit events",
-  maaPolicies: "Multi Admin Approval policies",
+  maaPolicies: "Multi Admin Approval policies", deviceTags: "Device scope tag reads",
 };
 
 const COLLECTION_LIMIT = 25_000;
