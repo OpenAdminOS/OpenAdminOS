@@ -14,7 +14,8 @@ describe("RBAC audit result", () => {
     expect(screen.getByText("PIM eligibility not fully checked.")).toBeInTheDocument();
     const access = within(screen.getByRole("region", { name: "Who can wipe" }));
     expect(access.getByText("Possible scope merge")).toBeInTheDocument();
-    expect(access.getAllByText("excluded app").length).toBeGreaterThan(0);
+    expect(access.getAllByText("Active within window").length).toBeGreaterThan(0);
+    expect(access.getAllByText("Excluded app").length).toBeGreaterThan(0);
     fireEvent.change(access.getByRole("combobox", { name: "Action" }), { target: { value: "delete" } });
     expect(access.queryByText("Possible scope merge")).not.toBeInTheDocument();
     fireEvent.change(access.getByRole("combobox", { name: "Target" }), { target: { value: "mde" } });

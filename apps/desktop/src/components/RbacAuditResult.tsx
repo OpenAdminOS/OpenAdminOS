@@ -41,10 +41,24 @@ function PrincipalName({ principal, breakGlass }: Pick<AccessRow, "principal" | 
   );
 }
 
+const activityLabels: Record<string, string> = {
+  "active within window": "Active within window",
+  dormant: "Dormant",
+  unknown: "Unknown",
+};
+
+const maaLabels: Record<string, string> = {
+  "approval required": "Approval required",
+  "not covered": "Not covered",
+  "excluded app": "Excluded app",
+  "app exclusion unknown": "App exclusion unknown",
+  unknown: "Unknown",
+};
+
 function Activity({ activity }: Pick<AccessRow, "activity">) {
   return (
     <div className="min-w-[7rem]">
-      <div className="capitalize">{activity.status}</div>
+      <div>{activityLabels[activity.status] ?? activity.status}</div>
       <div className="text-xs text-[var(--color-text-muted)]">{activity.source}</div>
     </div>
   );
@@ -59,10 +73,12 @@ function accessColumns(action: string): OutputTableColumn<AccessRow>[] {
     { id: "activity", header: "Activity", render: row => <Activity {...row} /> },
     { id: "maa", header: "MAA", render: row => {
       const byAction = row.maaByAction;
-      const outcomes = action === "destructive" && byAction
-        ? [...new Set([byAction.wipe, byAction.retire, byAction.delete].filter(Boolean))].join(", ")
-        : byAction?.[action as keyof typeof byAction];
-      return <Pill className={tablePillClass}>{outcomes || row.maa}</Pill>;
+      const outcomes = action === "destructive"
+        ? [byAction?.wipe, byAction?.retire, byAction?.delete]
+        : [byAction?.[action as keyof typeof byAction]];
+      const distinct = [...new Set(outcomes.filter((status): status is string => !!status))];
+      const statuses = distinct.length ? distinct : row.maa.split(", ");
+      return <Pill className={tablePillClass}>{statuses.map(status => maaLabels[status] ?? status).join(", ")}</Pill>;
     } },
   ];
 }
