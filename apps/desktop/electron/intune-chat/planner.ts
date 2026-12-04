@@ -1606,6 +1606,13 @@ export function matchAgentsToQuestion(
 ): IntuneChatAgentSuggestion[] {
   const plan = planChatContext(question);
   const lower = question.toLowerCase();
+  // Script write agents depend on explicit settings from their own review flow.
+  // Include them only when the admin names the agent, so discovery does not
+  // change ranking for general tenant questions.
+  const candidates = agents.filter(agent =>
+    agent.mode !== "write" || agent.execution?.kind !== "script" ||
+    lower.includes(agent.name.toLowerCase()) || lower.includes(agent.slug.toLowerCase()),
+  );
   const writeIntentTerms = [...WRITE_INTENT_TERMS].filter((term) =>
     matchesWriteIntentTerm(lower, term),
   );
@@ -1624,7 +1631,7 @@ export function matchAgentsToQuestion(
   // descriptions; counted flat, it outranked the actual subject of the
   // question ("Which device compliance policies exist?" put device
   // agents above the compliance overview).
-  const rawMatches = agents.map((agent) => {
+  const rawMatches = candidates.map((agent) => {
     const nameStems = agentWordStems(`${agent.name} ${agent.slug}`);
     const bodyStems = agentWordStems(`${agent.description} ${agent.category}`);
     const matches: Array<{ term: string; field: "name" | "body" }> = [];
@@ -1654,7 +1661,7 @@ export function matchAgentsToQuestion(
   // slug matches always score: the name is the agent's own claim.
   const bodyTermScores = (term: string): boolean =>
     (documentFrequency.get(term) ?? 0) <= 5;
-  const suggestions = agents
+  const suggestions = candidates
     .map((agent, agentIndex) => {
       let score = 0;
       let nameMatches = 0;

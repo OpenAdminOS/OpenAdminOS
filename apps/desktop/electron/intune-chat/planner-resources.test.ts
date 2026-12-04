@@ -282,6 +282,7 @@ describe("agent matcher probe table (real registry)", () => {
     const retire = matchAgentsToQuestion("Retire the 47 devices that are not encrypted", agents);
     assert.equal(retire[0]?.agentSlug, "offboarding-agent");
     assert.equal(retire[0]?.mode, "write");
+    assert.equal(matchAgentsToQuestion("Configure the Intune RBAC Hardener for managed devices", agents)[0]?.agentSlug, "intune-rbac-hardener");
 
     assert.equal(planChatContext("Grant the finance group access to the VPN app").hasWriteIntent, true);
     assert.equal(planChatContext("Update the compliance policy to require encryption").hasWriteIntent, true);
