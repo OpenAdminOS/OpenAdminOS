@@ -100,6 +100,8 @@ describe("policy parsing", () => {
         novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
         novaMemory: "off",
         novaScreen: "local",
+        windowsMcp: { portal: "read", portals: ["intune"] },
+        macosMcp: { desktop: "off", blockedApps: ["example"] },
         redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
       }),
     });
@@ -119,6 +121,8 @@ describe("policy parsing", () => {
       novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
       novaMemory: "off",
       novaScreen: "local",
+      windowsMcp: { portal: "read", portals: ["intune"] },
+      macosMcp: { desktop: "off", blockedApps: ["example"] },
       redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
     });
     // No lock list: every key the file sets is locked.
