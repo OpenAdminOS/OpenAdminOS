@@ -1,3 +1,4 @@
+import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
 import { providerForModel } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
@@ -619,7 +620,9 @@ function RunPage({
 
           {showResult ? (
             <div className="run-rise" style={rise()}>
-              <ResultPanel run={run} />
+              {run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
+                ? <RbacAuditResult key={run.id} audit={run.result} />
+                : <ResultPanel run={run} />}
             </div>
           ) : null}
 

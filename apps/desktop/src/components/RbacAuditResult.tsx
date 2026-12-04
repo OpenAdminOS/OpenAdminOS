@@ -1,0 +1,153 @@
+import { useState } from "react";
+import type { AccessRow, RbacAudit } from "../../../../agents/intune-rbac-auditor/access.mjs";
+import {
+  OutputDataTable, OutputFilterSelect, OutputPane, OutputPaneSection,
+  OutputPaneToolbar, OutputSummaryGrid, OutputSummaryTile, type OutputTableColumn,
+} from "./OutputPane";
+import { Pill } from "./Pill";
+
+const buckets = {
+  "entra-bypass": "Entra bypass",
+  "direct-intune": "Direct Intune",
+  "scope-merge": "Possible scope merge",
+  escalation: "Indirect access",
+  "non-human": "Application access",
+};
+
+const assignments: Record<string, string> = {
+  direct: "Direct", group: "Group", pimEligible: "PIM eligible", pimActive: "PIM active",
+};
+
+const actionOptions = [
+  { value: "destructive", label: "Wipe, Retire or Delete" },
+  { value: "wipe", label: "Wipe" },
+  { value: "retire", label: "Retire" },
+  { value: "delete", label: "Delete" },
+  { value: "freshStart", label: "Fresh Start" },
+];
+
+function PrincipalName({ principal, breakGlass }: Pick<AccessRow, "principal" | "breakGlass">) {
+  return (
+    <div className="min-w-[10rem] break-words">
+      <div>{principal.displayName}</div>
+      {(principal.upn || principal.appId) && (
+        <div className="text-xs text-[var(--color-text-muted)]">{principal.upn ?? principal.appId}</div>
+      )}
+      {breakGlass && <Pill>Break-glass</Pill>}
+    </div>
+  );
+}
+
+function Activity({ activity }: Pick<AccessRow, "activity">) {
+  return (
+    <div className="min-w-[8rem]">
+      <div className="capitalize">{activity.status}</div>
+      <div className="text-xs text-[var(--color-text-muted)]">{activity.source}</div>
+    </div>
+  );
+}
+
+function accessColumns(action: string): OutputTableColumn<AccessRow>[] {
+  return [
+    { id: "principal", header: "Principal", render: row => <PrincipalName {...row} /> },
+    { id: "path", header: "Path", render: row => <Pill>{buckets[row.bucket]}</Pill> },
+    { id: "via", header: "Via", render: row => <div className="min-w-[12rem] break-words">{row.path.join(" → ")}</div> },
+    { id: "assignment", header: "Assignment", render: row => assignments[row.assignmentMode] ?? row.assignmentMode },
+    { id: "activity", header: "Activity", render: row => <Activity {...row} /> },
+    { id: "maa", header: "MAA", render: row => {
+      const byAction = row.maaByAction;
+      const outcomes = action === "destructive" && byAction
+        ? [...new Set([byAction.wipe, byAction.retire, byAction.delete].filter(Boolean))].join(", ")
+        : byAction?.[action as keyof typeof byAction];
+      return <Pill>{outcomes || row.maa}</Pill>;
+    } },
+  ];
+}
+
+const adminColumns: OutputTableColumn<RbacAudit["activeAdmins"][number]>[] = [
+  { id: "principal", header: "Principal", render: row => <PrincipalName {...row} /> },
+  { id: "roles", header: "Roles", render: row => row.roles.join(", ") },
+  { id: "assignment", header: "Assignment", render: row => row.assignmentModes.map(mode => assignments[mode] ?? mode).join(", ") },
+  { id: "activity", header: "Activity", render: row => <Activity {...row} /> },
+];
+
+export function isRbacAudit(value: unknown): value is RbacAudit {
+  if (!value || typeof value !== "object") return false;
+  const audit = value as Partial<RbacAudit>;
+  return audit.kind === "intune-rbac-audit" && audit.version === 1 && !!audit.summary && !!audit.access &&
+    Array.isArray(audit.targets) && Array.isArray(audit.coverageGaps) &&
+    Array.isArray(audit.activeAdmins) && Array.isArray(audit.attackPaths) && Array.isArray(audit.hardeningPlan);
+}
+
+export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
+  const [target, setTarget] = useState(audit.selectedTarget);
+  const [action, setAction] = useState("destructive");
+  const rows = (audit.access[target] ?? []).filter(row => row.actions.some(value =>
+    action === "destructive" ? audit.defaultActions.includes(value) : value === action));
+
+  return (
+    <OutputPane title="Intune RBAC audit" className="min-w-0 overflow-hidden">
+      <div className="min-w-0 space-y-3 p-3">
+        <OutputSummaryGrid className="!gap-px overflow-hidden rounded-lg bg-[var(--color-border-soft)]">
+          <OutputSummaryTile label="Principals with a server wipe path" value={audit.summary.serverWipePrincipals} />
+          <OutputSummaryTile label="Critical attack paths" value={audit.summary.criticalPaths} />
+          <OutputSummaryTile label="Multi Admin Approval" value={audit.summary.maa} />
+          <OutputSummaryTile label="Coverage gaps" value={audit.summary.coverageGaps} />
+        </OutputSummaryGrid>
+        {audit.coverageGaps.map((gap, index) => (
+          <div key={index} className="break-words rounded border border-[var(--color-border-soft)] p-3 text-sm text-[var(--color-text-soft)]">
+            <Pill tone="warning">Coverage gap</Pill>{" "}
+            <strong>{gap.source} not fully checked.</strong> {gap.reason}. {gap.recovery}
+          </div>
+        ))}
+        <OutputPaneSection title="Who can wipe" className="min-w-0 overflow-hidden">
+          <OutputPaneToolbar>
+            <OutputFilterSelect label="Target" value={target} onChange={setTarget}
+              options={audit.targets.map(entry => ({ value: entry.id, label: entry.label }))} />
+            <OutputFilterSelect label="Action" value={action} onChange={setAction} options={actionOptions} />
+          </OutputPaneToolbar>
+          <p className="px-3 py-2 text-xs text-[var(--color-text-muted)]">
+            Approval required means a policy covers the action. An eligible Global Administrator can still approve requests.
+          </p>
+          <OutputDataTable rows={rows} columns={accessColumns(action)} getRowId={(_row, index) => String(index)}
+            emptyMessage="No paths found for this target and action in the collected evidence." />
+        </OutputPaneSection>
+        <OutputPaneSection title="Active admins" subtitle={`Activity window: ${audit.activityWindowDays} days`} className="min-w-0 overflow-hidden">
+          <OutputDataTable rows={audit.activeAdmins} columns={adminColumns} getRowId={row => row.principal.id}
+            emptyMessage="No admin assignments found in the collected evidence." />
+        </OutputPaneSection>
+        <OutputPaneSection title="Attack paths" className="min-w-0 overflow-hidden">
+          {audit.attackPaths.length ? (
+            <ul className="divide-y divide-[var(--color-border-soft)]">
+              {audit.attackPaths.map((path, index) => (
+                <li key={index} className="break-words p-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Pill tone={path.severity === "critical" ? "danger" : path.severity === "high" ? "warning" : "default"}>
+                      {path.severity}
+                    </Pill>
+                    <strong>{path.principal.displayName}</strong>
+                  </div>
+                  <p className="mt-1">{path.path.join(" → ")}</p>
+                  <p className="mt-1 text-[var(--color-text-muted)]">{path.mitigation}</p>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="p-3 text-sm">No indirect paths found in the collected evidence.</p>}
+        </OutputPaneSection>
+        <OutputPaneSection title="Hardening plan" className="min-w-0 overflow-hidden">
+          <ol className="divide-y divide-[var(--color-border-soft)]">
+            {audit.hardeningPlan.map(step => (
+              <li key={step.id} className="break-words p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong>{step.title}</strong>
+                  <Pill>{step.automatable ? "Automatable" : "Manual only"}</Pill>
+                </div>
+                <p className="mt-1 text-[var(--color-text-muted)]">{step.detail}</p>
+              </li>
+            ))}
+          </ol>
+        </OutputPaneSection>
+      </div>
+    </OutputPane>
+  );
+}
