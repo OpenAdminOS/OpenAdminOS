@@ -234,6 +234,7 @@ describe("sandbox broker", () => {
       ],
     });
     const broker = createSandboxBroker({
+      allowWritePlan: true,
       agent,
       ctx: fakeContext(agent),
     });
@@ -254,6 +255,10 @@ describe("sandbox broker", () => {
       ],
     };
 
+    const unverified = createSandboxBroker({ agent, ctx: fakeContext(agent) });
+    const denied = await unverified.handle({ id: "unverified", method: "write.plan", params: plan });
+    assert.equal(denied.ok, false);
+    assert.equal(unverified.getWritePlan(), undefined);
     const response = await broker.handle({
       id: "plan-1",
       method: "write.plan",
@@ -275,6 +280,7 @@ describe("sandbox broker", () => {
       ],
     });
     const broker = createSandboxBroker({
+      allowWritePlan: true,
       agent,
       ctx: fakeContext(agent),
     });

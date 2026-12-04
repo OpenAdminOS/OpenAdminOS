@@ -42,6 +42,8 @@ interface ParsedSkill {
     select?: unknown;
     scopes?: unknown;
     optionalScopes?: unknown;
+    kind?: string;
+    actionTemplate?: { request?: { method?: string; path?: string } };
   };
   detail?: string;
 }
@@ -54,6 +56,7 @@ interface ParsedManifest {
     services?: unknown;
   };
   skills?: ParsedSkill[];
+  execution?: { kind?: string };
 }
 
 function parseManifest(manifestPath: string): AgentManifest {
@@ -87,6 +90,12 @@ function parseManifest(manifestPath: string): AgentManifest {
             op.notes = skill.detail;
           }
           graphOperations.push(op);
+        }
+      }
+      if (raw.execution?.kind === "script" && skill?.format === "write" && skill.settings?.kind === "graph-write") {
+        const request = skill.settings.actionTemplate?.request;
+        if (isGraphMethod(request?.method) && typeof request.path === "string") {
+          graphOperations.push({ method: request.method, path: request.path });
         }
       }
       if (skill?.format === "map" && skill.settings) {

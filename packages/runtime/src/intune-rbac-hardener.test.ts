@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+import type { GraphRequestInput, RunContext, RunGraphApi, WritePlan } from "@openadminos/agent-sdk";
+import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
+import { approverGroup, contosoHardenerEvidence, contosoHardenerSettings } from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
+import { agentTemplateToRegistrySummary, parseAgentTemplate } from "./agent-template.js";
+import { loadAgentModule } from "./index.js";
+import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
+import { createSandboxBroker } from "./sandbox-broker.js";
+
+const agentDir = fileURLToPath(new URL("../../../agents/intune-rbac-hardener", import.meta.url));
+const auditorDir = fileURLToPath(new URL("../../../agents/intune-rbac-auditor", import.meta.url));
+const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune-rbac-hardener/manifest.yaml", import.meta.url), "utf8"));
+const agent = agentTemplateToRegistrySummary(manifest);
+const evidence = contosoHardenerEvidence();
+
+function context(writes: GraphRequestInput[]): RunContext {
+  const values = new Map([
+    ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
+    ["/deviceManagement/roleAssignments", evidence.roleAssignments],
+    ["/deviceManagement/roleScopeTags", evidence.scopeTags],
+    ["/deviceManagement/operationApprovalPolicies", evidence.maaPolicies],
+    ["/roleManagement/directory/roleAssignments", evidence.entraAssignments],
+    ["/roleManagement/directory/roleDefinitions", evidence.entraDefinitions],
+    ["/users", evidence.users],
+    [`/groups/${approverGroup}/transitiveMembers`, evidence.users],
+    [`/groups/${approverGroup}/members`, evidence.users],
+  ]);
+  const graph = {
+    async request(input: GraphRequestInput) {
+      if (input.method !== "GET") {
+        writes.push(input);
+        if (input.path.endsWith("operationApprovalPolicies")) throw new Error("Intune refused the policy.");
+        return { id: "created-role-id" };
+      }
+      if (input.path === `/groups/${approverGroup}`) return evidence.groups[0];
+      if (!values.has(input.path)) throw new Error(`Unexpected fixture read ${input.path}`);
+      return { value: values.get(input.path) };
+    },
+  } as unknown as RunGraphApi;
+  return { agent, graph, settings: contosoHardenerSettings, realWrites: true, log() {},
+    async step(_label, _detail, fn) { return fn(); },
+  } as RunContext;
+}
+
+test("only the verified bundled hardener can enter the script write flow", async () => {
+  const bundled = await loadAgentModule({ ...agent, registryPath: "agents/intune-rbac-hardener" });
+  assert.equal(bundled.mode, "write");
+  await assert.rejects(loadAgentModule({ ...agent, registryPath: agentDir }), /Only verified bundled scripts/);
+
+  const ctx = context([]);
+  const policy = intuneRbacWritePolicy(agentDir, auditorDir);
+  const plan = buildPlan(evidence, contosoHardenerSettings);
+  const unverified = createSandboxBroker({ agent, ctx });
+  assert.equal((await unverified.handle({ id: "write", method: "write.plan", params: plan })).ok, false);
+  const verified = createSandboxBroker({ agent, ctx, allowWritePlan: true, validateScriptWritePlan: policy.validate });
+  assert.equal((await verified.handle({ id: "write", method: "write.plan", params: plan })).ok, true);
+  assert.deepEqual(verified.getWritePlan(), plan);
+  const direct = await verified.handle({ id: "direct", method: "graph.request", params: { method: "POST", path: plan.actions[0]!.request!.path } });
+  assert.equal(direct.ok, false);
+});
+
+test("host validation refuses unreviewable Intune writes and preserves per-object outcomes", async () => {
+  const module = await loadAgentModule(agent);
+  assert.equal(module.mode, "write");
+  const writes: GraphRequestInput[] = [];
+  const ctx = context(writes);
+  const plan = buildPlan(evidence, contosoHardenerSettings);
+  for (const [method, target] of [
+    ["PATCH", "/deviceManagement/roleDefinitions/1"],
+    ["DELETE", "/deviceManagement/roleAssignments/1"],
+    ["PATCH", "/deviceManagement/settings/scopedPermissions"],
+    ["PATCH", "/deviceManagement/settings/allowUnlicensedAdmins"],
+    ["POST", "/deviceManagement/operationApprovalRequests/1/approve"],
+    ["POST", "/deviceManagement/operationApprovalRequests/1/complete"],
+    ["POST", "/deviceManagement/operationApprovalRequests/1/cancel"],
+  ] as const) {
+    const modified: WritePlan = structuredClone(plan);
+    modified.actions[0]!.request = { method, path: target };
+    await assert.rejects(module.apply(ctx, modified), /is not declared/);
+  }
+  const spoofed = structuredClone(plan);
+  spoofed.actions[1]!.request!.body = { displayName: "Unreviewed Roles policy", policyType: "role" };
+  await assert.rejects(module.apply(ctx, spoofed), /differs from the verified/);
+  assert.deepEqual(writes, []);
+  const outcome = await module.apply(ctx, plan);
+  assert.equal(writes.length, 2);
+  assert.match(outcome.summary, /Applied 1 of 2.*1 failed/);
+  assert.match(JSON.stringify(outcome.result), /Intune refused the policy.*Check Intune for this object/);
+});
