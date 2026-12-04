@@ -14,6 +14,8 @@ const buckets = {
   "non-human": "Application access",
 };
 
+const itemTitleClass = "text-xs font-medium";
+
 const assignments: Record<string, string> = {
   direct: "Direct", group: "Group", pimEligible: "PIM eligible", pimActive: "PIM active",
 };
@@ -95,9 +97,11 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
           <OutputSummaryTile label="Coverage gaps" value={audit.summary.coverageGaps} />
         </OutputSummaryGrid>
         {audit.coverageGaps.map((gap, index) => (
-          <div key={index} className="break-words rounded border border-[var(--color-border-soft)] p-3 text-sm text-[var(--color-text-soft)]">
-            <Pill tone="warning">Coverage gap</Pill>{" "}
-            <strong>{gap.source} not fully checked.</strong> {gap.reason}. {gap.recovery}
+          <div key={index} className="flex items-start gap-2 rounded border border-[var(--color-border-soft)] px-2 py-1.5 text-xs text-[var(--color-text-soft)]">
+            <Pill tone="warning" className="shrink-0">Coverage gap</Pill>
+            <p className="min-w-0 break-words font-normal [text-wrap:pretty]">
+              {gap.source} not fully checked. {gap.reason}. {gap.recovery}
+            </p>
           </div>
         ))}
         <OutputPaneSection title="Who can wipe" className="min-w-0 overflow-hidden">
@@ -106,8 +110,8 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
               options={audit.targets.map(entry => ({ value: entry.id, label: entry.label }))} />
             <OutputFilterSelect label="Action" value={action} onChange={setAction} options={actionOptions} />
           </OutputPaneToolbar>
-          <p className="px-3 py-2 text-xs text-[var(--color-text-muted)]">
-            Approval required means a policy covers the action. An eligible Global Administrator can still approve requests.
+          <p className="px-3 py-2 text-xs font-normal [text-wrap:pretty] text-[var(--color-text-muted)]">
+            Approval required means a policy covers the action. Global Administrators and Intune Administrators can still change approver groups.
           </p>
           <OutputDataTable rows={rows} columns={accessColumns(action)} getRowId={(_row, index) => String(index)}
             emptyMessage="No paths found for this target and action in the collected evidence." />
@@ -122,27 +126,27 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
               {audit.attackPaths.map((path, index) => (
                 <li key={index} className="break-words p-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Pill tone={path.severity === "critical" ? "danger" : path.severity === "high" ? "warning" : "default"}>
+                    <Pill className="capitalize" tone={path.severity === "critical" ? "danger" : path.severity === "high" ? "warning" : "default"}>
                       {path.severity}
                     </Pill>
-                    <strong>{path.principal.displayName}</strong>
+                    <span className={itemTitleClass}>{path.principal.displayName}</span>
                   </div>
-                  <p className="mt-1">{path.path.join(" → ")}</p>
-                  <p className="mt-1 text-[var(--color-text-muted)]">{path.mitigation}</p>
+                  <p className="mt-1 font-normal [text-wrap:pretty]">{path.path.join(" → ")}</p>
+                  <p className="mt-1 font-normal [text-wrap:pretty] text-[var(--color-text-muted)]">{path.mitigation}</p>
                 </li>
               ))}
             </ul>
-          ) : <p className="p-3 text-sm">No indirect paths found in the collected evidence.</p>}
+          ) : <p className="p-3 text-sm font-normal [text-wrap:pretty]">No indirect paths found in the collected evidence.</p>}
         </OutputPaneSection>
         <OutputPaneSection title="Hardening plan" className="min-w-0 overflow-hidden">
           <ol className="divide-y divide-[var(--color-border-soft)]">
             {audit.hardeningPlan.map(step => (
               <li key={step.id} className="break-words p-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
-                  <strong>{step.title}</strong>
+                  <span className={itemTitleClass}>{step.title}</span>
                   <Pill>{step.automatable ? "Automatable" : "Manual only"}</Pill>
                 </div>
-                <p className="mt-1 text-[var(--color-text-muted)]">{step.detail}</p>
+                <p className="mt-1 font-normal [text-wrap:pretty] text-[var(--color-text-muted)]">{step.detail}</p>
               </li>
             ))}
           </ol>
