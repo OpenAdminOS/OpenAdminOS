@@ -260,7 +260,8 @@ describe("agent matcher probe table (real registry)", () => {
 
   it("routes the probe prompts to the expected agents", async () => {
     const agents = await registryAgents();
-    assert.equal(agents.length, 17);
+    assert.equal(agents.length, 18);
+    assert.equal(agents.find(agent => agent.slug === "intune-rbac-hardener")?.mode, "write");
     assert.equal(matchAgentsToQuestion("Run the Intune RBAC & Blast-Radius Auditor", agents)[0]?.agentSlug, "intune-rbac-auditor");
 
     const inactive = matchAgentsToQuestion("Which devices have not synced in 45 days?", agents);

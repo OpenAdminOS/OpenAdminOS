@@ -693,7 +693,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
   const isWebsiteCapture = process.env.OPENADMINOS_WEBSITE_CAPTURE === "1";
   const now = new Date().toISOString();
   const entries = loadScreenshotRegistryEntries();
-  const installedSlugs = new Set(isRbacCapture ? ["intune-rbac-auditor"] : [
+  const installedSlugs = new Set(isRbacCapture ? ["intune-rbac-auditor", "intune-rbac-hardener"] : [
     "compliance-overview",
     "find-inactive-devices",
     "offboarding-agent",
@@ -1294,6 +1294,8 @@ async function runReportIssueSmoke(): Promise<void> {
 
 const rbacCaptureRunId = "screenshot-rbac-run";
 const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
+const rbacHardenerCaptureRunId = "screenshot-rbac-hardener-run";
+const rbacHardenerRefusalRunId = "screenshot-rbac-hardener-refusal";
 
 async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   const repository = join(app.getAppPath(), "..", "..");
@@ -1317,7 +1319,32 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
     result: buildAudit(contosoRbacEvidence(), settings, observedAt),
   };
   const coverageAudit = buildAudit(await contosoRbacEvidenceWithoutPim(), settings, observedAt);
-  return [baseRun, { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit }];
+  const planUrl = pathToFileURL(join(repository, "agents/intune-rbac-hardener/plan.mjs")).href;
+  const hardenerFixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
+  const [{ buildPlan }, { contosoHardenerEvidence, contosoHardenerSettings }] = await Promise.all([
+    import(planUrl) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs")>,
+    import(hardenerFixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")>,
+  ]);
+  const evidence = contosoHardenerEvidence();
+  const plan = buildPlan(evidence, contosoHardenerSettings);
+  evidence.entraAssignments.pop();
+  let refusal: string;
+  try {
+    buildPlan(evidence, { ...contosoHardenerSettings, steps: "maa-role" });
+    throw new Error("The capture fixture must refuse Roles approval.");
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("two enabled human approvers")) throw error;
+    refusal = error.message;
+  }
+  return [
+    baseRun,
+    { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit },
+    { ...baseRun, id: rbacHardenerCaptureRunId, agentSlug: "intune-rbac-hardener",
+      status: "awaiting-confirmation", providerId: "ollama", model: "test-smoke-local-model", finishedAt: undefined, result: undefined, plan,
+      summary: plan.summary, riskAssessment: { status: "complete", flags: [] } },
+    { ...baseRun, id: rbacHardenerRefusalRunId, agentSlug: "intune-rbac-hardener",
+      status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
+  ];
 }
 
 async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
@@ -1363,6 +1390,42 @@ async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Pr
       }
       if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) {
         throw new Error("RBAC result has page-level horizontal overflow");
+      }
+    })()`);
+    await writeWindowScreenshot(window, join(outDir, file));
+  }
+  for (const [runId, width, height, zoom, waitFor, file] of [
+    [rbacHardenerCaptureRunId, 1440, 900, 0.75, ["Before", "After", "Approval requests expire after 3 days.", "APPLY 2 RBAC CHANGES"], "hardener-desktop.png"],
+    [rbacHardenerCaptureRunId, 390, 1950, 1, ["Before", "After", "Approval requests expire after 3 days.", "APPLY 2 RBAC CHANGES"], "hardener-narrow.png"],
+    [rbacHardenerRefusalRunId, 1440, 900, 1, ["Roles approval could lock out Intune RBAC administration.", "two enabled human approvers"], "hardener-roles-refused.png"],
+  ] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(zoom);
+    await runScreenshotCaptureStep(window, {
+      kind: "route", route: `/runs/${runId}`, reducedMotion: true, waitFor: [...waitFor],
+    });
+    await window.webContents.executeJavaScript(`(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (${width} === 390 && !document.querySelector('button[aria-label="Expand sidebar"]')) {
+        document.querySelector('button[aria-label="Collapse sidebar"]')?.click();
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      const expected = ${JSON.stringify(waitFor)};
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        if (expected.every(text => document.querySelector(".app-page-body")?.innerText.includes(text))) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const page = document.querySelector(".app-page-body");
+      if (!page || expected.some(text => !page.innerText.includes(text))) {
+        throw new Error("Hardener review content disappeared before capture");
+      }
+      page.scrollTop = 0;
+      if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) {
+        throw new Error("Hardener review has page-level horizontal overflow");
+      }
+      if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1) {
+        throw new Error("Unexpected hardener screenshot viewport: " + innerWidth + "x" + innerHeight);
       }
     })()`);
     await writeWindowScreenshot(window, join(outDir, file));

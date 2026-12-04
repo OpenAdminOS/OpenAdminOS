@@ -98,7 +98,7 @@ export function isRbacAudit(value: unknown): value is RbacAudit {
     Array.isArray(audit.activeAdmins) && Array.isArray(audit.attackPaths) && Array.isArray(audit.hardeningPlan);
 }
 
-export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
+export function RbacAuditResult({ audit, onHardeningStep }: { audit: RbacAudit; onHardeningStep?: (step: string) => void }) {
   const [target, setTarget] = useState(audit.selectedTarget);
   const [action, setAction] = useState("destructive");
   const rows = (audit.access[target] ?? []).filter(row => row.actions.some(value =>
@@ -165,6 +165,10 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
                   <Pill>{step.automatable ? "Automatable" : "Manual only"}</Pill>
                 </div>
                 <p className="mt-1 font-normal [text-wrap:pretty] text-[var(--color-text-muted)]">{step.detail}</p>
+                {step.automatable && onHardeningStep ? (
+                  <button type="button" className="mt-2 text-sm text-[var(--color-accent)] underline"
+                    onClick={() => onHardeningStep(step.id)}>Open hardener</button>
+                ) : null}
               </li>
             ))}
           </ol>
