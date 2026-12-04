@@ -19,6 +19,43 @@ describe("Intune RBAC hardener plans", () => {
     assert.match(plan.actions[1]?.description ?? "", /expire after 3 days.*no notifications/);
   });
 
+  it("refuses a device-action policy with only one distinct enabled approver", () => {
+    const evidence = contosoHardenerEvidence();
+    const group = evidence.groups[0]!;
+    group.members = evidence.users.slice(0, 1);
+    const secondGroupId = "01000000-0000-4000-8000-000000000002";
+    evidence.groups.push({ ...group, id: secondGroupId });
+    const settings = { ...contosoHardenerSettings, steps: "maa-deviceAction" };
+    for (const approverGroupIds of [approverGroup, `${approverGroup},${secondGroupId}`]) {
+      assert.throws(() => buildPlan(evidence, { ...settings, approverGroupIds }),
+        /Approval for device actions needs at least two enabled human approvers.*Add a second approver/);
+    }
+
+    assert.throws(() => buildPlan(evidence, { ...settings, breakGlass: approverOne }), /break-glass account/);
+  });
+
+  it("plans a device-action policy with two enabled approvers across separate groups", () => {
+    const evidence = contosoHardenerEvidence();
+    const group = evidence.groups[0]!;
+    const secondGroupId = "01000000-0000-4000-8000-000000000002";
+    const secondGroup = { ...group, id: secondGroupId, members: evidence.users.slice(1), directMembers: [] };
+    group.members = evidence.users.slice(0, 1);
+    evidence.groups.push(secondGroup);
+    const plan = buildPlan(evidence, {
+      ...contosoHardenerSettings, steps: "maa-deviceAction", approverGroupIds: `${approverGroup},${secondGroupId}`,
+    });
+    assert.deepEqual(plan.actions.map(action => action.id), ["maa-deviceAction"]);
+    const body = plan.actions[0]?.request?.body as { approverGroupIds: string[] };
+    assert.deepEqual(body.approverGroupIds, [approverGroup, secondGroupId]);
+  });
+
+  it("refuses a script policy when the second approver's account is disabled", () => {
+    const evidence = contosoHardenerEvidence();
+    evidence.users = evidence.users.map((user, index) => ({ ...user, accountEnabled: index === 0 }));
+    assert.throws(() => buildPlan(evidence, { ...contosoHardenerSettings, steps: "maa-script" }),
+      /Approval for scripts needs at least two enabled human approvers/);
+  });
+
   it("requires two enabled Intune Administrators who are direct members of the Roles approver group", () => {
     assert.equal(buildPlan(contosoHardenerEvidence(), roleSettings).actions.length, 1);
     const evidence = contosoHardenerEvidence();

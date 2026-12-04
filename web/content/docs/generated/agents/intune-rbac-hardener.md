@@ -80,7 +80,7 @@ Write agents always pause for confirmation in OpenAdminOS. Destructive operation
 | `workstationGroupId` | string | None | Entra object ID for the workstation device group. |
 | `workstationScopeTagId` | string | None | Intune ID for an existing workstation scope tag. |
 | `serverDeviceGroupId` | string | None | Entra object ID for the server device group. |
-| `approverGroupIds` | string | None | Comma-separated Entra object IDs for approval groups. |
+| `approverGroupIds` | string | None | Comma-separated Entra object IDs for approval groups. Device actions and Scripts need at least two distinct enabled human approvers across the selected groups. Each Roles group needs at least two enabled direct human members with approval access. |
 | `policyPlatform` | string | None | Choose notApplicable, androidDeviceAdministrator, androidEnterprise, iOSiPadOS, macOS, windows10AndLater, windows81AndLater, or windows10X. |
 | `breakGlass` | string | None | Comma-separated Entra object IDs or user principal names. |
 

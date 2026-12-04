@@ -229,7 +229,10 @@ definition:
       label: Approver group IDs
       type: string
       default: ''
-      description: Comma-separated Entra object IDs for approval groups.
+      description: >-
+        Comma-separated Entra object IDs for approval groups. Device actions and Scripts need at least two distinct
+        enabled human approvers across the selected groups. Each Roles group needs at least two enabled direct
+        human members with approval access.
     - id: policyPlatform
       label: Approval policy platform
       type: string

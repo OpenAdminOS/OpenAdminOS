@@ -85,7 +85,9 @@ export function buildPlan(evidence, settings) {
     return out;
   }
 
-  function checkGroups(groupIds, { roleApprovers = false } = {}) {
+  function checkGroups(groupIds, policyType) {
+    const roleApprovers = policyType === "role";
+    const policyApprovers = new Set();
     const directory = directoryAdmins();
     const users = new Map(requireCollection("users").map(person => [person.id.toLowerCase(), person]));
     const protectedAccounts = new Set(normalized.breakGlass);
@@ -118,13 +120,17 @@ export function buildPlan(evidence, settings) {
             protectedAccounts.has(upn.toLowerCase()) || emergencyNamed) {
           refuse(`Group ${id} contains a Global Administrator or break-glass account. Choose a group without protected members and run again.`);
         }
-        if (verifiedApproverGroup && direct.has(memberId) && user?.accountEnabled === true &&
-            entry["@odata.type"] === "#microsoft.graph.user" &&
+        if (entry["@odata.type"] !== "#microsoft.graph.user" || user?.accountEnabled !== true) continue;
+        if (verifiedApproverGroup && direct.has(memberId) &&
             (directory.get(memberId)?.has("Intune Administrator") || assignedApproverGroups.has(id))) enabled.add(memberId);
+        if (policyType && !roleApprovers) policyApprovers.add(memberId);
       }
       if (roleApprovers && enabled.size < 2) {
         refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with the Approval for Multi Admin Approval permission. Use a non-mail-enabled security group with tenant-wide Intune Administrators or assign the group an Intune role that grants the approval permission with Default scope tag access.`);
       }
+    }
+    if (policyType && !roleApprovers && policyApprovers.size < 2) {
+      refuse(`Approval for ${names[policyType].toLowerCase()} needs at least two enabled human approvers across the selected approver groups. Requests cannot be approved by the person who made them. Add a second approver, then run again.`);
     }
   }
 
@@ -197,7 +203,7 @@ export function buildPlan(evidence, settings) {
         continue;
       }
       const approverGroupIds = ids(settings, "approverGroupIds", "approver group");
-      checkGroups(approverGroupIds, { roleApprovers: policyType === "role" });
+      checkGroups(approverGroupIds, policyType);
       create(id, displayName, PATHS.policy, {
         displayName, policyType, policyPlatform, policySet: { policyType, policyPlatform }, approverGroupIds,
       }, `Approval area: ${names[policyType]}\nPlatform: ${policyPlatform}\nApprover groups: ${approverGroupIds.join(", ")}`, WARNING);

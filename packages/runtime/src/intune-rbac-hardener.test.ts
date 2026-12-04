@@ -18,7 +18,7 @@ const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune
 const agent = agentTemplateToRegistrySummary(manifest);
 const evidence = contosoHardenerEvidence();
 
-function context(writes: GraphRequestInput[]): RunContext {
+function context(writes: GraphRequestInput[], users = evidence.users): RunContext {
   const values = new Map([
     ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
     ["/deviceManagement/roleAssignments", evidence.roleAssignments],
@@ -26,7 +26,7 @@ function context(writes: GraphRequestInput[]): RunContext {
     ["/deviceManagement/operationApprovalPolicies", evidence.maaPolicies],
     ["/roleManagement/directory/roleAssignments", evidence.entraAssignments],
     ["/roleManagement/directory/roleDefinitions", evidence.entraDefinitions],
-    ["/users", evidence.users],
+    ["/users", users],
     [`/groups/${approverGroup}/transitiveMembers`, evidence.users],
     [`/groups/${approverGroup}/members`, evidence.users],
   ]);
@@ -95,4 +95,16 @@ test("host validation refuses unreviewable Intune writes and preserves per-objec
   assert.equal(writes.length, 2);
   assert.match(outcome.summary, /Applied 1 of 2.*1 failed/);
   assert.match(JSON.stringify(outcome.result), /Intune refused the policy.*Check Intune for this object/);
+});
+
+test("host validation blocks apply if the device-action policy loses an enabled approver", async () => {
+  const module = await loadAgentModule(agent);
+  assert.equal(module.mode, "write");
+  const plan = buildPlan(evidence, contosoHardenerSettings);
+  const writes: GraphRequestInput[] = [];
+  const users = evidence.users.map((user, index) => ({ ...user, accountEnabled: index === 0 }));
+
+  await assert.rejects(module.apply(context(writes, users), plan),
+    /Approval for device actions needs at least two enabled human approvers/);
+  assert.deepEqual(writes, []);
 });
