@@ -206,6 +206,16 @@ definition:
     summary: Done.
 `;
 
+  it("requires Graph scopes unless a script step declares optional scopes", () => {
+    const empty = manifest("").replace("scopes:\n        - Policy.Read.All", "scopes: []");
+    const optional = empty.replace("scopes: []", "scopes: []\n      optionalScopes: [Policy.Read.All]");
+    const script = "execution:\n  kind: script\n  sandbox: mxc\n  entrypoint: agent.mjs\n";
+    assert.throws(() => parseAgentTemplate(empty), /skills\[0\]\.settings\.scopes/);
+    assert.throws(() => parseAgentTemplate(script + empty), /skills\[0\]\.settings\.scopes/);
+    assert.throws(() => parseAgentTemplate(optional), /skills\[0\]\.settings\.scopes/);
+    assert.doesNotThrow(() => parseAgentTemplate(script + optional));
+  });
+
   it("carries declared services into the registry summary", () => {
     const summary = agentTemplateToRegistrySummary(
       parseAgentTemplate(manifest("  services:\n    - entra")),

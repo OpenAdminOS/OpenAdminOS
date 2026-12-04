@@ -1171,7 +1171,7 @@ describe("stop during a streamed reply", () => {
 // context; the Splashtop set is read-only and MCP servers are reference
 // servers, and a side-effecting tool added there needs its own test.
 describe("the tool set behind Nova shortcuts and follow-ups", () => {
-  const READ_TOOLS = new Set(["list_cached_resources", "query_cache", "count_cached", "find_graph_endpoint", "graph_get", "refresh_resource", "query_drift", "web_search"]);
+  const READ_TOOLS = new Set(["list_cached_resources", "query_cache", "count_cached", "find_graph_endpoint", "graph_get", "refresh_resource", "query_drift", "resolve_intune_access", "web_search"]);
   const WRITE_ASKS = ["send_message", "connector_send", "start_run", "run_agent", "remember_note", "create_follow_up", "graph_post", "retire_managed_device"];
 
   for (const voice of [true, false]) {

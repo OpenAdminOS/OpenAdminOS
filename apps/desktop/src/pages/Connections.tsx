@@ -108,7 +108,7 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
     : undefined;
   const services = tenant
     ? AVAILABLE_SERVICES.map((service) => {
-        const parts = SERVICE_PARTS.filter((part) => part.service === service.id);
+        const parts = SERVICE_PARTS.filter((part) => part.service === service.id && !part.optional);
         const granted = new Set(grantedParts(tenant).map((part) => part.id));
         return {
           serviceId: service.id,
@@ -645,7 +645,8 @@ function MicrosoftServiceRows({
         {AVAILABLE_SERVICES.map((service) => {
           const status = serviceStatus(tenant, service.id);
           const parts = SERVICE_PARTS.filter((part) => part.service === service.id);
-          const missing = parts.filter((part) => !grantedPartIds.has(part.id));
+          const standardParts = parts.filter((part) => !part.optional);
+          const missing = standardParts.filter((part) => !grantedPartIds.has(part.id));
           const missingScopes = [
             ...new Set(missing.flatMap((part) => part.scopes.map((scope) => scope.name))),
           ].filter((name) => !grantedScopeSet(tenant).has(name));
@@ -695,7 +696,7 @@ function MicrosoftServiceRows({
               </div>
               <span className="conn-row-state">
                 <ReachState tone={serviceTone(status)}>
-                  {serviceStatusText(status, parts.length - missing.length, parts.length)}
+                  {serviceStatusText(status, standardParts.length - missing.length, standardParts.length)}
                 </ReachState>
               </span>
               <span className="conn-row-action">

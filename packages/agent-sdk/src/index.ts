@@ -245,6 +245,7 @@ export interface GraphOperation {
   path: string;
   select?: string[];
   notes?: string;
+  optionalScopes?: string[];
 }
 
 export interface AgentContract {
@@ -1713,6 +1714,7 @@ export type IntuneChatInvestigationToolName =
   | "graph_get"
   | "refresh_resource"
   | "query_drift"
+  | "resolve_intune_access"
   | "web_search"
   | SophosReadTool
   | SplashtopChatToolName
@@ -1899,6 +1901,11 @@ export const GRAPH_CACHE_RESOURCE_KINDS = [
   "groupPolicyConfigurations",
   "assignmentFilters",
   "roleScopeTags",
+  "intuneRoleDefinitions",
+  "intuneRoleAssignments",
+  "operationApprovalPolicies",
+  "rbacPimEligible",
+  "rbacPimActive",
   "managedDeviceOverview",
   "managedDeviceEncryptionStates",
   "troubleshootingEvents",
@@ -4475,6 +4482,8 @@ export interface GraphStep {
     /** Optional extra HTTP headers (e.g. `ConsistencyLevel: eventual`). */
     headers?: Record<string, string>;
     scopes: string[];
+    /** For script reads only. Uses previously granted consent. */
+    optionalScopes?: string[];
   };
 }
 
@@ -4776,6 +4785,8 @@ export interface RunGraphApi {
 }
 
 export interface GraphRequestInput {
+  /** Host-selected, previously consented scopes for an optional read. */
+  optionalScopes?: string[];
   method: "GET" | WriteHttpMethod;
   path: string;
   /** Map of `$select`, `$filter`, `$top`, etc. Encoded into the URL. */

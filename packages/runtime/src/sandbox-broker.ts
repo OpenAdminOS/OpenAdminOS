@@ -202,7 +202,9 @@ async function handleGraphRequest(
     );
   }
   validateSelectSubset(operation, request);
-  return await input.ctx.graph.request(request);
+  return await input.ctx.graph.request(operation.optionalScopes?.length
+    ? { ...request, optionalScopes: operation.optionalScopes }
+    : request);
 }
 
 async function handleLlmRequest(

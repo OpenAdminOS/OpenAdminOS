@@ -252,6 +252,7 @@ const isReportIssueSmokeLaunch =
 const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER_DATA;
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
+const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
 const redactionCaptureModel = "contoso-hosted-fixture";
 const screenshotCaptureUserData =
@@ -682,7 +683,7 @@ interface ScreenshotRegistryEntry {
   execution?: unknown;
 }
 
-function seedScreenshotCaptureState(userDataDir: string): void {
+async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (isFirstRunCapture) {
     seedFirstRunCaptureState(userDataDir);
@@ -692,7 +693,7 @@ function seedScreenshotCaptureState(userDataDir: string): void {
   const isWebsiteCapture = process.env.OPENADMINOS_WEBSITE_CAPTURE === "1";
   const now = new Date().toISOString();
   const entries = loadScreenshotRegistryEntries();
-  const installedSlugs = new Set([
+  const installedSlugs = new Set(isRbacCapture ? ["intune-rbac-auditor"] : [
     "compliance-overview",
     "find-inactive-devices",
     "offboarding-agent",
@@ -751,17 +752,18 @@ function seedScreenshotCaptureState(userDataDir: string): void {
     ],
   };
 
+  const rbacRuns = isRbacCapture ? await buildRbacCaptureRuns() : undefined;
   writeFileSync(
     join(userDataDir, "state.json"),
     JSON.stringify(
       {
         activeProviderId: isRedactionCapture ? "anthropic" : "ollama",
-        ...(isRedactionCapture ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
+        ...((isRedactionCapture || isRbacCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
         installedAgents,
-        runs: [
+        runs: rbacRuns ?? [
           {
             id: "screenshot-write-run",
             agentSlug: "offboarding-agent",
@@ -781,7 +783,7 @@ function seedScreenshotCaptureState(userDataDir: string): void {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isWebsiteCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            displayName: isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
             username: isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
@@ -1290,6 +1292,83 @@ async function runReportIssueSmoke(): Promise<void> {
   app.exit(0);
 }
 
+const rbacCaptureRunId = "screenshot-rbac-run";
+const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
+
+async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
+  const repository = join(app.getAppPath(), "..", "..");
+  const engineUrl = pathToFileURL(join(repository, "agents/intune-rbac-auditor/access.mjs")).href;
+  const fixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-contoso.mjs")).href;
+  const [{ buildAudit }, { contosoRbacEvidence, contosoRbacEvidenceWithoutPim, observedAt, settings }] = await Promise.all([
+    import(engineUrl) as Promise<typeof import("../../../agents/intune-rbac-auditor/access.mjs")>,
+    import(fixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-contoso.mjs")>,
+  ]);
+  const completedAt = new Date(observedAt).toISOString();
+  const baseRun: RunRecord = {
+    id: rbacCaptureRunId,
+    agentSlug: "intune-rbac-auditor",
+    status: "completed",
+    queuedAt: completedAt,
+    startedAt: completedAt,
+    finishedAt: completedAt,
+    tenantId: "contoso-demo-tenant",
+    steps: [],
+    logs: [],
+    result: buildAudit(contosoRbacEvidence(), settings, observedAt),
+  };
+  const coverageAudit = buildAudit(await contosoRbacEvidenceWithoutPim(), settings, observedAt);
+  return [baseRun, { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit }];
+}
+
+async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  for (const [runId, width, height, zoom, anchor, file] of [
+    [rbacCaptureRunId, 1440, 900, 0.75, "Intune RBAC audit", "desktop-summary.png"],
+    [rbacCoverageCaptureRunId, 1440, 900, 0.75, "Intune RBAC audit", "desktop-coverage-gaps.png"],
+    [rbacCaptureRunId, 1440, 2000, 1, "Active admins", "desktop-findings.png"],
+    [rbacCaptureRunId, 390, 1500, 1, "Who can wipe", "narrow-wipe.png"],
+  ] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(zoom);
+    await runScreenshotCaptureStep(window, {
+      kind: "route", route: `/runs/${runId}`, reducedMotion: true,
+      waitFor: ["Who can wipe", "Active admins", "Attack paths", "Hardening plan", "Contoso Help Desk",
+        ...(runId === rbacCoverageCaptureRunId
+          ? ["PIM eligibility not fully checked", "PIM activations not fully checked", "PIM group eligibility not fully checked",
+            "Intune scope tag assignments workstations not fully checked"]
+          : [])],
+    });
+    if (width === 390) {
+      await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+    }
+    await window.webContents.executeJavaScript(`(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1) {
+        throw new Error("Unexpected RBAC screenshot viewport: " + innerWidth + "x" + innerHeight);
+      }
+      const heading = [...document.querySelectorAll("h2, section[aria-labelledby] button")].find(
+        element => element.textContent.trim() === ${JSON.stringify(anchor)}
+      );
+      const section = heading?.closest("section");
+      const page = section?.closest(".app-page-body");
+      if (!page) throw new Error("Missing RBAC screenshot section");
+      page.scrollTop += section.getBoundingClientRect().top - page.getBoundingClientRect().top - 12;
+      if (${width} === 390) {
+        const tableViewport = section.querySelector(".overflow-x-auto");
+        if (!tableViewport || tableViewport.scrollWidth <= tableViewport.clientWidth) {
+          throw new Error("Missing narrow RBAC table scrollbar");
+        }
+        // Capture the Activity and MAA columns at the right edge of the table.
+        tableViewport.scrollLeft = tableViewport.scrollWidth;
+      }
+      if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) {
+        throw new Error("RBAC result has page-level horizontal overflow");
+      }
+    })()`);
+    await writeWindowScreenshot(window, join(outDir, file));
+  }
+}
+
 async function runScreenshotCapture(): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (!screenshotCaptureOutDir) {
@@ -1302,6 +1381,11 @@ async function runScreenshotCapture(): Promise<void> {
 
   window.show();
   window.focus();
+  if (isRbacCapture) {
+    await captureRbacScreenshots(window, screenshotCaptureOutDir);
+    app.exit(0);
+    return;
+  }
   if (isRedactionCapture) {
     const state = await store.getAppState();
     if (!state.activeTenantId) throw new Error("The redaction capture needs a Contoso tenant.");
@@ -5488,8 +5572,8 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
-    minWidth: isRedactionCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isRedactionCapture ? 680 : isFirstRunCapture
+    minWidth: isRedactionCapture || isRbacCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
+    minHeight: isRedactionCapture || isRbacCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
@@ -8277,7 +8361,7 @@ if (!gotLock) {
     seedIntuneChatSmokeState(userDataDir);
     seedReportIssueSmokeState(userDataDir);
     try {
-      seedScreenshotCaptureState(userDataDir);
+      await seedScreenshotCaptureState(userDataDir);
     } catch (error) {
       if (isScreenshotCaptureLaunch) {
         failScreenshotCapture(error);

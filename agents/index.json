@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 13,
+  "revision": 16,
   "agents": [
     {
       "id": "compliance-overview",
@@ -133,6 +133,48 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-device-posture-auditor/manifest.yaml",
       "manifestSha256": "620c88c0e0d6ed279c22fdba45f7ea7317fe7a75b8311167003723190ab6c712"
+    },
+    {
+      "id": "intune-rbac-auditor",
+      "slug": "intune-rbac-auditor",
+      "name": "Intune RBAC & Blast-Radius Auditor",
+      "description": "Reviews effective Intune device access, approval coverage, and scoped hardening options.",
+      "version": "0.1.0",
+      "mode": "read",
+      "category": "devices",
+      "tier": "agent",
+      "requiresEntraTier": "free",
+      "author": {
+        "name": "OpenAdminOS",
+        "handle": "openadminos",
+        "verified": true
+      },
+      "scopes": [
+        "DeviceManagementManagedDevices.Read.All",
+        "DeviceManagementRBAC.Read.All",
+        "DeviceManagementScripts.Read.All",
+        "DeviceManagementApps.Read.All",
+        "RoleManagement.Read.Directory",
+        "User.Read.All",
+        "AuditLog.Read.All",
+        "DeviceManagementConfiguration.Read.All",
+        "GroupMember.Read.All",
+        "Application.Read.All"
+      ],
+      "services": [
+        "intune",
+        "entra"
+      ],
+      "minAppVersion": "0.8.0",
+      "execution": {
+        "kind": "script",
+        "sandbox": "mxc",
+        "entrypoint": "agent.mjs",
+        "containment": "process",
+        "timeoutMs": 180000
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-auditor/manifest.yaml",
+      "manifestSha256": "09d685eb01c35a4b3aceb6cab4fbc2e3181337dc22a3abdb063d04dc01333488"
     },
     {
       "id": "offboarding-agent",

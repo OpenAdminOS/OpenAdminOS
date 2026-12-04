@@ -136,7 +136,7 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     if (!skill || typeof skill !== "object" || Array.isArray(skill)) {
       throw new ManifestValidationError(`skills[${idx}]`, "must be an object");
     }
-    return validateSkill(skill as Record<string, unknown>, `skills[${idx}]`);
+    return validateSkill(skill as Record<string, unknown>, `skills[${idx}]`, execution?.kind === "script");
   });
 
   const writeSteps = validated.filter(
@@ -216,7 +216,7 @@ function requireArray(obj: Record<string, unknown>, key: string): unknown[] {
   return value;
 }
 
-function validateSkill(skill: Record<string, unknown>, path: string): TemplateStep {
+function validateSkill(skill: Record<string, unknown>, path: string, isScript: boolean): TemplateStep {
   for (const field of ["id", "format", "label"] as const) {
     if (typeof skill[field] !== "string" || (skill[field] as string).length === 0) {
       throw new ManifestValidationError(`${path}.${field}`, "must be a non-empty string");
@@ -228,14 +228,29 @@ function validateSkill(skill: Record<string, unknown>, path: string): TemplateSt
   }
 
   switch (skill.format) {
-    case "graph":
+    case "graph": {
+      const { scopes, optionalScopes } = settings as Record<string, unknown>;
+      if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== "string"))) {
+        throw new ManifestValidationError(`${path}.settings.scopes`, "must be an array of strings");
+      }
+      if (optionalScopes !== undefined && (!Array.isArray(optionalScopes) ||
+          optionalScopes.length === 0 || optionalScopes.some(scope => typeof scope !== "string"))) {
+        throw new ManifestValidationError(`${path}.settings.optionalScopes`, "must be a non-empty array of strings");
+      }
+      // Preserve legacy runtime manifests that omit step scopes.
+      const usesOptionalScopesOnly = optionalScopes !== undefined && !scopes?.length;
+      if ((scopes?.length === 0 || usesOptionalScopesOnly) && !(isScript && optionalScopes !== undefined)) {
+        throw new ManifestValidationError(`${path}.settings.scopes`,
+          "must contain at least one scope unless a script agent declares optionalScopes");
+      }
       return skill as unknown as GraphStep;
+    }
     case "transform":
       return skill as unknown as TransformStep;
     case "llm":
       return skill as unknown as LlmStep;
     case "map":
-      validateMapStepSettings(settings as Record<string, unknown>, `${path}.settings`);
+      validateMapStepSettings(settings as Record<string, unknown>, `${path}.settings`, isScript);
       return skill as unknown as MapStep;
     case "write":
       validateWriteStepSettings(settings as Record<string, unknown>, `${path}.settings`);
@@ -357,6 +372,7 @@ function isKnownExecutionContainment(value: unknown): boolean {
 function validateMapStepSettings(
   settings: Record<string, unknown>,
   path: string,
+  isScript: boolean,
 ): void {
   if (typeof settings.source !== "string" || settings.source.length === 0) {
     throw new ManifestValidationError(`${path}.source`, "must be a non-empty string");
@@ -371,7 +387,7 @@ function validateMapStepSettings(
     if (!sub || typeof sub !== "object" || Array.isArray(sub)) {
       throw new ManifestValidationError(`${path}.do[${i}]`, "must be a skill object");
     }
-    validateSkill(sub as Record<string, unknown>, `${path}.do[${i}]`);
+    validateSkill(sub as Record<string, unknown>, `${path}.do[${i}]`, isScript);
   }
   if (settings.limit !== undefined) {
     if (typeof settings.limit !== "number" || settings.limit < 1 || !Number.isInteger(settings.limit)) {
@@ -1821,6 +1837,8 @@ function collectGraphOperations(manifest: AgentTemplate): GraphOperation[] {
       const operation: GraphOperation = {
         method: skill.settings.method,
         path: skill.settings.path,
+        ...(manifest.execution?.kind === "script" && skill.settings.optionalScopes?.length
+          ? { optionalScopes: [...skill.settings.optionalScopes] } : {}),
       };
       if (skill.settings.select && skill.settings.select.length > 0) {
         operation.select = [...skill.settings.select];

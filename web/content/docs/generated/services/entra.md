@@ -8,7 +8,7 @@ description: "What the Entra service covers in OpenAdminOS, its permissions, rol
 
 Users, groups, app registrations, roles, Conditional Access, sign-in logs and risk signals.
 
-Connecting Entra requests 11 delegated Microsoft Graph read scopes on top of the four sign-in scopes. Choose all of its parts or only some of them in the connect dialog, and add the rest later in Settings, Tenants. A part is on only when every one of its scopes is granted. With your own app registration, OpenAdminOS reads the granted permissions from the token and switches on each part that is fully granted; see [Own app registration](../../getting-started/own-app-registration.md).
+Connecting Entra requests 14 delegated Microsoft Graph read scopes on top of the four sign-in scopes. Choose all of its parts or only some of them in the connect dialog, and add the rest later in Settings, Tenants. A part is on only when every one of its scopes is granted. With your own app registration, OpenAdminOS reads the granted permissions from the token and switches on each part that is fully granted; see [Own app registration](../../getting-started/own-app-registration.md).
 
 ## Parts And Permissions
 
@@ -26,6 +26,16 @@ Chat questions this part answers:
 
 - Which guests have not signed in for 90 days?
 - Which users have no licence assigned?
+
+### PIM eligibility reads
+
+Optional access for the Intune RBAC auditor. Requires Entra ID P2 or Governance.
+
+| Scope | Reason | Consent |
+| --- | --- | --- |
+| `RoleEligibilitySchedule.Read.Directory` | Reads eligible Entra role schedules. | Admin |
+| `RoleAssignmentSchedule.Read.Directory` | Reads active Entra role schedules. | Admin |
+| `PrivilegedEligibilitySchedule.Read.AzureADGroup` | Reads eligible membership in referenced groups. | Admin |
 
 ### Devices
 
@@ -134,6 +144,7 @@ Agents in the registry that declare this service. An agent cannot run while a se
 | --- | --- | --- |
 | [Conditional Access explainer](../agents/conditional-access-explainer.md) | `read` | `Policy.Read.All` |
 | [Dormant app registrations](../agents/dormant-app-registrations.md) | `read` | `Application.Read.All` |
+| [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md) | `read` | `DeviceManagementManagedDevices.Read.All`<br>`DeviceManagementRBAC.Read.All`<br>`DeviceManagementScripts.Read.All`<br>`DeviceManagementApps.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`AuditLog.Read.All`<br>`DeviceManagementConfiguration.Read.All`<br>`GroupMember.Read.All`<br>`Application.Read.All` |
 | [Risky user triage](../agents/risky-sign-in-triage.md) | `read` | `IdentityRiskyUser.Read.All` |
 | [Sign-in failure explainer](../agents/sign-in-failure-explainer.md) | `read` | `AuditLog.Read.All` |
 | [Stale guest cleanup](../agents/stale-guest-cleanup.md) | `write` | `User.Read.All`<br>`AuditLog.Read.All`<br>`User.ReadWrite.All` |

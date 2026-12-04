@@ -118,6 +118,7 @@ const EVIDENCE_TOOLS = new Set<string>([
   "graph_get",
   "refresh_resource",
   "query_drift",
+  "resolve_intune_access",
   ...Object.keys(SOPHOS_READ_TOOLS) as IntuneChatInvestigationToolName[],
   ...SPLASHTOP_READ_TOOLS.map((tool) => tool.name),
 ]);
@@ -1405,7 +1406,8 @@ function isToolName(value: string, mcp: McpChatContext | undefined, splashtop?: 
     value === "graph_get" ||
     value === "refresh_resource" ||
     value === "web_search" ||
-    value === "query_drift"
+    value === "query_drift" ||
+    value === "resolve_intune_access"
   );
 }
 

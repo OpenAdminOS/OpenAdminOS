@@ -247,6 +247,10 @@
               "type": "object",
               "additionalProperties": false,
               "required": ["method", "path", "scopes"],
+              "anyOf": [
+                { "properties": { "scopes": { "minItems": 1 } } },
+                { "required": ["optionalScopes"] }
+              ],
               "properties": {
                 "method": {
                   "type": "string",
@@ -272,9 +276,14 @@
                   "additionalProperties": { "type": "string" },
                   "description": "Extra request headers (e.g. `ConsistencyLevel: eventual` for advanced query usage)."
                 },
-                "scopes": {
+                "optionalScopes": {
                   "type": "array",
                   "minItems": 1,
+                  "items": { "type": "string" },
+                  "description": "Previously consented scopes for an optional MXC read."
+                },
+                "scopes": {
+                  "type": "array",
                   "items": { "type": "string" },
                   "description": "Graph permissions required by this call. Surfaced to the user at sign-in and audited by the qa-graph harness."
                 }

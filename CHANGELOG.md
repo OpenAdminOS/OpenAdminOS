@@ -6,11 +6,16 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
+
 ### Changed
 
 ### Removed
 
 ### Fixed
+
+- Fixed the Intune RBAC audit to include scope tag auto-assignment groups and report unread assignments as coverage gaps.
+- Fixed Intune RBAC role and device scope-tag reads, and reported when unread tags make device access results an upper bound.
 
 ### Security
 

@@ -176,6 +176,11 @@ export const GRAPH_CACHE_RESOURCES: readonly GraphCacheResourceDefinition[] = [
     label: "Assignment filters",
     scopes: SCOPES.deviceConfig,
   },
+  { resource: "intuneRoleDefinitions", label: "Intune role definitions", scopes: SCOPES.deviceRbac },
+  { resource: "intuneRoleAssignments", label: "Intune role assignments", scopes: SCOPES.deviceRbac },
+  { resource: "operationApprovalPolicies", label: "Intune Multi Admin Approval policies", scopes: SCOPES.deviceRbac },
+  { resource: "rbacPimEligible", label: "PIM eligible role schedules", scopes: ["RoleEligibilitySchedule.Read.Directory"] },
+  { resource: "rbacPimActive", label: "PIM active role schedules", scopes: ["RoleAssignmentSchedule.Read.Directory"] },
   {
     resource: "roleScopeTags",
     label: "Scope tags",
@@ -733,6 +738,11 @@ export function planChatContext(question: string): PlannedChatContext {
     for (const item of items) resources.add(item);
   };
 
+  if (/\b(who can|rbac|blast radius|multi admin approval)\b/.test(lower) &&
+      /\b(intune|wipe|retire|fresh start|device|servers?|approval|rbac)\b/.test(lower)) {
+    add("intuneRoleDefinitions", "intuneRoleAssignments", "operationApprovalPolicies");
+  }
+
   // Intune is the authoritative device inventory. Entra device objects
   // join only when the question is about the directory, registration or
   // stale-device cleanup: planning both for every "device" let the
@@ -1074,6 +1084,10 @@ export function pathForResource(resource: GraphCacheResourceKind): {
           "enrolledDateTime",
           "complianceState",
           "azureADDeviceId",
+          "managementAgent",
+          "roleScopeTagIds",
+          "skuFamily",
+          "userId",
           "managementState",
           "managedDeviceOwnerType",
           "deviceEnrollmentType",
@@ -1338,6 +1352,16 @@ export function pathForResource(resource: GraphCacheResourceKind): {
         path: "/deviceManagement/assignmentFilters",
         select: ["id", "displayName", "description", "platform", "rule", "assignmentFilterManagementType", "createdDateTime", "lastModifiedDateTime"],
       };
+    case "intuneRoleDefinitions":
+      return { path: "/deviceManagement/roleDefinitions" };
+    case "intuneRoleAssignments":
+      return { path: "/deviceManagement/roleAssignments", query: { $expand: "roleDefinition" } };
+    case "operationApprovalPolicies":
+      return { path: "/deviceManagement/operationApprovalPolicies" };
+    case "rbacPimEligible":
+      return { path: "/roleManagement/directory/roleEligibilitySchedules", query: { $expand: "principal" } };
+    case "rbacPimActive":
+      return { path: "/roleManagement/directory/roleAssignmentSchedules", query: { $expand: "principal" } };
     case "roleScopeTags":
       return {
         path: "/deviceManagement/roleScopeTags",

@@ -1,3 +1,4 @@
+import { ACTIONS } from "../../../../agents/intune-rbac-auditor/access.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +14,64 @@ import {
 
 import { executeIntuneChatTool, type IntuneChatToolContext } from "./tools.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
+
+describe("resolve_intune_access", () => {
+  it("uses the current tenant role cache and returns a deterministic action result with optional coverage gaps", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-rbac-tool-"));
+    const store = seededStore(dir, 0);
+    try {
+      const refreshedAt = new Date().toISOString();
+      store.replaceGraphResources({
+        tenantId: "tenant-1", resource: "intuneRoleDefinitions", label: "Roles",
+        scopeSet: ["DeviceManagementRBAC.Read.All"], refreshedAt,
+        rows: [{ id: "contoso-role", displayName: "Contoso Help Desk", permissions: [{ allowedResourceActions: [ACTIONS.wipe] }] }],
+      });
+      const calls: string[] = [];
+      const ctx = toolContext(store, {
+        graphForScopes: async () => ({
+          async listManagedDevices() { return []; },
+          async retireManagedDevice() { throw new Error("write should not run"); },
+          async request(request) {
+            calls.push(request.path);
+            if (request.path === "/deviceManagement/managedDevices") return { value: [
+              { id: "contoso-server", deviceName: "SRV-SQL01", operatingSystem: "Windows Server", roleScopeTagIds: [] },
+            ] };
+            if (request.path === "/deviceManagement/roleAssignments") return { value: [
+              { id: "contoso-assignment", roleDefinition: null, scopeType: "allDevices", members: ["contoso-group"] },
+            ] };
+            if (request.path === "/deviceManagement/roleAssignments/contoso-assignment") {
+              assert.equal(request.query?.$expand, "roleDefinition");
+              return { id: "contoso-assignment", roleDefinition: { id: "contoso-role", displayName: "Contoso Help Desk",
+                rolePermissions: [{ resourceActions: [{ allowedResourceActions: [ACTIONS.wipe] }] }] } };
+            }
+            if (request.path === "/deviceManagement/managedDevices/contoso-server") {
+              return { id: "contoso-server", roleScopeTagIds: ["0"] };
+            }
+            if (request.path === "/groups/contoso-group") return { id: "contoso-group", displayName: "Contoso operators", isAssignableToRole: true };
+            if (request.path.endsWith("/transitiveMembers")) return { value: [{ id: "contoso-operator", displayName: "Contoso operator" }] };
+            return { value: [] };
+          },
+        }),
+      });
+      const outcome = await executeIntuneChatTool(ctx, "resolve_intune_access", { target: "any-server", action: "wipe" });
+      assert.equal(outcome.trace.error, undefined);
+      const result = outcome.result as {
+        paths: { principal: { id: string }; bucket: string }[];
+        coverageGaps: { source: string }[];
+      };
+      assert.equal(result.paths[0]?.principal.id, "contoso-operator");
+      assert.equal(result.paths[0]?.bucket, "direct-intune");
+      assert(result.coverageGaps.some(gap => gap.source === "PIM eligibility"));
+      assert(!calls.includes("/deviceManagement/roleDefinitions"));
+      assert(!calls.includes("/roleManagement/directory/roleEligibilitySchedules"));
+      const missing = await executeIntuneChatTool({ ...ctx, tenantId: "" }, "resolve_intune_access", { target: "any-server", action: "wipe" });
+      assert.match(missing.trace.error ?? "", /active organization/);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("Intune Chat read-only tools", () => {
   it("lists cache inventory and query_cache enforces row caps", async () => {

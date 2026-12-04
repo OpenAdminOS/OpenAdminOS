@@ -61,6 +61,9 @@ Users, groups, app registrations, roles, Conditional Access, sign-in logs and ri
 | Users and groups | `User.Read.All` | Reads users, their licence assignments, location and last sign-in, so assignments, owners and audit entries show names rather than object IDs. | Admin | `a154be20-db9c-4678-8ab7-66f6cc099a59` |
 | Users and groups | `GroupMember.Read.All` | Reads groups and group membership, which policy, app and filter assignments target. | Admin | `bc024368-1153-4739-b217-4326f2e966d0` |
 | Users and groups | `Organization.Read.All` | Reads the tenant profile and /subscribedSkus so the status strip shows the Entra ID tier and licences, and agents that need P1 or P2 are badged. | Admin | `4908d5b9-3fb2-4b1e-9336-1888b7937185` |
+| PIM eligibility reads | `RoleEligibilitySchedule.Read.Directory` | Reads eligible Entra role schedules. | Admin | `eb0788c2-6d4e-4658-8c9e-c0fb8053f03d` |
+| PIM eligibility reads | `RoleAssignmentSchedule.Read.Directory` | Reads active Entra role schedules. | Admin | `344a729c-0285-42c6-9014-f12b9b8d6129` |
+| PIM eligibility reads | `PrivilegedEligibilitySchedule.Read.AzureADGroup` | Reads eligible membership in referenced groups. | Admin | `8f44f93d-ecef-46ae-a9bf-338508d44d6b` |
 | Devices | `Device.Read.All` | Reads Entra device objects for stale device checks, Autopilot matching and Intune versus Entra inventory comparisons. | Admin | `951183d1-1a61-466f-a6d1-1fde911bfd95` |
 | App registrations | `Application.Read.All` | Reads app registrations and service principals so Dormant app registrations can flag apps that are no longer used. | Admin | `c79f8feb-a9db-4090-85f9-90d820caa0eb` |
 | Roles and domains | `RoleManagement.Read.Directory` | Reads Entra directory roles so Chat can answer which admin roles exist and how policies target privileged users. Role assignments are never changed. | Admin | `741c54c3-0c1e-44a1-818b-3f97ab4e8c83` |

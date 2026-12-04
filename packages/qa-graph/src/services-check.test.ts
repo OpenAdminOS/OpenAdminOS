@@ -84,3 +84,23 @@ describe("agent template schema services", () => {
     assert.equal(validate({ ...descriptor, services: ["entra", "entra"] }), false);
   });
 });
+
+it("requires a non-empty Graph scope list or optional scope list in the schema", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { Ajv2020 } = await import("ajv/dist/2020.js");
+  const schema = JSON.parse(
+    readFileSync(new URL("../../../schemas/agent-template.schema.json", import.meta.url), "utf8"),
+  ) as { $defs: { graphSkill: object } };
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const validate = ajv.compile({ ...schema.$defs.graphSkill, $defs: schema.$defs });
+  const step = {
+    id: "policies",
+    format: "graph",
+    label: "Load policies",
+    settings: { method: "GET", path: "/identity/conditionalAccess/policies", scopes: [] },
+  };
+  assert.equal(validate(step), false);
+  assert.equal(validate({ ...step, settings: { ...step.settings, optionalScopes: [] } }), false);
+  assert.equal(validate({ ...step, settings: { ...step.settings, optionalScopes: ["Policy.Read.All"] } }), true);
+  assert.equal(validate({ ...step, settings: { ...step.settings, scopes: ["Policy.Read.All"] } }), true);
+});

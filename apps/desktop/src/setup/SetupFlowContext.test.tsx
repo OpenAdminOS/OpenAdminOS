@@ -469,6 +469,7 @@ describe("contextual tenant setup", () => {
     // Selecting all of Entra adds no scope twice, and the request lists explicit parts.
     await user.click(screen.getByRole("checkbox", { name: "Entra" }));
     expect(screen.getByRole("checkbox", { name: "Entra" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Entra PIM eligibility reads" })).not.toBeChecked();
     await user.click(
       screen.getByRole("button", { name: "Approve 17 read scopes and continue to Microsoft" }),
     );

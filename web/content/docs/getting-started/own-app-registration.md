@@ -57,6 +57,9 @@ Every permission is delegated and read-only. Add the rows for the services you w
 | Users and groups | `User.Read.All` | `a154be20-db9c-4678-8ab7-66f6cc099a59` |
 | Users and groups | `GroupMember.Read.All` | `bc024368-1153-4739-b217-4326f2e966d0` |
 | Users and groups | `Organization.Read.All` | `4908d5b9-3fb2-4b1e-9336-1888b7937185` |
+| PIM eligibility reads | `RoleEligibilitySchedule.Read.Directory` | `eb0788c2-6d4e-4658-8c9e-c0fb8053f03d` |
+| PIM eligibility reads | `RoleAssignmentSchedule.Read.Directory` | `344a729c-0285-42c6-9014-f12b9b8d6129` |
+| PIM eligibility reads | `PrivilegedEligibilitySchedule.Read.AzureADGroup` | `8f44f93d-ecef-46ae-a9bf-338508d44d6b` |
 | Devices | `Device.Read.All` | `951183d1-1a61-466f-a6d1-1fde911bfd95` |
 | App registrations | `Application.Read.All` | `c79f8feb-a9db-4090-85f9-90d820caa0eb` |
 | Roles and domains | `RoleManagement.Read.Directory` | `741c54c3-0c1e-44a1-818b-3f97ab4e8c83` |
@@ -65,6 +68,8 @@ Every permission is delegated and read-only. Add the rows for the services you w
 | Conditional Access and policies | `Policy.Read.All` | `572fea84-0151-49b2-9301-11cb16974376` |
 | Sign-in logs | `AuditLog.Read.All` | `e4c9e354-4dc5-45b8-9e7c-e1393b0b1a20` |
 | Sign-in logs | `IdentityRiskyUser.Read.All` | `d04bb851-cb7c-4146-97c7-ca3e71baf56c` |
+
+Select **PIM eligibility reads** separately in Connections to include PIM in the Intune RBAC audit.
 
 ### Defender
 

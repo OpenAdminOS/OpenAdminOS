@@ -898,10 +898,14 @@ function ServiceDisclosure({
   const [expanded, setExpanded] = useState(false);
   const panelId = `setup-service-${group.id}`;
   const selectable = Boolean(onToggleService);
-  const selectedParts = group.parts.filter(
+  const standardParts = group.parts.filter((part) => !servicePartById(part.id)?.optional);
+  const selectedParts = standardParts.filter(
     (part) => selectedPartIds.has(part.id) || includedParts.has(part.id),
   ).length;
-  const allSelected = !selectable || selectedParts === group.parts.length;
+  const displayedScopeCount = new Set(group.parts.filter(part =>
+    !servicePartById(part.id)?.optional || selectedPartIds.has(part.id),
+  ).flatMap(part => part.scopes.map(scope => scope.name))).size;
+  const allSelected = !selectable || selectedParts === standardParts.length;
   return (
     <div className="overflow-hidden rounded-xl bg-[var(--color-bg-raised)] ring-1 ring-[var(--color-border-soft)]">
       <div className="flex min-h-12 items-center gap-3 px-4 py-3">
@@ -915,7 +919,7 @@ function ServiceDisclosure({
           />
           <span className="min-w-0">
             <span className="block text-base font-medium text-[var(--color-text)]">
-              {group.title} · {group.scopes.length} read scope{group.scopes.length === 1 ? "" : "s"}
+              {group.title} · {displayedScopeCount} read scope{displayedScopeCount === 1 ? "" : "s"}
             </span>
             <span className="mt-0.5 block text-xs leading-5 text-[var(--color-text-muted)]">
               {group.summary}
