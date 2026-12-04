@@ -752,7 +752,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
     ],
   };
 
-  const rbacRun = isRbacCapture ? await buildRbacCaptureRun() : undefined;
+  const rbacRuns = isRbacCapture ? await buildRbacCaptureRuns() : undefined;
   writeFileSync(
     join(userDataDir, "state.json"),
     JSON.stringify(
@@ -763,7 +763,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
           ollama: screenshotModelName,
         },
         installedAgents,
-        runs: rbacRun ? [rbacRun] : [
+        runs: rbacRuns ?? [
           {
             id: "screenshot-write-run",
             agentSlug: "offboarding-agent",
@@ -1293,17 +1293,18 @@ async function runReportIssueSmoke(): Promise<void> {
 }
 
 const rbacCaptureRunId = "screenshot-rbac-run";
+const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
 
-async function buildRbacCaptureRun(): Promise<RunRecord> {
+async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   const repository = join(app.getAppPath(), "..", "..");
   const engineUrl = pathToFileURL(join(repository, "agents/intune-rbac-auditor/access.mjs")).href;
   const fixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-contoso.mjs")).href;
-  const [{ buildAudit }, { contosoRbacEvidence, observedAt, settings }] = await Promise.all([
+  const [{ buildAudit }, { contosoRbacEvidence, contosoRbacEvidenceWithoutPim, observedAt, settings }] = await Promise.all([
     import(engineUrl) as Promise<typeof import("../../../agents/intune-rbac-auditor/access.mjs")>,
     import(fixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-contoso.mjs")>,
   ]);
   const completedAt = new Date(observedAt).toISOString();
-  return {
+  const baseRun: RunRecord = {
     id: rbacCaptureRunId,
     agentSlug: "intune-rbac-auditor",
     status: "completed",
@@ -1315,22 +1316,27 @@ async function buildRbacCaptureRun(): Promise<RunRecord> {
     logs: [],
     result: buildAudit(contosoRbacEvidence(), settings, observedAt),
   };
+  const coverageAudit = buildAudit(await contosoRbacEvidenceWithoutPim(), settings, observedAt);
+  return [baseRun, { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit }];
 }
 
 async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
-  const route = `/runs/${rbacCaptureRunId}`;
-  for (const [width, height, zoom, anchor, file] of [
-    [1440, 900, 0.75, "Intune RBAC audit", "desktop-summary.png"],
-    [1440, 2000, 1, "Active admins", "desktop-findings.png"],
-    [420, 1500, 1, "Who can wipe", "narrow-wipe.png"],
+  for (const [runId, width, height, zoom, anchor, file] of [
+    [rbacCaptureRunId, 1440, 900, 0.75, "Intune RBAC audit", "desktop-summary.png"],
+    [rbacCoverageCaptureRunId, 1440, 900, 0.75, "Intune RBAC audit", "desktop-coverage-gaps.png"],
+    [rbacCaptureRunId, 1440, 2000, 1, "Active admins", "desktop-findings.png"],
+    [rbacCaptureRunId, 390, 1500, 1, "Who can wipe", "narrow-wipe.png"],
   ] as const) {
     window.setContentSize(width, height);
     window.webContents.setZoomFactor(zoom);
     await runScreenshotCaptureStep(window, {
-      kind: "route", route, reducedMotion: true,
-      waitFor: ["Who can wipe", "Active admins", "Attack paths", "Hardening plan", "Contoso Help Desk"],
+      kind: "route", route: `/runs/${runId}`, reducedMotion: true,
+      waitFor: ["Who can wipe", "Active admins", "Attack paths", "Hardening plan", "Contoso Help Desk",
+        ...(runId === rbacCoverageCaptureRunId
+          ? ["PIM eligibility not fully checked", "PIM activations not fully checked", "PIM group eligibility not fully checked"]
+          : [])],
     });
-    if (width === 420) {
+    if (width === 390) {
       await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
     }
     await window.webContents.executeJavaScript(`(async () => {
@@ -1346,6 +1352,14 @@ async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Pr
       const page = section?.closest(".app-page-body");
       if (!page) throw new Error("Missing RBAC screenshot section");
       page.scrollTop += section.getBoundingClientRect().top - page.getBoundingClientRect().top - 12;
+      if (${width} === 390) {
+        const tableViewport = section.querySelector(".overflow-x-auto");
+        if (!tableViewport || tableViewport.scrollWidth <= tableViewport.clientWidth) {
+          throw new Error("Missing narrow RBAC table scrollbar");
+        }
+        // Capture the Activity and MAA columns at the right edge of the table.
+        tableViewport.scrollLeft = tableViewport.scrollWidth;
+      }
       if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) {
         throw new Error("RBAC result has page-level horizontal overflow");
       }

@@ -1,3 +1,4 @@
+import { collectEvidence, SOURCES } from "../../../agents/intune-rbac-auditor/collect.mjs";
 import { ACTIONS, PERMISSIONS } from "../../../agents/intune-rbac-auditor/access.mjs";
 
 export const observedAt = Date.parse("2026-12-04T12:00:00Z");
@@ -60,4 +61,45 @@ export function contosoRbacEvidence() {
       ] },
     ],
   };
+}
+
+export async function contosoRbacEvidenceWithoutPim() {
+  const snapshot = contosoRbacEvidence();
+  const appRoles = [...new Set(snapshot.apps.flatMap(app => app.permissions))]
+    .map(value => ({ id: value, value }));
+  const graphApp = { id: "contoso-graph", appRoles };
+  const collections = {
+    ...snapshot,
+    graphApp: [graphApp],
+    entraAssignments: snapshot.entraAssignments.map(assignment => ({
+      ...assignment,
+      principal: {
+        id: assignment.principalId,
+        "@odata.type": snapshot.groups.some(group => group.id === assignment.principalId)
+          ? "#microsoft.graph.group" : "#microsoft.graph.user",
+      },
+    })),
+    signIns: snapshot.users.map(({ id, signInActivity }) => ({ id, signInActivity })),
+  };
+  return collectEvidence(async ({ path, query }, _scopes, optional) => {
+    if (optional) throw new Error("HTTP 400 AadPremiumLicenseRequired");
+    const id = path.split("/")[2];
+    const group = snapshot.groups.find(entry => entry.id === id);
+    if (path === SOURCES.group[0].replace("{id}", id)) return group;
+    if (path === SOURCES.groupMembers[0].replace("{id}", id)) return { value: group.members };
+    if (path === SOURCES.groupOwners[0].replace("{id}", id)) return { value: group.owners };
+    if (path === SOURCES.intuneGrants[0].replace("{id}", graphApp.id)) {
+      return { value: snapshot.apps.flatMap(app => app.permissions.map(permission => ({
+        appRoleId: permission, principalId: app.id, principalType: "ServicePrincipal",
+      }))) };
+    }
+    const app = snapshot.apps.find(entry => entry.id === id);
+    if (path === SOURCES.app[0].replace("{id}", id)) return app;
+    if (path === SOURCES.appOwners[0].replace("{id}", id)) return { value: app.owners };
+    if (path === SOURCES.users[0]) {
+      return { value: query.$select === SOURCES.signIns[2].$select ? collections.signIns : snapshot.users };
+    }
+    const source = Object.keys(SOURCES).find(key => SOURCES[key][0] === path);
+    return { value: collections[source] ?? [] };
+  }, settings, { now: observedAt });
 }
