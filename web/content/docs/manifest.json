@@ -372,6 +372,13 @@
           "children": []
         },
         {
+          "title": "Intune RBAC & Blast-Radius Auditor",
+          "source": "generated/agents/intune-rbac-auditor.md",
+          "route": "agents/intune-rbac-auditor",
+          "path": "agents/intune-rbac-auditor",
+          "children": []
+        },
+        {
           "title": "Offboarding agent",
           "source": "generated/agents/offboarding-agent.md",
           "route": "agents/offboarding-agent",
@@ -606,6 +613,10 @@
     {
       "source": "generated/agents/intune-device-posture-auditor",
       "destination": "agents/intune-device-posture-auditor"
+    },
+    {
+      "source": "generated/agents/intune-rbac-auditor",
+      "destination": "agents/intune-rbac-auditor"
     },
     {
       "source": "generated/agents/offboarding-agent",

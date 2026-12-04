@@ -162,6 +162,7 @@ function collectManifestDetails(manifest) {
         method: settings.method ?? "GET",
         path: settings.path ?? "",
         scopes: skillScopes,
+        optionalScopes: Array.isArray(settings.optionalScopes) ? settings.optionalScopes : [],
       });
     }
 
@@ -246,8 +247,12 @@ function agentPage(agent) {
   } else {
     lines.push("| Step | Graph call | Scopes |", "| --- | --- | --- |");
     for (const call of details.graphCalls) {
+      const scopes = [
+        ...call.scopes.map(scope => `\`${mdEscape(scope)}\``),
+        ...call.optionalScopes.map(scope => `\`${mdEscape(scope)}\` (optional)`),
+      ];
       lines.push(
-        `| ${mdEscape(call.label ?? call.id)} | \`${mdEscape(call.method)} ${mdEscape(call.path)}\` | ${call.scopes.map((scope) => `\`${mdEscape(scope)}\``).join("<br>")} |`,
+        `| ${mdEscape(call.label ?? call.id)} | \`${mdEscape(call.method)} ${mdEscape(call.path)}\` | ${scopes.join("<br>")} |`,
       );
     }
     lines.push("");

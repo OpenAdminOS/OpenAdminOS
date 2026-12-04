@@ -6,6 +6,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
+
 ### Changed
 
 ### Removed
