@@ -247,6 +247,10 @@
               "type": "object",
               "additionalProperties": false,
               "required": ["method", "path", "scopes"],
+              "anyOf": [
+                { "properties": { "scopes": { "minItems": 1 } } },
+                { "required": ["optionalScopes"] }
+              ],
               "properties": {
                 "method": {
                   "type": "string",
