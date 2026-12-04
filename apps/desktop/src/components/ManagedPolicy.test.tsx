@@ -50,6 +50,28 @@ const invalid: ManagedPolicyStatus = {
 };
 
 describe("IT policy in the renderer", () => {
+  it("lists portal, desktop, allowed portals, and blocked apps for managed device control", async () => {
+    const managedPolicy: ManagedPolicyStatus = {
+      files, issues: [], sources: { windowsMcp: "machine", macosMcp: "user" }, locked: ["windowsMcp"],
+      values: {
+        windowsMcp: { portal: "write", desktop: "off", portals: ["intune"], blockedApps: ["example.exe"] },
+        macosMcp: { portal: "read" },
+      },
+    };
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers#it-policy",
+      bridge: makeMockBridge({}, createMockAppState({ managedPolicy })),
+    });
+    const panel = within(await screen.findByRole("region", { name: "IT policy" }));
+    for (const [label, value] of [
+      ["Windows MCP portal", "Write"], ["Windows MCP desktop", "Off"], ["Windows MCP portals", "Intune"],
+      ["Windows MCP blocked apps", "example.exe"], ["macOS MCP portal", "Read"],
+    ]) {
+      expect(panel.getByText(label).nextElementSibling).toHaveTextContent(value);
+    }
+  });
+
   it("marks a locked provider and model in Settings and disables changing them", async () => {
     const ollama = mockProviders.find((provider) => provider.id === "ollama")!;
     const state = createMockAppState({

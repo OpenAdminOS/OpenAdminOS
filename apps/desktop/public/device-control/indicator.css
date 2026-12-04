@@ -1,0 +1,60 @@
+:root {
+  color-scheme: dark;
+  color: #f4f5f7;
+  background: #17191d;
+  font: 13px system-ui, sans-serif;
+}
+
+body {
+  box-sizing: border-box;
+  min-height: 100vh;
+  margin: 0;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #626a75;
+}
+
+#status {
+  color: #a8b0bb;
+  margin-top: 3px;
+  font-size: 12px;
+}
+
+button {
+  background: transparent;
+  color: #f1a0a0;
+  border: 1px solid #f1a0a0;
+  border-radius: 4px;
+  padding: 7px 14px;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+#activity {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body > div {
+  min-width: 0;
+}
+
+button:hover {
+  background: #262a31;
+}
+
+button:focus-visible {
+  outline: 2px solid #f4f5f7;
+  outline-offset: 2px;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

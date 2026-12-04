@@ -4,6 +4,17 @@ export const PORTAL_IDS = [
 
 export type PortalId = (typeof PORTAL_IDS)[number];
 
+export const PORTAL_NAMES: Record<PortalId, string> = {
+  intune: "Intune",
+  entra: "Entra",
+  "m365-admin": "Microsoft 365 admin center",
+  azure: "Azure",
+  defender: "Defender",
+  purview: "Purview",
+  "exchange-admin": "Exchange admin center",
+  "teams-admin": "Teams admin center",
+};
+
 export const SIGN_IN_HOSTS = [
   "login.microsoftonline.com", "login.live.com", "aadcdn.msftauth.net",
   "aadcdn.msauth.net", "device.login.microsoftonline.com",

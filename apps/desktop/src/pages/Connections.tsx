@@ -139,7 +139,7 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
     services,
     model,
     referenceHosts: chatToolHosts(state),
-    referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.logo ? [[server.host, server.logo]] : []))),
+    referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.kind !== "local" && server.logo ? [[server.host, server.logo]] : []))),
     // Until the connector list resolves, nothing is known about where
     // reports go; the map says so instead of saying nowhere.
     reportDestinations: connectors ? reportDestinations(resultDestinations(state.installedAgents, connectors)) : null,
@@ -974,7 +974,7 @@ function PublicReferences({ state }: { state: AppState }) {
   const { refresh } = useAppState();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const installed = (state.mcpServers ?? []).filter((server) => server.installed);
+  const installed = (state.mcpServers ?? []).filter((server) => server.kind !== "local").filter((server) => server.installed);
   const toolsOff = state.chatToolUse?.available === false;
   return (
     <section aria-labelledby="connections-references" className="mt-8">

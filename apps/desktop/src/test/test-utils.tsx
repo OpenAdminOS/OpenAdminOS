@@ -178,9 +178,9 @@ export function createAwaitingConfirmationRun(
 
 /** The MCP catalog as the host reports it, nothing installed. */
 export function createMockMcpServers(
-  overrides: Partial<Record<string, Partial<McpServerSummary>>> = {},
-): McpServerSummary[] {
-  const base: McpServerSummary[] = [
+  overrides: Partial<Record<string, Partial<Extract<McpServerSummary, { readOnly: true }>>>> = {},
+): Extract<McpServerSummary, { readOnly: true }>[] {
+  const base: Extract<McpServerSummary, { readOnly: true }>[] = [
     { id: "microsoft-learn", name: "Microsoft Learn", publisher: "Microsoft", url: "https://learn.microsoft.com/api/mcp", host: "learn.microsoft.com",
       description: "Searches and fetches official Microsoft documentation and code samples.", pitch: "Official Microsoft documentation and code samples, cited in Chat.", useFor: "Current official Microsoft documentation: product behaviour, requirements, setup steps and Graph API reference.",
       auth: "none", readOnly: true, installed: false, enabled: false, tools: [] },
@@ -866,8 +866,8 @@ export function makeMockBridge(
     setMcpServerEnabled: vi.fn(async (serverId: string, enabled: boolean) => updateMcpServer(serverId, { enabled })),
   };
 
-  function updateMcpServer(serverId: string, patch: Partial<McpServerSummary>): McpServerSummary[] {
-    const servers = (appState.mcpServers ?? []).map((server) => server.id === serverId ? { ...server, ...patch } : server);
+  function updateMcpServer(serverId: string, patch: Partial<Extract<McpServerSummary, { readOnly: true }>>): McpServerSummary[] {
+    const servers = (appState.mcpServers ?? []).map((server) => server.kind !== "local" && server.id === serverId ? { ...server, ...patch } : server);
     updateState({ ...appState, mcpServers: servers });
     return servers;
   }

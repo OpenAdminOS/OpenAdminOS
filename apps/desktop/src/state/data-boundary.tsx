@@ -72,7 +72,7 @@ export function chatToolHosts(state: Pick<AppState, "mcpServers" | "chatToolUse"
     ...new Set(
       (state.mcpServers ?? [])
         .filter((server) => server.installed && server.enabled && !server.missingTools?.length)
-        .map((server) => server.host),
+        .flatMap((server) => server.kind === "local" ? [] : [server.host]),
     ),
   ];
 }

@@ -1,3 +1,5 @@
+import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
+export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
 import type { ManagedPolicyStatus } from "./managed-policy.js";
@@ -1447,6 +1449,7 @@ export interface AppState {
   mcpServers?: McpServerSummary[];
   /** Whether Chat offers tools, including MCP tools, to the selected model. */
   chatToolUse?: ChatToolUseStatus;
+  deviceControlToolsOffered?: boolean;
   /** The IT policy file in force, when a policy file exists on this device. */
   managedPolicy?: ManagedPolicyStatus;
   /** Nova's settings with defaults and the IT policy applied. */
@@ -1678,6 +1681,7 @@ export type IntuneChatStepOrigin = "device" | "graph" | "third-party" | "model";
 
 /** One row of the Chat step timeline, streamed live and stored with the answer. */
 export interface IntuneChatStep {
+  awaitingRunIds?: string[];
   id: string;
   kind: "plan" | "docs-index" | "mcp" | "graph-refresh" | "tool" | "answer";
   title: string;
@@ -1740,21 +1744,17 @@ export interface McpServerToolSummary {
 }
 
 /**
- * A catalog MCP server with its local install state. Tool queries the
- * model writes go to `host`; tenant data is never sent there by design.
+ * A catalog MCP server with its install state. Public reference queries
+ * go to the server's host. Local entries describe their portal boundary.
  */
-export interface McpServerSummary {
+interface McpServerSummaryBase {
   id: string;
   name: string;
   publisher: string;
-  url: string;
-  host: string;
   description: string;
   pitch: string;
   /** Our own line on what Chat uses this server for, also given to the model. */
   useFor: string;
-  auth: McpServerAuth;
-  readOnly: true;
   /** Built into OpenAdminOS: it calls the public API at `host` from this device, with no MCP server in between. */
   builtIn?: true;
   installed: boolean;
@@ -1783,6 +1783,25 @@ export interface McpServerSummary {
   logo?: "splashtop";
 }
 
+export type McpServerSummary = McpServerSummaryBase & (
+  | { kind?: "remote"; url: string; host: string; readOnly: true; auth: McpServerAuth }
+  | {
+      kind: "local";
+      url?: never;
+      host?: never;
+      readOnly: false;
+      auth: "portal-sign-in";
+      platform: "win32" | "darwin";
+      availableOnThisDevice: boolean;
+      blockedByIt: boolean;
+      portalUnavailableReason?: string;
+      surfaces: { portal: "available"; desktop: "not in this build" };
+      portals: { id: string; name: string }[];
+      confirmationRules: string[];
+      dataDestination: string;
+    }
+);
+
 /**
  * Whether Chat runs its tool loop for the selected model. MCP tools are
  * offered only when it does.
@@ -1793,6 +1812,7 @@ export interface ChatToolUseStatus {
 }
 
 export interface IntuneChatToolTraceEntry {
+  awaitingRunIds?: string[];
   id: string;
   tool: IntuneChatInvestigationToolName;
   params: unknown;
@@ -3804,7 +3824,16 @@ export interface OpenAdminOSApi {
   }): Promise<{ status: GatewayPublicStatus; client: GatewayClientSummary; token: string }>;
   revokeGatewayClient?(clientId: string): Promise<GatewayPublicStatus>;
   /** Connect to a catalog MCP server, list its tools and record the install. */
-  installMcpServer?(serverId: string): Promise<McpServerSummary[]>;
+  installMcpServer?(serverId: string, acknowledged?: boolean): Promise<McpServerSummary[]>;
+  listDeviceControlApprovals?(): Promise<DeviceControlApproval[]>;
+  decideDeviceControlApproval?(id: string, decision: DeviceControlApprovalDecision): Promise<void>;
+  listDeviceControlClickConfirmations?(): Promise<DeviceControlClickConfirmation[]>;
+  decideDeviceControlClickConfirmation?(id: string, decision: DeviceControlClickDecision): Promise<void>;
+  listDeviceControlSessions?(): Promise<ActiveDeviceControlSession[]>;
+  stopDeviceControlSession?(id: string): Promise<void>;
+  getDeviceControlIntroSeen?(): Promise<boolean>;
+  setDeviceControlIntroSeen?(): Promise<void>;
+  onDeviceControlStateChanged?(listener: () => void): () => void;
   uninstallMcpServer?(serverId: string): Promise<McpServerSummary[]>;
   setMcpServerEnabled?(serverId: string, enabled: boolean): Promise<McpServerSummary[]>;
   /** Reconnect to an installed server and refresh its tool list. */

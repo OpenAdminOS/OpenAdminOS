@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { RegistryAgentSummary } from "../shared/openAdminOS";
+import type { McpServerSummary, RegistryAgentSummary } from "../shared/openAdminOS";
 import {
   createMockAgent,
   createMockAppState,
@@ -44,6 +44,36 @@ function render(route = "/marketplace", overrides: Parameters<typeof createMockA
 }
 
 describe("Marketplace", () => {
+  it("lists both platform tools and requires acknowledgement to install the matching one", async () => {
+    const windows: Extract<McpServerSummary, { kind: "local" }> = {
+      id: "windows", name: "Windows MCP", kind: "local", platform: "win32",
+      publisher: "OpenAdminOS", pitch: "Portal control from this device", description: "Use managed portals.", useFor: "Use approved portals.",
+      availableOnThisDevice: true, blockedByIt: false, installed: false, enabled: false, tools: [],
+      readOnly: false, auth: "portal-sign-in", surfaces: { portal: "available", desktop: "not in this build" },
+      portals: [{ id: "intune", name: "Intune" }], confirmationRules: ["Allow each session."],
+      dataDestination: "Page text follows the selected model.",
+    };
+    const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false };
+    const installMcpServer = vi.fn(async () => [windows, macos]);
+    const user = userEvent.setup();
+    render("/marketplace?kind=mcp", { mcpServers: [windows, macos] }, { installMcpServer });
+    expect(await screen.findByText("Windows MCP")).toBeInTheDocument();
+    expect(screen.getByText("macOS MCP")).toBeInTheDocument();
+    expect(screen.getByText("Runs on macOS")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Install macOS MCP" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Install Windows MCP" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Not in this build")).toBeInTheDocument();
+    expect(dialog.getByText("Intune")).toBeInTheDocument();
+    const install = dialog.getByRole("button", { name: "Install" });
+    expect(install).toBeDisabled();
+    expect(installMcpServer).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("checkbox", { name: /I understand Chat can operate these portals/ }));
+    await user.click(install);
+    expect(installMcpServer).toHaveBeenCalledExactlyOnceWith("windows", true);
+  });
+
   it("lists the MCP servers and registry agents without prices or commerce", async () => {
     render();
     expect(await screen.findByRole("heading", { name: "Marketplace", level: 1 })).toBeInTheDocument();

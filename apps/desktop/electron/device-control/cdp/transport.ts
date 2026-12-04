@@ -13,6 +13,8 @@ export interface CdpEvent {
 }
 
 export interface CdpTransport {
+  windowBounds?(): Electron.Rectangle;
+  onWindowBoundsChanged?(listener: () => void): () => void;
   send<T = unknown>(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<T>;
   onEvent(listener: (event: CdpEvent) => void): () => void;
   close(): Promise<void>;
@@ -213,6 +215,7 @@ export async function openPipeBrowser(executable: string | undefined, appDataDir
 export async function openElectronBrowser(organizationId: string, mayNavigate: (url: string, isMainFrame: boolean) => boolean): Promise<CdpTransport> {
   const { BrowserWindow } = await import("electron");
   const window = new BrowserWindow({
+    title: "[AI control] Managed portal",
     webPreferences: {
       partition: `persist:device-control-${profileKey(organizationId)}`, sandbox: true,
       nodeIntegration: false, contextIsolation: true, webSecurity: true, devTools: false,
@@ -225,6 +228,10 @@ export async function openElectronBrowser(organizationId: string, mayNavigate: (
     for (const listener of listeners) listener({ method: "transport.closed", params: {} });
     listeners.clear();
   };
+  window.on("page-title-updated", (event, title) => {
+    event.preventDefault();
+    window.setTitle(`[AI control] ${title}`);
+  });
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-frame-navigate", (event) => {
     if (!mayNavigate(event.url, event.isMainFrame)) event.preventDefault();
@@ -257,6 +264,15 @@ export async function openElectronBrowser(organizationId: string, mayNavigate: (
     throw browserCommandFailed();
   }
   return {
+    windowBounds: () => window.getBounds(),
+    onWindowBoundsChanged(listener) {
+      window.on("move", listener);
+      window.on("resize", listener);
+      return () => {
+        window.removeListener("move", listener);
+        window.removeListener("resize", listener);
+      };
+    },
     async send<T>(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<T> {
       assertAllowedMethod(method, params);
       if (!debug.isAttached()) throw browserClosed();

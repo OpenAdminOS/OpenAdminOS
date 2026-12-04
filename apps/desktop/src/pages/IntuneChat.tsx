@@ -106,6 +106,7 @@ import { MODEL_FIT_RESEND, modelFitChoices, type ModelFitChoice } from "../share
 import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { currentReturnTo, useSetupFlow } from "../setup/SetupFlowContext";
 import { Badge, DataTable, IconButton, Menu, SegmentedControl } from "../components/ui";
+import { DeviceControlIntro, DeviceControlReviews } from "../components/chat/DeviceControlCards";
 import { AnswerBody, FollowUpChip, SourceList, StepSkeleton, StepSummary, StepTimeline } from "../components/chat/ChatSteps";
 import { MultiTenantTile, TenantTile } from "../components/TenantTile";
 import { openNovaPanel } from "../shared/nova-panel";
@@ -2444,6 +2445,7 @@ function IntuneChatContent() {
                 ) : null}
               </div>
             )}
+            {activeConversation ? <DeviceControlReviews key={activeConversation.id} conversationId={activeConversation.id} /> : null}
             <div ref={messagesEndRef} />
           </div>
         </div>
@@ -2481,6 +2483,7 @@ function IntuneChatContent() {
               onDismissError={() => setError(null)}
               onDismissNotice={() => setNotice(null)}
             />
+            {activeConversation && state.deviceControlToolsOffered ? <DeviceControlIntro /> : null}
             {renderComposer("docked")}
           </div>
         </div>
