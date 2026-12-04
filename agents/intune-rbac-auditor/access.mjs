@@ -15,7 +15,6 @@ export const PERMISSIONS = {
   maaApproval: "Microsoft.Intune_MultiAdminApproval_ApprovalForMultiAdminApproval",
   scripts: operations("DeviceConfigurations", ["Create", "Update", "Delete", "Assign"]),
   apps: operations("MobileApps", ["Create", "Update", "Delete", "Assign"]),
-  roleRead: "Microsoft.Intune_Roles_Read",
   roles: operations("Roles", ["Create", "Update", "Delete", "Assign"]),
   serverOperations: [
     ...operations("ManagedDevices", ["Read", "Update", "ViewReports"]),

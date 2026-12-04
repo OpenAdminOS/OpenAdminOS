@@ -1,4 +1,4 @@
-import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
+import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
 import { collectEvidence } from "../intune-rbac-auditor/collect.mjs";
 
 const ROOT = "/deviceManagement";
@@ -90,18 +90,9 @@ export function buildPlan(evidence, settings) {
     const users = new Map(requireCollection("users").map(person => [person.id.toLowerCase(), person]));
     const protectedAccounts = new Set(normalized.breakGlass);
     const directlyAssigned = new Set();
-    const groupsWithRoleRead = new Set();
     if (roleApprovers) {
-      const definitions = new Map(requireCollection("roleDefinitions").map(row => [row.id, row]));
       for (const assignment of requireCollection("roleAssignments")) {
-        const role = definitions.get(assignment.roleDefinition?.id ?? assignment.roleDefinitionId) ?? assignment.roleDefinition;
-        const permissions = permissionsFor(role ?? {});
-        for (const id of assignment.members ?? []) {
-          directlyAssigned.add(id.toLowerCase());
-          if (!(assignment.roleScopeTagIds ?? []).length && permissions.includes(PERMISSIONS.roleRead.toLowerCase())) {
-            groupsWithRoleRead.add(id.toLowerCase());
-          }
-        }
+        for (const id of assignment.members ?? []) directlyAssigned.add(id.toLowerCase());
       }
     }
     for (const id of groupIds) {
@@ -121,12 +112,13 @@ export function buildPlan(evidence, settings) {
             protectedAccounts.has(upn.toLowerCase()) || emergencyNamed) {
           refuse(`Group ${id} contains a Global Administrator or break-glass account. Choose a group without protected members and run again.`);
         }
+        // TODO(ugur): Which resource action identifies Approval for Multi Admin Approval so we can also verify custom roles with all scope tags?
         if (verifiedApproverGroup && direct.has(memberId) && user?.accountEnabled === true &&
             entry["@odata.type"] === "#microsoft.graph.user" &&
-            (directory.get(memberId)?.has("Intune Administrator") || groupsWithRoleRead.has(id))) enabled.add(memberId);
+            directory.get(memberId)?.has("Intune Administrator")) enabled.add(memberId);
       }
       if (roleApprovers && enabled.size < 2) {
-        refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with Intune role administration rights. Use a non-mail-enabled security group assigned directly to an Intune role and verify its direct members, then run again.`);
+        refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with the Approval for Multi Admin Approval permission. The hardener currently verifies this through the tenant-wide Intune Administrator role. Use a non-mail-enabled security group assigned directly to an Intune role and verify its direct members, then run again.`);
       }
     }
   }

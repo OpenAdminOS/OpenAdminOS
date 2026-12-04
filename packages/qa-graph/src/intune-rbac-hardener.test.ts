@@ -16,7 +16,7 @@ describe("Intune RBAC hardener plans", () => {
     assert.match(plan.actions[1]?.description ?? "", /expire after 3 days.*no notifications/);
   });
 
-  it("checks every Roles approver group for two enabled humans with RBAC rights", () => {
+  it("requires two enabled Intune Administrators who are direct members of the Roles approver group", () => {
     assert.equal(buildPlan(contosoHardenerEvidence(), roleSettings).actions.length, 1);
     const evidence = contosoHardenerEvidence();
     evidence.users[1]!.accountEnabled = false;
@@ -29,6 +29,24 @@ describe("Intune RBAC hardener plans", () => {
     nested.groups[0]!.directMembers = [];
     assert.throws(() => buildPlan(nested, roleSettings), /direct members/);
     assert.throws(() => buildPlan({ ...contosoHardenerEvidence(), roleAssignments: [] }, roleSettings), /assigned directly/);
+  });
+
+  it("refuses a Roles approver group assigned only Roles Read even with all scope tags", () => {
+    const evidence = contosoHardenerEvidence();
+    const definition = {
+      id: "read-only-role",
+      rolePermissions: [{ resourceActions: [{ allowedResourceActions: ["Microsoft.Intune_Roles_Read"] }] }],
+    };
+    assert.throws(() => buildPlan({
+      ...evidence,
+      entraAssignments: [],
+      roleDefinitions: [definition],
+      roleAssignments: [{
+        ...evidence.roleAssignments[0],
+        roleDefinitionId: definition.id,
+        roleScopeTagIds: [],
+      }],
+    }, roleSettings), /Approval for Multi Admin Approval permission.*Intune Administrator/);
   });
 
   it("protects Global Administrators and explicit break-glass principals", () => {
