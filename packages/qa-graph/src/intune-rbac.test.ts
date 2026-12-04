@@ -140,6 +140,40 @@ test("collector refuses nextLink that changes the endpoint or version", async ()
   assert(evidence.coverageGaps.some(gap => gap.reason === "Unexpected beta paging URL"));
 });
 
+test("collector pages scope tag assignments, skips the default tag and expands target groups", async () => {
+  const assignmentPath = "/deviceManagement/roleScopeTags/contoso-tag/assignments";
+  const requests: string[] = [];
+  const evidence = await collectEvidence(async ({ path, query }, scopes) => {
+    requests.push(path);
+    if (path === "/deviceManagement/roleScopeTags") {
+      assert.equal(query?.$expand, undefined);
+      return { value: [{ id: "0", assignments: [] }, { id: "contoso-tag", assignments: [] }] };
+    }
+    if (path === assignmentPath) {
+      assert.deepEqual(scopes, ["DeviceManagementRBAC.Read.All"]);
+      if (!query?.$skiptoken) {
+        return {
+          value: [],
+          "@odata.nextLink": `https://graph.microsoft.com/beta${assignmentPath}?$skiptoken=contoso`,
+        };
+      }
+      return { value: [{ id: "contoso-target_0", target: { groupId: "contoso-target" } }] };
+    }
+    if (path === "/groups/contoso-target") return { id: "contoso-target" };
+    return { value: [] };
+  });
+  assert.deepEqual(requests.filter(path => path.endsWith("/assignments")), [assignmentPath, assignmentPath]);
+  assert.deepEqual(requests.filter(path => path.startsWith("/groups/")), [
+    "/groups/contoso-target",
+    "/groups/contoso-target/transitiveMembers",
+    "/groups/contoso-target/owners",
+  ]);
+  assert.deepEqual(evidence.scopeTags, [
+    { id: "0", assignments: [] },
+    { id: "contoso-tag", assignments: [{ id: "contoso-target_0", target: { groupId: "contoso-target" } }] },
+  ]);
+});
+
 test("uses activated PIM evidence without double counting its live assignment", () => {
   const snapshot = contosoRbacEvidence();
   const active = {
@@ -240,10 +274,13 @@ test("cloud-attach script permission grants a possible SYSTEM path on Configurat
   assert(!report.access["any-tier0"]?.some(row => row.principal.id === "helpdesk" && row.bucket === "escalation"));
 });
 
-test("Contoso Graph responses resolve item role definitions and distinguish unread device tags", async () => {
+test("Contoso Graph responses resolve role definitions and report unread scope tag evidence", async () => {
   const evidence = await contosoRbacEvidenceWithoutPim();
   const report = buildAudit(evidence, settings, observedAt);
   assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.bucket === "direct-intune"));
   assert.match(report.coverageGaps.find(gap => gap.source === "Device scope tags")?.reason ?? "", /1 device has unread/);
   assert(!report.coverageGaps.some(gap => gap.source.startsWith("Intune role assignment")));
+  assert((evidence.groups as { id: string }[]).some(group => group.id === "contoso-tag-targets"));
+  assert.equal(report.coverageGaps.find(gap => gap.source === "Intune scope tag assignments workstations")?.reason,
+    "Microsoft Graph returned HTTP 403");
 });

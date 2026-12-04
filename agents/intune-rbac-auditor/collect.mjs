@@ -16,7 +16,8 @@ export const SOURCES = {
   roleDefinitions: ["/deviceManagement/roleDefinitions", [rbac]],
   roleAssignments: ["/deviceManagement/roleAssignments", [rbac]],
   roleAssignment: ["/deviceManagement/roleAssignments/{id}", [rbac], { $expand: "roleDefinition" }],
-  scopeTags: ["/deviceManagement/roleScopeTags", [rbac], { $expand: "assignments" }],
+  scopeTags: ["/deviceManagement/roleScopeTags", [rbac]],
+  scopeTagAssignments: ["/deviceManagement/roleScopeTags/{id}/assignments", [rbac]],
   maaPolicies: ["/deviceManagement/operationApprovalPolicies", [rbac]],
   scriptPolicies: ["/deviceManagement/deviceManagementScripts", ["DeviceManagementScripts.Read.All"], { $select: "id,displayName,roleScopeTagIds,runAsAccount", $expand: "assignments" }],
   remediations: ["/deviceManagement/deviceHealthScripts", ["DeviceManagementScripts.Read.All"], { $select: "id,displayName,roleScopeTagIds,runAsAccount", $expand: "assignments" }],
@@ -93,7 +94,7 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
       for (let page = 0; page < PAGE_LIMIT; page++) {
         if (key !== "deviceTags" && (id || key === "groupEligibility")) {
           if (relationshipRequests >= FANOUT_LIMIT) {
-            gap(detail ?? "Referenced principal fan-out", `Fan-out capped at ${FANOUT_LIMIT} relationship reads`, "Review the omitted group and application relationships separately.");
+            gap(detail ?? "Referenced principal fan-out", `Fan-out capped at ${FANOUT_LIMIT} relationship reads`, "Review the omitted relationships separately.");
             return rows.length ? rows : undefined;
           }
           relationshipRequests++;
@@ -161,6 +162,16 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
       gap(detail, "Role definition missing from assignment details", "Verify the assignment's role in Intune.");
     }
     return { ...assignment, ...item };
+  });
+  result.scopeTags = await batch(array(result.scopeTags), async tag => {
+    if (tag.id === "0") return tag;
+    const detail = `Intune scope tag assignments ${tag.id ?? "(missing ID)"}`;
+    const [id] = distinct([tag.id]);
+    if (!id) {
+      gap(detail, "Invalid scope tag ID", "Refresh Intune scope tags.");
+      return { ...tag, assignments: undefined };
+    }
+    return { ...tag, assignments: await read("scopeTagAssignments", { id, detail }) };
   });
   const assignmentGroupIds = array(result.roleAssignments).flatMap(entry => [...array(entry.members), ...array(entry.resourceScopes)]);
   const directoryGroupIds = [...array(result.entraAssignments), ...array(result.entraEligible), ...array(result.entraActive)]

@@ -21,12 +21,20 @@ const snapshot = {
     {"id":"primary-user","displayName":"Contoso workstation user","assignedLicenses":[{"skuId":"contoso-license"}]}
   ],
   "groups": [
+    {"id":"contoso-tag-targets","displayName":"Contoso auto-assignment targets","isAssignableToRole":false,"members":[],"owners":[]},
     {"id":"ga-group","displayName":"Contoso Global Administrators","isAssignableToRole":true,"members":[{"id":"global-admin"}],"owners":[]},
     {"id":"helpdesk-operators","displayName":"Contoso Help Desk Operators","isAssignableToRole":false,"members":[{"id":"helpdesk"}],"owners":[{"id":"owner"}]},
     {"id":"scoped-operators","displayName":"Contoso scoped operators","isAssignableToRole":true,"members":[{"id":"merge"}],"owners":[]},
     {"id":"workstations","displayName":"Contoso workstation devices","isAssignableToRole":false,"members":[{"id":"primary-user"}],"owners":[]},
     {"id":"server-group","displayName":"Contoso servers","isAssignableToRole":false,"members":[{"id":"server-obj","deviceId":"entra-srv","@odata.type":"#microsoft.graph.device"}],"owners":[]},
     {"id":"tier0-group","displayName":"Contoso Tier-0","isAssignableToRole":false,"members":[{"id":"domain-controller","deviceId":"entra-dc","@odata.type":"#microsoft.graph.device"}],"owners":[]}
+  ],
+  "scopeTags": [
+    {"id":"0","displayName":"Default","assignments":[]},
+    {"id":"servers","displayName":"Contoso servers","assignments":[
+      {"id":"contoso-tag-targets_0","target":{"@odata.type":"#microsoft.graph.groupAssignmentTarget","deviceAndAppManagementAssignmentFilterId":null,"deviceAndAppManagementAssignmentFilterType":"none","groupId":"contoso-tag-targets"}}
+    ]},
+    {"id":"workstations","displayName":"Contoso workstations","assignments":[]}
   ],
   "roleAssignments": [
     {"id":"helpdesk-global","displayName":"Default help desk assignment","roleDefinitionId":"helpdesk-role","scopeType":"allDevices","roleScopeTagIds":[],"members":["helpdesk-operators"]},
@@ -77,6 +85,7 @@ export async function contosoRbacEvidenceWithoutPim() {
     ...snapshot,
     graphApp: [graphApp],
     roleAssignments: snapshot.roleAssignments.map(assignment => ({ ...assignment, roleDefinition: null })),
+    scopeTags: snapshot.scopeTags.map(tag => ({ ...tag, assignments: [] })),
     devices: snapshot.devices.map(device => ({ ...device, roleScopeTagIds: [] })),
     entraAssignments: snapshot.entraAssignments.map(assignment => ({
       ...assignment,
@@ -93,6 +102,10 @@ export async function contosoRbacEvidenceWithoutPim() {
     const id = path.split("/")[path.startsWith("/deviceManagement/") ? 3 : 2];
     if (path === SOURCES.roleAssignment[0].replace("{id}", id)) {
       return snapshot.roleAssignments.find(entry => entry.id === id);
+    }
+    if (path === SOURCES.scopeTagAssignments[0].replace("{id}", id)) {
+      if (id === "workstations") throw new Error("HTTP 403");
+      return { value: snapshot.scopeTags.find(tag => tag.id === id).assignments };
     }
     if (path === SOURCES.deviceTags[0].replace("{id}", id)) {
       if (id === "pc") throw new Error("HTTP 403");

@@ -1333,7 +1333,8 @@ async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Pr
       kind: "route", route: `/runs/${runId}`, reducedMotion: true,
       waitFor: ["Who can wipe", "Active admins", "Attack paths", "Hardening plan", "Contoso Help Desk",
         ...(runId === rbacCoverageCaptureRunId
-          ? ["PIM eligibility not fully checked", "PIM activations not fully checked", "PIM group eligibility not fully checked"]
+          ? ["PIM eligibility not fully checked", "PIM activations not fully checked", "PIM group eligibility not fully checked",
+            "Intune scope tag assignments workstations not fully checked"]
           : [])],
     });
     if (width === 390) {

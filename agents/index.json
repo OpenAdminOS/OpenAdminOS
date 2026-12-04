@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 15,
+  "revision": 16,
   "agents": [
     {
       "id": "compliance-overview",
@@ -174,7 +174,7 @@
         "timeoutMs": 180000
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-auditor/manifest.yaml",
-      "manifestSha256": "83344664fef96426f4ba1508c37769b44ea621696d4d2b19f1d4be901b06fd25"
+      "manifestSha256": "09d685eb01c35a4b3aceb6cab4fbc2e3181337dc22a3abdb063d04dc01333488"
     },
     {
       "id": "offboarding-agent",
