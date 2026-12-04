@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, realpathSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { load as parseYaml } from "js-yaml";
 import { fileURLToPath } from "node:url";
@@ -67,6 +67,7 @@ import {
   agentTemplateToRegistrySummary,
 } from "./agent-template.js";
 import { scriptAgentTemplateToModule } from "./script-agent.js";
+import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
 import {
   disposeBuiltConnectors,
   noSecrets,
@@ -1279,6 +1280,19 @@ export async function loadAgentModule(
   }
   const manifest = parseAgentTemplate(readFileSync(yamlPath, "utf8"));
   if (manifest.execution?.kind === "script") {
+    if (agent.slug === "intune-rbac-hardener" && manifest.descriptor.id === agent.slug &&
+        (!agent.registryPath || agent.registryPath === "agents/intune-rbac-hardener")) {
+      const agentsRoot = findBundledScriptAgentsRoot();
+      const bundledDir = join(agentsRoot, agent.slug);
+      const auditorDir = join(agentsRoot, "intune-rbac-auditor");
+      const files = [join(bundledDir, "manifest.yaml"), join(bundledDir, "agent.mjs"),
+        join(bundledDir, "plan.mjs"), ...["access.mjs", "collect.mjs", "broker.mjs"].map(name => join(auditorDir, name))];
+      if (agentDir === bundledDir && files.every(file => existsSync(file) && realpathSync(file) === file) &&
+          manifest.skills.filter(skill => skill.format === "write").every(skill =>
+            skill.settings.scopes?.includes("DeviceManagementRBAC.ReadWrite.All"))) {
+        return scriptAgentTemplateToModule(manifest, agentDir, {}, intuneRbacWritePolicy(agentDir, auditorDir));
+      }
+    }
     return scriptAgentTemplateToModule(manifest, agentDir);
   }
   return agentTemplateToModule(manifest);
@@ -1394,8 +1408,15 @@ function isAbsolutePath(value: string): boolean {
   return /^[/\\]/.test(value) || /^[A-Za-z]:[/\\]/.test(value);
 }
 
-function findAgentsRoot(): string {
-  for (const startPath of getSearchStartPaths()) {
+function findBundledScriptAgentsRoot(): string {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  return findAgentsRoot(resourcesPath
+    ? [resourcesPath, dirname(fileURLToPath(import.meta.url))]
+    : [dirname(fileURLToPath(import.meta.url))]);
+}
+
+function findAgentsRoot(startPaths = getSearchStartPaths()): string {
+  for (const startPath of startPaths) {
     let currentPath = resolve(startPath);
 
     while (true) {
