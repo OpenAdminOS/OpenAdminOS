@@ -1,3 +1,6 @@
+import { DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId } from "./device-control/interaction.js";
+import { DeviceControlIndicator } from "./device-control/indicator.js";
+import type { ActiveDeviceControlSession, ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
@@ -252,6 +255,7 @@ const isReportIssueSmokeLaunch =
 const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER_DATA;
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
+const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
 const redactionCaptureModel = "contoso-hosted-fixture";
@@ -384,6 +388,23 @@ let mainWindowLoad: Promise<void> | undefined;
 let companionWindow: BrowserWindow | null = null;
 let menuBarTray: Tray | null = null;
 let store: AppStateStore;
+const deviceControlInteraction = new DeviceControlInteraction(() => {
+  try {
+    deviceControlIndicator.sync();
+  } catch (error) {
+    console.error("[device-control] Portal indicator failed", error);
+    queueMicrotask(() => { void deviceControlInteraction.stopCurrent().catch((caught: unknown) =>
+      console.error("[device-control] Portal stop failed", caught)); });
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:device-control-state-changed");
+});
+const deviceControlIndicator = new DeviceControlIndicator(
+  deviceControlInteraction,
+  join(app.getAppPath(), app.isPackaged ? "dist" : "public", "device-control", "indicator.html"),
+  join(currentDir, "device-control-indicator-preload.cjs"),
+  { BrowserWindow, globalShortcut, screen },
+);
+
 /** The Nova service, once IPC is registered: settings changes check its live voice session. */
 let novaService: NovaService | undefined;
 const activeNotifications = new Set<Notification>();
@@ -758,7 +779,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
     JSON.stringify(
       {
         activeProviderId: isRedactionCapture ? "anthropic" : "ollama",
-        ...((isRedactionCapture || isRbacCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
+        ...((isRedactionCapture || isRbacCapture || isDeviceControlCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
@@ -783,7 +804,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            displayName: isWebsiteCapture || isRbacCapture || isDeviceControlCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
             username: isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
@@ -1432,6 +1453,77 @@ async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Pr
   }
 }
 
+const deviceControlCapturePolicy: ManagedPolicyStatus = {
+  files: [{ scope: "machine", path: "policy.json", found: true }],
+  values: { windowsMcp: { portal: "write", desktop: "off", portals: ["intune"] } },
+  sources: { windowsMcp: "machine" },
+  locked: ["windowsMcp"],
+  issues: [],
+};
+
+async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const shot = async (slug: string, route: string, waitFor: string[]) => {
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      window.setContentSize(width, height);
+      await runScreenshotCaptureStep(window, { kind: "route", route, waitFor, reducedMotion: true });
+      if (width === 390) {
+        await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+      }
+      await writeWindowScreenshot(window, join(outDir, `${slug}-${width}.png`));
+    }
+  };
+
+  // TODO(ugur): replace placeholder text with the Part B labels and routes.
+  await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "TODO(device-control): platform availability"]);
+  await shot("details", "/marketplace?kind=mcp&server=windows", ["TODO(device-control): Windows MCP details"]);
+  await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["TODO(device-control): confirm local install"]);
+
+  await store.installMcpServer("windows", true);
+  await store.setChatInvestigationMode("always-agentic");
+  const state = await store.getAppState();
+  const organization = state.organizations?.find(({ id }) => id === state.activeOrganizationId);
+  if (!organization) throw new Error("The device-control capture needs the demo organization.");
+  const answer = await store.sendIntuneChatMessage({ content: "Show me the Devices page in Intune.", refreshIfStale: false });
+  const conversationId = answer.conversation.id;
+  const route = `/chat/${conversationId}`;
+  await shot("chat-intro", route, ["TODO(device-control): introduction"]);
+  await store.setDeviceControlIntroSeen();
+
+  const active: ActiveDeviceControlSession = {
+    id: randomUUID(), mcp: { id: "windows", name: "Windows MCP" }, portal: { id: "intune", name: "Intune" },
+    mode: "write", organization: { id: organization.id, name: organization.name }, conversationId,
+    startedAt: new Date().toISOString(),
+  };
+  const approval = deviceControlInteraction.approvals.request({
+    sessionId: active.id, mcp: active.mcp, portal: active.portal, mode: active.mode, organization: active.organization,
+    conversationId, provider: { name: "Ollama", kind: "local" },
+  }, active.id);
+  try {
+    await shot("chat-allow", route, ["TODO(device-control): Allow card"]);
+  } finally {
+    deviceControlInteraction.approvals.cancel(active.id);
+    await approval;
+  }
+
+  deviceControlInteraction.setSession(active, async () => deviceControlInteraction.clearSession(active.id));
+  const click = deviceControlInteraction.clicks.request({
+    session: active, portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
+  }, active.id);
+  try {
+    await shot("chat-confirm-click", route, ["TODO(device-control): destructive click confirmation"]);
+    window.setContentSize(1440, 900);
+    const indicator = deviceControlIndicator.captureWindow;
+    if (!indicator) throw new Error("The device-control capture indicator did not open.");
+    if (indicator.webContents.isLoading()) await new Promise<void>((resolve) => indicator.webContents.once("did-finish-load", () => resolve()));
+    await writeWindowScreenshot(indicator, join(outDir, "indicator.png"));
+  } finally {
+    deviceControlInteraction.clearSession(active.id);
+    await click;
+  }
+
+  await shot("settings-policy", "/settings/providers#it-policy", ["TODO(device-control): Windows MCP policy values"]);
+}
+
 async function runScreenshotCapture(): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (!screenshotCaptureOutDir) {
@@ -1444,6 +1536,11 @@ async function runScreenshotCapture(): Promise<void> {
 
   window.show();
   window.focus();
+  if (isDeviceControlCapture) {
+    await captureDeviceControlScreenshots(window, screenshotCaptureOutDir);
+    app.exit(0);
+    return;
+  }
   if (isRbacCapture) {
     await captureRbacScreenshots(window, screenshotCaptureOutDir);
     app.exit(0);
@@ -5635,8 +5732,8 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
-    minWidth: isRedactionCapture || isRbacCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isRedactionCapture || isRbacCapture ? 680 : isFirstRunCapture
+    minWidth: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
+    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
@@ -5677,7 +5774,7 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
     autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {
       preload: join(currentDir, "preload.cjs"),
-      additionalArguments: chatDateTimeArguments(),
+      additionalArguments: [...chatDateTimeArguments(), ...(isDeviceControlCapture ? ["--openadminos-device-control-capture"] : [])],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -7342,9 +7439,12 @@ function registerIpcHandlers() {
   );
   ipcMain.handle(
     "openadminos:install-mcp-server",
-    handleTrusted((_event, serverId: unknown) =>
-      store.installMcpServer(requireBoundedString(serverId, "serverId", 64)),
-    ),
+    handleTrusted((_event, serverId: unknown, acknowledged: unknown) => {
+      if (acknowledged !== undefined && typeof acknowledged !== "boolean") {
+        throw new Error("Review and acknowledge portal control in the Marketplace, then install again.");
+      }
+      return store.installMcpServer(requireBoundedString(serverId, "serverId", 64), acknowledged === true);
+    }),
   );
   ipcMain.handle(
     "openadminos:check-mcp-server",
@@ -7365,6 +7465,29 @@ function registerIpcHandlers() {
       return store.setMcpServerEnabled(requireBoundedString(serverId, "serverId", 64), enabled);
     }),
   );
+  const handleDeviceControl = (channel: string, arity: number, call: (...args: unknown[]) => unknown) => {
+    ipcMain.handle(`openadminos:${channel}`, handleTrusted((event, ...args: unknown[]) => {
+      if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error("Open the main window to review portal control.");
+      }
+      if (args.length !== arity) throw new Error("This portal request is invalid. Refresh Chat and try again.");
+      return call(...args);
+    }));
+  };
+  handleDeviceControl("list-device-control-approvals", 0, () => deviceControlInteraction.approvals.list());
+  handleDeviceControl("decide-device-control-approval", 2, (id, decision) =>
+    deviceControlInteraction.approvals.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "allow", "deny")));
+  handleDeviceControl("list-device-control-click-confirmations", 0, () => deviceControlInteraction.clicks.list());
+  handleDeviceControl("decide-device-control-click-confirmation", 2, (id, decision) =>
+    deviceControlInteraction.clicks.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel")));
+  handleDeviceControl("list-device-control-sessions", 0, () => deviceControlInteraction.sessions());
+  handleDeviceControl("stop-device-control-session", 1, (id) => deviceControlInteraction.stop(deviceControlIpcId(id)));
+  handleDeviceControl("get-device-control-intro-seen", 0, () => store.getDeviceControlIntroSeen());
+  handleDeviceControl("set-device-control-intro-seen", 0, () => store.setDeviceControlIntroSeen());
+  ipcMain.handle("openadminos:portal-indicator-stop", (event, ...args: unknown[]) => {
+    if (args.length) throw new Error("Use Stop in the portal indicator to stop the session.");
+    return deviceControlIndicator.stopFromRenderer(event);
+  });
   ipcMain.handle(
     "openadminos:connect-sophos",
     handleTrusted((_event, input: unknown) => {
@@ -8437,7 +8560,8 @@ if (!gotLock) {
     // provider or the public references. Smoke and capture launches use
     // their fixtures, never a policy on the machine that runs them.
     const managedPolicy =
-      isFirstRunCapture || isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
+      isDeviceControlCapture ? deviceControlCapturePolicy
+        : isFirstRunCapture || isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
         ? undefined
         : await loadManagedPolicy({
             paths: resolveManagedPolicyPaths({ packaged: app.isPackaged }),
@@ -8484,6 +8608,8 @@ if (!gotLock) {
         !app.isPackaged && process.env.OPENADMINOS_ALLOW_DEV_REGISTRY_SOURCE === "1",
       sandboxedCodeDefault: launchSandboxedCodeDefault,
       ...(managedPolicy ? { managedPolicy } : {}),
+      deviceControlInteraction,
+      ...(isDeviceControlCapture ? { deviceControlPlatform: "win32", deviceControlCapture: true } : {}),
       openBrowser: async (url: string) => {
         await shell.openExternal(url);
       },
@@ -8691,6 +8817,7 @@ if (!gotLock) {
 }
 
 app.on("will-quit", () => {
+  deviceControlIndicator.close();
   globalShortcut.unregisterAll();
   store?.stopEmbeddingModelDownload();
 });

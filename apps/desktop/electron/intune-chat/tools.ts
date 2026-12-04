@@ -649,6 +649,7 @@ export function mcpToolDefinitionsForPrompt(tools: readonly McpChatTool[]): stri
 export function tenantDataSourceForTool(tool: IntuneChatInvestigationToolName, params: unknown): string {
   const values = params && typeof params === "object" ? params as Record<string, unknown> : {};
   if (tool === "graph_get" && typeof values.path === "string") return `graph:${values.path}`;
+  if (isPortalChatToolName(tool)) return "third-party:managed-portal";
   if (isSophosReadTool(tool)) return `sophos:${tool}`;
   if (isSplashtopReadTool(tool)) return `splashtop:${tool}`;
   if ((tool === "query_cache" || tool === "count_cached") && typeof values.resource === "string") return `cache:${values.resource}`;
@@ -689,11 +690,22 @@ export interface SophosChatContext {
   read(tool: SophosReadTool, params: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
+export interface PortalChatContext {
+  mode: "read" | "write";
+  tools: readonly { name: McpChatToolName; description: string; inputSchema: unknown }[];
+  call(tool: McpChatToolName, params: unknown, signal?: AbortSignal): Promise<{ content: string; awaitingRunIds?: string[] }>;
+}
+
+export function isPortalChatToolName(value: string): value is `mcp__${"windows" | "macos"}__portal_${string}` {
+  return /^mcp__(?:windows|macos)__portal_[a-z_]+$/.test(value);
+}
+
 export interface IntuneChatToolContext {
   noteCacheList?: () => void;
   noteTableOmission?: (note: string) => void;
   attachTable?: (table: import("@openadminos/agent-sdk").ChatDataTable) => boolean | void;
   sophos?: SophosChatContext;
+  portal?: PortalChatContext;
   timestampLocale?: ChatDateTimeLocale;
   /** The active organization's Splashtop connection, when it has one. */
   splashtop?: SplashtopChatContext;
@@ -1004,6 +1016,8 @@ export async function executeIntuneChatTool(
       tool,
       params: traceParams(),
       resultSummary: summarizeToolResult(tool, result),
+      ...(isPortalChatToolName(tool) && (result as { awaitingRunIds?: string[] }).awaitingRunIds?.length
+        ? { awaitingRunIds: (result as { awaitingRunIds: string[] }).awaitingRunIds } : {}),
       ...(tool === "web_search" ? { webSources: (result as WebSearchResult).sources } : {}),
       ...(mcpSource ? { mcpSource: {
         ...mcpSource,
@@ -1084,6 +1098,12 @@ function executeToolUnchecked(
   written: { args?: Record<string, unknown> },
 ): Promise<unknown> {
   ctx.signal?.throwIfAborted();
+  if (isPortalChatToolName(tool)) {
+    if (!ctx.portal?.tools.some((entry) => entry.name === tool)) {
+      throw new Error("Portal control is unavailable. Check the Marketplace install and active organization, then ask again.");
+    }
+    return ctx.portal.call(tool, params, ctx.signal);
+  }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
   if (isSophosReadTool(tool)) {
     if (!ctx.sophos) {
@@ -2078,6 +2098,9 @@ function summarizeToolResult(
   result: unknown,
 ): string {
   const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
+  if (isPortalChatToolName(tool)) return Array.isArray(record.awaitingRunIds) && record.awaitingRunIds.length
+    ? "Portal request is waiting for the admin to review it in Runs."
+    : "Managed portal responded.";
   if (isMcpChatToolName(tool)) {
     const length = typeof record.content === "string" ? record.content.length : 0;
     const answered = `${String(record.server ?? "MCP server")} answered from ${String(record.host ?? "a third-party host")}`;
@@ -2148,6 +2171,7 @@ export function summarizeToolCallForProgress(
   mcp?: McpChatTool,
 ): string {
   const record = params && typeof params === "object" ? params as Record<string, unknown> : {};
+  if (isPortalChatToolName(tool)) return "Using the managed portal.";
   if (isMcpChatToolName(tool)) return mcp ? `Asking ${mcp.serverName} at ${mcp.host}: ${mcp.tool}.` : `Calling ${tool}.`;
   if (tool === "web_search") return "Researching public sources with OpenAI.";
   if (isSophosReadTool(tool)) return "Reading Sophos Central.";

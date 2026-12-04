@@ -470,8 +470,8 @@ describe("managed policy: public references", () => {
       },
     });
     try {
-      assert.deepEqual((await fixture.store.listMcpServers()).map((server) => server.id), ["kql-search"]);
-      assert.deepEqual((await fixture.store.getAppState()).mcpServers?.map((server) => server.id), ["kql-search"]);
+      assert.deepEqual((await fixture.store.listMcpServers()).map((server) => server.id), ["kql-search", "windows", "macos"]);
+      assert.deepEqual((await fixture.store.getAppState()).mcpServers?.map((server) => server.id), ["kql-search", "windows", "macos"]);
       await assert.rejects(fixture.store.installMcpServer("microsoft-learn"), (error: unknown) =>
         error instanceof ManagedPolicyError && /does not allow Microsoft Learn on this device\. Nothing was sent\./.test(error.message));
       await assert.rejects(fixture.store.checkMcpServer("microsoft-learn"), ManagedPolicyError);
@@ -486,17 +486,17 @@ describe("managed policy: public references", () => {
   it("passes the owner's logo to the summaries of listings that have one", async () => {
     const fixture = await makeFixture({ policy: await policyOf({ allowedPublicReferences: ["kql-search", "splashtop-packr-kb"] }) });
     try {
-      const logos = (await fixture.store.listMcpServers()).map((server) => [server.id, server.logo]);
+      const logos = (await fixture.store.listMcpServers()).filter((server) => server.kind !== "local").map((server) => [server.id, server.logo]);
       assert.deepEqual(logos, [["kql-search", undefined], ["splashtop-packr-kb", "splashtop"]]);
     } finally {
       await fixture.close();
     }
   });
 
-  it("allows none with an empty list", async () => {
+  it("keeps local entries with an empty public reference allowlist", async () => {
     const fixture = await makeFixture({ policy: await policyOf({ allowedPublicReferences: [] }) });
     try {
-      assert.deepEqual(await fixture.store.listMcpServers(), []);
+      assert.deepEqual((await fixture.store.listMcpServers()).map((server) => server.id), ["windows", "macos"]);
     } finally {
       await fixture.close();
     }

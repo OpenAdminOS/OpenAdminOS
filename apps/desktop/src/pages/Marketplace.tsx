@@ -33,7 +33,7 @@ export default function Marketplace() {
 
   const kindParam = searchParams.get("kind");
   const kind: Kind = kindParam === "agents" || kindParam === "mcp" ? kindParam : "discover";
-  const servers = state.mcpServers ?? [];
+  const servers = (state.mcpServers ?? []).filter((server) => server.kind !== "local");
   const openServerId = searchParams.get("server");
   const openServer = servers.find((server) => server.id === openServerId);
   const filtering = kind !== "discover" || query.trim() !== "";

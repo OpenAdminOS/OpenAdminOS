@@ -372,9 +372,13 @@ export class WriteGate {
     return work;
   }
 
-  async stop(): Promise<void> {
-    this.halted = true;
+  async cancelHeldRequests(): Promise<void> {
     for (const held of this.held.values()) void this.settle(held, "session-stop");
     await Promise.all(this.inFlight);
+  }
+
+  async stop(): Promise<void> {
+    this.halted = true;
+    await this.cancelHeldRequests();
   }
 }

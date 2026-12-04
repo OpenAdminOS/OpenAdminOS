@@ -23,7 +23,7 @@ export function McpServerDialog({
   startWithInstall,
   onClose,
 }: {
-  server: McpServerSummary;
+  server: Extract<McpServerSummary, { readOnly: true }>;
   toolUse: ChatToolUseStatus | undefined;
   startWithInstall: boolean;
   onClose: () => void;
@@ -153,7 +153,7 @@ export function McpServerDialog({
   );
 }
 
-function Details({ server, toolUse }: { server: McpServerSummary; toolUse: ChatToolUseStatus | undefined }) {
+function Details({ server, toolUse }: { server: Extract<McpServerSummary, { readOnly: true }>; toolUse: ChatToolUseStatus | undefined }) {
   return (
     <div className="grid gap-7 px-6 py-6">
       <p className="max-w-[62ch] text-base leading-relaxed text-[var(--color-text-soft)]">{server.description}</p>
@@ -232,7 +232,7 @@ function InstallReview({
   failure,
   toolUse,
 }: {
-  server: McpServerSummary;
+  server: Extract<McpServerSummary, { readOnly: true }>;
   acknowledged: boolean;
   onAcknowledge: (value: boolean) => void;
   busy: boolean;
@@ -288,7 +288,7 @@ function InstallReview({
 }
 
 /** Who runs the server, and its terms or privacy page where one exists. The host is named in Where queries go. */
-function Operator({ server, className }: { server: McpServerSummary; className?: string }) {
+function Operator({ server, className }: { server: Extract<McpServerSummary, { readOnly: true }>; className?: string }) {
   return (
     <span className={`block ${className ?? ""}`}>
       {server.operator ?? `Run by ${server.publisher}.`}
@@ -342,7 +342,7 @@ function Step({ icon, title, warning = false, children }: { icon: ReactNode; tit
 }
 
 /** An offered tool the server stopped listing: Chat leaves the server alone until a check finds it again. */
-function MissingTools({ server, missing }: { server: McpServerSummary; missing: string[] }) {
+function MissingTools({ server, missing }: { server: Extract<McpServerSummary, { readOnly: true }>; missing: string[] }) {
   const names = missing.map((name, index) => (
     <span key={name}>{index > 0 ? (index === missing.length - 1 ? " and " : ", ") : null}<code className="font-mono text-xs">{name}</code></span>
   ));

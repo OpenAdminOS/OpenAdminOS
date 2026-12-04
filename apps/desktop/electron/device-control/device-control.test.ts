@@ -1,3 +1,10 @@
+import { DeviceControlIndicator, PORTAL_STOP_SHORTCUT } from "./indicator.js";
+import { AppStateStore } from "../state.js";
+import type { ActiveDeviceControlSession } from "@openadminos/agent-sdk";
+import { DeviceControlInteraction, DEVICE_CONTROL_DECISION_MS, deviceControlIpcDecision, deviceControlIpcId } from "./interaction.js";
+import { eligiblePortalMode } from "./policy.js";
+import { portalToolDefinitions } from "./tools.js";
+import { DESKTOP_OPEN_EXTENSIONS } from "./desktop-policy.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
@@ -737,4 +744,223 @@ test("recoverInterruptedRuns marks orphaned device-control runs failed after a r
   assert.equal(state.runs[1]?.error, expectedCopy);
   assert.ok(state.runs[1]?.finishedAt);
   assert.equal(state.runs[2]?.status, "completed");
+});
+
+test("Allow is required for each different portal before navigation", async (t) => {
+  const approvals: string[] = [];
+  let decision = true;
+  const { host, clock, cdp } = await fixture(t, {
+    approveSession: ({ portal }) => {
+      approvals.push(portal);
+      return decision;
+    },
+  });
+  await host.callTool("portal_open", { portal: "intune" });
+  clock.advance(1000);
+  await host.callTool("portal_open", { portal: "intune" });
+  decision = false;
+  clock.advance(1000);
+  await assert.rejects(host.callTool("portal_open", { portal: "entra" }), {
+    message: "The admin did not allow control of this portal.",
+  });
+  assert.equal(new URL(cdp.url).host, "intune.microsoft.com");
+  decision = true;
+  clock.advance(1000);
+  await host.callTool("portal_open", { portal: "entra" });
+  assert.equal(new URL(cdp.url).host, "entra.microsoft.com");
+  assert.deepEqual(approvals, ["intune", "entra", "entra"]);
+});
+
+for (const control of ["ipc", "shortcut"] as const) {
+  test(`Stop from ${control} ends control and fails held requests`, async (t) => {
+    const interaction = new DeviceControlInteraction(() => {});
+    const outcomes: WriteOutcome[] = [];
+    const { cdp, audit } = await open(t, {
+      onSessionChanged(session) {
+        if (session.hasStopped) interaction.clearSession(session.id);
+        else interaction.setSession({
+          id: session.id, mcp: { id: "windows", name: "Windows MCP" },
+          portal: { id: session.portal, name: "Intune" }, mode: session.mode,
+          organization: { id: organization.id, name: "Fixture organization" },
+          conversationId: "chat-fixture", startedAt: session.startedAt,
+        }, () => session.stop("stopped-by-admin"));
+      },
+      runs: {
+        async park() {
+          return {
+            runId: "run-fixture", decision: new Promise(() => {}),
+            finish: async (outcome) => { outcomes.push(outcome); },
+          };
+        },
+      },
+    });
+    cdp.emit(paused("held-stop", "POST", `${graph}/devices`, { displayName: "example" }));
+    await setImmediate();
+    const [active] = interaction.sessions();
+    assert.ok(active);
+    if (control === "ipc") await interaction.stop(deviceControlIpcId(active.id));
+    else await interaction.stopCurrent();
+    await setImmediate();
+    assert.equal(cdp.closed, true);
+    assert.deepEqual(interaction.sessions(), []);
+    assert.deepEqual(outcomes, ["session-stop"]);
+    assert.ok(cdp.calls.some(({ method, params }) => method === "Fetch.failRequest" && params.requestId === "held-stop"));
+    assert.ok(audit.some(({ details }) => details.outcome === "stopped-by-admin"));
+  });
+}
+
+test("approval and destructive click cards resolve by decision or by expiry", async () => {
+  const clock = new FakeClock();
+  let changes = 0;
+  const interaction = new DeviceControlInteraction(() => { changes++; }, clock);
+  const session: ActiveDeviceControlSession = {
+    id: "session-fixture", mcp: { id: "windows", name: "Windows MCP" },
+    portal: { id: "intune", name: "Intune" }, mode: "write",
+    organization: { id: organization.id, name: "Fixture organization" },
+    conversationId: "chat-fixture", startedAt: new Date(clock.now()).toISOString(),
+  };
+  const approval = {
+    ...session, sessionId: session.id, provider: { name: "Ollama", kind: "local" as const },
+  };
+  const click = {
+    session, portal: session.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click" as const,
+  };
+
+  for (const accept of [true, false]) {
+    const pendingApproval = interaction.approve(approval);
+    interaction.approvals.decide(interaction.approvals.list()[0]!.id, accept);
+    assert.equal(await pendingApproval, accept);
+
+    const pendingClick = interaction.confirm(click);
+    interaction.clicks.decide(interaction.clicks.list()[0]!.id, accept);
+    assert.equal(await pendingClick, accept);
+  }
+  const timedApproval = assert.rejects(interaction.approve(approval), code("allow-timeout"));
+  const timedClick = assert.rejects(interaction.confirm(click), code("click-timeout"));
+  clock.advance(DEVICE_CONTROL_DECISION_MS - 1);
+  assert.equal(interaction.approvals.list().length, 1);
+  assert.equal(interaction.clicks.list().length, 1);
+  clock.advance(1);
+  await Promise.all([timedApproval, timedClick]);
+  assert.deepEqual(interaction.approvals.list(), []);
+  assert.deepEqual(interaction.clicks.list(), []);
+  assert.equal(changes, 12);
+});
+
+test("device control IPC accepts only UUIDs and the expected decisions", () => {
+  assert.throws(() => deviceControlIpcId({ id: "session" }));
+  assert.throws(() => deviceControlIpcId("request\n"));
+  assert.throws(() => deviceControlIpcDecision("confirm", "allow", "deny"));
+  assert.throws(() => deviceControlIpcDecision(true, "confirm", "cancel"));
+  assert.equal(deviceControlIpcDecision("allow", "allow", "deny"), true);
+  assert.equal(deviceControlIpcDecision("cancel", "confirm", "cancel"), false);
+});
+
+test("the desktop helpers have per-platform script and executable extensions", () => {
+  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.windows.scripts, ".ps1 .psm1 .bat .cmd .vbs .vbe .js .jse .wsf .wsh .hta .msc .reg .scr".split(" "));
+  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.windows.executables, ".exe .msi .msix .appx .com".split(" "));
+  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.macos.scripts, ".command .sh .zsh .bash .tool .scpt .applescript .workflow .shortcut".split(" "));
+  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.macos.executables, ".app .pkg .mpkg .dmg".split(" "));
+});
+
+test("portal tool eligibility checks installation, organization, pilot and policy", () => {
+  const base = { installed: true, enabled: true, organizationConnected: true, pilot: false, platform: "windows" } as const;
+  assert.equal(eligiblePortalMode(base), "write");
+  assert.equal(eligiblePortalMode({ ...base, enabled: false }), undefined);
+  assert.equal(eligiblePortalMode({ ...base, organizationConnected: false }), undefined);
+  assert.equal(eligiblePortalMode({ ...base, pilot: true }), undefined);
+  assert.equal(eligiblePortalMode({ ...base, policy: { windowsMcp: { portal: "off" } } }), undefined);
+  const mode = eligiblePortalMode({ ...base, policy: { windowsMcp: { portal: "read" } } });
+  assert.equal(mode, "read");
+  const names = portalToolDefinitions(mode!).map(({ name }) => name);
+  assert.ok(names.includes("portal_snapshot"));
+  for (const name of ["portal_click", "portal_navigate", "portal_fill", "portal_submit", "portal_choose"]) {
+    assert.ok(!names.includes(name));
+  }
+});
+
+test("local MCP installs are platform gated, acknowledged and persisted", async (t) => {
+  const appDataDir = await folder(t);
+  const options = {
+    filePath: join(appDataDir, "state.json"), deviceControlPlatform: "win32" as const,
+    tokenStore: { read: async () => "", write: async () => undefined },
+  };
+  const store = new AppStateStore(options);
+  t.after(() => store.close());
+  const local = (await store.listMcpServers()).filter((item) => item.kind === "local");
+  assert.deepEqual(local.map(({ id, platform, availableOnThisDevice, readOnly, host, url, installed }) =>
+    [id, platform, availableOnThisDevice, readOnly, host, url, installed]), [
+    ["windows", "win32", true, false, undefined, undefined, false],
+    ["macos", "darwin", false, false, undefined, undefined, false],
+  ]);
+  await assert.rejects(store.installMcpServer("macos", true), /runs on macOS/);
+  await assert.rejects(store.installMcpServer("windows"), /acknowledge/);
+  const installed = () => store.listMcpServers().then((items) => items.find(({ id }) => id === "windows")!);
+  await store.installMcpServer("windows", true);
+  assert.equal((await installed()).enabled, true);
+  await store.setMcpServerEnabled("windows", false);
+  assert.equal((await installed()).enabled, false);
+  await store.setDeviceControlIntroSeen();
+  const reopened = new AppStateStore(options);
+  t.after(() => reopened.close());
+  assert.equal(await reopened.getDeviceControlIntroSeen(), true);
+  await store.uninstallMcpServer("windows");
+  assert.equal((await installed()).installed, false);
+  const blocked = new AppStateStore({
+    ...options,
+    managedPolicy: { files: [], values: { windowsMcp: { portal: "off" } }, sources: {}, issues: [], locked: ["windowsMcp"] },
+  });
+  t.after(() => blocked.close());
+  const blockedEntry = (await blocked.listMcpServers()).find(({ id }) => id === "windows");
+  assert.equal(blockedEntry?.kind === "local" && blockedEntry.blockedByIt, true);
+  await assert.rejects(blocked.installMcpServer("windows", true), /blocked by IT/);
+});
+
+test("the indicator and stop shortcut exist only while a portal session is active", async () => {
+  let opened = 0;
+  let closed = 0;
+  let shortcuts = 0;
+  let stopWithShortcut: (() => void) | undefined;
+  class FixtureWindow {
+    constructor() { opened++; }
+    webContents = {
+      setWindowOpenHandler() {}, on() {}, once() {}, isLoading: () => false, send() {},
+    };
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setBounds() {}
+    async loadFile() {}
+    isDestroyed() { return false; }
+    destroy() { closed++; }
+  }
+  const interaction = new DeviceControlInteraction(() => indicator.sync());
+  const indicator = new DeviceControlIndicator(interaction, "fixture.html", "fixture.cjs", {
+    BrowserWindow: FixtureWindow,
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    globalShortcut: {
+      register(accelerator: string, callback: () => void) {
+        assert.equal(accelerator, PORTAL_STOP_SHORTCUT);
+        shortcuts++;
+        stopWithShortcut = callback;
+        return true;
+      },
+      unregister() { shortcuts--; },
+    },
+  } as unknown as ConstructorParameters<typeof DeviceControlIndicator>[3]);
+  indicator.sync();
+  assert.equal(opened, 0);
+  assert.equal(shortcuts, 0);
+  const session: ActiveDeviceControlSession = {
+    id: "fixture", mcp: { id: "windows", name: "Windows MCP" }, portal: { id: "intune", name: "Intune" },
+    mode: "read", conversationId: "chat-fixture", organization: { id: "org-fixture", name: "Fixture organization" },
+    startedAt: new Date().toISOString(),
+  };
+  interaction.setSession(session, async () => interaction.clearSession(session.id));
+  assert.equal(opened, 1);
+  assert.equal(shortcuts, 1);
+  assert.ok(indicator.captureWindow);
+  stopWithShortcut?.();
+  assert.equal(closed, 1);
+  assert.equal(shortcuts, 0);
+  assert.equal(indicator.captureWindow, undefined);
 });

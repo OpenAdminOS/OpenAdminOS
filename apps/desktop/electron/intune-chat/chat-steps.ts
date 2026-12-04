@@ -10,7 +10,7 @@ import type {
 
 import { asksAboutMicrosoftRoadmap, definitionForResource, planChatContext } from "./planner.js";
 import { normalizeSourceUrl } from "../../src/shared/chat-steps.js";
-import { isMcpChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
+import { isMcpChatToolName, isPortalChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
 import { isSplashtopReadTool } from "../splashtop/reads.js";
 import { MCP_CATALOG } from "../mcp/catalog.js";
 
@@ -448,6 +448,9 @@ export function toolStepStart(
   mcp: McpChatTool | undefined,
   modelLabel: string,
 ): Omit<IntuneChatStep, "id" | "status" | "startedAt"> {
+  if (isPortalChatToolName(tool)) {
+    return { kind: "tool", title: "Using the managed portal", origin: "device", originLabel: ON_DEVICE };
+  }
   if (isMcpChatToolName(tool)) {
     return {
       kind: "mcp",
@@ -524,6 +527,15 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
       ? { status: "failed", title: "Splashtop read failed", detail: `${what} · ${entry.error}`, durationMs }
       : { status: "completed", title: "Read Splashtop", detail: `${what} · ${entry.resultSummary}`, durationMs };
   }
+  if (isPortalChatToolName(entry.tool)) {
+    return {
+      status: entry.error ? "failed" : "completed",
+      title: entry.error ? "Portal control stopped this action" : entry.awaitingRunIds?.length ? "Waiting for portal write confirmation" : "Used the managed portal",
+      detail: entry.error ?? entry.resultSummary,
+      durationMs,
+      ...(entry.awaitingRunIds?.length ? { awaitingRunIds: entry.awaitingRunIds } : {}),
+    };
+  }
   const copy = TOOL_STEP[entry.tool];
   const label = resourceLabel(entry.params);
   if (entry.error) return { status: "failed", title: copy?.failed ?? "Tool failed", detail: entry.error, durationMs };
@@ -596,6 +608,7 @@ function midSentenceLabel(label: string): string {
 
 /** The plain decision of a tool call, such as "Chose to ask Microsoft Learn" or "Chose to query cached managed devices". */
 export function toolDecision(tool: IntuneChatInvestigationToolName, params: unknown, mcp: McpChatTool | undefined): string {
+  if (isPortalChatToolName(tool)) return "Chose to use the managed portal";
   if (isMcpChatToolName(tool)) return `Chose to ask ${mcp?.serverName ?? "an MCP server"}`;
   if (isSophosReadTool(tool)) return "Chose to read Sophos Central";
   if (isSplashtopReadTool(tool)) return `Chose to read Splashtop ${splashtopToolLabel(tool)}`;
