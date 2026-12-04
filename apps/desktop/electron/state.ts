@@ -1,14 +1,17 @@
+import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
+import type { GatewayDeviceTool } from "./gateway/device-control.js";
+import type { GatewayClientIdentity } from "./gateway/server.js";
 import { directFetch } from "./retrieval/direct-fetch.js";
 import { DesktopControlSession } from "./device-control/desktop/session.js";
 import { desktopHelperPath, DesktopMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";
 import { permitsDesktopCapture } from "./device-control/desktop-policy.js";
-import { desktopToolDefinitions, isDesktopCaptureTool } from "./device-control/desktop/tools.js";
+import { desktopToolDefinitions, desktopTools, isDesktopCaptureTool, type DesktopTool } from "./device-control/desktop/tools.js";
 import { createDeviceControl } from "./device-control/index.js";
 import type { DeviceControlInteraction } from "./device-control/interaction.js";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
 import { PORTAL_NAMES } from "./device-control/portals.js";
 import { z } from "zod";
-import type { ActiveDeviceControlSession, DeviceControlApproval } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlOrigin, LlmImage } from "@openadminos/agent-sdk";
 import { isOllamaCloudModel, isRemoteBackedModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
 import { collectRedactionValues, HostedRedactionSession, withHostedRedaction, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { readRedactionPreferences, resolveRedactionSettings, type RedactionPreferences, type RedactionScope } from "./hosted-redaction.js";
@@ -984,6 +987,10 @@ function runAuditEvents(run: RunRecord, context: AuditLogContext): AuditLogEvent
       },
     });
   }
+  const { clientId, clientName } = run.deviceControl ?? {};
+  if (clientId && clientName) {
+    return events.map(event => gatewayAudit(event, { kind: "gateway", clientId, clientName }));
+  }
   return events;
 }
 
@@ -1957,11 +1964,12 @@ export class AppStateStore {
   private readonly deviceControlInteraction?: DeviceControlInteraction;
   private readonly deviceControlCapture: boolean;
   private readonly desktopControlEnvironment: AppStateStoreOptions["desktopControlEnvironment"];
-  private desktopController?: { key: string; eligible(state: PersistedState): boolean; session: DesktopControlSession };
+  private desktopController?: { key: string; origin: DeviceControlOrigin; eligible(state: PersistedState): boolean; session: DesktopControlSession };
   private deviceControlQuitting = false;
   private portalController?: {
     key: string;
-    tenantId: string;
+    origin: DeviceControlOrigin;
+    eligible(state: PersistedState): boolean;
     stop: ReturnType<typeof createDeviceControl>["stop"];
     run(tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]>;
   };
@@ -2183,8 +2191,8 @@ export class AppStateStore {
       mcpChatContext: (tenant) => host.mcpChatContext(tenant),
       listMcpServers: () => host.listMcpServers(),
       sophosChatContext: (tenant) => host.sophosChatContext(tenant),
-      portalChatContext: (tenant, conversationId, provider) => host.portalChatContext(tenant, conversationId, provider),
-      desktopChatContext: (conversationId, provider) => host.desktopChatContext(conversationId, provider),
+      portalChatContext: (tenant, conversationId, provider) => host.portalControlContext(tenant.id, { kind: "chat", conversationId }, provider),
+      desktopChatContext: (conversationId, provider) => host.desktopControlContext({ kind: "chat", conversationId }, provider),
       desktopChatMode: async () => (await host.desktopChatConfiguration())?.mode,
       splashtopChatContext: (tenant) => host.splashtopChatContext(tenant),
       recordHostedProviderConsent: (consent) => host.recordHostedProviderConsent(consent),
@@ -2318,6 +2326,15 @@ export class AppStateStore {
           initiator: "gateway",
           details: { ...event.details },
         }]),
+      deviceControl: {
+        tools: (tenantId, client) => this.gatewayDeviceTools(tenantId, client),
+        stop: clientId => this.stopGatewayDeviceControl(clientId),
+        audit: (tenantId, client, details) => this.recordAuditDurably([{
+          id: randomUUID(), timestamp: this.clock().toISOString(), type: `gateway.device-control.${details.event}`,
+          source: "gateway", initiator: "gateway", tenantId,
+          details: { ...details, clientId: client.id, clientName: client.name },
+        }]),
+      },
       log: (message, metadata) =>
         console.info("[gateway]", message, metadata ?? ""),
     });
@@ -2758,6 +2775,81 @@ export class AppStateStore {
     return this.gatewayService.revokeClient(clientId);
   }
 
+  async setGatewayClientDeviceControl(clientId: string, enabled: boolean) {
+    return this.gatewayService.setClientDeviceControl(clientId, enabled);
+  }
+
+  private gatewayDeviceControlAllowed(state: PersistedState, origin: DeviceControlOrigin, gatewayTenantId?: string): boolean {
+    if (origin.kind === "chat") return true;
+    const gateway = gatewayConfigOf(state);
+    return gateway.enabled && gatewayTenantId !== undefined && gateway.boundTenantId === gatewayTenantId &&
+      gateway.clients.some(client => client.id === origin.clientId && client.tokenHash && client.deviceControl);
+  }
+
+  private async stopGatewayDeviceControl(clientId?: string): Promise<void> {
+    const matches = (origin: DeviceControlOrigin) => origin.kind === "gateway" && (!clientId || origin.clientId === clientId);
+    for (const notice of this.deviceControlInteraction?.permissionNotices() ?? []) {
+      if (matches(notice.origin)) this.deviceControlInteraction?.clearPermissionNotice(notice.origin);
+    }
+    const desktop = this.desktopController;
+    if (desktop && matches(desktop.origin)) await desktop.session.stop("gateway-access-changed");
+    const portal = this.portalController;
+    if (portal && matches(portal.origin)) await portal.stop("organization-changed");
+  }
+
+  private async gatewayDeviceTools(tenantId: string, client: GatewayClientIdentity): Promise<GatewayDeviceTool[]> {
+    const origin = { kind: "gateway", clientId: client.id, clientName: client.name } as const;
+    const provider = { name: client.name, kind: "hosted", destination: `${client.name} (paired client)` } as const;
+    const [portal, desktop] = await Promise.all([
+      this.portalControlContext(tenantId, origin, provider),
+      this.desktopControlContext(origin, provider, tenantId),
+    ]);
+    const result: GatewayDeviceTool[] = [];
+    if (portal) {
+      for (const definition of portalToolDefinitions(portal.mode)) {
+        const tool = portal.tools.find(candidate => candidate.name.endsWith(`__${definition.name}`));
+        if (!tool) continue;
+        result.push({
+          name: definition.name, description: tool.description, schema: definition.inputSchema,
+          call: async (input, signal) => {
+            const output = await portal.call(tool.name, input, signal);
+            return { content: [
+              { type: "text", text: output.content },
+              ...(output.awaitingRunIds?.length ? [{
+                type: "text" as const, text: JSON.stringify({ awaitingRunIds: output.awaitingRunIds }),
+              }] : []),
+            ] };
+          },
+        });
+      }
+    }
+    if (desktop) {
+      const tools = desktop.captureTool ? [...desktop.tools, desktop.captureTool] : desktop.tools;
+      for (const tool of tools) {
+        const name = tool.name.split("__").at(-1) as DesktopTool;
+        result.push({
+          name, description: tool.description, schema: desktopTools[name],
+          call: async (input, signal) => {
+            let image: LlmImage | undefined;
+            const output = await desktop.call(tool.name, input, signal, undefined, captured => { image = captured; });
+            return { content: [
+              { type: "text", text: fenceTenantData(output, "third-party:desktop-control") },
+              ...(image ? [{ type: "image" as const, data: image.base64, mimeType: image.mimeType }] : []),
+            ] };
+          },
+        });
+      }
+    }
+    return result;
+  }
+
+  // TODO(ugur): confirm no cross-origin preemption
+  private requireDeviceControlOrigin(origin: DeviceControlOrigin): void {
+    const other = [this.portalController?.origin, this.desktopController?.origin].some(owner => owner &&
+      (origin.kind === "gateway" || owner.kind === "gateway") && originKey(origin) !== originKey(owner));
+    if (other) throw otherDeviceControlSession();
+  }
+
   async startGatewayIfEnabled(): Promise<void> {
     await this.gatewayService.startIfEnabled();
   }
@@ -2878,12 +2970,13 @@ export class AppStateStore {
     if (mode) return { state, interaction, environment, appDataDir, readPolicy, policy, mode, platform };
   }
 
-  private async desktopChatContext(
-    conversationId: string, provider: DeviceControlApproval["provider"],
+  private async desktopControlContext(
+    origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"], gatewayTenantId?: string,
   ): Promise<DesktopChatContext | undefined> {
     const configuration = await this.desktopChatConfiguration();
     if (!configuration) return;
     const { state, interaction, environment, appDataDir, readPolicy, policy, mode, platform } = configuration;
+    if (!this.gatewayDeviceControlAllowed(state, origin, gatewayTenantId)) return;
     const blocked = (values: ManagedPolicyValues | undefined) =>
       (platform === "macos" ? values?.macosMcp : values?.windowsMcp)?.blockedApps ?? [];
     const blockedApps = blocked(policy);
@@ -2891,12 +2984,12 @@ export class AppStateStore {
       JSON.stringify([effectiveDesktopMode(platform, values), blocked(values), permitsDesktopCapture(provider, values, platform)]);
     const expectedPolicy = policyKey(policy);
     const tenantId = state.activeTenantId;
-    const key = JSON.stringify([tenantId, conversationId, provider, expectedPolicy]);
+    const key = JSON.stringify([tenantId, originKey(origin), provider, expectedPolicy]);
     const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform);
     const tools = definitions.filter(tool => !isDesktopCaptureTool(tool.name));
     const captureTool = definitions.find(tool => isDesktopCaptureTool(tool.name));
     const eligible = (latest = this.lastReadSnapshot) =>
-      latest?.activeTenantId === tenantId && latest !== undefined && this.permittedDesktop(latest, policy ?? {}) === mode;
+      latest?.activeTenantId === tenantId && latest !== undefined && this.gatewayDeviceControlAllowed(latest, origin, gatewayTenantId) && this.permittedDesktop(latest, policy ?? {}) === mode;
     const prefix = `mcp__${platform}__`;
     return {
       mode, tools, captureTool, platform,
@@ -2905,28 +2998,29 @@ export class AppStateStore {
         signal?.throwIfAborted();
         if (!eligible(await this.read())) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
         while (this.portalController || (this.desktopController && this.desktopController.key !== key)) {
+          this.requireDeviceControlOrigin(origin);
           if (this.portalController) await this.portalController.stop();
           else await this.desktopController?.session.stop("replaced");
           signal?.throwIfAborted();
         }
-        if (!eligible()) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Start a new Chat turn.");
+        if (!eligible()) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
         let session = this.desktopController?.session;
         if (!session) {
           const created = new DesktopControlSession({
-            mode, platform, interaction, appDataDir, provider, conversationId, eligible, captureAllowed: Boolean(captureTool),
+            mode, platform, interaction, appDataDir, provider, origin, eligible, captureAllowed: Boolean(captureTool),
             isAppFocused: environment.isAppFocused,
             verifyPolicy: async () => policyKey(await readPolicy()) === expectedPolicy,
             startHelper: () => DesktopMcpHelperClient.start({
               ...environment, platform: this.deviceControlPlatform, blockedApps,
             }),
-            audit: event => this.recordAuditDurably([event]),
+            audit: event => this.recordAuditDurably([gatewayAudit(event, origin, gatewayTenantId)]),
             onStopped: () => { if (this.desktopController?.session === created) this.desktopController = undefined; },
           });
           session = created;
-          this.desktopController = { key, eligible, session };
+          this.desktopController = { key, origin, eligible, session };
         }
         const ownedSession = session;
-        const abort = () => { void ownedSession.stop("chat-cancelled").catch(error => console.error("[device-control] Desktop stop failed", error)); };
+        const abort = () => { void ownedSession.stop(origin.kind === "chat" ? "chat-cancelled" : "gateway-cancelled").catch(error => console.error("[device-control] Desktop stop failed", error)); };
         signal?.addEventListener("abort", abort, { once: true });
         try {
           return await session.call(tool.slice(prefix.length), params, waiting, attach);
@@ -2972,11 +3066,12 @@ export class AppStateStore {
       }
     }, result => {
       try {
-        this.recordAuditDurably([{
+        const { origin, ...details } = result;
+        this.recordAuditDurably([gatewayAudit({
           id: randomUUID(), timestamp: this.clock().toISOString(), source: "device-control",
           type: "device-control.permission-recheck",
-          details: { mcpId: "macos", scope: "This device", surface: "desktop", ...result },
-        }]);
+          details: { mcpId: "macos", scope: "This device", surface: "desktop", ...details },
+        }, origin)]);
       } catch {
         throw new DeviceControlRefusal("audit", "The permission check could not be saved to the audit log. Check app data folder permissions and free space, then try again.");
       }
@@ -3004,30 +3099,35 @@ export class AppStateStore {
     if (mode) return { entry, organization, mode };
   }
 
-  private async portalChatContext(
-    tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"],
+  private async portalControlContext(
+    tenantId: string, origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"],
   ): Promise<PortalChatContext | undefined> {
     const interaction = this.deviceControlInteraction;
     if (!interaction || !this.userDataPath || this.deviceControlCapture) return;
     const appDataDir = this.userDataPath;
-    const eligibility = this.permittedPortal(await this.read(), tenant.id);
+    const state = await this.read();
+    if (!this.gatewayDeviceControlAllowed(state, origin, tenantId)) return;
+    const eligibility = this.permittedPortal(state, tenantId);
     if (!eligibility || !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(eligibility.entry.id)) return;
     const { entry, organization, mode } = eligibility;
     const mcp = { id: entry.id, name: entry.name };
     const tools = portalToolDefinitions(mode).map(({ name, description, inputSchema }) => ({
       name: mcpChatToolName(entry.id, name), description, inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
     }));
-    const key = JSON.stringify([organization.id, conversationId, provider]);
+    const key = JSON.stringify([organization.id, originKey(origin), provider]);
     let owner: typeof this.portalController;
     let core: ReturnType<typeof createDeviceControl> | undefined;
     let requestId: string | undefined;
     let stopping: Promise<void> | undefined;
     let active: Extract<ActiveDeviceControlSession, { surface: "portal" }> | undefined;
     const pendingRegistrations = new Set<Promise<unknown>>();
-    const stillEligible = () => {
-      const current = this.lastReadSnapshot && this.permittedPortal(this.lastReadSnapshot, tenant.id);
-      return !stopping && current?.organization.id === organization.id && this.portalController === owner;
+    const eligible = (latest: PersistedState) => {
+      const current = this.permittedPortal(latest, tenantId);
+      return current?.organization.id === organization.id && current.mode === mode &&
+        this.gatewayDeviceControlAllowed(latest, origin, tenantId);
     };
+    const stillEligible = () => !stopping && this.portalController === owner &&
+      this.lastReadSnapshot !== undefined && eligible(this.lastReadSnapshot);
     const stop: NonNullable<typeof owner>["stop"] = (reason) => {
       stopping ??= Promise.resolve().then(async () => {
         if (requestId) interaction.clearSession(requestId);
@@ -3038,12 +3138,14 @@ export class AppStateStore {
       return stopping;
     };
     const controller = () => createDeviceControl({
-      platform: entry.id, appDataDir, policy: this.managedPolicy?.values,
-      activeOrganization: () => stillEligible() ? { id: organization.id, tenantId: tenant.id, verifiedDomains: [] } : undefined,
-      audit: (event) => this.recordAuditDurably([event]),
+      platform: entry.id, appDataDir, confirmAllInput: origin.kind === "gateway", policy: this.managedPolicy?.values,
+      activeOrganization: () => stillEligible() ? { id: organization.id, tenantId, verifiedDomains: [] } : undefined,
+      audit: (event) => this.recordAuditDurably([gatewayAudit(event, origin, tenantId)]),
       runs: {
         park: async (proposal, signal) => {
-          const registration = this.runService.portalRuns.park(proposal, signal);
+          const registration = this.runService.portalRuns.park(origin.kind === "gateway"
+            ? { ...proposal, initiator: "gateway", clientId: origin.clientId, clientName: origin.clientName }
+            : proposal, signal);
           pendingRegistrations.add(registration);
           try {
             return await registration;
@@ -3059,22 +3161,25 @@ export class AppStateStore {
           sessionId: request.sessionId, mcp, surface: "portal",
           target: { kind: "portal", id: request.portal, name: PORTAL_NAMES[request.portal] },
           portal: { id: request.portal, name: PORTAL_NAMES[request.portal] },
-          mode, organization: { id: organization.id, name: organization.name }, provider, conversationId,
+          mode, organization: { id: organization.id, name: organization.name }, provider, ...originFields(origin),
         });
       },
       confirmClick: ({ sessionId: _sessionId, portal, ...preview }) => {
         if (!active || !stillEligible()) return false;
-        return interaction.confirm({ ...preview, session: active, portal: { id: portal, name: PORTAL_NAMES[portal] } });
+        return interaction.confirm({ ...preview, session: active, ...originFields(origin), portal: { id: portal, name: PORTAL_NAMES[portal] } });
       },
       onSessionChanged: (session) => {
         if (session.hasStopped) {
           interaction.clearSession(session.id);
           active = undefined;
+          if (this.portalController === owner && origin.kind === "gateway") {
+            void stop().catch(error => console.error("[device-control] Portal stop failed", error));
+          }
           return;
         }
         active = {
           id: session.id, mcp, mode, surface: "portal",
-          target: { kind: "portal", id: session.portal, name: PORTAL_NAMES[session.portal] }, organization: { id: organization.id, name: organization.name }, conversationId,
+          target: { kind: "portal", id: session.portal, name: PORTAL_NAMES[session.portal] }, organization: { id: organization.id, name: organization.name }, ...originFields(origin),
           portal: { id: session.portal, name: PORTAL_NAMES[session.portal] }, startedAt: session.startedAt,
         };
         interaction.setSession(active, reason => stop(reason ?? "stopped-by-admin"), session.windowBounds);
@@ -3082,7 +3187,9 @@ export class AppStateStore {
     });
     const run = async (tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]> => {
       signal?.throwIfAborted();
+      this.requireDeviceControlOrigin(origin);
       while (this.desktopController || (this.portalController && this.portalController !== owner)) {
+        this.requireDeviceControlOrigin(origin);
         if (this.portalController?.key === key) return this.portalController.run(tool, params, signal);
         if (tool !== "portal_open") throw new DeviceControlRefusal("no-session", "Open and allow a portal in this Chat first.");
         if (this.desktopController) await this.desktopController.session.stop("replaced");
@@ -3092,22 +3199,29 @@ export class AppStateStore {
       if (stopping || this.deviceControlQuitting) {
         throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask Chat to open the portal again.");
       }
-      if (!core || this.portalController !== owner) {
+      const opening = !core || this.portalController !== owner;
+      if (opening) {
         core = controller();
-        owner = { key, tenantId: tenant.id, stop, run };
+        owner = { key, origin, eligible, stop, run };
         this.portalController = owner;
       }
       signal?.throwIfAborted();
       const abort = () => { void stop().catch((error: unknown) => console.error("[device-control] Portal stop failed", error)); };
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        const content = await core.callTool(tool, params);
+        const content = await core!.callTool(tool, params);
         await Promise.allSettled([...pendingRegistrations]);
         const snapshot = await this.read();
+        if (stopping && origin.kind === "gateway") {
+          throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask the client to try again.");
+        }
         if (!stillEligible()) throw new DeviceControlRefusal("organization", "Portal access changed. Re-open the portal from the active organization.");
         const awaitingRunIds = active ? snapshot.runs.filter((candidate) =>
           candidate.deviceControl?.sessionId === active?.id && candidate.status === "awaiting-confirmation").map(({ id }) => id) : [];
         return { content, ...(awaitingRunIds.length ? { awaitingRunIds } : {}) };
+      } catch (error) {
+        if (opening && !active && origin.kind === "gateway") await stop();
+        throw error;
       } finally {
         signal?.removeEventListener("abort", abort);
       }
@@ -10681,6 +10795,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
                 id: record.id,
                 name: record.name,
                 createdAt: record.createdAt,
+                deviceControl: record.deviceControl === true,
                 ...(typeof record.tokenHash === "string" ? { tokenHash: record.tokenHash } : {}),
               }];
             }),
@@ -11267,7 +11382,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
       const controller = this.portalController;
-      if (controller && !this.permittedPortal(state, controller.tenantId)) {
+      if (controller && !controller.eligible(state)) {
         void controller.stop("organization-changed").catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
       }
       const desktop = this.desktopController;

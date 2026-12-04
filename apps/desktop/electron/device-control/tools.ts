@@ -187,6 +187,7 @@ export const PORTAL_TOOLS = {
     direction: z.enum(["up", "down", "left", "right"]), elementId: elementId.optional(),
   }).strict(), async (session, input) => {
     const target = input.elementId === undefined ? undefined : await currentElement(session, input.elementId);
+    await session.confirmGatewayInput("portal_scroll", target?.snapshot, target?.element, `Scroll ${input.direction}`);
     if (target) {
       await send(session, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId });
     }
@@ -243,6 +244,7 @@ export const PORTAL_TOOLS = {
   }), async (session, { elementId, note }) => {
     const target = await currentElement(session, elementId);
     if (target.element.secure) throw secureFieldRefusal();
+    await session.confirmGatewayInput("portal_highlight", target.snapshot, target.element);
     await send(session, "DOM.enable");
     await send(session, "Overlay.enable");
     await send(session, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId });
@@ -266,6 +268,7 @@ export const PORTAL_TOOLS = {
     if (secretLike(value)) {
       throw new DeviceControlRefusal("secret-value", "This text looks like a credential. Enter credentials yourself in the managed browser.");
     }
+    await session.confirmGatewayInput("portal_fill", target.snapshot, target.element);
     return writeAction(session, target.snapshot, async () => {
       await session.validateInput(target.snapshot);
       await send(session, "DOM.focus", { backendNodeId: target.backendNodeId });
@@ -296,6 +299,7 @@ export const PORTAL_TOOLS = {
     if (matches.length !== 1 || !matches[0]?.backendDOMNodeId) {
       throw new DeviceControlRefusal("option", "The option is missing or ambiguous. Open the list, take a snapshot and choose a unique option.");
     }
+    await session.confirmGatewayInput("portal_choose", target.snapshot, target.element, safeText(option, 220));
     return writeAction(session, target.snapshot, () => click(session, target.snapshot, matches[0]!));
   }),
   portal_submit: tool("Activate the selected enabled submit button.", element, async (session, { elementId }) => {

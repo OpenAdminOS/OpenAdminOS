@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { describe, it } from "node:test";
+import { z } from "zod";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { GatewayDeviceRequests, type GatewayDeviceTool } from "./device-control.js";
 
 import type { RunRecord, WritePlan } from "@openadminos/agent-sdk";
 
@@ -30,6 +33,7 @@ function makeGateway(options: {
   /** Called when a request has authenticated, before its body is read. */
   onAuthenticated?: () => void;
   executeReadTool?: GatewayServiceHost["executeReadTool"];
+  deviceControl?: GatewayServiceHost["deviceControl"];
   /** Tenants connected and open in the state file; tenant-1 by default. */
   connectedTenants?: string[];
 } = {}) {
@@ -76,6 +80,7 @@ function makeGateway(options: {
       }),
     getRun: async () => undefined,
     recordAudit: (event) => audit.push(event),
+    deviceControl: options.deviceControl,
     log: () => undefined,
   };
   const service = new GatewayService(host);
@@ -91,7 +96,7 @@ const disconnected = ({ boundTenantId: _removed, ...config }: GatewayConfig): Ga
   ({ ...config, enabled: false, clients: [] });
 
 /** Sends one MCP request with `token` to a listener on `port`. */
-async function gatewayRequest(port: number | undefined, token: string) {
+async function gatewayRequest(port: number | undefined, token: string, method = "tools/list", params: object = {}) {
   const response = await fetch(`http://127.0.0.1:${port}/`, {
     method: "POST",
     headers: {
@@ -99,7 +104,7 @@ async function gatewayRequest(port: number | undefined, token: string) {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
   return { status: response.status, body: await response.json() as unknown };
 }
@@ -153,7 +158,7 @@ describe("gateway client pairing", () => {
       config: {
         enabled: true,
         boundTenantId: "tenant-1",
-        clients: [{ id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z" }],
+        clients: [{ deviceControl: false, id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z" }],
       },
     });
     await service.startIfEnabled();
@@ -163,7 +168,7 @@ describe("gateway client pairing", () => {
       assert.deepEqual(await service.authenticate(legacy, "tenant-1"), { kind: "legacy-token" });
       const status = await service.getStatus();
       assert.deepEqual(status.clients, [
-        { id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z", needsPairing: true },
+        { id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z", needsPairing: true, deviceControl: false },
       ]);
 
       // Pairing again under the same name replaces the old record.
@@ -518,4 +523,140 @@ describe("gateway proposal plan builder", () => {
     });
     assert.equal(plan.confirmationPhrase, "APPLY 1 CHANGE");
   });
+});
+
+describe("gateway device control", () => {
+  const client = { id: "client_sample", name: "Sample Client", deviceControl: true };
+  const otherClient = { id: "client_other", name: "Other Client", deviceControl: true };
+  const schema = z.strictObject({ windowId: z.string().min(1) });
+  const image = { content: [{ type: "image", data: "c2FtcGxl", mimeType: "image/png" }] } satisfies CallToolResult;
+  const tool = (call: GatewayDeviceTool["call"]): GatewayDeviceTool => ({
+    name: "desktop_capture", description: "Capture a sample window.", schema, call,
+  });
+  const content = (result: CallToolResult) => {
+    const item = result.content[0];
+    assert.equal(item?.type, "text");
+    return JSON.parse(item.text) as { status: string; requestId: string };
+  };
+
+  it("uses the same strict schema, requires opt-in and eligibility, and limits HTTP calls per client", async t => {
+    let eligible = false;
+    const invoked: unknown[] = [];
+    const audited: unknown[] = [];
+    const { service } = makeGateway({
+      deviceControl: {
+        tools: async () => eligible ? [tool(async input => { invoked.push(input); return image; })] : [],
+        stop: async () => {},
+        audit: (_tenant, identity, details) => { audited.push({ identity, details }); },
+      },
+    });
+    t.after(() => service.stop());
+    const status = await service.enable({ boundTenantId: "tenant-1", port: 0 });
+    const paired = await service.pairClient({ name: client.name });
+    const other = await service.pairClient({ name: otherClient.name });
+    assert.equal(paired.client.deviceControl, false);
+    const list = async () => {
+      const result = await gatewayRequest(status.listeningPort, paired.token);
+      assert.equal(result.status, 200);
+      return (result.body as { result: { tools: { name: string; description: string }[] } }).result.tools;
+    };
+    eligible = true;
+    assert.equal((await list()).some(entry => entry.name === "desktop_capture"), false);
+    await service.setClientDeviceControl(paired.client.id, true);
+    await service.setClientDeviceControl(other.client.id, true);
+    eligible = false;
+    assert.equal((await list()).some(entry => entry.name === "desktop_capture"), false);
+    eligible = true;
+    const advertised = await list();
+    assert.match(advertised.find(entry => entry.name === "desktop_capture")?.description ?? "", /Every session needs the admin's Allow in OpenAdminOS/);
+    assert.ok(advertised.some(entry => entry.name === "device_control_status"));
+    const call = (token: string, arguments_: object) => gatewayRequest(status.listeningPort, token, "tools/call", {
+      name: "desktop_capture", arguments: arguments_,
+    });
+    const invalid = await call(paired.token, { windowId: "", clientId: other.client.id });
+    assert.deepEqual(invoked, []);
+    assert.ok((invalid.body as { result?: { isError: boolean }; error?: unknown }).result?.isError ||
+      (invalid.body as { error?: unknown }).error);
+    const captured = await call(paired.token, { windowId: "sample" });
+    assert.deepEqual((captured.body as { result: CallToolResult }).result.content, image.content);
+    assert.deepEqual(invoked, [{ windowId: "sample" }]);
+    for (let count = 2; count < 60; count++) {
+      assert.equal((await call(paired.token, { windowId: "" })).status, 200);
+    }
+    const limited = await call(paired.token, { windowId: "sample" });
+    assert.equal(limited.status, 429);
+    assert.match(JSON.stringify(limited.body), /Wait a minute/);
+    assert.equal((await call(other.token, { windowId: "sample" })).status, 200);
+    assert.ok(JSON.stringify(audited).includes(paired.client.id));
+    assert.ok(JSON.stringify(audited).includes("opt-in"));
+    assert.ok(!JSON.stringify(audited).includes(image.content[0].data));
+  });
+
+  it("waits for the decision, isolates the request ID, and expires cancelled or abandoned work", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: new Date(0) });
+    const refusals: string[] = [];
+    const requests = new GatewayDeviceRequests((_client, _tool, reason) => refusals.push(reason));
+    t.after(() => requests.cancel());
+    let finish!: (value: CallToolResult) => void;
+    let signal!: AbortSignal;
+    const deferred = tool((_input, requestSignal) => {
+      signal = requestSignal;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const first = requests.start(client, deferred, {});
+    await Promise.resolve();
+    finish(image);
+    assert.deepEqual(await first, image);
+
+    const waiting = requests.start(client, deferred, {});
+    await Promise.resolve();
+    t.mock.timers.tick(50_000);
+    const pending = content(await waiting);
+    assert.equal(pending.status, "waiting");
+    assert.equal(content(await requests.status(otherClient, pending.requestId)).status, "expired");
+    const poll = requests.status(client, pending.requestId);
+    t.mock.timers.tick(50_000);
+    assert.deepEqual(content(await poll), pending);
+    const final = requests.status(client, pending.requestId);
+    finish(image);
+    assert.deepEqual(await final, image);
+
+    const abandoned = requests.start(client, deferred, {});
+    await Promise.resolve();
+    t.mock.timers.tick(50_000);
+    const abandonedId = content(await abandoned).requestId;
+    const expiration = requests.status(client, abandonedId);
+    t.mock.timers.tick(50_000);
+    assert.equal(content(await expiration).status, "waiting");
+    t.mock.timers.tick(20_000);
+    assert.equal(content(await requests.status(client, abandonedId)).status, "expired");
+    assert.equal(signal.aborted, true);
+    assert.ok(refusals.includes("request-expired"));
+
+    const stopped = requests.start(client, deferred, {});
+    await Promise.resolve();
+    requests.cancel(client.id);
+    assert.equal(content(await stopped).status, "cancelled");
+    assert.equal(signal.aborted, true);
+  });
+
+  for (const change of ["revoke", "disable", "switch tenant", "opt out"] as const) {
+    it(`stops the device session on ${change}`, async t => {
+      const stops: Array<string | undefined> = [];
+      const { service } = makeGateway({
+        connectedTenants: ["tenant-1", "tenant-2"],
+        deviceControl: { tools: async () => [], stop: async id => { stops.push(id); }, audit() {} },
+      });
+      t.after(() => service.stop());
+      await service.enable({ boundTenantId: "tenant-1", port: 0 });
+      const { client: paired } = await service.pairClient({ name: client.name });
+      await service.setClientDeviceControl(paired.id, true);
+      stops.length = 0;
+      if (change === "revoke") await service.revokeClient(paired.id);
+      if (change === "disable") await service.disable();
+      if (change === "switch tenant") await service.enable({ boundTenantId: "tenant-2" });
+      if (change === "opt out") await service.setClientDeviceControl(paired.id, false);
+      assert.deepEqual(stops, [change === "revoke" || change === "opt out" ? paired.id : undefined]);
+    });
+  }
 });

@@ -4,25 +4,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 
-/**
- * The governed MCP write-gateway. External AI clients get the same
- * read-only tool surface Chat uses, and exactly one write capability:
- * proposing a plan. A proposal parks as a run awaiting the standard
- * typed confirmation inside the desktop app; nothing an external
- * client sends can apply a change.
- *
- * Transport: streamable HTTP bound to 127.0.0.1 only. Every request
- * carries one paired client's own token; the host resolves it to that
- * client's record, and the client name on a proposal comes from that
- * record, never from the request. The server is stateless per request;
- * tenant scope is fixed by the gateway configuration, never chosen by
- * the client.
- */
+import { DEVICE_CONTROL_RATE_COPY, deviceControlToolName, type GatewayDeviceRequests, type GatewayDeviceTool } from "./device-control.js";
 
 /** The paired client a request authenticated as. */
 export interface GatewayClientIdentity {
   id: string;
   name: string;
+  deviceControl?: boolean;
 }
 
 export type GatewayAuthResult =
@@ -93,6 +81,12 @@ export interface GatewayHost {
    * arrived, so this reads the config again.
    */
   authorize(client: GatewayClientIdentity): Promise<GatewayAuthResult>;
+  deviceControl?: {
+    tools(client: GatewayClientIdentity): Promise<GatewayDeviceTool[]>;
+    requests: GatewayDeviceRequests;
+    requested(client: GatewayClientIdentity, tool: string): void;
+    refused(client: GatewayClientIdentity, tool: string, reason: string): void;
+  };
   log(message: string, metadata?: Record<string, unknown>): void;
 }
 
@@ -135,10 +129,20 @@ const READ_TOOL_INPUTS: Record<string, z.ZodRawShape> = {
   },
 };
 
+const RPC_DEVICE_HEADER = z.object({
+  method: z.string(),
+  params: z.object({ name: z.string().optional(), arguments: z.unknown().optional() }).optional(),
+});
+const DEVICE_STATUS_INPUT = z.strictObject({ requestId: z.uuid() });
+const DEVICE_CONTROL_OFF = "Device control is off for this client. Ask the admin to enable it in Gateway settings.";
+const DEVICE_CONTROL_UNAVAILABLE = "This device control tool is unavailable. Check the Marketplace install, active organization and IT policy in OpenAdminOS, then refresh the tool list.";
+
 function buildMcpServer(
   host: GatewayHost,
   tenantLabel: string,
   client: GatewayClientIdentity,
+  deviceTools: GatewayDeviceTool[],
+  statusRequested: boolean,
 ): McpServer {
   const server = new McpServer({
     name: "openadminos-gateway",
@@ -156,12 +160,23 @@ function buildMcpServer(
    * returns the designed refusal the request would get now, as a tool
    * error, and nothing is read or queued.
    */
-  const authorized = async <T>(tool: () => Promise<T>) => {
-    const auth = await host.authorize(client);
-    if (auth.kind === "client") return tool();
-    host.log("gateway tool call refused", { reason: auth.kind, clientId: client.id });
-    const refusal = GATEWAY_REFUSALS[auth.kind];
-    return { ...toolResult({ error: refusal.error, code: refusal.code }), isError: true };
+  const authorized = async <T>(tool: () => Promise<T>, deviceTool?: string) => {
+    const authorize = async () => {
+      const auth = await host.authorize(client);
+      if (auth.kind === "client") {
+        if (!deviceTool || auth.client.deviceControl) return;
+        host.deviceControl?.refused(client, deviceTool, "device-control-off");
+        return { ...toolResult({ error: DEVICE_CONTROL_OFF }), isError: true };
+      }
+      if (deviceTool) host.deviceControl?.refused(client, deviceTool, auth.kind);
+      host.log("gateway tool call refused", { reason: auth.kind, clientId: client.id });
+      const refusal = GATEWAY_REFUSALS[auth.kind];
+      return { ...toolResult({ error: refusal.error, code: refusal.code }), isError: true };
+    };
+    const refusal = await authorize();
+    if (refusal) return refusal;
+    const output = await tool();
+    return deviceTool ? (await authorize() ?? output) : output;
   };
 
   const readToolDescriptions: Record<string, string> = {
@@ -270,6 +285,27 @@ function buildMcpServer(
     }),
   );
 
+  const control = host.deviceControl;
+  if (control && client.deviceControl) {
+    for (const tool of deviceTools) {
+      server.registerTool(tool.name, {
+        description: `${tool.description} Every session needs the admin's Allow in OpenAdminOS.`,
+        inputSchema: tool.schema,
+      }, input => authorized(async () => {
+        const current = await control.tools(client);
+        const available = current.find(candidate => candidate.name === tool.name);
+        if (!available) {
+          control.refused(client, tool.name, "device-control-unavailable");
+          return { ...toolResult({ error: DEVICE_CONTROL_UNAVAILABLE }), isError: true };
+        }
+        return control.requests.start(client, available, input);
+      }, tool.name));
+    }
+    if (deviceTools.length || statusRequested || control.requests.hasRequest(client)) server.registerTool("device_control_status", {
+      description: "Wait for a pending device control request from this paired client. Every session needs the admin's Allow in OpenAdminOS.",
+      inputSchema: DEVICE_STATUS_INPUT,
+    }, ({ requestId }) => authorized(() => control.requests.status(client, requestId), "device_control_status"));
+  }
   return server;
 }
 
@@ -299,7 +335,46 @@ export async function startGatewayServer(
       // Stateless mode: one server + transport per request keeps every
       // request isolated; tenant scope comes from configuration.
       const tenantLabel = await host.tenantName();
-      const server = buildMcpServer(host, tenantLabel, auth.client);
+
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(chunk as Buffer);
+      }
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      const parsedBody: unknown = rawBody.length > 0 ? JSON.parse(rawBody) : undefined;
+      const control = host.deviceControl;
+      const messages = (Array.isArray(parsedBody) ? parsedBody : [parsedBody]).flatMap(message => {
+        const parsed = RPC_DEVICE_HEADER.safeParse(message);
+        return parsed.success ? [parsed.data] : [];
+      });
+      const deviceCalls = messages.flatMap(({ method, params }) =>
+        method === "tools/call" && deviceControlToolName(params?.name) ? [{ name: params.name, input: params.arguments }] : []);
+      for (const { name } of deviceCalls) {
+        if (!control) continue;
+        if (!control.requests.admit(auth.client, name)) {
+          response.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
+          response.end(JSON.stringify({ error: DEVICE_CONTROL_RATE_COPY, code: "device-control-rate-limit" }));
+          return;
+        }
+        control.requested(auth.client, name);
+      }
+      const deviceTools = control && auth.client.deviceControl &&
+        (deviceCalls.length || messages.some(({ method }) => method === "tools/list"))
+        ? await control.tools(auth.client) : [];
+      for (const { name, input } of deviceCalls) {
+        if (!control) continue;
+        const schema = name === "device_control_status" ? DEVICE_STATUS_INPUT : deviceTools.find(tool => tool.name === name)?.schema;
+        if (!auth.client.deviceControl || !schema) {
+          const code = auth.client.deviceControl ? "device-control-unavailable" : "device-control-off";
+          control.refused(auth.client, name, code);
+          response.writeHead(403, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: auth.client.deviceControl ? DEVICE_CONTROL_UNAVAILABLE : DEVICE_CONTROL_OFF, code }));
+          return;
+        }
+        if (!schema.safeParse(input === undefined ? {} : input).success) control.refused(auth.client, name, "invalid-input");
+      }
+      const statusRequested = deviceCalls.some(({ name }) => name === "device_control_status");
+      const server = buildMcpServer(host, tenantLabel, auth.client, deviceTools, statusRequested);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
@@ -309,12 +384,6 @@ export async function startGatewayServer(
         void server.close();
       });
       await server.connect(transport);
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) {
-        chunks.push(chunk as Buffer);
-      }
-      const rawBody = Buffer.concat(chunks).toString("utf8");
-      const parsedBody = rawBody.length > 0 ? JSON.parse(rawBody) : undefined;
       await transport.handleRequest(request, response, parsedBody);
     } catch (error) {
       host.log("gateway request failed", {

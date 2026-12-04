@@ -4,16 +4,29 @@ import { Link, useLocation } from "react-router";
 import { ipcErrorMessage } from "../shared/ipc-error";
 import { useDeviceControlList } from "./use-device-control-list";
 import { Button } from "./Button";
-import { deviceControlMode } from "./chat/DeviceControlCards";
+import { Drawer } from "./ui/Drawer";
+import { ActionCard, ApprovalCard, CaptureConsentCard, ClickCard, PermissionCard, deviceControlMode } from "./chat/DeviceControlCards";
 
 export function DeviceControlReviewBanner() {
   const { pathname } = useLocation();
   const api = window.openAdminOS;
+  const { items: approvals } = useDeviceControlList(api?.listDeviceControlApprovals);
   const { items: clicks } = useDeviceControlList(api?.listDeviceControlClickConfirmations);
   const { items: actions } = useDeviceControlList(api?.listDeviceControlActionConfirmations);
   const { items: captures } = useDeviceControlList(api?.listDeviceControlCaptureConsents);
   const { items: permissions } = useDeviceControlList(api?.listDeviceControlPermissionNotices);
-  const elsewhere = (id: string) => pathname !== `/chat/${encodeURIComponent(id)}`;
+  const [drawer, setDrawer] = useState(false);
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const reportFailure = (id: string, message: string | null) => setFailure(message ? { id, message } : null);
+  const rows = [
+    ...approvals.map(item => ({ item, card: <ApprovalCard approval={item} onError={reportFailure} /> })),
+    ...clicks.map(item => ({ item, card: <ClickCard click={item} onError={reportFailure} /> })),
+    ...actions.map(item => ({ item, card: <ActionCard action={item} onError={reportFailure} /> })),
+    ...captures.map(item => ({ item, card: <CaptureConsentCard capture={item} onError={reportFailure} /> })),
+    ...permissions.map(item => ({ item, card: <PermissionCard notice={item} /> })),
+  ].flatMap(({ item, card }) => item.origin.kind === "gateway"
+    ? [{ id: item.id, name: item.origin.clientName, card }] : []);
+  const elsewhere = (id: string | undefined) => id !== undefined && pathname !== `/chat/${encodeURIComponent(id)}`;
   const desktopReviews = actions.filter(({ conversationId }) => elsewhere(conversationId));
   const portalReview = clicks.find(({ session }) => elsewhere(session.conversationId));
   const captureReviews = captures.filter(({ conversationId }) => elsewhere(conversationId));
@@ -31,12 +44,39 @@ export function DeviceControlReviewBanner() {
     conversationId: portalReview.session.conversationId,
     label: `${portalReview.session.mcp.name} is waiting for click confirmation in ${portalReview.portal.name}.`,
   } : null;
-  if (!review) return null;
+  if (!review && !rows.length && !drawer) return null;
+  const banner = "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-soft)] bg-[var(--color-surface)] px-4 py-2 text-xs";
+  const reviewClass = "rounded-md bg-[var(--color-hover)] px-2.5 py-1 font-medium focus-visible:outline focus-visible:outline-[var(--color-focus)]";
   return (
-    <div role="status" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-soft)] bg-[var(--color-surface)] px-4 py-2 text-xs">
-      <span className="text-pretty">{review.label}</span>
-      <Link to={`/chat/${encodeURIComponent(review.conversationId)}`} className="rounded-md bg-[var(--color-hover)] px-2.5 py-1 font-medium focus-visible:outline focus-visible:outline-[var(--color-focus)]">Review</Link>
-    </div>
+    <>
+      {rows.length ? (
+        <div role="status" className={banner}>
+          <span>{rows.length === 1 ? "1 request from a paired client" : `${rows.length} requests from paired clients`}</span>
+          <button type="button" className={reviewClass} data-gateway-review onClick={() => setDrawer(true)}>Review</button>
+        </div>
+      ) : null}
+      {review?.conversationId ? (
+        <div role="status" className={banner}>
+          <span className="text-pretty">{review.label}</span>
+          <Link to={`/chat/${encodeURIComponent(review.conversationId)}`} className={reviewClass}>Review</Link>
+        </div>
+      ) : null}
+      <Drawer open={drawer} onClose={() => setDrawer(false)} title="Requests from paired clients" widthClassName="w-[min(500px,calc(100vw-32px))]">
+        {rows.length ? (
+          <ul className="divide-y divide-[var(--color-border-soft)]">
+            {rows.map(({ id, name, card }) => (
+              <li key={id} className="grid min-w-0 gap-2 px-4 py-3">
+                <p className="break-words text-xs text-[var(--color-text-muted)]">From {name} via gateway</p>
+                {card}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="px-4 py-3 text-sm text-[var(--color-text-muted)]">No requests are waiting for review.</p>}
+        {failure && !rows.some(row => row.id === failure.id) ? (
+          <p role="alert" className="px-4 py-3 text-xs text-[var(--color-danger)]">{failure.message} Ask the client to try again.</p>
+        ) : null}
+      </Drawer>
+    </>
   );
 }
 
@@ -70,12 +110,16 @@ export function DeviceControlStatus() {
           ? appName ? `controlling ${appName}` : "reading the window list"
           : `using ${session.portal.name}`;
         const mode = deviceControlMode(session.mode);
-        const label = `${session.mcp.name} is ${target} · ${mode}`;
+        const origin = session.origin;
+        const gateway = origin.kind === "gateway";
+        const actor = gateway ? `${origin.clientName} via gateway` : session.mcp.name;
+        const activity = gateway && session.surface === "portal" ? `controlling ${session.portal.name}` : target;
+        const label = `${actor} is ${activity} · ${mode}`;
         return (
           <div key={session.id} className="flex min-w-0 items-center justify-end gap-2">
             {appName ? (
               <span role="status" title={label} className="flex min-w-0 overflow-hidden whitespace-nowrap">
-                <span className="whitespace-pre">{session.mcp.name} is controlling{" "}</span>
+                <span className="whitespace-pre">{actor} is controlling{" "}</span>
                 <span className="min-w-0 truncate">{appName}</span>
                 <span className="whitespace-pre">{" "}· {mode}</span>
               </span>
