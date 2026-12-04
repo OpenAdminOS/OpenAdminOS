@@ -15,6 +15,7 @@ export const PERMISSIONS = {
   maaApproval: "Microsoft.Intune_MultiAdminApproval_ApprovalForMultiAdminApproval",
   scripts: operations("DeviceConfigurations", ["Create", "Update", "Delete", "Assign"]),
   apps: operations("MobileApps", ["Create", "Update", "Delete", "Assign"]),
+  roleRead: "Microsoft.Intune_Roles_Read",
   roles: operations("Roles", ["Create", "Update", "Delete", "Assign"]),
   serverOperations: [
     ...operations("ManagedDevices", ["Read", "Update", "ViewReports"]),
@@ -33,7 +34,7 @@ export const APP_PERMISSIONS = {
   "DeviceManagementRBAC.ReadWrite.All": ["roles"],
 };
 
-const ROLE_IDS = {
+export const ROLE_IDS = {
   "62e90394-69f5-4237-9190-012177145e10": "Global Administrator",
   "3a2c62db-5318-420d-8d74-23affee5d9d5": "Intune Administrator",
   "e8611ab8-c189-46e8-94e1-60213ab1f814": "Privileged Role Administrator",
@@ -205,7 +206,7 @@ function activityEvidence(input) {
   return evidence;
 }
 
-function hardeningPlan(settings, policies) {
+export function hardeningPlan(settings, policies) {
   const step = (id, title, detail, blueprint) => ({ id, title, detail, automatable: Boolean(blueprint), ...(blueprint ? { blueprint } : {}) });
   const policyStep = (kind, title, detail) => step(`maa-${kind}`, title, detail,
     { kind: "operationApprovalPolicy", policyType: kind, requires: ["approverGroupIds", "policyPlatform"] });

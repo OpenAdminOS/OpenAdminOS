@@ -177,6 +177,46 @@
       "manifestSha256": "09d685eb01c35a4b3aceb6cab4fbc2e3181337dc22a3abdb063d04dc01333488"
     },
     {
+      "id": "intune-rbac-hardener",
+      "slug": "intune-rbac-hardener",
+      "name": "Intune RBAC Hardener",
+      "description": "Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for typed review.",
+      "version": "0.1.0",
+      "mode": "write",
+      "category": "devices",
+      "tier": "agent",
+      "requiresEntraTier": "free",
+      "author": {
+        "name": "OpenAdminOS",
+        "handle": "openadminos",
+        "verified": true
+      },
+      "scopes": [
+        "DeviceManagementRBAC.Read.All",
+        "RoleManagement.Read.Directory",
+        "User.Read.All",
+        "GroupMember.Read.All",
+        "DeviceManagementRBAC.ReadWrite.All"
+      ],
+      "services": [
+        "intune",
+        "entra"
+      ],
+      "minAppVersion": "0.8.0",
+      "execution": {
+        "kind": "script",
+        "sandbox": "mxc",
+        "entrypoint": "agent.mjs",
+        "containment": "process",
+        "timeoutMs": 180000
+      },
+      "writeLimits": {
+        "maxActions": 8
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
+      "manifestSha256": "010594e0c5efef3c1a084840a0a13ef909631dbd04f9c262760e2bc36e32f405"
+    },
+    {
       "id": "offboarding-agent",
       "slug": "offboarding-agent",
       "name": "Offboarding agent",
