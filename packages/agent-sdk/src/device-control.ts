@@ -3,34 +3,75 @@ export interface DeviceControlPortal {
   name: string;
 }
 
-export interface DeviceControlSessionContext {
+export interface DeviceControlApp {
+  kind: "app";
+  name: string;
+  image: string;
+}
+
+interface DeviceControlSessionBase {
   mcp: { id: "windows" | "macos"; name: string };
-  portal: DeviceControlPortal;
   mode: "read" | "write";
-  organization: { id: string; name: string };
   conversationId: string;
 }
 
-export interface DeviceControlApproval extends DeviceControlSessionContext {
+export type DeviceControlSessionContext = DeviceControlSessionBase & (
+  | {
+      surface: "portal";
+      target: DeviceControlPortal & { kind: "portal" };
+      portal: DeviceControlPortal;
+      organization: { id: string; name: string };
+    }
+  | {
+      surface: "desktop";
+      target: DeviceControlApp | null;
+      portal?: never;
+      organization: null;
+    }
+);
+
+export type DeviceControlApproval = (
+  Extract<DeviceControlSessionContext, { surface: "portal" }>
+  | (Extract<DeviceControlSessionContext, { surface: "desktop" }> & { target: DeviceControlApp })
+) & {
   id: string;
   sessionId: string;
   provider: { name: string; kind: "local" | "hosted"; destination?: string };
   expiresAt: string;
-}
+};
 
-export interface ActiveDeviceControlSession extends DeviceControlSessionContext {
+export type ActiveDeviceControlSession = DeviceControlSessionContext & {
   id: string;
   startedAt: string;
-}
+};
 
 export interface DeviceControlClickConfirmation {
   id: string;
-  session: ActiveDeviceControlSession;
+  session: Extract<ActiveDeviceControlSession, { surface: "portal" }>;
   portal: DeviceControlPortal;
   url: string;
   role: string;
   name: string;
   verb: "portal_navigate" | "portal_click" | "portal_submit";
+  expiresAt: string;
+}
+
+export interface DeviceControlActionConfirmation {
+  id: string;
+  sessionId: string;
+  conversationId: string;
+  surface: "desktop";
+  target: DeviceControlApp;
+  verb: "desktop_invoke" | "desktop_type" | "desktop_key" | "desktop_launch";
+  role?: string;
+  name?: string;
+  fileName?: string;
+  fileType?: string;
+  text?: string;
+  key?: string;
+  screenshot?: string;
+  requiresTypedPhrase: boolean;
+  typedPhrase?: string;
   expiresAt: string;
 }
 

@@ -33,6 +33,21 @@ var tests = new (string Name, Action Run)[]
         Equal(1, desktop.Calls);
         Equal(2, output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
     }),
+    ("native review pause requires nonce and a Boolean", () =>
+    {
+        var desktop = new FakeDesktop();
+        using var output = new StringWriter();
+        string Review(string supplied, string pending) =>
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"oaos/review-pending\",\"params\":{\"pending\":" + pending +
+            ",\"_meta\":{\"oaosNonce\":\"" + supplied + "\"}}}";
+        new Protocol(new StringReader(string.Join('\n', hello, initialize, initialized,
+            Review("bad", "true"), Review(nonce, "1"), Review(nonce, "true"), Review(nonce, "false"), "")),
+            output, _ => desktop).Run();
+        var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!).ToArray();
+        Equal("bad-nonce", Error(replies[1]));
+        Equal("invalid-arguments", Error(replies[2]));
+        True(desktop.Reviews.SequenceEqual([true, false]));
+    }),
     ("built-in and additive blocks", () =>
     {
         var block = new BlockList(["Custom.EXE", "mmc.exe"]);
@@ -42,6 +57,30 @@ var tests = new (string Name, Action Run)[]
         True(!block.Window("explorer.exe", "CabinetWClass", "Run"));
         True(!block.Image("notepad.exe"));
         True(new BlockList([]).Image("mmc.exe"));
+    }),
+    ("foreground fallback attaches only when needed and always detaches", () =>
+    {
+        var order = new List<string>();
+        bool Attach(uint current, uint foreground, bool attach)
+        {
+            Equal(10u, current);
+            Equal(20u, foreground);
+            order.Add(attach ? "attach" : "detach");
+            return true;
+        }
+        bool Focus(nint target)
+        {
+            Equal((nint)30, target);
+            order.Add("focus");
+            return false;
+        }
+        DesktopFocus.AttachAndFocus(30, 10, 10, Attach, Focus);
+        DesktopFocus.AttachAndFocus(30, 10, 0, Attach, Focus);
+        Equal(0, order.Count);
+        DesktopFocus.AttachAndFocus(30, 10, 20, (_, _, _) => false, Focus);
+        Equal(0, order.Count);
+        DesktopFocus.AttachAndFocus(30, 10, 20, Attach, Focus);
+        Equal("attach,focus,detach", string.Join(',', order));
     }),
     ("allowed keys are exact", () =>
     {
@@ -167,12 +206,14 @@ internal sealed class FakeDesktop : IDesktop
     internal bool Disposed { get; private set; }
     internal int Calls { get; private set; }
 
-    public JsonNode Call(string name, System.Text.Json.JsonElement args)
+    public JsonNode Call(string name, System.Text.Json.JsonElement args, string? expectedImage = null)
     {
         Calls++;
         return new JsonObject { ["ok"] = true };
     }
 
+    internal List<bool> Reviews { get; } = [];
+    public void ReviewPending(bool pending) => Reviews.Add(pending);
     public void Overlay(string? windowId) { }
     public void Dispose() => Disposed = true;
 }

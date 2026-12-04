@@ -49,11 +49,12 @@ describe("Marketplace", () => {
       id: "windows", name: "Windows MCP", kind: "local", platform: "win32",
       publisher: "OpenAdminOS", pitch: "Portal control from this device", description: "Use managed portals.", useFor: "Use approved portals.",
       availableOnThisDevice: true, blockedByIt: false, installed: false, enabled: false, tools: [],
-      readOnly: false, auth: "portal-sign-in", surfaces: { portal: "available", desktop: "not in this build" },
+      readOnly: false, auth: "portal-sign-in", surfaces: { portal: "available", desktop: "available" }, desktopMode: "write",
       portals: [{ id: "intune", name: "Intune" }], confirmationRules: ["Allow each session."],
       dataDestination: "Page text follows the selected model.",
     };
-    const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false };
+    const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false,
+      surfaces: { portal: "available", desktop: "not in this build" }, desktopMode: undefined };
     const installMcpServer = vi.fn(async () => [windows, macos]);
     const user = userEvent.setup();
     render("/marketplace?kind=mcp", { mcpServers: [windows, macos] }, { installMcpServer });
@@ -64,7 +65,9 @@ describe("Marketplace", () => {
 
     await user.click(screen.getByRole("button", { name: "Install Windows MCP" }));
     const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText("Not in this build")).toBeInTheDocument();
+    expect(dialog.getAllByText("Available")).toHaveLength(2);
+    expect(dialog.getByText("Desktop mode")).toBeInTheDocument();
+    expect(dialog.getByText("Write")).toBeInTheDocument();
     expect(dialog.getByText("Intune")).toBeInTheDocument();
     const install = dialog.getByRole("button", { name: "Install" });
     expect(install).toBeDisabled();

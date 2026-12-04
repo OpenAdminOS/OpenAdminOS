@@ -13,7 +13,7 @@ const STOP_TIMEOUT = 2000;
 const RESPONSE_CHAR_LIMIT = 24 * 1024 * 1024;
 const REQUEST_BYTE_LIMIT = 64 * 1024;
 
-interface HelperOptions {
+export interface HelperOptions {
   isPackaged: boolean;
   appPath: string;
   blockedApps: readonly string[];
@@ -67,6 +67,12 @@ function readEvent(value: unknown): DesktopEvent | undefined {
   }
 }
 
+export function desktopHelperPath(options: Pick<HelperOptions, "isPackaged" | "appPath">, resourcesPath = process.resourcesPath): string {
+  return options.isPackaged
+    ? join(resourcesPath, "native", "windows-mcp", EXE)
+    : join(options.appPath, "electron", "native", "windows-mcp", EXE);
+}
+
 export class WindowsMcpHelperClient extends EventEmitter<{
   event: [DesktopEvent];
   closed: [DeviceControlRefusal];
@@ -110,9 +116,7 @@ export class WindowsMcpHelperClient extends EventEmitter<{
       throw new DeviceControlRefusal("unsupported-platform", "Windows MCP desktop control requires Windows.");
     }
 
-    const file = options.isPackaged
-      ? join(environment.resourcesPath ?? process.resourcesPath, "native", "windows-mcp", EXE)
-      : join(options.appPath, "electron", "native", "windows-mcp", EXE);
+    const file = desktopHelperPath(options, environment.resourcesPath);
     const start = environment.spawn ?? ((path: string) => spawn(path, [], {
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     }));
@@ -154,10 +158,10 @@ export class WindowsMcpHelperClient extends EventEmitter<{
     }
   }
 
-  async call<K extends keyof DesktopToolArgs>(tool: K, args: DesktopToolArgs[K]): Promise<DesktopToolResults[K]> {
+  async call<K extends keyof DesktopToolArgs>(tool: K, args: DesktopToolArgs[K], expectedImage?: string): Promise<DesktopToolResults[K]> {
     const timeout = tool === "desktop_capture" ? this.environment.captureTimeoutMs ?? 15_000 : this.environment.timeoutMs ?? 10_000;
     const result = record(await this.#request("tools/call", {
-      name: tool, arguments: args, _meta: { oaosNonce: this.#nonce },
+      name: tool, arguments: args, _meta: { oaosNonce: this.#nonce, expectedImage },
     }, timeout));
     const data = record(result?.structuredContent);
     if (!data) throw badProtocol();
@@ -167,6 +171,11 @@ export class WindowsMcpHelperClient extends EventEmitter<{
       return items as DesktopToolResults[K];
     }
     return data as unknown as DesktopToolResults[K];
+  }
+
+  async reviewPending(pending: boolean): Promise<void> {
+    const result = record(await this.#request("oaos/review-pending", { pending, _meta: { oaosNonce: this.#nonce } }));
+    if (result?.ok !== true) throw badProtocol();
   }
 
   overlay(windowId: string): void { this.#notify("notifications/oaos/overlay", { windowId }); }

@@ -7,7 +7,8 @@ import { makeMockBridge, renderWithAppState } from "../../test/test-utils";
 import { DeviceControlReviewBanner, DeviceControlStatus } from "../DeviceControlStatus";
 import { DeviceControlIntro, DeviceControlReviews } from "./DeviceControlCards";
 
-const session: ActiveDeviceControlSession = {
+const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+    surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
   id: "session-1",
   conversationId: "chat-1",
   mcp: { id: "windows", name: "Windows MCP" },

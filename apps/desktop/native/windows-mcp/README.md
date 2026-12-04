@@ -32,7 +32,7 @@ Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello, before
 
 The parent sends JSON-RPC 2.0 `initialize` with MCP version `2025-06-18`, then `notifications/initialized`, then `tools/list`. The latter returns descriptions and argument schemas. Each tool call sends `params.name`, `params.arguments` and `params._meta.oaosNonce`. The helper checks the nonce on every call. Read results use an object in `result.structuredContent` with ordinary MCP text content. For captures the text is a short status message and the PNG is present once in structured content. Replies carry the request ID. Errors use `error.code`, a recovery step in `error.message`, and a stable refusal name in `error.data.code`.
 
-The parent can show the frame and pill with `notifications/oaos/overlay` and `params.windowId`, remove them with `notifications/oaos/overlay-clear`, or end the helper with `notifications/oaos/stop`. Closing stdin or the parent process also ends the helper. Output on stderr is reserved for startup and transport diagnostics. The helper sends these `notifications/oaos/event` notifications:
+The parent can show the frame and pill with `notifications/oaos/overlay` and `params.windowId`, remove them with `notifications/oaos/overlay-clear`, or end the helper with `notifications/oaos/stop`. Closing stdin or the parent process also ends the helper. Electron uses the nonce-protected `oaos/review-pending` request with a Boolean `pending` to suspend native input during a local review. On launch it can supply `expectedImage` inside the private tool metadata to verify the app identity again before activation. Output on stderr is reserved for startup and transport diagnostics. The helper sends these `notifications/oaos/event` notifications:
 
 | `params.type` | Other fields |
 | --- | --- |
@@ -42,7 +42,7 @@ The parent can show the frame and pill with `notifications/oaos/overlay` and `pa
 | `overlay-stop` | None. |
 | `log` | `level: "error"`, stable `code`, and recovery `message`. |
 
-Physical input is reported at most once per 500 ms. Mouse motion under 3 pixels is ignored. Injected input is ignored by both hooks. The frame follows the target. The pill sits on the target monitor and pressing Stop removes the overlay and suspends input. Physical input with an active target, lock, and target closure also suspend subsequent input for this helper instance.
+Physical input outside OpenAdminOS is reported once when it interrupts an overlay target. Without an overlay target, reports are limited to once per 500 ms. The helper suspends input during a local review and ignores review input and input while OpenAdminOS has focus. Mouse motion under 3 pixels is ignored. Injected input is ignored by both hooks. The frame follows the target. The pill sits on the target monitor and pressing Stop removes the overlay and suspends input. Physical input with an active target, lock, and target closure also suspend subsequent input for this helper instance.
 
 ## Tools and results
 
@@ -50,8 +50,8 @@ Window IDs are opaque and local to the helper process. Element IDs are numbers f
 
 | Tool | Arguments | Structured content |
 | --- | --- | --- |
-| `desktop_list_windows` | None | `{windows}` with ID, title, process image, elevation, bounds, and availability. |
-| `desktop_snapshot` | `windowId` | `{windowId, elements, truncated}`. Elements carry ID, optional parent ID, role, name, optional value, states, bounds, secure flag, and the filename, extension and item type of resolved Explorer items. |
+| `desktop_list_windows` | None | `{windows}` with ID, title, app display name when available, process image, elevation, bounds, and availability. |
+| `desktop_snapshot` | `windowId` | `{windowId, elements, truncated}`. Elements carry ID, optional parent ID, role, name, optional value, states, bounds, secure flag, and the filename, extension, item type and file kind of resolved Explorer items. |
 | `desktop_find` | `windowId`, optional `text`, `role` | Fresh snapshot filtered to matching elements. |
 | `desktop_capture` | `windowId`, optional numeric `outline` | `{mimeType: "image/png", png, width, height}` with standard base64. |
 | `desktop_focus` | `windowId` | `{ok: true}`. |
@@ -59,7 +59,7 @@ Window IDs are opaque and local to the helper process. Element IDs are numbers f
 | `desktop_type` | `windowId`, `elementId`, `text` | `{ok: true}`. |
 | `desktop_key` | `windowId`, `key` | `{ok: true}`. |
 | `desktop_scroll` | `windowId`, optional `elementId`, `direction` | `{ok: true}`. Directions are up, down, left, and right. |
-| `desktop_list_apps` | None | `{apps}` with `appId` and `name`. |
+| `desktop_list_apps` | None | `{apps}` with `appId`, `name` and `image`. |
 | `desktop_launch` | `appId` from AppsFolder | `{ok: true}`. |
 
 The helper bounds request lines, result sizes, snapshot depth and count, field lengths, fallback typing, and capture dimensions. It currently omits optional signer information. The snapshot uses UI Automation control view and skips providers owned by another process. It preserves tree order and parent IDs. Selected, expanded, and toggled states are present when the corresponding UI Automation pattern has a Boolean state.

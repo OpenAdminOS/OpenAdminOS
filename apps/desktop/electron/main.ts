@@ -1,6 +1,6 @@
-import { DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId } from "./device-control/interaction.js";
+import { DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
-import type { ActiveDeviceControlSession, ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
@@ -392,9 +392,9 @@ const deviceControlInteraction = new DeviceControlInteraction(() => {
   try {
     deviceControlIndicator.sync();
   } catch (error) {
-    console.error("[device-control] Portal indicator failed", error);
+    console.error("[device-control] Device control indicator failed", error);
     queueMicrotask(() => { void deviceControlInteraction.stopCurrent().catch((caught: unknown) =>
-      console.error("[device-control] Portal stop failed", caught)); });
+      console.error("[device-control] Device control stop failed", caught)); });
   }
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:device-control-state-changed");
 });
@@ -1455,11 +1455,29 @@ async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Pr
 
 const deviceControlCapturePolicy: ManagedPolicyStatus = {
   files: [{ scope: "machine", path: "policy.json", found: true }],
-  values: { windowsMcp: { portal: "write", desktop: "off", portals: ["intune"] } },
+  values: { windowsMcp: { portal: "write", desktop: "write", portals: ["intune"] } },
   sources: { windowsMcp: "machine" },
   locked: ["windowsMcp"],
   issues: [],
 };
+
+function syntheticDesktopConfirmationPng(): string {
+  const width = 400;
+  const height = 220;
+  const bitmap = Buffer.alloc(width * height * 4);
+  const fill = (left: number, top: number, right: number, bottom: number, color: number) => {
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) bitmap.writeUInt32LE(color, (y * width + x) * 4);
+    }
+  };
+  fill(0, 0, width, height, 0xfff4f4f4);
+  fill(0, 0, width, 34, 0xff253043);
+  fill(24, 58, 376, 86, 0xffd5dae0);
+  fill(24, 100, 232, 124, 0xffd5dae0);
+  fill(260, 155, 376, 195, 0xffef6a24);
+  fill(263, 158, 373, 192, 0xffe6ebf0);
+  return nativeImage.createFromBitmap(bitmap, { width, height, scaleFactor: 1 }).toDataURL();
+}
 
 async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
   const shot = async (slug: string, route: string, waitFor: string[], selector: string) => {
@@ -1474,7 +1492,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
           if (!search) throw new Error("Missing Marketplace search field");
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, "Portal control");
           search.dispatchEvent(new Event("input", { bubbles: true }));
-          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          await new Promise(resolve => setTimeout(resolve, 100));
         })()`);
       }
       const block = slug === "marketplace" || slug === "settings-policy" ? "start" : "nearest";
@@ -1489,7 +1507,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
 
   await store.setChatInvestigationMode("always-agentic");
   await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "Runs on macOS"], '[data-mcp-server="windows"]');
-  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Not in this build"], '[role="dialog"][aria-label="Windows MCP details"]');
+  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Desktop mode", "Write"], '[role="dialog"][aria-label="Windows MCP details"]');
   await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["Install Windows MCP?", "I understand Chat can operate these portals"], '[role="dialog"] input[type="checkbox"]');
 
   await store.installMcpServer("windows", true);
@@ -1519,12 +1537,14 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
   await window.webContents.executeJavaScript(`[...document.querySelectorAll('[aria-label="Portal tools in Chat"] button')].find((button) => button.textContent.trim() === "Got it")?.click()`);
 
   const active: ActiveDeviceControlSession = {
-    id: randomUUID(), mcp: { id: "windows", name: "Windows MCP" }, portal: { id: "intune", name: "Intune" },
+    id: randomUUID(), mcp: { id: "windows", name: "Windows MCP" }, surface: "portal",
+    target: { kind: "portal", id: "intune", name: "Intune" }, portal: { id: "intune", name: "Intune" },
     mode: "write", organization: { id: organization.id, name: organization.name }, conversationId,
     startedAt: new Date().toISOString(),
   };
   const approval = deviceControlInteraction.approvals.request({
-    sessionId: active.id, mcp: active.mcp, portal: active.portal, mode: active.mode, organization: active.organization,
+    sessionId: active.id, mcp: active.mcp, surface: active.surface, target: active.target,
+    portal: active.portal, mode: active.mode, organization: active.organization,
     conversationId, provider: { name: "Ollama", kind: "local" },
   }, active.id);
   try {
@@ -1534,23 +1554,78 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     await approval;
   }
 
-  deviceControlInteraction.setSession(active, async () => deviceControlInteraction.clearSession(active.id));
-  const click = deviceControlInteraction.clicks.request({
-    session: active, portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
-  }, active.id);
-  try {
-    await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune"], '[aria-label="Confirm: Retire"]');
+  await shot("settings-policy", "/settings/providers#it-policy", ["Windows MCP portal", "Windows MCP desktop", "Windows MCP portals"], "#it-policy");
+
+  const desktop = {
+    ...active, id: randomUUID(), surface: "desktop", portal: undefined, organization: null,
+    target: { kind: "app", name: "Company Portal", image: "CompanyPortal.exe" },
+  } as const satisfies ActiveDeviceControlSession;
+  let current = active.id;
+  const setSession = (session: ActiveDeviceControlSession) => {
+    current = session.id;
+    deviceControlInteraction.setSession(session, async () => deviceControlInteraction.clearSession(session.id));
+  };
+  const indicatorShot = async (slug: string) => {
     window.setContentSize(1440, 900);
     const indicator = deviceControlIndicator.captureWindow;
-    if (!indicator) throw new Error("The device-control capture indicator did not open.");
-    if (indicator.webContents.isLoading()) await new Promise<void>((resolve) => indicator.webContents.once("did-finish-load", () => resolve()));
-    await writeWindowScreenshot(indicator, join(outDir, "indicator.png"));
-  } finally {
-    deviceControlInteraction.clearSession(active.id);
-    await click;
-  }
+    if (!indicator) throw new Error("The device control capture indicator did not open.");
+    if (indicator.webContents.isLoading()) await new Promise<void>(resolve => indicator.webContents.once("did-finish-load", () => resolve()));
+    await writeWindowScreenshot(indicator, join(outDir, `${slug}.png`));
+  };
 
-  await shot("settings-policy", "/settings/providers#it-policy", ["Windows MCP portal", "Windows MCP desktop", "Windows MCP portals"], "#it-policy");
+  setSession(active);
+  try {
+    const click = deviceControlInteraction.clicks.request({
+      session: active, portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
+    }, active.id);
+    try {
+      await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune"], '[aria-label="Confirm: Retire"]');
+      await indicatorShot("indicator");
+    } finally {
+      deviceControlInteraction.clicks.cancel(active.id);
+      await click;
+    }
+
+    setSession(desktop);
+    await indicatorShot("desktop-indicator");
+
+    const allow = deviceControlInteraction.approvals.request({
+      sessionId: desktop.id, mcp: desktop.mcp, surface: "desktop", target: desktop.target, mode: desktop.mode,
+      organization: null, conversationId, provider: { name: "Ollama", kind: "local" },
+    }, desktop.id);
+    try {
+      // TODO(ugur): Wire the selector to the desktop Allow card in part C.
+      await shot("chat-desktop-allow", route, ["Windows MCP wants to use Company Portal", "This device"], '[data-device-control-desktop-allow]');
+    } finally {
+      deviceControlInteraction.approvals.cancel(desktop.id);
+      await allow;
+    }
+
+    const screenshot = syntheticDesktopConfirmationPng();
+    const confirmShot = async (
+      slug: string, session: Extract<ActiveDeviceControlSession, { surface: "desktop" }> & { target: DeviceControlApp },
+      fields: Pick<DeviceControlActionConfirmation, "name" | "fileName" | "fileType" | "requiresTypedPhrase" | "typedPhrase">,
+    ) => {
+      setSession(session);
+      const confirmation = deviceControlInteraction.actions.request({
+        sessionId: session.id, conversationId, surface: "desktop", target: session.target,
+        verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button", screenshot, ...fields,
+      }, session.id);
+      try {
+        // TODO(ugur): Wire the selector to the desktop action confirmation card in part C.
+        await shot(slug, route, [session.target.name, fields.typedPhrase ?? fields.name ?? ""], '[data-device-control-desktop-action]');
+      } finally {
+        deviceControlInteraction.actions.cancel(session.id);
+        await confirmation;
+      }
+    };
+    await confirmShot("chat-desktop-confirm", desktop, { name: "Sync", requiresTypedPhrase: false });
+    await confirmShot("chat-desktop-typed-phrase", {
+      ...desktop, id: randomUUID(), target: { kind: "app", name: "File Explorer", image: "explorer.exe" },
+    }, { name: "setup.msi", fileName: "setup.msi", fileType: "Windows Installer Package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.MSI" });
+  } finally {
+    deviceControlInteraction.clearSession(current);
+  }
 }
 
 async function runScreenshotCapture(): Promise<void> {
@@ -5808,7 +5883,7 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
       nodeIntegration: false,
       sandbox: true,
       devTools: !app.isPackaged,
-      ...(isRedactionCapture ? { backgroundThrottling: false } : {}),
+      ...((isRedactionCapture || isDeviceControlCapture) ? { backgroundThrottling: false } : {}),
       webviewTag: false,
     },
   });
@@ -7494,12 +7569,14 @@ function registerIpcHandlers() {
       return store.setMcpServerEnabled(requireBoundedString(serverId, "serverId", 64), enabled);
     }),
   );
-  const handleDeviceControl = (channel: string, arity: number, call: (...args: unknown[]) => unknown) => {
+  const handleDeviceControl = (channel: string, arity: number | readonly number[], call: (...args: unknown[]) => unknown) => {
     ipcMain.handle(`openadminos:${channel}`, handleTrusted((event, ...args: unknown[]) => {
       if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
-        throw new Error("Open the main window to review portal control.");
+        throw new Error("Open the main window to review device control.");
       }
-      if (args.length !== arity) throw new Error("This portal request is invalid. Refresh Chat and try again.");
+      if (typeof arity === "number" ? args.length !== arity : !arity.includes(args.length)) {
+        throw new Error("This device control request is invalid. Refresh Chat and try again.");
+      }
       return call(...args);
     }));
   };
@@ -7509,12 +7586,15 @@ function registerIpcHandlers() {
   handleDeviceControl("list-device-control-click-confirmations", 0, () => deviceControlInteraction.clicks.list());
   handleDeviceControl("decide-device-control-click-confirmation", 2, (id, decision) =>
     deviceControlInteraction.clicks.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel")));
+  handleDeviceControl("list-device-control-action-confirmations", 0, () => deviceControlInteraction.actions.list());
+  handleDeviceControl("decide-device-control-action-confirmation", [2, 3], (id, decision, phrase) =>
+    deviceControlInteraction.decideAction(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel"), deviceControlIpcPhrase(phrase)));
   handleDeviceControl("list-device-control-sessions", 0, () => deviceControlInteraction.sessions());
   handleDeviceControl("stop-device-control-session", 1, (id) => deviceControlInteraction.stop(deviceControlIpcId(id)));
   handleDeviceControl("get-device-control-intro-seen", 0, () => store.getDeviceControlIntroSeen());
   handleDeviceControl("set-device-control-intro-seen", 0, () => store.setDeviceControlIntroSeen());
   ipcMain.handle("openadminos:portal-indicator-stop", (event, ...args: unknown[]) => {
-    if (args.length) throw new Error("Use Stop in the portal indicator to stop the session.");
+    if (args.length) throw new Error("Use Stop in the device control indicator to end the session.");
     return deviceControlIndicator.stopFromRenderer(event);
   });
   ipcMain.handle(
@@ -8585,18 +8665,19 @@ if (!gotLock) {
       throw error;
     }
 
-    // The IT policy file is read once per launch, before anything reads the
-    // provider or the public references. Smoke and capture launches use
-    // their fixtures, never a policy on the machine that runs them.
+    // Read IT policy before providers or public references start. Windows
+    // desktop control checks for policy changes while it has a live session.
+    // Smoke and capture launches use their fixtures.
+    const readDevicePolicy = () => loadManagedPolicy({
+      paths: resolveManagedPolicyPaths({ packaged: app.isPackaged }),
+      providerIds: providerCatalog.map((provider) => provider.id),
+      publicReferenceIds: MCP_CATALOG.map((entry) => entry.id),
+    });
     const managedPolicy =
       isDeviceControlCapture ? deviceControlCapturePolicy
         : isFirstRunCapture || isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
         ? undefined
-        : await loadManagedPolicy({
-            paths: resolveManagedPolicyPaths({ packaged: app.isPackaged }),
-            providerIds: providerCatalog.map((provider) => provider.id),
-            publicReferenceIds: MCP_CATALOG.map((entry) => entry.id),
-          }).catch((error: unknown) => {
+        : await readDevicePolicy().catch((error: unknown) => {
             console.error("[policy] the IT policy file could not be read", error);
             return undefined;
           });
@@ -8638,6 +8719,20 @@ if (!gotLock) {
       sandboxedCodeDefault: launchSandboxedCodeDefault,
       ...(managedPolicy ? { managedPolicy } : {}),
       deviceControlInteraction,
+      desktopControlEnvironment: {
+        appPath: app.getAppPath(), isPackaged: app.isPackaged,
+        isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+        ...(!(isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch) ? {
+          async readPolicy() {
+            const status = await readDevicePolicy();
+            // The desktop cannot tell whether an unreadable file adds a restriction.
+            if (status?.issues.some(issue => issue.key === undefined)) {
+              return { windowsMcp: { desktop: "off" as const } };
+            }
+            return status?.values;
+          },
+        } : {}),
+      },
       ...(isDeviceControlCapture ? { deviceControlPlatform: "win32", deviceControlCapture: true } : {}),
       openBrowser: async (url: string) => {
         await shell.openExternal(url);
@@ -8844,6 +8939,18 @@ if (!gotLock) {
     });
   });
 }
+
+let deviceControlQuitStarted = false;
+app.on("before-quit", (event) => {
+  if (deviceControlQuitStarted) return;
+  const stopping = store?.stopDeviceControlForQuit();
+  if (!stopping) return;
+  event.preventDefault();
+  void stopping.catch(error => console.error("[device-control] Stop on quit failed", error)).finally(() => {
+    deviceControlQuitStarted = true;
+    app.quit();
+  });
+});
 
 app.on("will-quit", () => {
   deviceControlIndicator.close();

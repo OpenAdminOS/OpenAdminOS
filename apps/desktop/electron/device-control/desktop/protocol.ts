@@ -33,6 +33,7 @@ export interface DesktopWindow {
   id: string;
   title: string;
   processImage: string;
+  appName?: string;
   signerSubject?: string;
   elevated: boolean;
   bounds: DesktopBounds;
@@ -51,11 +52,12 @@ export interface DesktopElement {
   fileName?: string;
   extension?: string;
   itemType?: string;
+  fileKind?: "folder" | "file" | "shortcut";
 }
 
 export interface DesktopSnapshot { windowId: string; elements: DesktopElement[]; truncated: boolean }
 export interface DesktopCapture { mimeType: "image/png"; png: string; width: number; height: number }
-export interface DesktopApp { appId: string; name: string }
+export interface DesktopApp { appId: string; name: string; image?: string }
 export interface DesktopToolDefinition { name: string; description: string; inputSchema: object }
 
 export type DesktopKey =

@@ -18,6 +18,8 @@ internal static class Win32
     [DllImport("user32")] internal static extern bool GetWindowRect(nint hwnd, out Rect rect);
     [DllImport("user32")] internal static extern nint GetForegroundWindow();
     [DllImport("user32")] internal static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32")] internal static extern bool AttachThreadInput(uint thread, uint attachedThread, bool attach);
+    [DllImport("kernel32")] internal static extern uint GetCurrentThreadId();
     [DllImport("user32")] internal static extern bool ShowWindowAsync(nint hwnd, int command);
     [DllImport("user32")] internal static extern nint WindowFromPoint(Point point);
     [DllImport("user32")] internal static extern nint GetAncestor(nint hwnd, uint flags);

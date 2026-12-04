@@ -12,6 +12,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
     private Automation? automation;
     private ShellApps? apps;
     private SnapshotState? latest;
+    private string? overlayTarget;
     private int elementSequence;
 
     private sealed record SnapshotState(Target Window, Rect Bounds, nint Foreground, long ForegroundChanges, SnapshotNode<IElement>[] Nodes);
@@ -22,7 +23,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         {
             if (windows is not null) return windows;
             var policy = new WindowPolicy(blocked, hello.ParentPid);
-            events = new WindowEvents(emit, policy.TrackDestroyed);
+            events = new WindowEvents(emit, policy.TrackDestroyed, hello.ParentPid);
             events.WaitUntilStarted();
             windows = policy;
             return policy;
@@ -32,11 +33,11 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
     private Automation Uia => automation ??= new Automation();
     private ShellApps Apps => apps ??= new ShellApps(blocked);
 
-    public JsonNode? Call(string name, JsonElement args)
+    public JsonNode? Call(string name, JsonElement args, string? expectedImage = null)
     {
         try
         {
-            return Dispatch(name, args);
+            return Dispatch(name, args, expectedImage);
         }
         catch (COMException e) when (e.HResult == unchecked((int)0x80040201))
         {
@@ -45,7 +46,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
     }
 
-    private JsonNode? Dispatch(string name, JsonElement args)
+    private JsonNode? Dispatch(string name, JsonElement args, string? expectedImage)
     {
         switch (name)
         {
@@ -53,7 +54,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_list_apps": return new JsonObject { ["apps"] = JsonSerializer.SerializeToNode(Apps.List(), WireJson.Default.AppArray) };
             case "desktop_launch":
                 _ = Windows;
-                Apps.Launch(args.Text("appId", 512)!, events!.RequireInput);
+                Apps.Launch(args.Text("appId", 512)!, events!.RequireInput, expectedImage);
                 latest = null;
                 return Done();
         }
@@ -125,6 +126,15 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         if (Win32.GetForegroundWindow() != target.Hwnd)
         {
             Win32.SetForegroundWindow(target.Hwnd);
+            if (overlayTarget == target.Id && Win32.GetForegroundWindow() != target.Hwnd)
+            {
+                Windows.Require(target.Id);
+                events.RequireInput();
+                WindowEvents.EnsureMessageQueue();
+                DesktopFocus.AttachAndFocus(target.Hwnd, Win32.GetCurrentThreadId(),
+                    Win32.GetWindowThreadProcessId(Win32.GetForegroundWindow(), out _),
+                    Win32.AttachThreadInput, Win32.SetForegroundWindow);
+            }
             for (int attempt = 0; attempt < 10 && Win32.GetForegroundWindow() != target.Hwnd; attempt++)
                 Thread.Sleep(20);
         }
@@ -159,6 +169,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             node.GetIsEnabled(out int enabled);
             node.GetIsOffscreen(out int offscreen);
             if (enabled == 0 || offscreen != 0 || !bounds.Visible || !window.Contains(bounds.Center)) throw Refusal.Stale();
+            node.GetName(out nint name);
+            if (Limits.Cap(Com.TakeBstr(name)) != selected.Element.Name || AutomationTree.ReadRole(node) != selected.Element.Role)
+                throw Refusal.Stale();
         }
         return selected;
     }
@@ -240,7 +253,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         if (Uia.Focused() is not { } focused) throw Refusal.Stale();
         Uia.RequireNonSecure(focused, target);
         var selected = latest!.Nodes.FirstOrDefault(node => Uia.Same(node.Node, focused));
-        if (selected is null) throw Refusal.Stale();
+        if (selected is null || ((key is "Enter" or "Space") && !selected.Element.States.Focused)) throw Refusal.Stale();
         if (explorer && key is ("Enter" or "Space"))
         {
             ExplorerRules.RequireOpenable(selected.Element);
@@ -307,7 +320,25 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             var target = Windows.Require(windowId);
             events!.SetOverlay(target);
         }
+        overlayTarget = windowId;
+    }
+
+    public void ReviewPending(bool pending)
+    {
+        _ = Windows;
+        events!.SetReviewPending(pending);
     }
 
     public void Dispose() => events?.Dispose();
+}
+
+internal static class DesktopFocus
+{
+    internal static void AttachAndFocus(nint target, uint current, uint foreground,
+        Func<uint, uint, bool, bool> attach, Func<nint, bool> focus)
+    {
+        if (foreground == 0 || current == foreground || !attach(current, foreground, true)) return;
+        try { focus(target); }
+        finally { attach(current, foreground, false); }
+    }
 }

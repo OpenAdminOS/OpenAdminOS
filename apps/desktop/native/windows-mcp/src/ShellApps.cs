@@ -54,13 +54,15 @@ internal sealed class ShellApps(BlockList blocked)
         .Select(entry => entry.App).DistinctBy(app => app.AppId, StringComparer.OrdinalIgnoreCase)
         .Take(Limits.AppCount).ToArray();
 
-    internal void Launch(string appId, Action validate)
+    internal void Launch(string appId, Action validate, string? expectedImage)
     {
         var entries = Entries().Where(entry => entry.App.AppId.Equals(appId, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (entries.Length == 0)
             throw new Refusal("not-found", "List Start-menu apps and choose an app by its returned ID.");
         if (entries.Any(entry => !entry.Available))
             throw new Refusal("blocked-app", "Choose an available app from the Start-menu list.");
+        if (expectedImage is not null && entries.Any(entry => !expectedImage.Equals(entry.App.Image, StringComparison.OrdinalIgnoreCase)))
+            throw new Refusal("app-changed", "The app changed after you confirmed. List Start-menu apps and ask Chat to try again.");
         var manager = Com.Create<IActivationManager>(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"), typeof(IActivationManager).GUID);
         validate();
         try { manager.ActivateApplication(entries[0].App.AppId, null, 0, out _); }
@@ -90,15 +92,15 @@ internal sealed class ShellApps(BlockList blocked)
             item.GetDisplayName(0, out nint display);
             string name = Limits.Cap(Com.TakeString(display));
             string target = GetString(item, LinkTarget);
-            bool available = id.Contains('!') ? PackageAllowed(id) : IsAllowedImage(target);
-            yield return (new App(id, name), available);
+            string? image = id.Contains('!') ? PackageImage(id) : AllowedImage(target);
+            yield return (new App(id, name, image), image is not null);
         }
     }
 
-    private bool IsAllowedImage(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\") &&
-        Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) && !blocked.Image(Path.GetFileName(path));
+    private string? AllowedImage(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\") &&
+        Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) && !blocked.Image(Path.GetFileName(path)) ? Path.GetFileName(path) : null;
 
-    private bool PackageAllowed(string id)
+    private string? PackageImage(string id)
     {
         int separator = id.IndexOf('!');
         string family = id[..separator];
@@ -106,18 +108,21 @@ internal sealed class ShellApps(BlockList blocked)
         uint count = 0, length = 0;
         // Apply the image policy to every installed version or architecture for this app ID.
         if (GetPackagesByPackageFamily(family, ref count, 0, ref length, 0) != 122 ||
-            count is 0 or > 64 || length is 0 or > 32768) return false;
+            count is 0 or > 64 || length is 0 or > 32768) return null;
         nint names = Marshal.AllocHGlobal(checked((int)count * nint.Size));
         nint buffer = Marshal.AllocHGlobal(checked((int)length * 2));
         try
         {
-            if (GetPackagesByPackageFamily(family, ref count, names, ref length, buffer) != 0 || count == 0) return false;
+            if (GetPackagesByPackageFamily(family, ref count, names, ref length, buffer) != 0 || count == 0) return null;
+            string? image = null;
             for (int i = 0; i < count; i++)
             {
                 string? fullName = Marshal.PtrToStringUni(Marshal.ReadIntPtr(names, i * nint.Size));
-                if (fullName is null || !PackageImageAllowed(fullName, application)) return false;
+                if (fullName is null || ReadPackageImage(fullName, application) is not { } current ||
+                    (image is not null && !image.Equals(current, StringComparison.OrdinalIgnoreCase))) return null;
+                image = current;
             }
-            return true;
+            return image;
         }
         finally
         {
@@ -126,12 +131,12 @@ internal sealed class ShellApps(BlockList blocked)
         }
     }
 
-    private bool PackageImageAllowed(string package, string app)
+    private string? ReadPackageImage(string package, string app)
     {
         uint length = 0;
-        if (GetPackagePathByFullName(package, ref length, null) != 122 || length is 0 or > 32768) return false;
+        if (GetPackagePathByFullName(package, ref length, null) != 122 || length is 0 or > 32768) return null;
         var path = new StringBuilder((int)length);
-        if (GetPackagePathByFullName(package, ref length, path) != 0) return false;
+        if (GetPackagePathByFullName(package, ref length, path) != 0) return null;
         try
         {
             using var reader = XmlReader.Create(Path.Combine(path.ToString(), "AppxManifest.xml"), new XmlReaderSettings
@@ -145,12 +150,11 @@ internal sealed class ShellApps(BlockList blocked)
                 if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Application" ||
                     !app.Equals(reader.GetAttribute("Id"), StringComparison.OrdinalIgnoreCase)) continue;
                 string file = reader.GetAttribute("Executable") ?? "";
-                return file.Length > 0 && !Path.IsPathRooted(file) &&
-                    IsAllowedImage(Path.Combine(path.ToString(), file));
+                return file.Length > 0 && !Path.IsPathRooted(file) ? AllowedImage(Path.Combine(path.ToString(), file)) : null;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or XmlException) { }
-        return false;
+        return null;
     }
 
     private static string GetString(IShellItem2 item, PropertyKey key) =>

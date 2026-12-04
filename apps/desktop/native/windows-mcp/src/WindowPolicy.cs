@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -62,7 +63,7 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
         {
             if (Visible(hwnd) && Win32.GetWindowRect(hwnd, out var bounds))
             {
-                var inspected = Inspect(hwnd, bounds, processes);
+                var inspected = Inspect(hwnd, bounds, processes, includeAppName: true);
                 result.Add(inspected.Window);
             }
             return result.Count < Limits.WindowCount;
@@ -85,10 +86,10 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
         return live.Target;
     }
 
-    private (Window Window, Target Target) Inspect(nint hwnd, Rect bounds, Dictionary<uint, uint> processes)
+    private (Window Window, Target Target) Inspect(nint hwnd, Rect bounds, Dictionary<uint, uint> processes, bool includeAppName = false)
     {
         Win32.GetWindowThreadProcessId(hwnd, out uint pid);
-        var (image, elevated, created) = Process(pid);
+        var (image, elevated, created, path) = Process(pid);
         var title = new StringBuilder(257);
         Win32.GetWindowText(hwnd, title, title.Capacity);
         var className = new StringBuilder(128);
@@ -111,7 +112,8 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
             byHandle[hwnd] = target;
             watched.TryAdd(hwnd, 0);
         }
-        return (Describe(target.Id, title.ToString(), image, elevated, bounds, available), target);
+        return (Describe(target.Id, title.ToString(), image, elevated, bounds, available) with
+        { AppName = available && includeAppName ? DisplayName(image, path) : null }, target);
     }
 
     internal static Window Describe(string id, string title, string image, bool elevated, Rect bounds, bool available) =>
@@ -120,19 +122,35 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
     internal static bool Visible(nint hwnd) => Win32.IsWindowVisible(hwnd) &&
         (Win32.DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) != 0 || cloaked == 0);
 
-    private (string Image, bool Elevated, long Created) Process(uint pid)
+    private static string? DisplayName(string image, string path)
+    {
+        if (image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)) return "File Explorer";
+        if (path.Length == 0 || path.StartsWith(@"\\")) return null;
+        try
+        {
+            var version = FileVersionInfo.GetVersionInfo(path);
+            string? name = version.FileDescription;
+            return string.IsNullOrWhiteSpace(name) ? null : Limits.Cap(name.Trim());
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private (string Image, bool Elevated, long Created, string Path) Process(uint pid)
     {
         nint process = Win32.OpenProcess(0x1000, false, pid);
-        if (process == 0) return ("", true, 0);
+        if (process == 0) return ("", true, 0, "");
         try
         {
             var path = new StringBuilder(32768);
             int length = path.Capacity;
-            string image = Win32.QueryFullProcessImageName(process, 0, path, ref length) ? Path.GetFileName(path.ToString()) : "";
+            string file = Win32.QueryFullProcessImageName(process, 0, path, ref length) ? path.ToString() : "";
             var token = ReadToken(process);
             bool haveIdentity = Win32.GetProcessTimes(process, out long created, out _, out _, out _);
-            return (image, !haveIdentity || integrity is null || token is null ||
-                token.Value.Elevated || token.Value.Integrity > integrity, created);
+            return (Path.GetFileName(file), !haveIdentity || integrity is null || token is null ||
+                token.Value.Elevated || token.Value.Integrity > integrity, created, file);
         }
         finally { Win32.CloseHandle(process); }
     }

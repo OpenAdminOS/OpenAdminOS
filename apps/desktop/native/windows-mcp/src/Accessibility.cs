@@ -167,15 +167,20 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
         "table", "title-bar", "separator", "semantic-zoom", "app-bar"
     ];
 
+    internal static string ReadRole(IElement node)
+    {
+        node.GetControlType(out int type);
+        return type >= 50000 && type < 50000 + Roles.Length ? Roles[type - 50000] : "custom";
+    }
+
     public Element Read(IElement node, int id, int? parentId)
     {
         automation.RequireOwned(node, target);
         node.GetIsPassword(out int password);
-        node.GetControlType(out int type);
         node.GetBoundingRectangle(out Rect bounds);
         node.GetIsEnabled(out int enabled);
         node.GetHasKeyboardFocus(out int focused);
-        string role = type >= 50000 && type < 50000 + Roles.Length ? Roles[type - 50000] : "custom";
+        string role = ReadRole(node);
         string name = "";
         string? value = null;
         string? explorerName = null;

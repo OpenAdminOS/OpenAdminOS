@@ -336,6 +336,9 @@ const api: OpenAdminOSApi = {
   decideDeviceControlApproval: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-approval", id, decision),
   listDeviceControlClickConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-click-confirmations"),
   decideDeviceControlClickConfirmation: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-click-confirmation", id, decision),
+  listDeviceControlActionConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-action-confirmations"),
+  decideDeviceControlActionConfirmation: (id, decision, typedPhrase) =>
+    ipcRenderer.invoke("openadminos:decide-device-control-action-confirmation", id, decision, typedPhrase),
   listDeviceControlSessions: () => ipcRenderer.invoke("openadminos:list-device-control-sessions"),
   stopDeviceControlSession: (id) => ipcRenderer.invoke("openadminos:stop-device-control-session", id),
   getDeviceControlIntroSeen: () => ipcRenderer.invoke("openadminos:get-device-control-intro-seen"),

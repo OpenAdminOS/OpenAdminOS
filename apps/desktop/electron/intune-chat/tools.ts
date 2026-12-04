@@ -650,6 +650,7 @@ export function tenantDataSourceForTool(tool: IntuneChatInvestigationToolName, p
   const values = params && typeof params === "object" ? params as Record<string, unknown> : {};
   if (tool === "graph_get" && typeof values.path === "string") return `graph:${values.path}`;
   if (isPortalChatToolName(tool)) return "third-party:managed-portal";
+  if (isDesktopChatToolName(tool)) return "third-party:windows-desktop";
   if (isSophosReadTool(tool)) return `sophos:${tool}`;
   if (isSplashtopReadTool(tool)) return `splashtop:${tool}`;
   if ((tool === "query_cache" || tool === "count_cached") && typeof values.resource === "string") return `cache:${values.resource}`;
@@ -700,12 +701,24 @@ export function isPortalChatToolName(value: string): value is `mcp__${"windows" 
   return /^mcp__(?:windows|macos)__portal_[a-z_]+$/.test(value);
 }
 
+export interface DesktopChatContext {
+  mode: "read" | "write";
+  tools: PortalChatContext["tools"];
+  call(tool: McpChatToolName, params: unknown, signal?: AbortSignal, waiting?: (message: string) => void): Promise<unknown>;
+}
+
+export function isDesktopChatToolName(value: string): value is `mcp__windows__desktop_${string}` {
+  return /^mcp__windows__desktop_[a-z_]+$/.test(value);
+}
+
 export interface IntuneChatToolContext {
   noteCacheList?: () => void;
   noteTableOmission?: (note: string) => void;
   attachTable?: (table: import("@openadminos/agent-sdk").ChatDataTable) => boolean | void;
   sophos?: SophosChatContext;
   portal?: PortalChatContext;
+  desktop?: DesktopChatContext;
+  onDesktopWaiting?: (message: string) => void;
   timestampLocale?: ChatDateTimeLocale;
   /** The active organization's Splashtop connection, when it has one. */
   splashtop?: SplashtopChatContext;
@@ -951,11 +964,18 @@ export async function executeIntuneChatTool(
     : undefined;
   // An MCP call is traced with the params it wrote and checked, never the model's.
   const written: { args?: Record<string, unknown> } = {};
-  const traceParams = () => (isMcpChatToolName(tool) ? written.args ?? {} : params ?? {});
+  const traceParams = () => {
+    if (isDesktopChatToolName(tool)) {
+      if (!params || typeof params !== "object") return {};
+      const { text: _text, ...fields } = params as Record<string, unknown>;
+      return fields;
+    }
+    return isMcpChatToolName(tool) ? written.args ?? {} : params ?? {};
+  };
   try {
     const result = await executeToolUnchecked(ctx, tool, params, mcpHooks, written);
     // Tenant values this answer has seen can never leave in a later MCP query.
-    if (TENANT_RESULT_TOOLS.has(tool)) {
+    if (TENANT_RESULT_TOOLS.has(tool) || isDesktopChatToolName(tool)) {
       if (ctx.tenantObservations) collectTenantValues(result, ctx.tenantObservations);
       if (ctx.mcp) collectTenantValues(result, ctx.mcp.tenantValues);
     }
@@ -1103,6 +1123,12 @@ function executeToolUnchecked(
       throw new Error("Portal control is unavailable. Check the Marketplace install and active organization, then ask again.");
     }
     return ctx.portal.call(tool, params, ctx.signal);
+  }
+  if (isDesktopChatToolName(tool)) {
+    if (!ctx.desktop?.tools.some((entry) => entry.name === tool)) {
+      throw new Error("Windows desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.");
+    }
+    return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting);
   }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
   if (isSophosReadTool(tool)) {
@@ -2098,6 +2124,7 @@ function summarizeToolResult(
   result: unknown,
 ): string {
   const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
+  if (isDesktopChatToolName(tool)) return "Windows MCP responded.";
   if (isPortalChatToolName(tool)) return Array.isArray(record.awaitingRunIds) && record.awaitingRunIds.length
     ? "Portal request is waiting for the admin to review it in Runs."
     : "Managed portal responded.";
@@ -2172,6 +2199,7 @@ export function summarizeToolCallForProgress(
 ): string {
   const record = params && typeof params === "object" ? params as Record<string, unknown> : {};
   if (isPortalChatToolName(tool)) return "Using the managed portal.";
+  if (isDesktopChatToolName(tool)) return "Using Windows MCP on this device.";
   if (isMcpChatToolName(tool)) return mcp ? `Asking ${mcp.serverName} at ${mcp.host}: ${mcp.tool}.` : `Calling ${tool}.`;
   if (tool === "web_search") return "Researching public sources with OpenAI.";
   if (isSophosReadTool(tool)) return "Reading Sophos Central.";

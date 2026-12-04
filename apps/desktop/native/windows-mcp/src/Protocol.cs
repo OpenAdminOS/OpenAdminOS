@@ -9,7 +9,8 @@ internal sealed record Hello(string Nonce, string[] BlockedApps, int ParentPid);
 
 internal interface IDesktop : IDisposable
 {
-    JsonNode? Call(string name, JsonElement args);
+    JsonNode? Call(string name, JsonElement args, string? expectedImage = null);
+    void ReviewPending(bool pending);
     void Overlay(string? windowId);
 }
 
@@ -128,17 +129,21 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                 case "tools/list":
                     result = ToolCatalog.List();
                     break;
+                case "oaos/review-pending":
+                    RequireNonce(args);
+                    var pending = args.Get("pending").ValueKind;
+                    if (pending is not (JsonValueKind.True or JsonValueKind.False)) throw Refusal.Invalid();
+                    desktop!.ReviewPending(pending == JsonValueKind.True);
+                    result = new JsonObject { ["ok"] = true };
+                    break;
                 case "tools/call":
-                    string? supplied = args.Get("_meta").Get("oaosNonce").AsString();
-                    if (supplied is null || !CryptographicOperations.FixedTimeEquals(
-                        Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(hello.Nonce)))
-                        throw new Refusal("bad-nonce", "Restart the desktop control session to reconnect the helper.");
+                    RequireNonce(args);
                     string? tool = args.Get("name").AsString();
                     if (tool is null || !ToolCatalog.Names.Contains(tool))
                         throw new Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.");
                     var toolArgs = args.Get("arguments");
                     ToolCatalog.Validate(tool, toolArgs);
-                    var data = desktop!.Call(tool, toolArgs);
+                    var data = desktop!.Call(tool, toolArgs, args.Get("_meta").Text("expectedImage", 260, true));
                     result = new JsonObject
                     {
                         ["content"] = new JsonArray(new JsonObject
@@ -157,6 +162,14 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
         }
         Send(new JsonObject { ["id"] = id, ["result"] = result });
         return false;
+    }
+
+    private void RequireNonce(JsonElement args)
+    {
+        string? supplied = args.Get("_meta").Get("oaosNonce").AsString();
+        if (supplied is null || !CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(supplied), Encoding.UTF8.GetBytes(hello!.Nonce)))
+            throw new Refusal("bad-nonce", "Restart the desktop control session to reconnect the helper.");
     }
 
     internal void Event(string type, string? value = null)

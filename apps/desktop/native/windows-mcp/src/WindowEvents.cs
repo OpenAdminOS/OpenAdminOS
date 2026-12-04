@@ -19,7 +19,8 @@ internal sealed class WindowEvents : IDisposable
     private readonly WinEvent winEvent;
     private readonly nint[] frame = new nint[4];
     private volatile Target? active;
-    private int interrupted;
+    private int interrupted, reviewPending;
+    private readonly uint parentPid;
     private long foregroundChanges;
     private uint uiThreadId, hookThreadId;
     private nint pill, listener;
@@ -33,9 +34,10 @@ internal sealed class WindowEvents : IDisposable
     private delegate nint HookProc(int code, nuint wparam, nint lparam);
     internal delegate void WinEvent(nint hook, uint type, nint hwnd, int objectId, int childId, uint thread, uint time);
 
-    internal WindowEvents(Action<string, string?> emit, Action<nint> invalidate)
+    internal WindowEvents(Action<string, string?> emit, Action<nint> invalidate, int parentPid)
     {
         this.emit = emit;
+        this.parentPid = (uint)parentPid;
         this.invalidate = invalidate;
         wndProc = ProcessWindowMessage;
         keyboard = KeyboardInput;
@@ -58,11 +60,15 @@ internal sealed class WindowEvents : IDisposable
         if (!PostThreadMessage(uiThreadId, OverlayMessage, 0, 0)) throw Refusal.Unavailable();
     }
 
+    internal static void EnsureMessageQueue() => PeekMessage(out _, 0, 0, 0, 0);
+
     internal long ForegroundChanges => Interlocked.Read(ref foregroundChanges);
+
+    internal void SetReviewPending(bool pending) => Volatile.Write(ref reviewPending, pending ? 1 : 0);
 
     internal void RequireInput()
     {
-        if (!canShow || !hooksInstalled || Volatile.Read(ref interrupted) != 0 || !Win32.IsDefaultInputDesktop())
+        if (!canShow || !hooksInstalled || Volatile.Read(ref interrupted) != 0 || Volatile.Read(ref reviewPending) != 0 || !Win32.IsDefaultInputDesktop())
             throw new Refusal("not-allowed", "Desktop control is paused. Unlock Windows and start a new desktop control session.");
     }
 
@@ -163,7 +169,14 @@ internal sealed class WindowEvents : IDisposable
 
     private void RealInput(string device)
     {
-        if (active is not null) Volatile.Write(ref interrupted, 1);
+        if (Volatile.Read(ref reviewPending) != 0) return;
+        Win32.GetWindowThreadProcessId(Win32.GetForegroundWindow(), out uint foregroundPid);
+        if (foregroundPid == parentPid) return;
+        if (active is not null)
+        {
+            if (Interlocked.Exchange(ref interrupted, 1) == 0) QueueEvent("real-input", device);
+            return;
+        }
         long now = Environment.TickCount64;
         if (now - lastRealInput < 500) return;
         lastRealInput = now;

@@ -78,14 +78,14 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
   const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
   const [expired, setExpired] = useState(false);
   const region = useRef<HTMLDivElement>(null);
-  const pendingApprovals = approvals.items.filter((item) => item.conversationId === conversationId);
+  const pendingApprovals = approvals.items.filter((item): item is PortalApproval => item.surface === "portal" && item.conversationId === conversationId);
   const pendingClicks = clicks.items.filter((item) => item.session.conversationId === conversationId);
   const lastApproval = useRef<DeviceControlApproval | undefined>(undefined);
   const lastId = pendingClicks.at(-1)?.id ?? pendingApprovals.at(-1)?.id;
 
   useEffect(() => {
     const previous = lastApproval.current;
-    const next = approvals.items.filter((item) => item.conversationId === conversationId).at(-1);
+    const next = approvals.items.filter((item) => item.surface === "portal" && item.conversationId === conversationId).at(-1);
     if (next) setExpired(false);
     else if (previous && Date.parse(previous.expiresAt) <= Date.now()) setExpired(true);
     lastApproval.current = next;
@@ -128,7 +128,9 @@ function ReviewError({ message, onDismiss }: { message: string; onDismiss?: () =
 
 type ReportError = (id: string, message: string | null) => void;
 
-function ApprovalCard({ approval, onError }: { approval: DeviceControlApproval; onError: ReportError }) {
+type PortalApproval = Extract<DeviceControlApproval, { surface: "portal" }>;
+
+function ApprovalCard({ approval, onError }: { approval: PortalApproval; onError: ReportError }) {
   const destination = approval.provider.destination ?? approval.provider.name;
   const hosted = approval.provider.kind === "hosted";
   const expiry = Date.parse(approval.expiresAt);

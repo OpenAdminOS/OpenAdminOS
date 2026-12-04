@@ -80,7 +80,8 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
         <p className="text-pretty">{server.description}</p>
         <PropertyPanel rows={[
           ["Portal", <PropertyChip>Available</PropertyChip>],
-          ["Desktop", <PropertyChip>Not in this build</PropertyChip>],
+          ["Desktop", <PropertyChip>{server.surfaces.desktop === "available" ? "Available" : "Not in this build"}</PropertyChip>],
+          ...(server.desktopMode ? [["Desktop mode", <PropertyChip>{({ write: "Write", read: "Read only", off: "Off" })[server.desktopMode]}</PropertyChip>] as const] : []),
           ["Portals", server.portals.map((portal) => <PropertyChip key={portal.id}>{portal.name}</PropertyChip>)],
           ["Data destination", server.dataDestination],
         ]} />
@@ -91,6 +92,7 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
           </ul>
         </section>
         {server.installed && server.portalUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.portalUnavailableReason}</p> : null}
+        {server.installed && server.desktopUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.desktopUnavailableReason}</p> : null}
         {review ? (
           <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3">
             <input type="checkbox" className="mt-0.5" checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)} />

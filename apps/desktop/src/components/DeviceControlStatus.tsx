@@ -30,7 +30,7 @@ export function DeviceControlStatus() {
     setFailure(null);
     try {
       const pending = api?.stopDeviceControlSession?.(id);
-      if (!pending) throw new Error("Use Stop in the portal indicator.");
+      if (!pending) throw new Error("Use Stop in the device control indicator.");
       await pending;
     } catch (caught) {
       setFailure(ipcErrorMessage(caught));
@@ -43,7 +43,10 @@ export function DeviceControlStatus() {
   return (
     <div className="app-region-no-drag flex min-w-0 flex-col justify-center gap-1 px-3 py-1.5 text-[11px] leading-4 text-[var(--color-text-soft)] min-[1150px]:ml-auto min-[1150px]:max-w-[32%]">
       {items.map((session) => {
-        const label = `${session.mcp.name} is using ${session.portal.name} · ${deviceControlMode(session.mode)}`;
+        const target = session.surface === "desktop"
+          ? `controlling ${session.target?.name ?? "this device"}`
+          : `using ${session.portal.name}`;
+        const label = `${session.mcp.name} is ${target} · ${deviceControlMode(session.mode)}`;
         return (
           <div key={session.id} className="flex min-w-0 items-center justify-end gap-2">
             <span role="status" title={label} className="truncate">{label}</span>
@@ -53,7 +56,7 @@ export function DeviceControlStatus() {
       })}
       {error || failure ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-[var(--color-danger)]">
-          <span className="text-pretty">{failure ?? error} {failure && items.length ? "Try Stop again or use the portal indicator." : null}</span>
+          <span className="text-pretty">{failure ?? error} {failure && items.length ? "Try Stop again or use the device control indicator." : null}</span>
           {failure ? <Button size="sm" variant="ghost" className="text-xs!" onClick={() => setFailure(null)}>Dismiss</Button> : null}
           {error ? <Button size="sm" variant="secondary" className="text-xs!" onClick={reload}>Retry</Button> : null}
         </div>
