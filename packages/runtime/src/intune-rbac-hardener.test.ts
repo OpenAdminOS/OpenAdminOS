@@ -8,6 +8,7 @@ import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
 import { approverGroup, contosoHardenerEvidence, contosoHardenerSettings } from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
 import { agentTemplateToRegistrySummary, parseAgentTemplate } from "./agent-template.js";
 import { loadAgentModule } from "./index.js";
+import { noopLlm } from "./llm-ollama.js";
 import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
 import { createSandboxBroker } from "./sandbox-broker.js";
 
@@ -41,9 +42,9 @@ function context(writes: GraphRequestInput[]): RunContext {
       return { value: values.get(input.path) };
     },
   } as unknown as RunGraphApi;
-  return { agent, graph, settings: contosoHardenerSettings, realWrites: true, log() {},
+  return { agent, graph, providerId: "ollama", llm: noopLlm, settings: contosoHardenerSettings, realWrites: true, log() {},
     async step(_label, _detail, fn) { return fn(); },
-  } as RunContext;
+  };
 }
 
 test("only the verified bundled hardener can enter the script write flow", async () => {
