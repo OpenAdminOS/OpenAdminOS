@@ -214,7 +214,7 @@
         "maxActions": 8
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
-      "manifestSha256": "010594e0c5efef3c1a084840a0a13ef909631dbd04f9c262760e2bc36e32f405"
+      "manifestSha256": "3bd0517c50c37fd67991bba60c11079a8dfa13700624a4250b09d4094d2d1bcf"
     },
     {
       "id": "offboarding-agent",

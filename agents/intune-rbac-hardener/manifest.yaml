@@ -43,6 +43,14 @@ skills:
       path: /deviceManagement/roleAssignments
       scopes:
         - DeviceManagementRBAC.Read.All
+  - id: read_role_assignment
+    format: graph
+    label: Read role assignment details
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments/{id}
+      scopes:
+        - DeviceManagementRBAC.Read.All
   - id: read_scope_tags
     format: graph
     label: Read scopeTags

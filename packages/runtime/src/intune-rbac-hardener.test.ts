@@ -37,6 +37,10 @@ function context(writes: GraphRequestInput[]): RunContext {
         if (input.path.endsWith("operationApprovalPolicies")) throw new Error("Intune refused the policy.");
         return { id: "created-role-id" };
       }
+      if (input.path === "/deviceManagement/roleAssignments/contoso-approver-assignment") {
+        assert.equal(input.query?.$expand, "roleDefinition");
+        return { ...evidence.roleAssignments[0], roleDefinition: { id: "contoso-role", rolePermissions: [] } };
+      }
       if (input.path === `/groups/${approverGroup}`) return evidence.groups[0];
       if (!values.has(input.path)) throw new Error(`Unexpected fixture read ${input.path}`);
       return { value: values.get(input.path) };

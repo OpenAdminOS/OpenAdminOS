@@ -15,7 +15,7 @@ export function contosoHardenerEvidence() {
     userPrincipalName: `approver${index + 1}@contoso.onmicrosoft.com`,
   }));
   return {
-    roleDefinitions: [], roleAssignments: [{ displayName: "Contoso approver assignment", members: [approverGroup] }], scopeTags: [], maaPolicies: [],
+    roleDefinitions: [], roleAssignments: [{ id: "contoso-approver-assignment", roleDefinition: null, roleScopeTagIds: [], displayName: "Contoso approver assignment", members: [approverGroup] }], scopeTags: [], maaPolicies: [],
     entraDefinitions: [{ id: roleDefinitionId, templateId: roleDefinitionId }],
     entraAssignments: users.map(principal => ({ principal, principalId: principal.id, roleDefinitionId, directoryScopeId: "/" })),
     users, groups: [{ id: approverGroup, securityEnabled: true, mailEnabled: false, members: users, directMembers: users }], coverageGaps: [],

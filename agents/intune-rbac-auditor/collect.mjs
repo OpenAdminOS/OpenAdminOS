@@ -205,7 +205,9 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
   // Count each planned relationship query, including the optional PIM group query.
   let budget = FANOUT_LIMIT - relationshipRequests;
   const withinBudget = references.filter(reference => {
-    const cost = reference.kind === "group" ? 4 : 2;
+    const cost = reference.kind === "app" ? 2 : rbacOnly
+      ? 2 + Number(directMemberGroupIds.includes(reference.id))
+      : 4;
     if (budget < cost) return false;
     budget -= cost;
     return true;

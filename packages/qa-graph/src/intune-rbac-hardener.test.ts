@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { PERMISSIONS } from "../../../agents/intune-rbac-auditor/access.mjs";
 import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
 import { approverGroup, approverOne, contosoHardenerEvidence, contosoHardenerSettings } from "../fixtures/intune-rbac-hardener-contoso.mjs";
 
@@ -12,6 +14,7 @@ describe("Intune RBAC hardener plans", () => {
     assert.deepEqual(plan.actions.map(action => action.id), ["server-operations-role", "maa-deviceAction"]);
     assert.equal(plan.confirmationPhrase, "APPLY 2 RBAC CHANGES");
     assert.ok(plan.actions.every(action => action.request?.method === "POST"));
+    assert.equal((plan.actions[0]?.request?.body as Record<string, unknown>)["@odata.type"], "#microsoft.graph.deviceAndAppManagementRoleDefinition");
     assert.doesNotMatch(JSON.stringify(plan.actions[0]?.request?.body), /_Wipe|_Retire|_Delete/);
     assert.match(plan.actions[1]?.description ?? "", /expire after 3 days.*no notifications/);
   });
@@ -27,8 +30,8 @@ describe("Intune RBAC hardener plans", () => {
     assert.throws(() => buildPlan({ ...evidence, groups: [] }, roleSettings), /membership could not be verified/);
     const nested = contosoHardenerEvidence();
     nested.groups[0]!.directMembers = [];
-    assert.throws(() => buildPlan(nested, roleSettings), /direct members/);
-    assert.throws(() => buildPlan({ ...contosoHardenerEvidence(), roleAssignments: [] }, roleSettings), /assigned directly/);
+    assert.throws(() => buildPlan(nested, roleSettings), /two enabled human approvers/);
+    assert.equal(buildPlan({ ...contosoHardenerEvidence(), roleAssignments: [] }, roleSettings).actions.length, 1);
   });
 
   it("refuses a Roles approver group assigned only Roles Read even with all scope tags", () => {
@@ -46,7 +49,25 @@ describe("Intune RBAC hardener plans", () => {
         roleDefinitionId: definition.id,
         roleScopeTagIds: [],
       }],
-    }, roleSettings), /Approval for Multi Admin Approval permission.*Intune Administrator/);
+    }, roleSettings), /Approval for Multi Admin Approval permission/);
+  });
+
+  it("accepts a group role with approval permission and Default tag access", () => {
+    const evidence = contosoHardenerEvidence();
+    const permissions = [{ actions: [], resourceActions: [{ allowedResourceActions: [PERMISSIONS.maaApproval] }] }];
+    const roleDefinition = { id: "contoso-approval-role", permissions, rolePermissions: permissions };
+    const assignment = { ...evidence.roleAssignments[0], roleDefinition };
+    const delegated = { ...evidence, entraAssignments: [],
+      roleAssignments: [{ ...assignment, roleScopeTagIds: ["0", "contoso-tag"] }] };
+    assert.equal(buildPlan(delegated, roleSettings).actions.length, 1);
+    assert.equal(buildPlan({ ...delegated, roleDefinitions: [roleDefinition], roleAssignments: [
+      { ...assignment, roleDefinition: null, roleDefinitionId: roleDefinition.id, roleScopeTagIds: [] },
+    ] }, roleSettings).actions.length, 1);
+    assert.throws(() => buildPlan({ ...delegated,
+      roleAssignments: [{ ...assignment, roleScopeTagIds: ["contoso-tag"] }],
+    }, roleSettings), /two enabled human approvers/);
+    evidence.groups[0]!.directMembers = evidence.users.slice(0, 1);
+    assert.throws(() => buildPlan(delegated, roleSettings), /two enabled human approvers/);
   });
 
   it("protects Global Administrators and explicit break-glass principals", () => {
@@ -84,10 +105,26 @@ describe("Intune RBAC hardener plans", () => {
     assert.throws(() => buildPlan(evidence, settings), /server device group object ID/);
     const plan = buildPlan(evidence, { ...settings, serverDeviceGroupId: approverGroup });
     assert.equal(plan.actions[1]?.request?.path, "/deviceManagement/roleScopeTags/{createdScopeTagId}/assign");
+    assert.deepEqual(plan.actions[1]?.request?.body, {
+      assignments: [{
+        "@odata.type": "#microsoft.graph.roleScopeTagAutoAssignment",
+        target: {
+          "@odata.type": "#microsoft.graph.scopeTagGroupAssignmentTarget",
+          deviceAndAppManagementAssignmentFilterType: "none", targetType: "device", entraObjectId: approverGroup,
+        },
+      }],
+    });
     evidence.scopeTags.push({ id: "1", displayName: "Workstations" });
     const helpdesk = buildPlan(evidence, { steps: "workstation-helpdesk-role",
       memberGroupIds: approverGroup, workstationGroupId: approverGroup, workstationScopeTagId: "1" });
     assert.equal(helpdesk.actions[1]?.request?.path, "/deviceManagement/roleAssignments");
+    const operations = new Set(JSON.parse(readFileSync(new URL("../fixtures/intune-resource-operations.json", import.meta.url), "utf8")));
+    const roleBody = helpdesk.actions[0]?.request?.body as {
+      rolePermissions: Array<{ resourceActions: Array<{ allowedResourceActions: string[] }> }>;
+    };
+    for (const entry of roleBody.rolePermissions.flatMap(permission => permission.resourceActions)) {
+      assert(entry.allowedResourceActions.every(id => operations.has(id)));
+    }
     assert.match(JSON.stringify(helpdesk.actions[1]?.request?.body), /resourceScope.*roleScopeTagIds.*createdRoleId/);
   });
 });

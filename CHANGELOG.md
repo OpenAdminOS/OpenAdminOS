@@ -18,7 +18,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Fixed the Intune RBAC audit to include scope tag auto-assignment groups and report unread assignments as coverage gaps.
 - Fixed Intune RBAC role and device scope-tag reads, and reported when unread tags make device access results an upper bound.
-- The Intune RBAC Hardener verifies Multi Admin Approval eligibility before planning a Roles approval policy.
+- The Intune RBAC Hardener recognizes delegated approval roles with Default scope tag access and sends the correct types for role creation and scope-tag auto-assignment.
 
 ### Security
 

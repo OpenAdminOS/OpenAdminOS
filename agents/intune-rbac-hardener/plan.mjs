@@ -1,4 +1,4 @@
-import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
+import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
 import { collectEvidence } from "../intune-rbac-auditor/collect.mjs";
 
 const ROOT = "/deviceManagement";
@@ -89,10 +89,16 @@ export function buildPlan(evidence, settings) {
     const directory = directoryAdmins();
     const users = new Map(requireCollection("users").map(person => [person.id.toLowerCase(), person]));
     const protectedAccounts = new Set(normalized.breakGlass);
-    const directlyAssigned = new Set();
+    const assignedApproverGroups = new Set();
     if (roleApprovers) {
+      const definitions = new Map((evidence.roleDefinitions ?? []).map(role => [role.id, role]));
+      const approval = PERMISSIONS.maaApproval.toLowerCase();
       for (const assignment of requireCollection("roleAssignments")) {
-        for (const id of assignment.members ?? []) directlyAssigned.add(id.toLowerCase());
+        const tags = assignment.roleScopeTagIds;
+        if (!Array.isArray(tags) || (tags.length && !tags.includes("0"))) continue;
+        const role = assignment.roleDefinition ?? definitions.get(assignment.roleDefinitionId);
+        if (!permissionsFor(role).includes(approval)) continue;
+        for (const id of assignment.members ?? []) assignedApproverGroups.add(id.toLowerCase());
       }
     }
     for (const id of groupIds) {
@@ -102,7 +108,7 @@ export function buildPlan(evidence, settings) {
       const group = groups.get(id);
       const direct = new Set((group.directMembers ?? []).map(member => member.id.toLowerCase()));
       const verifiedApproverGroup = roleApprovers && group.mailEnabled === false &&
-        directlyAssigned.has(id) && !evidence.coverageGaps?.some(gap => gap.source === `Direct group members ${id}`);
+        Array.isArray(group.directMembers) && !evidence.coverageGaps?.some(gap => gap.source === `Direct group members ${id}`);
       for (const entry of groupMembers) {
         const memberId = entry.id.toLowerCase();
         const user = users.get(memberId);
@@ -112,13 +118,12 @@ export function buildPlan(evidence, settings) {
             protectedAccounts.has(upn.toLowerCase()) || emergencyNamed) {
           refuse(`Group ${id} contains a Global Administrator or break-glass account. Choose a group without protected members and run again.`);
         }
-        // TODO(ugur): Which resource action identifies Approval for Multi Admin Approval so we can also verify custom roles with all scope tags?
         if (verifiedApproverGroup && direct.has(memberId) && user?.accountEnabled === true &&
             entry["@odata.type"] === "#microsoft.graph.user" &&
-            directory.get(memberId)?.has("Intune Administrator")) enabled.add(memberId);
+            (directory.get(memberId)?.has("Intune Administrator") || assignedApproverGroups.has(id))) enabled.add(memberId);
       }
       if (roleApprovers && enabled.size < 2) {
-        refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with the Approval for Multi Admin Approval permission. The hardener currently verifies this through the tenant-wide Intune Administrator role. Use a non-mail-enabled security group assigned directly to an Intune role and verify its direct members, then run again.`);
+        refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with the Approval for Multi Admin Approval permission. Use a non-mail-enabled security group with tenant-wide Intune Administrators or assign the group an Intune role that grants the approval permission with Default scope tag access.`);
       }
     }
   }
@@ -152,7 +157,7 @@ export function buildPlan(evidence, settings) {
       }
       if (existing) skippedName(displayName);
       else create(id, `Create ${displayName}`, PATHS.role, {
-        "@odata.type": "#microsoft.graph.roleDefinition", displayName, isBuiltIn: false,
+        "@odata.type": "#microsoft.graph.deviceAndAppManagementRoleDefinition", displayName, isBuiltIn: false,
         rolePermissions: [{ resourceActions: [{ allowedResourceActions }] }],
         ...(tags ? { roleScopeTagIds: tags } : {}),
       }, `Custom role: ${displayName}\nPermissions: ${allowedResourceActions.map(action => action.replace("Microsoft.Intune_", "").replace("_", " / ")).join(", ")}${tags ? `\nScope tag: ${tags[0]}` : ""}`);
@@ -173,8 +178,11 @@ export function buildPlan(evidence, settings) {
       checkGroups([entraObjectId]);
       create(id, `Create ${name} scope tag`, PATHS.tag, { displayName: name }, `Scope tag: ${name}`);
       create(id + "-assignment", `Assign ${name} scope tag`, PATHS.autoAssignment, {
-        assignments: [{ target: { "@odata.type": "#microsoft.graph.scopeTagGroupAssignmentTarget",
-          deviceAndAppManagementAssignmentFilterType: "none", targetType: "device", entraObjectId } }],
+        assignments: [{
+          "@odata.type": "#microsoft.graph.roleScopeTagAutoAssignment",
+          target: { "@odata.type": "#microsoft.graph.scopeTagGroupAssignmentTarget",
+            deviceAndAppManagementAssignmentFilterType: "none", targetType: "device", entraObjectId },
+        }],
       }, `Device group: ${entraObjectId}`);
     } else {
       const { policyType } = blueprint;
