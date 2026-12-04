@@ -32,8 +32,10 @@ This agent runs `agent.mjs` inside the experimental `mxc` sandbox. The Graph and
 | Step | Graph call | Scopes |
 | --- | --- | --- |
 | Read devices | `GET /deviceManagement/managedDevices` | `DeviceManagementManagedDevices.Read.All` |
+| Read device scope tags | `GET /deviceManagement/managedDevices/{id}` | `DeviceManagementManagedDevices.Read.All` |
 | Read roleDefinitions | `GET /deviceManagement/roleDefinitions` | `DeviceManagementRBAC.Read.All` |
 | Read roleAssignments | `GET /deviceManagement/roleAssignments` | `DeviceManagementRBAC.Read.All` |
+| Read role assignment details | `GET /deviceManagement/roleAssignments/{id}` | `DeviceManagementRBAC.Read.All` |
 | Read scopeTags | `GET /deviceManagement/roleScopeTags` | `DeviceManagementRBAC.Read.All` |
 | Read maaPolicies | `GET /deviceManagement/operationApprovalPolicies` | `DeviceManagementRBAC.Read.All` |
 | Read scriptPolicies | `GET /deviceManagement/deviceManagementScripts` | `DeviceManagementScripts.Read.All` |

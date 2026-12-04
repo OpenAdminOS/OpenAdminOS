@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ACTIONS, buildAudit, coversDevice } from "../../../agents/intune-rbac-auditor/access.mjs";
+import { ACTIONS, PERMISSIONS, buildAudit, coversDevice } from "../../../agents/intune-rbac-auditor/access.mjs";
 import { collectEvidence, SOURCES } from "../../../agents/intune-rbac-auditor/collect.mjs";
 import { contosoRbacEvidence, observedAt, settings } from "../fixtures/intune-rbac-contoso.mjs";
 
@@ -59,7 +60,11 @@ test("expired, scoped and untrusted Entra assignments do not bypass Intune", () 
   assert.throws(() => buildAudit(evidence, settings, observedAt, { target: "missing", action: "wipe" }), /Device was not found/);
 });
 
-const allDevicesTarget = { "@odata.type": "#microsoft.graph.allDevicesAssignmentTarget" };
+const allDevicesTarget = {
+  "@odata.type": "#microsoft.graph.allDevicesAssignmentTarget",
+  deviceAndAppManagementAssignmentFilterId: "00000000-0000-0000-0000-000000000000",
+  deviceAndAppManagementAssignmentFilterType: "none",
+};
 const deploymentFilter = {
   deviceAndAppManagementAssignmentFilterId: "contoso-filter",
   deviceAndAppManagementAssignmentFilterType: "include",
@@ -109,16 +114,19 @@ test("collector follows beta nextLink, bounds fan-out and keeps optional failure
     }
     if (request.path === SOURCES.devices![0]) return { value: [{ id: "pc" }] };
     if (request.path === SOURCES.roleAssignments![0]) return { value: [{
+      id: "contoso-assignment", roleDefinition: null,
       members: Array.from({ length: 151 }, (_, index) => `contoso-${index}`),
     }] };
+    if (request.path.endsWith("/contoso-assignment")) throw new Error("HTTP 404");
     if (/^\/groups\/[^/]+$/.test(request.path)) return { id: request.path.split("/").at(-1), isAssignableToRole: false };
     return { value: [] };
   }, {}, { now: observedAt });
   assert.equal((evidence.devices as unknown[]).length, 2);
   assert.equal(peak, 4);
-  assert.equal((evidence.groups as unknown[]).length, 150);
-  assert.equal(seen.filter(path => path.startsWith("/groups/") || path === SOURCES.groupEligibility![0]).length, 600);
+  assert.equal((evidence.groups as unknown[]).length, 149);
+  assert.equal(seen.filter(path => path.startsWith("/groups/") || path === SOURCES.groupEligibility![0]).length, 596);
   assert(!seen.includes("/groups"));
+  assert(evidence.coverageGaps.some(gap => gap.source === "Intune role assignment contoso-assignment" && /404/.test(gap.reason)));
   assert(evidence.coverageGaps.some(gap => gap.source === "PIM eligibility"));
   assert(evidence.coverageGaps.some(gap => gap.reason === "Fan-out capped at 600 relationship reads"));
 });
@@ -162,4 +170,72 @@ test("collector reports unavailable PIM licensing separately from consent", asyn
     return { value: [] };
   });
   assert(evidence.coverageGaps.some(gap => gap.source === "PIM eligibility" && /license/.test(gap.reason)));
+});
+
+
+test("Intune actions and audited hardening blueprints use resource operation IDs", () => {
+  const valid = new Set(JSON.parse(readFileSync(new URL("../fixtures/intune-resource-operations.json", import.meta.url), "utf8")));
+  const report = buildAudit(contosoRbacEvidence(), settings, observedAt);
+  const blueprints = report.hardeningPlan.flatMap(step =>
+    (step.blueprint as { allowedResourceActions?: string[] } | undefined)?.allowedResourceActions ?? []);
+  assert(blueprints.length > 0);
+  for (const action of [...Object.values(ACTIONS), ...Object.values(PERMISSIONS).flat(), ...blueprints]) {
+    assert(valid.has(action), `Unknown Intune resource operation: ${action}`);
+  }
+});
+
+test("unknown device tags preserve possible access and qualify tag-based classification", () => {
+  const evidence = contosoRbacEvidence();
+  assert(Array.isArray(evidence.devices));
+  const report = buildAudit({
+    ...evidence, devices: evidence.devices.map(device => device.id === "pc" ? { ...device, roleScopeTagIds: null } : device),
+  }, { ...settings, serverScopeTagIds: ["0"] }, observedAt, { target: "pc", action: "wipe" });
+  assert(coversDevice({ scopeType: "allDevices", roleScopeTagIds: ["0"] }, { roleScopeTagIds: null }, new Map(), new Map()));
+  assert(report.access.pc?.some(row => row.principal.id === "merge" && row.bucket === "direct-intune"));
+  assert(!report.access["any-server"]?.some(row => row.principal.id === "merge" && row.bucket === "direct-intune"));
+  assert.match(report.coverageGaps.find(gap => gap.source === "Device scope tags")?.reason ?? "",
+    /1 device.*unread scope tags.*upper bounds.*Server classification by scope tag/);
+});
+
+test("device tag reads use a separate cap and prioritize the exact target and servers", async () => {
+  const devices = Array.from({ length: 1002 }, (_, index) => ({
+    id: `contoso-${index}`, deviceName: `Contoso PC ${index}`, roleScopeTagIds: [],
+    skuFamily: index === 1000 ? "Server" : "Enterprise",
+  }));
+  const reads: string[] = [];
+  const evidence = await collectEvidence(async ({ path, query }) => {
+    if (path === SOURCES.devices![0]) return { value: devices };
+    if (path === SOURCES.win32Apps![0]) {
+      assert.equal(query?.$filter, "isof('microsoft.graph.win32LobApp')");
+    }
+    if (path.startsWith("/deviceManagement/managedDevices/")) {
+      const id = path.split("/").at(-1)!;
+      reads.push(id);
+      assert.equal(query?.$select, "id,roleScopeTagIds");
+      return { id, roleScopeTagIds: ["contoso-tag"] };
+    }
+    return { value: [] };
+  }, { targetDevice: "Contoso PC 1001" });
+  assert.equal(reads.length, 1000);
+  assert.deepEqual(reads.slice(0, 2), ["contoso-1001", "contoso-1000"]);
+  const tagged = evidence.devices as Array<{ roleScopeTagIds: string[] | null }>;
+  assert.deepEqual(tagged[1000]?.roleScopeTagIds, ["contoso-tag"]);
+  assert.equal(tagged[999]?.roleScopeTagIds, null);
+});
+
+test("cloud-attach script permission grants a possible SYSTEM path on Configuration Manager devices", () => {
+  const evidence = contosoRbacEvidence();
+  assert(Array.isArray(evidence.devices));
+  const report = buildAudit({
+    ...evidence,
+    devices: evidence.devices.map(device => device.id === "srv" ? { ...device, managementAgent: "configurationManagerClient" } : device),
+    roleAssignments: [{
+      id: "contoso-cloud-attach", members: ["helpdesk-operators"], scopeType: "allDevices",
+      roleDefinition: { id: "contoso-cloud-attach-role", rolePermissions: [
+        { resourceActions: [{ allowedResourceActions: [PERMISSIONS.cloudAttachScript] }] },
+      ] },
+    }],
+  }, settings, observedAt);
+  assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.bucket === "escalation"));
+  assert(!report.access["any-tier0"]?.some(row => row.principal.id === "helpdesk" && row.bucket === "escalation"));
 });

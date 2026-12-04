@@ -32,6 +32,13 @@ skills:
       method: GET
       path: /deviceManagement/managedDevices
       scopes: ["DeviceManagementManagedDevices.Read.All"]
+  - id: read_device_tags
+    format: graph
+    label: Read device scope tags
+    settings:
+      method: GET
+      path: /deviceManagement/managedDevices/{id}
+      scopes: ["DeviceManagementManagedDevices.Read.All"]
   - id: read_role_definitions
     format: graph
     label: Read roleDefinitions
@@ -45,6 +52,13 @@ skills:
     settings:
       method: GET
       path: /deviceManagement/roleAssignments
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_role_assignment
+    format: graph
+    label: Read role assignment details
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments/{id}
       scopes: ["DeviceManagementRBAC.Read.All"]
   - id: read_scope_tags
     format: graph

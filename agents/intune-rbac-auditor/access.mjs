@@ -10,15 +10,17 @@ export const ACTIONS = {
 
 export const PERMISSIONS = {
   ...ACTIONS,
-  remediation: remote("RunRemediation"),
+  remediation: remote("OnDemandProactiveRemediation"),
+  cloudAttachScript: "Microsoft.Intune_CloudAttach_ScriptActions",
+  maaApproval: "Microsoft.Intune_MultiAdminApproval_ApprovalForMultiAdminApproval",
   scripts: operations("DeviceConfigurations", ["Create", "Update", "Delete", "Assign"]),
   apps: operations("MobileApps", ["Create", "Update", "Delete", "Assign"]),
   roles: operations("Roles", ["Create", "Update", "Delete", "Assign"]),
   serverOperations: [
     ...operations("ManagedDevices", ["Read", "Update", "ViewReports"]),
     ...operations("Organization", ["Read"]),
-    ...["SyncDevices", "RebootNow", "CollectDiagnostics", "RotateBitLockerKeys",
-      "RotateLocalAdminPassword", "WindowsDefenderScan"].map(remote),
+    ...["SyncDevice", "RebootNow", "DeviceLogs", "RotateBitLockerKeys",
+      "RotateLocalAdminPassword", "WindowsDefender"].map(remote),
   ],
 };
 
@@ -96,6 +98,7 @@ function matchesPattern(value, pattern) {
 }
 
 function scopeTags(record) {
+  if (record.roleScopeTagIds === null) return [];
   return array(record.roleScopeTagIds).length ? record.roleScopeTagIds : ["0"];
 }
 
@@ -125,7 +128,7 @@ function memberInScope(device, group) {
 
 export function coversDevice(assignment, device, groups, users) {
   const tags = array(assignment.roleScopeTagIds);
-  if (tags.length && !tags.some(tag => scopeTags(device).includes(tag))) return false;
+  if (tags.length && device.roleScopeTagIds !== null && !tags.some(tag => scopeTags(device).includes(tag))) return false;
   if (["allDevices", "allDevicesAndLicensedUsers"].includes(assignment.scopeType)) return true;
   if (assignment.scopeType === "allLicensedUsers") {
     return array(users.get(device.userId)?.assignedLicenses).length > 0;
@@ -133,7 +136,7 @@ export function coversDevice(assignment, device, groups, users) {
   return array(assignment.resourceScopes).some(id => memberInScope(device, groups.get(id)));
 }
 
-function permissionsFor(role) {
+export function permissionsFor(role) {
   const values = [...array(role?.permissions), ...array(role?.rolePermissions)];
   const entries = values.flatMap(permission => typeof permission === "string"
     ? [{ allowedResourceActions: [permission] }]
@@ -253,6 +256,15 @@ export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, 
   const evidence = activityEvidence(input);
   const activity = (person) => activityFor(person, evidence, now - settings.activityWindowDays * 86400000, now);
   const coverageGaps = [...array(input.coverageGaps)];
+  const unreadTags = devices.filter(device => device.roleScopeTagIds === null).length;
+  if (unreadTags) {
+    coverageGaps.push({
+      source: "Device scope tags",
+      reason: `${unreadTags} ${unreadTags === 1 ? "device has" : "devices have"} unread scope tags. Tag-scoped results for these devices are upper bounds.` +
+        (settings.serverScopeTagIds.length ? " Server classification by scope tag could not be evaluated for these devices." : ""),
+      recovery: "Verify device scope tags in Intune. To prioritize a specific device, select it and rerun the audit.",
+    });
+  }
   const named = (id) => groups.get(id)?.displayName ?? users.get(id)?.displayName ?? id;
   const rows = new Map();
   const accessByTargets = new WeakMap();
@@ -341,9 +353,9 @@ export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, 
 
   for (const assignment of array(input.roleAssignments)) {
     const definitionId = assignment.roleDefinition?.id ?? assignment.roleDefinitionId;
-    const role = definitions.get(definitionId) ?? assignment.roleDefinition;
+    const role = assignment.roleDefinition ?? definitions.get(definitionId);
     if (!role || (!Array.isArray(role.rolePermissions) && !Array.isArray(role.permissions))) {
-      coverageGaps.push({ source: "Intune role assignment", reason: "Role permissions missing", recovery: "Refresh Intune role definitions and assignments." });
+      coverageGaps.push({ source: `Intune role assignment ${assignment.id ?? "(missing ID)"}`, reason: "Role permissions missing", recovery: "Refresh Intune role definitions and assignments." });
       continue;
     }
     const roleName = role.displayName ?? definitionId;
@@ -506,22 +518,25 @@ function deploymentTargets(permissions, targets, input, groups) {
   const appTargets = PERMISSIONS.apps.some(value => value.endsWith("_Update") && has(value)) ? array(input.win32Apps) : [];
   const systemArtifacts = [...scriptTargets.filter(item => item.runAsAccount === "system"),
     ...appTargets.filter(item => item.installExperience?.runAsAccount === "system")];
-  return targets.filter(device => systemArtifacts.some(item => {
-    const tags = array(item.roleScopeTagIds);
-    if (tags.length && !tags.some(tag => scopeTags(device).includes(tag))) return false;
-    const assignments = array(item.assignments);
-    const includes = assignments.filter(assignment => !assignment.target?.["@odata.type"]?.includes("exclusion"));
-    const excludes = assignments.filter(assignment => assignment.target?.["@odata.type"]?.includes("exclusion"));
-    const hasFilter = ({ target }) => target?.deviceAndAppManagementAssignmentFilterId &&
-      target.deviceAndAppManagementAssignmentFilterType !== "none";
-    const matches = ({ target }) => {
-      const type = target?.["@odata.type"];
-      if (type?.endsWith(".allDevicesAssignmentTarget")) return true;
-      if (type?.endsWith(".allLicensedUsersAssignmentTarget")) return array(input.users).some(user =>
-        user.id === device.userId && array(user.assignedLicenses).length > 0);
-      return memberInScope(device, groups.get(target?.groupId));
-    };
-    // Filter results are unknown. Keep possible inclusions and apply only definite exclusions.
-    return includes.some(matches) && !excludes.some(assignment => !hasFilter(assignment) && matches(assignment));
-  }));
+  return targets.filter(device => {
+    if (has(PERMISSIONS.cloudAttachScript) && /configManager|configurationManager/i.test(device.managementAgent ?? "")) return true;
+    return systemArtifacts.some(item => {
+      const tags = array(item.roleScopeTagIds);
+      if (tags.length && device.roleScopeTagIds !== null && !tags.some(tag => scopeTags(device).includes(tag))) return false;
+      const assignments = array(item.assignments);
+      const includes = assignments.filter(assignment => !assignment.target?.["@odata.type"]?.includes("exclusion"));
+      const excludes = assignments.filter(assignment => assignment.target?.["@odata.type"]?.includes("exclusion"));
+      const hasFilter = ({ target }) => target?.deviceAndAppManagementAssignmentFilterId &&
+        target.deviceAndAppManagementAssignmentFilterType !== "none";
+      const matches = ({ target }) => {
+        const type = target?.["@odata.type"];
+        if (type?.endsWith(".allDevicesAssignmentTarget")) return true;
+        if (type?.endsWith(".allLicensedUsersAssignmentTarget")) return array(input.users).some(user =>
+          user.id === device.userId && array(user.assignedLicenses).length > 0);
+        return memberInScope(device, groups.get(target?.groupId));
+      };
+      // Filter results are unknown. Keep possible inclusions and apply only definite exclusions.
+      return includes.some(matches) && !excludes.some(assignment => !hasFilter(assignment) && matches(assignment));
+    });
+  });
 }

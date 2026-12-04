@@ -38,6 +38,7 @@ export async function resolveIntuneAccess(ctx: IntuneChatToolContext, params: un
     throw new Error("Provide an exact device name or ID, any-server, any-tier0 or any-device, and a supported device action.");
   }
   const settings = {
+    targetDevice: target.trim(),
     serverNamePattern: typeof input.serverNamePattern === "string" ? input.serverNamePattern.slice(0, 200) : "",
     tier0NamePattern: typeof input.tier0NamePattern === "string" ? input.tier0NamePattern.slice(0, 200) : "",
     tier0GroupIds: Array.isArray(input.tier0GroupIds)

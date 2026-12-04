@@ -34,11 +34,19 @@ describe("resolve_intune_access", () => {
           async request(request) {
             calls.push(request.path);
             if (request.path === "/deviceManagement/managedDevices") return { value: [
-              { id: "contoso-server", deviceName: "SRV-SQL01", operatingSystem: "Windows Server" },
+              { id: "contoso-server", deviceName: "SRV-SQL01", operatingSystem: "Windows Server", roleScopeTagIds: [] },
             ] };
             if (request.path === "/deviceManagement/roleAssignments") return { value: [
-              { id: "contoso-assignment", roleDefinitionId: "contoso-role", scopeType: "allDevices", members: ["contoso-group"] },
+              { id: "contoso-assignment", roleDefinition: null, scopeType: "allDevices", members: ["contoso-group"] },
             ] };
+            if (request.path === "/deviceManagement/roleAssignments/contoso-assignment") {
+              assert.equal(request.query?.$expand, "roleDefinition");
+              return { id: "contoso-assignment", roleDefinition: { id: "contoso-role", displayName: "Contoso Help Desk",
+                rolePermissions: [{ resourceActions: [{ allowedResourceActions: [ACTIONS.wipe] }] }] } };
+            }
+            if (request.path === "/deviceManagement/managedDevices/contoso-server") {
+              return { id: "contoso-server", roleScopeTagIds: ["0"] };
+            }
             if (request.path === "/groups/contoso-group") return { id: "contoso-group", displayName: "Contoso operators", isAssignableToRole: true };
             if (request.path.endsWith("/transitiveMembers")) return { value: [{ id: "contoso-operator", displayName: "Contoso operator" }] };
             return { value: [] };

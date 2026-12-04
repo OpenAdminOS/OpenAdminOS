@@ -50,16 +50,21 @@ const snapshot = {
 };
 
 export function contosoRbacEvidence() {
+  const roleDefinition = (id, displayName, allowedResourceActions) => {
+    const permissions = [{ actions: [], resourceActions: [{ allowedResourceActions, notAllowedResourceActions: [] }] }];
+    return { id, displayName, permissions, rolePermissions: permissions };
+  };
+  const roleDefinitions = [
+    roleDefinition("helpdesk-role", "Help Desk Operator", [ACTIONS.wipe, ACTIONS.retire, ACTIONS.freshStart, PERMISSIONS.remediation]),
+    roleDefinition("remote-view", "Remote Operations", [PERMISSIONS.serverOperations.find(permission => permission.endsWith("_RebootNow"))]),
+  ];
+  const evidence = structuredClone(snapshot);
   return {
-    ...structuredClone(snapshot),
-    roleDefinitions: [
-      { id: "helpdesk-role", displayName: "Help Desk Operator", rolePermissions: [
-        { resourceActions: [{ allowedResourceActions: [ACTIONS.wipe, ACTIONS.retire, ACTIONS.freshStart, PERMISSIONS.remediation] }] },
-      ] },
-      { id: "remote-view", displayName: "Remote Operations", permissions: [
-        { allowedResourceActions: [PERMISSIONS.serverOperations.find(permission => permission.endsWith("_RebootNow"))] },
-      ] },
-    ],
+    ...evidence,
+    roleDefinitions,
+    roleAssignments: evidence.roleAssignments.map(({ roleDefinitionId, ...assignment }) => ({
+      ...assignment, roleDefinition: roleDefinitions.find(role => role.id === roleDefinitionId),
+    })),
   };
 }
 
@@ -71,6 +76,8 @@ export async function contosoRbacEvidenceWithoutPim() {
   const collections = {
     ...snapshot,
     graphApp: [graphApp],
+    roleAssignments: snapshot.roleAssignments.map(assignment => ({ ...assignment, roleDefinition: null })),
+    devices: snapshot.devices.map(device => ({ ...device, roleScopeTagIds: [] })),
     entraAssignments: snapshot.entraAssignments.map(assignment => ({
       ...assignment,
       principal: {
@@ -84,6 +91,14 @@ export async function contosoRbacEvidenceWithoutPim() {
   return collectEvidence(async ({ path, query }, _scopes, optional) => {
     if (optional) throw new Error("HTTP 400 AadPremiumLicenseRequired");
     const id = path.split("/")[2];
+    if (path === SOURCES.roleAssignment[0].replace("{id}", id)) {
+      return snapshot.roleAssignments.find(entry => entry.id === id);
+    }
+    if (path === SOURCES.deviceTags[0].replace("{id}", id)) {
+      if (id === "pc") throw new Error("HTTP 403");
+      const device = snapshot.devices.find(entry => entry.id === id);
+      return { id, roleScopeTagIds: device.roleScopeTagIds ?? ["0"] };
+    }
     const group = snapshot.groups.find(entry => entry.id === id);
     if (path === SOURCES.group[0].replace("{id}", id)) return group;
     if (path === SOURCES.groupMembers[0].replace("{id}", id)) return { value: group.members };

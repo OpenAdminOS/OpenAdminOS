@@ -1,4 +1,4 @@
-import { APP_PERMISSIONS, excludedApps, hasExclusionField, normalizeSettings } from "./access.mjs";
+import { APP_PERMISSIONS, classifyDevices, excludedApps, hasExclusionField, normalizeSettings } from "./access.mjs";
 
 const rbac = "DeviceManagementRBAC.Read.All";
 const roles = "RoleManagement.Read.Directory";
@@ -10,15 +10,18 @@ const users = "User.Read.All";
 
 export const SOURCES = {
   devices: ["/deviceManagement/managedDevices", ["DeviceManagementManagedDevices.Read.All"], {
-    $select: "id,deviceName,operatingSystem,osVersion,skuFamily,managementAgent,userId,azureADDeviceId,roleScopeTagIds",
+    $select: "id,deviceName,operatingSystem,osVersion,skuFamily,managementAgent,userId,azureADDeviceId",
   }],
+  deviceTags: ["/deviceManagement/managedDevices/{id}", ["DeviceManagementManagedDevices.Read.All"], { $select: "id,roleScopeTagIds" }],
   roleDefinitions: ["/deviceManagement/roleDefinitions", [rbac]],
-  roleAssignments: ["/deviceManagement/roleAssignments", [rbac], { $expand: "roleDefinition" }],
+  roleAssignments: ["/deviceManagement/roleAssignments", [rbac]],
+  roleAssignment: ["/deviceManagement/roleAssignments/{id}", [rbac], { $expand: "roleDefinition" }],
   scopeTags: ["/deviceManagement/roleScopeTags", [rbac], { $expand: "assignments" }],
   maaPolicies: ["/deviceManagement/operationApprovalPolicies", [rbac]],
   scriptPolicies: ["/deviceManagement/deviceManagementScripts", ["DeviceManagementScripts.Read.All"], { $select: "id,displayName,roleScopeTagIds,runAsAccount", $expand: "assignments" }],
   remediations: ["/deviceManagement/deviceHealthScripts", ["DeviceManagementScripts.Read.All"], { $select: "id,displayName,roleScopeTagIds,runAsAccount", $expand: "assignments" }],
   win32Apps: ["/deviceAppManagement/mobileApps", ["DeviceManagementApps.Read.All"], {
+    $filter: "isof('microsoft.graph.win32LobApp')",
     $select: "id,displayName,roleScopeTagIds,microsoft.graph.win32LobApp/installExperience",
     $expand: "assignments",
   }],
@@ -49,6 +52,7 @@ const LABELS = {
 const COLLECTION_LIMIT = 25_000;
 const PAGE_LIMIT = 100;
 const FANOUT_LIMIT = 600;
+const DEVICE_TAG_LIMIT = 1000;
 const CONCURRENCY = 4;
 const array = (value) => Array.isArray(value) ? value : [];
 const distinct = (ids) => [...new Set(ids.filter(id => typeof id === "string" && /^[a-z0-9-]+$/i.test(id)))].sort();
@@ -87,16 +91,16 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
     const nested = [];
     try {
       for (let page = 0; page < PAGE_LIMIT; page++) {
-        if (id || key === "groupEligibility") {
+        if (key !== "deviceTags" && (id || key === "groupEligibility")) {
           if (relationshipRequests >= FANOUT_LIMIT) {
-            gap("Referenced principal fan-out", `Fan-out capped at ${FANOUT_LIMIT} relationship reads`, "Review the omitted group and application relationships separately.");
+            gap(detail ?? "Referenced principal fan-out", `Fan-out capped at ${FANOUT_LIMIT} relationship reads`, "Review the omitted group and application relationships separately.");
             return rows.length ? rows : undefined;
           }
           relationshipRequests++;
         }
         const payload = await request({ method: "GET", path: requestPath, query: requestQuery }, scopes, optional);
         if (single) {
-          if (!payload?.id) throw new Error("Invalid collection item");
+          if (payload?.id !== id) throw new Error("Invalid collection item");
           return payload;
         }
         if (!Array.isArray(payload?.value)) throw new Error("Microsoft Graph returned no collection");
@@ -138,13 +142,26 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
   if (result.maaPolicies?.length && result.maaPolicies.some(policy => !hasExclusionField(policy))) {
     gap("MAA app exclusions", "Some policies omitted exclusion fields", "Verify enterprise app exclusions in Intune.");
   }
-  result.win32Apps = array(result.win32Apps).filter(item => item["@odata.type"] === "#microsoft.graph.win32LobApp");
   result.scripts = [...array(result.scriptPolicies), ...array(result.remediations)];
   if ([...result.scripts, ...array(result.win32Apps)].some(item => array(item.assignments).some(assignment =>
     assignment.target?.deviceAndAppManagementAssignmentFilterId &&
     assignment.target?.deviceAndAppManagementAssignmentFilterType !== "none"))) {
     gap("Deployment filters", "Filtered assignments require device-level evaluation", "Review Intune assignment filter results.");
   }
+  const assignments = array(result.roleAssignments);
+  result.roleAssignments = await batch(assignments, async assignment => {
+    const detail = `Intune role assignment ${assignment.id ?? "(missing ID)"}`;
+    const [id] = distinct([assignment.id]);
+    if (!id) {
+      gap(detail, "Invalid role assignment ID", "Refresh Intune role assignments.");
+      return assignment;
+    }
+    const item = await read("roleAssignment", { id, single: true, detail });
+    if (item && !item.roleDefinition?.id) {
+      gap(detail, "Role definition missing from assignment details", "Verify the assignment's role in Intune.");
+    }
+    return { ...assignment, ...item };
+  });
   const assignmentGroupIds = array(result.roleAssignments).flatMap(entry => [...array(entry.members), ...array(entry.resourceScopes)]);
   const directoryGroupIds = [...array(result.entraAssignments), ...array(result.entraEligible), ...array(result.entraActive)]
     .filter(row => row.principal?.["@odata.type"] === "#microsoft.graph.group" || !row.principal)
@@ -172,7 +189,7 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
     ...appIds.map(id => ({ id, kind: "app" })),
   ];
   // Count each planned relationship query, including the optional PIM group query.
-  let budget = FANOUT_LIMIT;
+  let budget = FANOUT_LIMIT - relationshipRequests;
   const withinBudget = references.filter(reference => {
     const cost = reference.kind === "group" ? 4 : 2;
     if (budget < cost) return false;
@@ -201,6 +218,22 @@ export async function collectEvidence(request, rawSettings, { now = Date.now(), 
       result.apps.push({ ...object, permissions: array(byApp.get(id)), owners: array(owners) });
     }
   });
+  const devices = array(result.devices).map(device => ({ ...device, roleScopeTagIds: null }));
+  const groups = new Map(result.groups.map(group => [group.id, group]));
+  const target = settings.targetDevice.toLowerCase();
+  const matchesId = devices.some(device => device.id?.toLowerCase() === target);
+  const priority = classifyDevices(devices, groups, settings).map((device, index) => {
+    const selected = target && (matchesId ? device.id : device.name)?.toLowerCase() === target;
+    return { index, rank: selected ? 0 : device.tier0 ? 1 : device.server ? 2 : 3 };
+  }).sort((a, b) => a.rank - b.rank);
+  await batch(priority.slice(0, DEVICE_TAG_LIMIT), async ({ index }) => {
+    const device = devices[index];
+    const [id] = distinct([device.id]);
+    if (!id) return;
+    const item = await read("deviceTags", { id, single: true });
+    if (Array.isArray(item?.roleScopeTagIds)) device.roleScopeTagIds = item.roleScopeTagIds;
+  });
+  result.devices = devices;
   result.groups.sort((a, b) => a.id.localeCompare(b.id));
   result.apps.sort((a, b) => a.id.localeCompare(b.id));
   result.groupEligibility.sort((a, b) => String(a.id).localeCompare(String(b.id)));

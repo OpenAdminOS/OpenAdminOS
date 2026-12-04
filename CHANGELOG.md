@@ -14,6 +14,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed Intune RBAC role and device scope-tag reads, and reported when unread tags make device access results an upper bound.
+
 ### Security
 
 ## [0.8.1] - 2026-12-04

@@ -49,6 +49,6 @@ export function buildAudit(
   evidence: Record<string, unknown>, settings?: Record<string, unknown>, now?: number,
   selection?: { target?: string; action?: Action },
 ): RbacAudit;
-export const PERMISSIONS: Record<string, string | string[]> & { serverOperations: string[] };
+export const PERMISSIONS: Record<string, string | string[]> & { serverOperations: string[]; maaApproval: string };
 export function coversDevice(assignment: Record<string, unknown>, device: Record<string, unknown>,
   groups: Map<string, unknown>, users: Map<string, unknown>): boolean;
