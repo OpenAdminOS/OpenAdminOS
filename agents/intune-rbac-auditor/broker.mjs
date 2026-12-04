@@ -25,4 +25,3 @@ export async function broker(method, params) {
     return payload.result;
   }
 }
-
