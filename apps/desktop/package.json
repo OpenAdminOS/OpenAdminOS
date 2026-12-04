@@ -15,9 +15,10 @@
   "scripts": {
     "dev": "npm run build:apple-foundation-helper && npm run build:packages && npm run build:electron && concurrently -k \"vite\" \"wait-on tcp:5173 && electron .\"",
     "dev:renderer": "vite",
-    "build": "npm run build:menu-bar-helper && npm run build:apple-foundation-helper && npm run build:packages && tsc -b && npm run build:electron && vite build",
+    "build": "npm run build:menu-bar-helper && npm run build:apple-foundation-helper && npm run build:windows-mcp-helper && npm run build:packages && tsc -b && npm run build:electron && vite build",
     "build:menu-bar-helper": "node ../../scripts/build-menu-bar-helper.mjs",
     "build:apple-foundation-helper": "node ../../scripts/build-apple-foundation-helper.mjs",
+    "build:windows-mcp-helper": "node ../../scripts/build-windows-mcp-helper.mjs",
     "build:packages": "npm run build -w @openadminos/agent-sdk && npm run build -w @openadminos/runtime",
     "build:electron": "node ../../scripts/clean-desktop-electron-build.mjs && tsc -p tsconfig.electron.json",
     "dist": "node scripts/dist-desktop.mjs",
@@ -99,7 +100,8 @@
       },
       {
         "from": "electron/native",
-        "to": "native"
+        "to": "native",
+        "filter": ["**/*", "!windows-mcp/**"]
       },
       {
         "from": "../../node_modules/@microsoft/mxc-sdk/bin",
@@ -198,6 +200,13 @@
       "hasStrictIdentifier": true
     },
     "win": {
+      "extraResources": [
+        {
+          "from": "electron/native/windows-mcp",
+          "to": "native/windows-mcp",
+          "filter": ["oaos-windows-mcp.exe"]
+        }
+      ],
       "icon": "build/icon.png",
       "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
       "target": [
