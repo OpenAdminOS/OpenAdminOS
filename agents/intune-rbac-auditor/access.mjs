@@ -246,6 +246,10 @@ export function resolveTarget(devices, target) {
   return matches;
 }
 
+export function hasEmergencyAccountName(displayName, upn) {
+  return /break[ ._-]*glass|emergency/i.test(`${displayName ?? ""} ${upn ?? ""}`);
+}
+
 export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, action } = {}) {
   const settings = normalizeSettings(rawSettings);
   const groups = new Map(array(input.groups).map(group => [group.id, group]));
@@ -346,7 +350,7 @@ export function buildAudit(input, rawSettings = {}, now = Date.now(), { target, 
       entries.push({ person, path, mode: assignmentMode });
       roleMembers.set(role, entries);
       if (role === bypass[0] && activity(person).status === "unknown" &&
-        /break[ ._-]*glass|emergency/i.test(`${person.displayName} ${person.upn ?? ""}`)) protectedIds.add(person.id.toLowerCase());
+        hasEmergencyAccountName(person.displayName, person.upn)) protectedIds.add(person.id.toLowerCase());
       if (bypass.includes(role)) add(person, "entra-bypass", path, assignmentMode, directActions, deployable);
       if (role === "Privileged Role Administrator") add(person, "escalation", path, assignmentMode, directActions, deployable);
     }

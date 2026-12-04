@@ -1,4 +1,4 @@
-import { hardeningPlan, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
+import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
 import { collectEvidence } from "../intune-rbac-auditor/collect.mjs";
 
 const ROOT = "/deviceManagement";
@@ -115,8 +115,10 @@ export function buildPlan(evidence, settings) {
       for (const entry of groupMembers) {
         const memberId = entry.id.toLowerCase();
         const user = users.get(memberId);
+        const upn = user?.userPrincipalName ?? entry.userPrincipalName ?? "";
+        const emergencyNamed = hasEmergencyAccountName(user?.displayName ?? entry.displayName, upn);
         if (directory.get(memberId)?.has("Global Administrator") || protectedAccounts.has(memberId) ||
-            protectedAccounts.has((user?.userPrincipalName ?? entry.userPrincipalName ?? "").toLowerCase())) {
+            protectedAccounts.has(upn.toLowerCase()) || emergencyNamed) {
           refuse(`Group ${id} contains a Global Administrator or break-glass account. Choose a group without protected members and run again.`);
         }
         if (verifiedApproverGroup && direct.has(memberId) && user?.accountEnabled === true &&

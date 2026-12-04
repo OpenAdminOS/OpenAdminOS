@@ -36,6 +36,9 @@ describe("Intune RBAC hardener plans", () => {
     for (const breakGlass of [approverOne, "approver1@contoso.onmicrosoft.com"]) {
       assert.throws(() => buildPlan(evidence, { ...roleSettings, breakGlass }), /break-glass account/);
     }
+    const emergencyNamed = contosoHardenerEvidence();
+    emergencyNamed.users[0]!.displayName = "Contoso emergency access";
+    assert.throws(() => buildPlan(emergencyNamed, roleSettings), /break-glass account/);
     const globalAdmin = "62e90394-69f5-4237-9190-012177145e10";
     evidence.entraDefinitions.push({ id: globalAdmin, templateId: globalAdmin });
     evidence.entraAssignments[0]!.roleDefinitionId = globalAdmin;
