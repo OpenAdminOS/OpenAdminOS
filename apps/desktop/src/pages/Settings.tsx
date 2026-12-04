@@ -228,6 +228,7 @@ export default function Settings() {
     setActiveSearchIndex(0);
   }, [settingsQuery]);
 
+  const showPolicyAnchor = location.hash === "#it-policy" && Boolean(state.managedPolicy);
   useEffect(() => {
     if (!SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) return;
     const root = scrollRootRef.current;
@@ -237,7 +238,8 @@ export default function Settings() {
     const applyScroll = () => {
       const heading = document.getElementById(`settings-heading-${sectionParam}`);
       if (!(heading instanceof HTMLElement)) return;
-      const sectionElement = heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
+      const policyAnchor = showPolicyAnchor ? document.getElementById("it-policy") : null;
+      const sectionElement = policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
       scrollWithinSettings(root, sectionElement);
       // Focus moves to the section once, and never away from a field the
       // admin is already using, such as the settings search.
@@ -247,7 +249,8 @@ export default function Settings() {
         document.activeElement instanceof HTMLElement &&
         document.activeElement !== document.body &&
         !root.contains(document.activeElement);
-      if (!focused && (deliberateSelectionRef.current || !elsewhere)) heading.focus({ preventScroll: true });
+      const focusTarget = policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
+      if (!focused && (deliberateSelectionRef.current || !elsewhere)) focusTarget.focus({ preventScroll: true });
       deliberateSelectionRef.current = false;
       focused = true;
     };
@@ -268,7 +271,7 @@ export default function Settings() {
       window.clearTimeout(stopObserving);
       resizeObserver?.disconnect();
     };
-  }, [sectionParam]);
+  }, [sectionParam, showPolicyAnchor]);
 
   useEffect(() => {
     const target = searchParams.get("target");

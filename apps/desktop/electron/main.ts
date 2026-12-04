@@ -783,8 +783,8 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
-        installedAgents,
-        runs: rbacRuns ?? [
+        installedAgents: isDeviceControlCapture ? [] : installedAgents,
+        runs: isDeviceControlCapture ? [] : rbacRuns ?? [
           {
             id: "screenshot-write-run",
             agentSlug: "offboarding-agent",
@@ -1462,32 +1462,61 @@ const deviceControlCapturePolicy: ManagedPolicyStatus = {
 };
 
 async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
-  const shot = async (slug: string, route: string, waitFor: string[]) => {
-    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+  const shot = async (slug: string, route: string, waitFor: string[], selector: string) => {
+    for (const [width, height] of [[1440, 900], [390, 900]] as const) {
       window.setContentSize(width, height);
-      await runScreenshotCaptureStep(window, { kind: "route", route, waitFor, reducedMotion: true });
-      if (width === 390) {
-        await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+      await runScreenshotCaptureStep(window, { kind: "route", route, waitFor, reducedMotion: true, selector });
+      const sidebarAction = width === 390 ? "Collapse sidebar" : "Expand sidebar";
+      await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="${sidebarAction}"]')?.click()`);
+      if (slug === "marketplace") {
+        await window.webContents.executeJavaScript(`(async () => {
+          const search = document.querySelector('input[placeholder="Search listings, publishers, scopes"]');
+          if (!search) throw new Error("Missing Marketplace search field");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, "Portal control");
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        })()`);
       }
+      const block = slug === "marketplace" || slug === "settings-policy" ? "start" : "nearest";
+      await window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({
+        block: ${JSON.stringify(block)},
+        container: "nearest",
+      })`);
+      await window.webContents.executeJavaScript(`document.activeElement?.blur()`);
       await writeWindowScreenshot(window, join(outDir, `${slug}-${width}.png`));
     }
   };
 
-  // TODO(ugur): replace placeholder text with the Part B labels and routes.
-  await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "TODO(device-control): platform availability"]);
-  await shot("details", "/marketplace?kind=mcp&server=windows", ["TODO(device-control): Windows MCP details"]);
-  await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["TODO(device-control): confirm local install"]);
+  await store.setChatInvestigationMode("always-agentic");
+  await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "Runs on macOS"], '[data-mcp-server="windows"]');
+  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Not in this build"], '[role="dialog"][aria-label="Windows MCP details"]');
+  await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["Install Windows MCP?", "I understand Chat can operate these portals"], '[role="dialog"] input[type="checkbox"]');
 
   await store.installMcpServer("windows", true);
-  await store.setChatInvestigationMode("always-agentic");
   const state = await store.getAppState();
   const organization = state.organizations?.find(({ id }) => id === state.activeOrganizationId);
   if (!organization) throw new Error("The device-control capture needs the demo organization.");
-  const answer = await store.sendIntuneChatMessage({ content: "Show me the Devices page in Intune.", refreshIfStale: false });
+  const question = "How many devices are there in Intune?";
+  await store.setChatInvestigationMode("always-deterministic");
+  // Populate the synthetic cache before the question so the answer shows only the local count.
+  await store.refreshGraphCache({ resources: ["managedDevices"] });
+  const answer = await store.sendIntuneChatMessage({ content: question, refreshIfStale: false });
+  if (answer.assistantMessage.status !== "completed" ||
+      !answer.assistantMessage.content.includes("Counted from the Intune device cache")) {
+    throw new Error("The device-control capture needs a code-computed device count.");
+  }
+  if (answer.assistantMessage.agentSuggestions?.length) {
+    throw new Error("The device-control capture conversation has an unrelated agent suggestion.");
+  }
+  await store.setChatInvestigationMode("always-agentic");
   const conversationId = answer.conversation.id;
   const route = `/chat/${conversationId}`;
-  await shot("chat-intro", route, ["TODO(device-control): introduction"]);
-  await store.setDeviceControlIntroSeen();
+  // The host seeded this conversation outside Chat, so refresh the shell's conversation list.
+  const loaded = new Promise<void>((resolve) => window.webContents.once("did-finish-load", () => resolve()));
+  window.webContents.reload();
+  await loaded;
+  await shot("chat-intro", route, [question, "Portal tools in Chat", "Ctrl+Alt+Shift+X"], '[aria-label="Portal tools in Chat"]');
+  await window.webContents.executeJavaScript(`[...document.querySelectorAll('[aria-label="Portal tools in Chat"] button')].find((button) => button.textContent.trim() === "Got it")?.click()`);
 
   const active: ActiveDeviceControlSession = {
     id: randomUUID(), mcp: { id: "windows", name: "Windows MCP" }, portal: { id: "intune", name: "Intune" },
@@ -1499,7 +1528,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     conversationId, provider: { name: "Ollama", kind: "local" },
   }, active.id);
   try {
-    await shot("chat-allow", route, ["TODO(device-control): Allow card"]);
+    await shot("chat-allow", route, ["Windows MCP wants to use Intune", "left"], '[aria-label="Windows MCP wants to use Intune"]');
   } finally {
     deviceControlInteraction.approvals.cancel(active.id);
     await approval;
@@ -1510,7 +1539,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     session: active, portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
   }, active.id);
   try {
-    await shot("chat-confirm-click", route, ["TODO(device-control): destructive click confirmation"]);
+    await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune"], '[aria-label="Confirm: Retire"]');
     window.setContentSize(1440, 900);
     const indicator = deviceControlIndicator.captureWindow;
     if (!indicator) throw new Error("The device-control capture indicator did not open.");
@@ -1521,7 +1550,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     await click;
   }
 
-  await shot("settings-policy", "/settings/providers#it-policy", ["TODO(device-control): Windows MCP policy values"]);
+  await shot("settings-policy", "/settings/providers#it-policy", ["Windows MCP portal", "Windows MCP desktop", "Windows MCP portals"], "#it-policy");
 }
 
 async function runScreenshotCapture(): Promise<void> {
@@ -1940,7 +1969,7 @@ async function screenshotCaptureStepScript(
     );
     if (!close) return;
     close.click();
-    await waitFor(() => !document.querySelector(".fixed"), "modal close", 4000);
+    await waitFor(() => !close.isConnected, "modal close", 4000);
   };
   const resetScroll = () => {
     window.scrollTo(0, 0);

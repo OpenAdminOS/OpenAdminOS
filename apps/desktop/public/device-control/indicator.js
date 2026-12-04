@@ -4,8 +4,10 @@ const stop = document.querySelector("#stop");
 
 window.portalIndicator.onState(({ title, mode, shortcutAvailable }) => {
   activity.textContent = title;
-  const shortcut = shortcutAvailable ? "Ctrl or Command + Alt + Shift + X" : "Stop shortcut unavailable";
-  status.textContent = `${mode === "read" ? "Read only" : "Read and write"} · ${shortcut}`;
+  const shortcut = navigator.platform.startsWith("Mac") ? "Cmd+Option+Shift+X" : "Ctrl+Alt+Shift+X";
+  status.textContent = shortcutAvailable
+    ? `${mode === "read" ? "Read only" : "Read and write"} · ${shortcut}`
+    : "Shortcut unavailable. Use Stop.";
   stop.disabled = false;
 });
 

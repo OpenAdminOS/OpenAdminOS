@@ -234,15 +234,15 @@ const NO_TENANT_SCOPE: TenantRecord = Object.freeze({
 const NO_TENANT_GRAPH_REFUSAL =
   "No organization is active, so Chat reads no tenant data. Connect Microsoft 365 to answer this.";
 
+function asksForManagedPortal(content: string): boolean {
+  return /\b(?:portal|(?:windows|macos) mcp)\b/i.test(content);
+}
+
 /**
  * Plans a question with the previous one as context when it reads as a
  * follow-up, with write intent read from the current question alone: a
  * read-only "only Windows" after "retire stale devices" is not a write.
  */
-function asksForManagedPortal(content: string): boolean {
-  return /\b(?:portal|(?:windows|macos) mcp)\b/i.test(content);
-}
-
 function planForFollowUp(content: string, previousQuestion: string | undefined): PlannedChatContext {
   const text = followUpPlanningText(content, previousQuestion);
   const planned = planChatContext(text);
@@ -529,13 +529,14 @@ export interface ChatServiceHost {
    */
   mcpChatContext?(tenant: TenantRecord): Promise<McpChatContext | undefined>;
   listMcpServers?(): Promise<McpServerSummary[]>;
+  sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   /**
    * The Splashtop connection of the organization that holds this tenant,
    * for a Chat answer. Undefined when it has none.
    */
-  portalChatContext?(tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"]): Promise<PortalChatContext | undefined>;
-  sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   splashtopChatContext?(tenant: TenantRecord): Promise<SplashtopChatContext | undefined>;
+  /** Managed portal tools for this conversation and model destination. */
+  portalChatContext?(tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"]): Promise<PortalChatContext | undefined>;
   /** Appends a hosted-provider consent to the audit log. The Chat database keeps it either way. */
   recordHostedProviderConsent?(record: HostedProviderConsentAuditRecord): void;
   readonly appVersion: string;

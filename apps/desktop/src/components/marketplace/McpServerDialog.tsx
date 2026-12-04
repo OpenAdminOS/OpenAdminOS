@@ -3,6 +3,8 @@ import { useState, type ReactNode } from "react";
 import type { ChatToolUseStatus, McpServerSummary } from "../../shared/openAdminOS";
 import { useAppState } from "../../state";
 import { IconCheck, IconClose, IconCloud, IconExternal, IconHardDrive, IconLayers, IconLock, IconRefresh, IconShield, IconUsers, IconWarning } from "../icons";
+import { PropertyPanel, PropertyChip } from "../PropertyPanel";
+import { ipcErrorMessage } from "../../shared/ipc-error";
 import { Modal } from "../Modal";
 import { Button, Switch } from "../ui";
 import { ServiceMark } from "../ServiceMark";
@@ -11,13 +13,110 @@ import { CoverArt, inkFor } from "./CoverArt";
 type View = "details" | "install";
 type Action = "install" | "check" | "uninstall" | "toggle";
 
-/** Electron prefixes main-process errors with the IPC channel; the host message is what the admin needs. */
-export function ipcErrorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/^Error invoking remote method ['"][^'"]+['"]: (?:Error: )?/, "");
+type LocalServer = Extract<McpServerSummary, { kind: "local" }>;
+
+export function localMcpRestriction(server: LocalServer): string | undefined {
+  if (server.blockedByIt) return "Blocked by IT";
+  if (server.availableOnThisDevice) return undefined;
+  return server.platform === "darwin" ? "Runs on macOS" : "Runs on Windows";
 }
 
-export function McpServerDialog({
+export function McpServerDialog(props: {
+  server: McpServerSummary;
+  toolUse: ChatToolUseStatus | undefined;
+  startWithInstall: boolean;
+  onClose: () => void;
+}) {
+  return props.server.kind === "local"
+    ? <LocalMcpServerDialog server={props.server} startWithInstall={props.startWithInstall} onClose={props.onClose} />
+    : <RemoteMcpServerDialog {...props} server={props.server} />;
+}
+
+function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
+  server: LocalServer;
+  startWithInstall: boolean;
+  onClose: () => void;
+}) {
+  const { refresh } = useAppState();
+  const restriction = localMcpRestriction(server);
+  const [review, setReview] = useState(startWithInstall && !server.installed && restriction === undefined);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const ink = inkFor(server.id);
+
+  async function install() {
+    if (busy || !acknowledged) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const pending = window.openAdminOS?.installMcpServer?.(server.id, true);
+      if (!pending) throw new Error("Update OpenAdminOS to install portal tools.");
+      await pending;
+      await refresh({ rethrow: true });
+      setReview(false);
+    } catch (error) {
+      setFailure(ipcErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open onClose={onClose} size="lg" ariaLabel={`${server.name} details`}>
+      <div className="relative h-[144px] shrink-0 overflow-hidden" style={{ background: ink.ground, color: ink.highlight }}>
+        <CoverArt id={server.id} className="absolute inset-0 h-full w-full" />
+        <div className="absolute inset-0" style={{ background: `linear-gradient(0deg, ${ink.ground} 0%, transparent 90%)` }} />
+        <button type="button" aria-label="Close" onClick={onClose} className="absolute right-3 top-3 grid h-8 w-8 place-items-center rounded-full bg-black/40 text-white hover:bg-black/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
+          <IconClose size={15} />
+        </button>
+        <div className="absolute inset-x-6 bottom-5 grid gap-2">
+          <ListingTags tags={["MCP tool", "Portal control"]} compact />
+          <h2 className="text-balance font-serif text-[33px] leading-none font-medium">{server.name}</h2>
+        </div>
+      </div>
+      <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto px-6 py-5 text-xs text-[var(--color-text-soft)]">
+        {review ? <h3 className="text-balance font-serif text-[23px] leading-8 font-medium text-[var(--color-text)]">Install {server.name}?</h3> : null}
+        <p className="text-pretty">{server.description}</p>
+        <PropertyPanel rows={[
+          ["Portal", <PropertyChip>Available</PropertyChip>],
+          ["Desktop", <PropertyChip>Not in this build</PropertyChip>],
+          ["Portals", server.portals.map((portal) => <PropertyChip key={portal.id}>{portal.name}</PropertyChip>)],
+          ["Data destination", server.dataDestination],
+        ]} />
+        <section>
+          <h3 className="text-balance font-medium text-[var(--color-text)]">Confirmation rules</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-4 text-pretty">
+            {server.confirmationRules.map((rule) => <li key={rule}>{rule}</li>)}
+          </ul>
+        </section>
+        {server.installed && server.portalUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.portalUnavailableReason}</p> : null}
+        {review ? (
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3">
+            <input type="checkbox" className="mt-0.5" checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)} />
+            <span className="text-pretty">I understand Chat can operate these portals in a managed browser after I allow each session.</span>
+          </label>
+        ) : null}
+        {failure ? <ErrorBox title={`${server.name} could not be installed`} message={failure} compact /> : null}
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-soft)] px-6 py-4">
+        <span className={`text-pretty text-xs ${server.blockedByIt ? "text-[var(--color-warning)]" : "text-[var(--color-text-muted)]"}`}>
+          {restriction ?? (server.installed ? "Installed" : "Microsoft portal sign-in")}
+        </span>
+        {review ? (
+          <div className="flex gap-2">
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setReview(false); setAcknowledged(false); setFailure(null); }}>Cancel</Button>
+            <Button size="sm" variant="primary" disabled={!acknowledged || busy} onClick={() => void install()}>{busy ? "Installing" : failure ? "Retry" : "Install"}</Button>
+          </div>
+        ) : restriction || server.installed ? null : (
+          <Button size="sm" variant="primary" onClick={() => setReview(true)}>Install</Button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function RemoteMcpServerDialog({
   server,
   toolUse,
   startWithInstall,
@@ -366,11 +465,11 @@ function ToolUseNotice({ notice }: { notice: string }) {
   );
 }
 
-function ErrorBox({ title, message, onRetry }: { title: string; message: string; onRetry?: () => void }) {
+function ErrorBox({ title, message, onRetry, compact = false }: { title: string; message: string; onRetry?: () => void; compact?: boolean }) {
   return (
-    <div role="alert" className="flex basis-full flex-wrap items-start justify-between gap-3 rounded-xl bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
-      <span className="min-w-0">
-        <span className="block font-medium">{title}</span>
+    <div role="alert" className={`flex basis-full flex-wrap items-start justify-between gap-3 rounded-xl bg-[var(--color-danger-soft)] px-4 py-3 text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25 ${compact ? "text-xs" : "text-sm"}`}>
+      <span className={compact ? "min-w-0 text-pretty" : "min-w-0"}>
+        <span className={compact ? "block text-balance font-medium" : "block font-medium"}>{title}</span>
         {message}
       </span>
       {onRetry ? <Button size="sm" variant="secondary" leadingIcon={<IconRefresh size={13} />} onClick={onRetry}>Retry</Button> : null}
@@ -387,11 +486,11 @@ function Fact({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-export function ListingTags({ tags }: { tags: string[] }) {
+export function ListingTags({ tags, compact = false }: { tags: string[]; compact?: boolean }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {tags.map((tag) => (
-        <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-black/35 px-2.5 py-0.5 text-xs text-white/90 backdrop-blur">
+        <span key={tag} className={`inline-flex items-center gap-1 rounded-full bg-black/35 px-2.5 py-0.5 text-white/90 backdrop-blur ${compact ? "text-[11px] leading-4" : "text-xs"}`}>
           {tag === "Read only" ? <IconCheck size={11} /> : null}
           {tag}
         </span>
