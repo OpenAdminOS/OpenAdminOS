@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { join } from "node:path";
+import { test } from "node:test";
+import { WindowsMcpHelperClient } from "./helper-client.js";
+import { DESKTOP_TOOLS } from "./protocol.js";
+import { fakeDesktopOptions as options, startFakeDesktopHelper as start } from "./helper.fixture.js";
+
+
+test("sends hello and nonce, initializes, maps tool errors and reports events without key data", async () => {
+  const { helper } = await start("normal", true);
+  try {
+    assert.deepEqual(helper.tools.map((tool) => tool.name), DESKTOP_TOOLS);
+    const input = once(helper, "event");
+    assert.deepEqual(await helper.call("desktop_list_windows", {}), []);
+    assert.deepEqual(await input, [{ type: "real-input", device: "keyboard" }]);
+    await assert.rejects(helper.call("desktop_snapshot", { windowId: "window" }), {
+      name: "DeviceControlRefusal", code: "blocked-app", message: "Choose an available app from the window list.",
+    });
+  } finally { await helper.stop(); }
+});
+
+test("closes stdin and lets the helper exit normally", async () => {
+  const { helper, child } = await start("normal");
+  const exit = once(child, "close");
+  assert.equal(helper.stop(), helper.stop());
+  await helper.stop();
+  assert.deepEqual(await exit, [0, null]);
+});
+
+test("kills the helper on a capture timeout", async () => {
+  const { helper, child } = await start("timeout");
+  const exit = once(child, "close");
+  await assert.rejects(helper.call("desktop_capture", { windowId: "window" }), { code: "helper-timeout" });
+  assert.equal((await exit)[1], "SIGKILL");
+  await helper.stop();
+});
+
+test("rejects a pending call when the helper crashes", async () => {
+  const { helper, child } = await start("crash");
+  const exit = once(child, "close");
+  await assert.rejects(helper.call("desktop_list_windows", {}), { code: "helper-crashed" });
+  assert.equal((await exit)[0], 23);
+  await helper.stop();
+});
+
+test("reports unsupported platforms and a missing helper", async () => {
+  await assert.rejects(WindowsMcpHelperClient.start(options, { platform: "linux" }), { code: "unsupported-platform" });
+  await assert.rejects(WindowsMcpHelperClient.start(options, {
+    platform: "win32", spawn: () => spawn(join(options.appPath, "absent.exe")),
+  }), {
+    code: "helper-missing",
+    message: "The Windows MCP desktop helper is missing from this install. Reinstall OpenAdminOS.",
+  });
+});

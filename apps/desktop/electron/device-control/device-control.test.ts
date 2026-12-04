@@ -779,6 +779,7 @@ for (const control of ["ipc", "shortcut"] as const) {
       onSessionChanged(session) {
         if (session.hasStopped) interaction.clearSession(session.id);
         else interaction.setSession({
+          surface: "portal", target: { kind: "portal", id: session.portal, name: "Intune" },
           id: session.id, mcp: { id: "windows", name: "Windows MCP" },
           portal: { id: session.portal, name: "Intune" }, mode: session.mode,
           organization: { id: organization.id, name: "Fixture organization" },
@@ -813,7 +814,8 @@ test("approval and destructive click cards resolve by decision or by expiry", as
   const clock = new FakeClock();
   let changes = 0;
   const interaction = new DeviceControlInteraction(() => { changes++; }, clock);
-  const session: ActiveDeviceControlSession = {
+  const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+    surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
     id: "session-fixture", mcp: { id: "windows", name: "Windows MCP" },
     portal: { id: "intune", name: "Intune" }, mode: "write",
     organization: { id: organization.id, name: "Fixture organization" },
@@ -893,6 +895,10 @@ test("local MCP installs are platform gated, acknowledged and persisted", async 
     ["windows", "win32", true, false, undefined, undefined, false],
     ["macos", "darwin", false, false, undefined, undefined, false],
   ]);
+  assert.equal(local[0]?.surfaces.desktop, "available");
+  assert.equal(local[0]?.desktopMode, "write");
+  assert.match(local[0]?.desktopUnavailableReason ?? "", /pending platform verification/);
+  assert.equal(local[1]?.surfaces.desktop, "not in this build");
   await assert.rejects(store.installMcpServer("macos", true), /runs on macOS/);
   await assert.rejects(store.installMcpServer("windows"), /acknowledge/);
   const installed = () => store.listMcpServers().then((items) => items.find(({ id }) => id === "windows")!);
@@ -908,7 +914,7 @@ test("local MCP installs are platform gated, acknowledged and persisted", async 
   assert.equal((await installed()).installed, false);
   const blocked = new AppStateStore({
     ...options,
-    managedPolicy: { files: [], values: { windowsMcp: { portal: "off" } }, sources: {}, issues: [], locked: ["windowsMcp"] },
+    managedPolicy: { files: [], values: { windowsMcp: { portal: "off", desktop: "off" } }, sources: {}, issues: [], locked: ["windowsMcp"] },
   });
   t.after(() => blocked.close());
   const blockedEntry = (await blocked.listMcpServers()).find(({ id }) => id === "windows");
@@ -950,7 +956,8 @@ test("the indicator and stop shortcut exist only while a portal session is activ
   indicator.sync();
   assert.equal(opened, 0);
   assert.equal(shortcuts, 0);
-  const session: ActiveDeviceControlSession = {
+  const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+    surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
     id: "fixture", mcp: { id: "windows", name: "Windows MCP" }, portal: { id: "intune", name: "Intune" },
     mode: "read", conversationId: "chat-fixture", organization: { id: "org-fixture", name: "Fixture organization" },
     startedAt: new Date().toISOString(),

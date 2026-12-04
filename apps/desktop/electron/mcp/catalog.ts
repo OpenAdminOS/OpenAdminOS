@@ -389,7 +389,7 @@ export const LOCAL_MCP_CATALOG: readonly LocalMcpCatalogEntry[] = ([
   pitch: "Portal control from this device",
   useFor: "Use approved portal tools only when the admin asks to use the portal or no Graph route exists.",
   auth: "portal-sign-in",
-  surfaces: { portal: "available", desktop: "not in this build" },
+  surfaces: { portal: "available", desktop: platform === "win32" ? "available" : "not in this build" },
   portals: PORTAL_IDS.map((portal) => ({ id: portal, name: PORTAL_NAMES[portal] })),
   confirmationRules: [
     "Allow each portal before Chat takes control.",

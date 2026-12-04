@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { readdir, mkdtemp, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { setTimeout } from "node:timers/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import type { AuditLogEventSeed } from "../../audit-log.js";
+import {
+  DEVICE_CONTROL_DECISION_MS, DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase,
+} from "../interaction.js";
+import { eligibleDesktopMode } from "../policy.js";
+import { DESKTOP_SESSION_ABSOLUTE_MS, DESKTOP_SESSION_ACTION_LIMIT, DESKTOP_SESSION_IDLE_MS } from "../session.js";
+import type { SessionClock } from "../write-gate.js";
+import { startFakeDesktopHelper } from "./helper.fixture.js";
+import type { DesktopEvent } from "./protocol.js";
+import { DesktopControlSession } from "./session.js";
+import { DESKTOP_WAITING, desktopToolDefinitions } from "./tools.js";
+
+class FakeClock implements SessionClock {
+  private at = 0;
+  private deadlines = new Map<() => void, number>();
+
+  now = () => this.at;
+
+  schedule(callback: () => void, delay: number): () => void {
+    this.deadlines.set(callback, this.at + delay);
+    return () => { this.deadlines.delete(callback); };
+  }
+
+  advance(ms = 1000): void {
+    this.at += ms;
+    for (const [callback, deadline] of this.deadlines) {
+      if (deadline > this.at) continue;
+      this.deadlines.delete(callback);
+      callback();
+    }
+  }
+}
+
+async function until<T>(read: () => T | undefined): Promise<T> {
+  const expiry = Date.now() + 5000;
+  for (;;) {
+    const value = read();
+    if (value !== undefined) return value;
+    assert.ok(Date.now() < expiry, "Timed out waiting for the desktop fixture");
+    await setTimeout(5);
+  }
+}
+
+async function fixture(t: TestContext, mode: "read" | "write" = "write") {
+  const appDataDir = await mkdtemp(join(tmpdir(), "oaos-desktop-session-"));
+  const { helper, child } = await startFakeDesktopHelper("session");
+  const clock = new FakeClock();
+  const interaction = new DeviceControlInteraction(() => {}, clock);
+  const audit: AuditLogEventSeed[] = [];
+  const sent: { name?: string; method?: string; args?: Record<string, unknown>; expectedImage?: string }[] = [];
+  child.on("message", message => {
+    if (message && typeof message === "object") sent.push(message as (typeof sent)[number]);
+  });
+  let focused = false;
+  let eligible = true;
+  let policyAllows = true;
+  let stopped = false;
+  const session = new DesktopControlSession({
+    clock, appDataDir, interaction, conversationId: "fixture-chat", mode,
+    provider: { kind: "hosted", name: "Fixture model", destination: "Hosted destination" },
+    startHelper: async () => helper, eligible: () => eligible, isAppFocused: () => focused,
+    verifyPolicy: async () => policyAllows,
+    audit: event => { audit.push(event); }, onStopped: () => { stopped = true; },
+  });
+  t.after(async () => {
+    await session.stop("test-ended");
+    await helper.stop();
+    await rm(appDataDir, { recursive: true, force: true });
+  });
+  async function message(value: { event?: DesktopEvent; scenario?: object }): Promise<void> {
+    if (value.event) {
+      const handled = once(helper, "event");
+      child.send(value);
+      assert.deepEqual(await handled, [value.event]);
+      return;
+    }
+    await new Promise<void>(resolve => {
+      const receive = (response: { ack?: boolean }) => {
+        if (response.ack) {
+          child.off("message", receive);
+          resolve();
+        }
+      };
+      child.on("message", receive);
+      child.send(value);
+    });
+  }
+  async function snapshot(windowId = "company", allow = true) {
+    clock.advance();
+    const result = session.call("desktop_snapshot", { windowId });
+    const guarded = result.catch(() => undefined);
+    if (allow) {
+      const approval = await until(() => interaction.approvals.list()[0]);
+      interaction.approvals.decide(approval.id, true);
+    }
+    await guarded;
+    return result;
+  }
+  return {
+    session, interaction, clock, audit, sent, child, appDataDir, snapshot, message,
+    focus: (value: boolean) => { focused = value; }, invalidate: () => { eligible = false; },
+    stopped: () => stopped ? true : undefined,
+    blockByPolicy: () => { policyAllows = false; },
+  };
+}
+
+test("desktop eligibility requires Windows, install, helper, policy and release verification", () => {
+  const input = {
+    installed: true, enabled: true, platform: "win32", helperExists: true, pilot: false,
+    verified: ["windows"],
+  } as const;
+  assert.equal(eligibleDesktopMode(input), "write");
+  for (const override of [
+    { installed: false }, { enabled: false }, { platform: "darwin" }, { helperExists: false },
+    { pilot: true }, { scoped: true }, { scheduled: true }, { voice: true }, { verified: [] },
+  ] as const) assert.equal(eligibleDesktopMode({ ...input, ...override }), undefined);
+  assert.equal(eligibleDesktopMode({ ...input, verified: [], capture: true }), "write");
+  assert.equal(eligibleDesktopMode({ ...input, policy: { windowsMcp: { desktop: "off" } } }), undefined);
+  const mode = eligibleDesktopMode({ ...input, policy: { windowsMcp: { desktop: "read" } } });
+  assert.equal(mode, "read");
+  assert.deepEqual(desktopToolDefinitions(mode!).map(tool => tool.name), [
+    "mcp__windows__desktop_list_windows", "mcp__windows__desktop_snapshot",
+    "mcp__windows__desktop_find", "mcp__windows__desktop_list_apps",
+  ]);
+  assert.equal(desktopToolDefinitions("write").length, 10);
+  assert.ok(desktopToolDefinitions("write").every(tool => !tool.name.endsWith("capture")));
+});
+
+test("desktop list requires no Allow and target apps need individual Allow decisions", async t => {
+  const f = await fixture(t);
+  await f.session.call("desktop_list_windows", {});
+  assert.deepEqual(f.interaction.approvals.list(), []);
+  assert.equal(f.interaction.sessions()[0]?.target, null);
+  f.clock.advance();
+  const first = f.session.call("desktop_snapshot", { windowId: "company" });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  assert.deepEqual(approval.target, { kind: "app", name: "Company Portal", image: "CompanyPortal.exe" });
+  assert.equal(approval.organization, null);
+  assert.equal(approval.provider.destination, "Hosted destination");
+  f.interaction.approvals.decide(approval.id, true);
+  await first;
+  await f.snapshot("company-2", false);
+  assert.deepEqual(f.interaction.approvals.list(), []);
+  await until(() => f.sent.find(call => call.method === "notifications/oaos/overlay" && call.args?.windowId === "company-2"));
+
+  for (const outcome of ["denied", "timeout"] as const) {
+    f.clock.advance();
+    const other = f.session.call("desktop_snapshot", { windowId: "explorer" });
+    const refused = assert.rejects(other, { code: outcome === "denied" ? "allow-denied" : "allow-timeout" });
+    const request = await until(() => f.interaction.approvals.list()[0]);
+    assert.equal(request.target.name, "File Explorer");
+    if (outcome === "denied") f.interaction.approvals.decide(request.id, false);
+    else f.clock.advance(DEVICE_CONTROL_DECISION_MS);
+    await refused;
+    assert.ok(f.audit.some(event => event.details.outcome === outcome && event.details.scope === "This device"));
+  }
+});
+
+test("desktop read mode refuses writes in the core", async t => {
+  const f = await fixture(t, "read");
+  await assert.rejects(f.session.call("desktop_focus", { windowId: "company" }), { code: "read-only" });
+  assert.deepEqual(f.sent, []);
+});
+
+for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] as const) {
+  test(`desktop confirmation ${outcome}`, async t => {
+    const f = await fixture(t);
+    await f.message({ scenario: { moveAfter: outcome === "moved" ? 3 : undefined, focusFails: outcome === "focus-failed" } });
+    await f.snapshot();
+    f.clock.advance();
+    const waiting: string[] = [];
+    const result = f.session.call("desktop_invoke", { windowId: "company", elementId: 1 }, message => waiting.push(message));
+    const request = await until(() => f.interaction.actions.list()[0]);
+    assert.equal(request.name, "Sync");
+    assert.equal(request.role, "button");
+    assert.equal(request.sessionId, f.session.id);
+    assert.deepEqual(waiting, [DESKTOP_WAITING]);
+    assert.match(request.screenshot ?? "", /^data:image\/png;base64,/);
+    assert.deepEqual(request.screenshotFocus, { x: 0.5, y: 0.5 });
+    assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company", outline: 2 });
+    assert.ok(!f.sent.some(call => call.name === "desktop_invoke"));
+    const failure = {
+      confirm: undefined, cancel: "confirmation-cancelled", timeout: "confirmation-expired",
+      moved: "window-changed", "focus-failed": "focus-failed",
+    }[outcome];
+    const verified = failure ? assert.rejects(result, { code: failure }) : result;
+    if (outcome === "timeout") f.clock.advance(DEVICE_CONTROL_DECISION_MS);
+    else f.interaction.decideAction(request.id, outcome !== "cancel");
+    await verified;
+    if (outcome === "confirm") {
+      await until(() => f.sent.find(call => call.name === "desktop_invoke"));
+      assert.deepEqual(f.sent.map(call => call.name).filter(Boolean).slice(-3), ["desktop_focus", "desktop_snapshot", "desktop_invoke"]);
+      assert.deepEqual(f.sent.find(call => call.name === "desktop_invoke")?.args, { windowId: "company", elementId: 3 });
+    } else assert.ok(!f.sent.some(call => call.name === "desktop_invoke"));
+    const review = f.audit.filter(event => event.type === "device-control.action-confirmation");
+    const actors = { confirm: "confirmed", cancel: "cancelled", timeout: "timeout", moved: "confirmed", "focus-failed": "confirmed" };
+    assert.deepEqual(review.map(event => event.details.outcome), ["requested", actors[outcome]]);
+    assert.match(String(review[0]?.details.screenshotSha256), /^[a-f0-9]{64}$/);
+    assert.equal(review[0]?.details.screenshotSha256, review[1]?.details.screenshotSha256);
+    assert.equal((await readdir(join(f.appDataDir, "device-control", "screenshots", "1970-01-01"))).length, 1);
+  });
+}
+
+test("typed phrases use the normalized destructive name and are compared exactly after trimming", async t => {
+  const f = await fixture(t);
+  await f.message({ scenario: { name: " ＵＮＩＮＳＴＡＬＬ  Company Portal " } });
+  await f.snapshot();
+  f.clock.advance();
+  const result = f.session.call("desktop_invoke", { windowId: "company", elementId: 1 });
+  const request = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(request.requiresTypedPhrase, true);
+  assert.equal(request.typedPhrase, "UNINSTALL COMPANY PORTAL");
+  assert.throws(() => f.interaction.decideAction(request.id, true, "uninstall company portal"), { code: "wrong-phrase" });
+  assert.deepEqual(f.interaction.actions.list(), [request]);
+  f.interaction.decideAction(request.id, true, " UNINSTALL COMPANY PORTAL ");
+  assert.deepEqual(await result, { ok: true });
+});
+
+for (const [fileName, code] of [["setup.msi", undefined], ["setup.ps1", "script-blocked"], ["docs.lnk", "shortcut-blocked"]] as const) {
+  test(`Explorer Enter checks ${fileName} in the core`, async t => {
+    const f = await fixture(t);
+    await f.message({ scenario: { name: "Setup", file: { fileName, itemType: "File" } } });
+    await f.snapshot("explorer");
+    f.clock.advance();
+    const result = f.session.call("desktop_key", { windowId: "explorer", key: "Enter" });
+    if (code) {
+      await assert.rejects(result, { code });
+      assert.deepEqual(f.interaction.actions.list(), []);
+      assert.ok(!f.sent.some(call => call.name === "desktop_capture" || call.name === "desktop_key"));
+      return;
+    }
+    const request = await until(() => f.interaction.actions.list()[0]);
+    assert.equal(request.fileName, fileName);
+    assert.equal(request.fileType, "File");
+    assert.equal(request.key, "Enter");
+    assert.equal(request.typedPhrase, "OPEN SETUP.MSI");
+    f.interaction.decideAction(request.id, true, request.typedPhrase);
+    assert.deepEqual(await result, { ok: true });
+  });
+}
+
+for (const key of ["Delete", "Backspace"] as const) {
+  for (const moved of [false, true]) {
+    test(`desktop ${key} confirms and ${moved ? "refuses a moved target" : "uses the rechecked target"}`, async t => {
+      const f = await fixture(t);
+      await f.message({ scenario: { moveAfter: moved ? 3 : undefined } });
+      await f.snapshot();
+      f.clock.advance();
+      const result = f.session.call("desktop_key", { windowId: "company", key });
+      const request = await until(() => f.interaction.actions.list()[0]);
+      assert.equal(request.key, key);
+      assert.equal(request.verb, "desktop_key");
+      assert.equal(f.sent.some(call => call.name === "desktop_key"), false);
+      const verified = moved ? assert.rejects(result, { code: "window-changed" }) : result;
+      f.interaction.decideAction(request.id, true);
+      const outcome = await verified;
+      if (moved) {
+        assert.equal(f.sent.some(call => call.name === "desktop_key"), false);
+      } else {
+        assert.deepEqual(outcome, { ok: true });
+        await until(() => f.sent.find(call => call.name === "desktop_key"));
+        assert.deepEqual(f.sent.map(call => call.name).filter(Boolean).slice(-3), ["desktop_focus", "desktop_snapshot", "desktop_key"]);
+      }
+    });
+  }
+
+  test(`Explorer refuses ${key} before review`, async t => {
+    const f = await fixture(t);
+    await assert.rejects(f.session.call("desktop_key", { windowId: "explorer", key }), {
+      code: "not-allowed", message: "Use Delete and Backspace yourself in File Explorer.",
+    });
+    assert.deepEqual(f.interaction.approvals.list(), []);
+    assert.deepEqual(f.interaction.actions.list(), []);
+    assert.equal(f.sent.some(call => ["desktop_capture", "desktop_key"].includes(call.name ?? "")), false);
+  });
+}
+
+test("type shows full text in the card, leaves it out of audit, and refuses secure fields", async t => {
+  const f = await fixture(t);
+  await f.snapshot();
+  const text = "Full review text for the fixture";
+  f.clock.advance();
+  const result = f.session.call("desktop_type", { windowId: "company", elementId: 1, text });
+  const request = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(request.text, text);
+  f.interaction.decideAction(request.id, true);
+  await result;
+  assert.ok(!JSON.stringify(f.audit).includes(text));
+  await f.message({ scenario: { secure: true } });
+  await f.snapshot("company", false);
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_type", { windowId: "company", elementId: 4, text }), { code: "secure-field" });
+});
+
+test("desktop launch confirms the app identity and has no window capture", async t => {
+  const f = await fixture(t);
+  const result = f.session.call("desktop_launch", { appId: "company-app" });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.target.image, "CompanyPortal.exe");
+  assert.equal(action.screenshot, undefined);
+  f.interaction.decideAction(action.id, true);
+  await result;
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_launch"))).expectedImage, "CompanyPortal.exe");
+  assert.ok(!f.sent.some(call => call.name === "desktop_capture"));
+});
+
+test("physical input stops a session unless OpenAdminOS is focused or a confirmation is pending", async t => {
+  const f = await fixture(t);
+  await f.snapshot();
+  const event = { type: "real-input", device: "mouse" } as const;
+  f.focus(true);
+  await f.message({ event });
+  assert.equal(f.interaction.sessions().length, 1);
+  f.focus(false);
+  f.clock.advance();
+  const action = f.session.call("desktop_invoke", { windowId: "company", elementId: 1 });
+  const refusal = assert.rejects(action, { code: "confirmation-cancelled" });
+  const pending = await until(() => f.interaction.actions.list()[0]);
+  await f.message({ event });
+  assert.equal(f.interaction.sessions().length, 1);
+  f.interaction.decideAction(pending.id, false);
+  await refusal;
+  await f.message({ event });
+  await until(f.stopped);
+  assert.equal(f.child.exitCode, 0);
+  assert.equal(f.audit.find(event => event.type === "device-control.session-stop")?.details.outcome, "user-input");
+});
+
+for (const event of [{ type: "overlay-stop" }, { type: "session-locked" }, { type: "target-closed", windowId: "company" }] as const) {
+  test(`desktop stop event ${event.type} closes the helper`, async t => {
+    const f = await fixture(t);
+    await f.snapshot();
+    if (event.type === "target-closed") {
+      await f.message({ event: { ...event, windowId: "different-window" } });
+      assert.equal(f.interaction.sessions().length, 1);
+    }
+    await f.message({ event });
+    await until(f.stopped);
+    assert.equal(f.child.exitCode, 0);
+    assert.equal(f.audit.find(entry => entry.type === "device-control.session-stop")?.details.outcome, event.type);
+  });
+}
+
+for (const reason of ["idle", "absolute", "action-limit", "policy-changed", "app-quit", "stopped-by-admin"] as const) {
+  test(`desktop ${reason} stops the session and closes the helper`, async t => {
+    const f = await fixture(t);
+    await f.session.call("desktop_list_windows", {});
+    if (reason === "idle") f.clock.advance(DESKTOP_SESSION_IDLE_MS);
+    if (reason === "absolute") {
+      for (let elapsed = DESKTOP_SESSION_IDLE_MS - 1; elapsed < DESKTOP_SESSION_ABSOLUTE_MS; elapsed += DESKTOP_SESSION_IDLE_MS - 1) {
+        f.clock.advance(DESKTOP_SESSION_IDLE_MS - 1);
+        await f.session.call("desktop_list_windows", {});
+      }
+      f.clock.advance(DESKTOP_SESSION_ABSOLUTE_MS % (DESKTOP_SESSION_IDLE_MS - 1));
+    }
+    if (reason === "action-limit") {
+      await assert.rejects(f.session.call("desktop_list_windows", {}), { code: "rate-limit" });
+      for (let count = 1; count < DESKTOP_SESSION_ACTION_LIMIT; count++) {
+        f.clock.advance();
+        await f.session.call("desktop_list_windows", {});
+      }
+      f.clock.advance();
+      await assert.rejects(f.session.call("desktop_list_windows", {}), { code: reason });
+    }
+    if (reason === "policy-changed") {
+      f.invalidate();
+      await assert.rejects(f.session.call("desktop_list_windows", {}), { code: reason });
+    }
+    if (reason === "app-quit") await f.interaction.stopCurrent("app-quit");
+    if (reason === "stopped-by-admin") await f.interaction.stop(f.session.id);
+    await until(f.stopped);
+    assert.equal(f.child.exitCode, 0);
+    assert.equal(f.audit.find(entry => entry.type === "device-control.session-stop")?.details.outcome, reason);
+  });
+}
+
+test("a policy change closes the helper and cancels an open confirmation", async t => {
+  const f = await fixture(t);
+  await f.snapshot();
+  f.clock.advance();
+  const refused = assert.rejects(f.session.call("desktop_invoke", { windowId: "company", elementId: 1 }), { code: "session-ended" });
+  await until(() => f.interaction.actions.list()[0]);
+  f.blockByPolicy();
+  f.clock.advance();
+  await refused;
+  await until(f.stopped);
+  assert.deepEqual(f.interaction.actions.list(), []);
+  assert.ok(!f.sent.some(call => call.name === "desktop_invoke"));
+  assert.equal(f.audit.find(entry => entry.type === "device-control.session-stop")?.details.outcome, "policy-changed");
+});
+
+test("action confirmation IPC rejects malformed ids, decisions and phrases", () => {
+  assert.throws(() => deviceControlIpcId("request"));
+  assert.throws(() => deviceControlIpcDecision("accept", "confirm", "cancel"));
+  for (const phrase of [{ text: "OPEN SETUP.MSI" }, null, "line\nfeed", "a".repeat(4097)]) {
+    assert.throws(() => deviceControlIpcPhrase(phrase));
+  }
+  assert.equal(deviceControlIpcPhrase(undefined), undefined);
+  assert.equal(deviceControlIpcPhrase("OPEN SETUP.MSI"), "OPEN SETUP.MSI");
+});

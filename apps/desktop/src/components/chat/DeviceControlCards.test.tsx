@@ -2,12 +2,13 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "../../shared/openAdminOS";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation } from "../../shared/openAdminOS";
 import { makeMockBridge, renderWithAppState } from "../../test/test-utils";
 import { DeviceControlReviewBanner, DeviceControlStatus } from "../DeviceControlStatus";
 import { DeviceControlIntro, DeviceControlReviews } from "./DeviceControlCards";
 
-const session: ActiveDeviceControlSession = {
+const session: Extract<ActiveDeviceControlSession, { surface: "portal" }> = {
+    surface: "portal", target: { kind: "portal", id: "intune", name: "Intune" },
   id: "session-1",
   conversationId: "chat-1",
   mcp: { id: "windows", name: "Windows MCP" },
@@ -27,6 +28,118 @@ function click(): DeviceControlClickConfirmation {
     role: "button", name: "Retire", verb: "portal_click", expiresAt: new Date(Date.now() + 120_000).toISOString(),
   };
 }
+
+const desktopSession = {
+  ...session, surface: "desktop", portal: undefined, organization: null,
+  target: { kind: "app", name: "Sample Notes", image: "SampleNotes.exe" },
+} as const satisfies ActiveDeviceControlSession;
+
+function desktopAction(fields: Partial<DeviceControlActionConfirmation> = {}): DeviceControlActionConfirmation {
+  return {
+    id: "action-1", sessionId: desktopSession.id, conversationId: desktopSession.conversationId,
+    target: desktopSession.target, surface: "desktop", verb: "desktop_invoke", name: "Save note", role: "button",
+    expiresAt: new Date(Date.now() + 120_000).toISOString(), requiresTypedPhrase: false, ...fields,
+  };
+}
+
+describe("desktop reviews in Chat", () => {
+  it.each([
+    { provider: { name: "Local model", kind: "local" } as const, label: "On this device", decision: "Deny", expected: "deny" },
+    { provider: { name: "Hosted model", kind: "hosted", destination: "Hosted account" } as const, label: "Hosted account", decision: "Allow", expected: "allow" },
+  ])("shows desktop Allow details and sends $decision", async ({ provider, label, decision, expected }) => {
+    const request = { ...desktopSession, sessionId: desktopSession.id, id: "desktop-allow", provider, expiresAt: desktopAction().expiresAt };
+    const decideDeviceControlApproval = vi.fn(async () => {});
+    const bridge = makeMockBridge({ listDeviceControlApprovals: async () => [request], decideDeviceControlApproval });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const region = await screen.findByRole("region", { name: "Windows MCP wants to use Sample Notes" });
+    expect(region).toHaveAttribute("data-device-control-desktop-allow");
+    const card = within(region);
+    for (const row of ["App", "Sample Notes", "SampleNotes.exe", "Mode", "Read and write", "Scope", "This device", "Model", provider.name, label, "Expires"]) {
+      expect(card.getByText(row)).toBeInTheDocument();
+    }
+    expect(card.getByText("SampleNotes.exe").tagName).toBe("CODE");
+    const disclosure = card.queryByText("Window text goes to Hosted account after redaction.");
+    if (provider.kind === "hosted") expect(disclosure).toBeInTheDocument();
+    else expect(disclosure).toBeNull();
+    await userEvent.click(card.getByRole("button", { name: decision }));
+    expect(decideDeviceControlApproval).toHaveBeenCalledExactlyOnceWith(request.id, expected);
+  });
+
+  it.each([
+    { verb: "desktop_invoke", title: "Confirm: Save note", name: "Save note", role: "button" },
+    { verb: "desktop_type", title: "Confirm typing in Sample Notes", text: "The first line.  Two spaces.\nThe full second line contains another sentence. ".repeat(9) },
+    { verb: "desktop_key", title: "Confirm key Delete", key: "Delete", name: "Note", role: "edit" },
+    { verb: "desktop_launch", title: "Confirm: open Sample Notes" },
+  ] as const)("shows the relevant $verb details and sends Cancel", async ({ title, ...fields }) => {
+    const action = desktopAction({ name: undefined, role: undefined, ...fields });
+    const decideDeviceControlActionConfirmation = vi.fn(async () => {});
+    const bridge = makeMockBridge({
+      listDeviceControlActionConfirmations: async () => [action, { ...action, id: "other", name: "Other", conversationId: "chat-2" }],
+      decideDeviceControlActionConfirmation,
+    });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const region = await screen.findByRole("region", { name: title });
+    expect(region).toHaveAttribute("data-device-control-desktop-action");
+    const card = within(region);
+    for (const text of ["App", "Sample Notes", "SampleNotes.exe", "Expires"]) expect(card.getByText(text)).toBeInTheDocument();
+    expect(card.queryByText("Element") !== null).toBe(Boolean(action.name || action.role));
+    if (action.role) expect(card.getByText(action.role)).toBeInTheDocument();
+    expect(card.queryByText("Key") !== null).toBe(Boolean(action.key));
+    if (action.key) expect(card.getByText(action.key)).toBeInTheDocument();
+    expect(card.queryByText("Text") !== null).toBe(action.text !== undefined);
+    if (action.text) {
+      expect(card.getByText("Text").parentElement?.querySelector("code")?.textContent).toBe(action.text);
+    }
+    expect(card.queryByText("File")).toBeNull();
+    expect(screen.queryByText("Other")).toBeNull();
+    await userEvent.click(card.getByRole("button", { name: "Cancel" }));
+    expect(decideDeviceControlActionConfirmation).toHaveBeenCalledExactlyOnceWith(action.id, "cancel");
+  });
+
+  it("opens the full capture and handles typed confirmation and a host refusal", async () => {
+    const action = desktopAction({
+      name: "sample.msi", fileName: "sample.msi", fileType: "Windows Installer Package",
+      screenshot: "data:image/png;base64,fixture", screenshotFocus: { x: 0.75, y: 0.6 },
+      requiresTypedPhrase: true, typedPhrase: "OPEN SAMPLE.MSI",
+    });
+    const decideDeviceControlActionConfirmation = vi.fn(async () => {
+      throw new Error("Type the confirmation phrase exactly as shown, then confirm again.");
+    });
+    const listeners = new Set<() => void>();
+    let actions: DeviceControlActionConfirmation[] = [];
+    const bridge = makeMockBridge({
+      listDeviceControlActionConfirmations: async () => actions,
+      onDeviceControlStateChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      decideDeviceControlActionConfirmation,
+    });
+    const user = userEvent.setup();
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    actions = [action];
+    act(() => listeners.forEach((listener) => listener()));
+    const card = within(await screen.findByRole("region", { name: "Confirm: sample.msi" }));
+    expect(card.getByText("File")).toBeInTheDocument();
+    expect(card.getByText("Windows Installer Package")).toBeInTheDocument();
+    expect(card.getByRole("img", { name: "Outlined capture of Sample Notes" })).toHaveAttribute("src", action.screenshot);
+    await user.click(card.getByRole("button", { name: "Open full capture of Sample Notes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Outlined capture of Sample Notes" }));
+    expect(dialog.getByRole("img", { name: "Outlined capture of Sample Notes" })).toHaveAttribute("src", action.screenshot);
+    await user.click(dialog.getByRole("button", { name: "Close" }));
+    const input = card.getByRole("textbox", { name: "Confirmation phrase" });
+    expect(card.getByText("Confirmation phrase", { selector: "label" })).toBeVisible();
+    expect(input).toHaveAccessibleDescription("Type OPEN SAMPLE.MSI to confirm.");
+    const confirm = card.getByRole("button", { name: "Confirm" });
+    expect(confirm).toBeDisabled();
+    await user.type(input, "open sample.msi");
+    expect(confirm).toBeDisabled();
+    await user.clear(input);
+    await user.type(input, " OPEN SAMPLE.MSI ");
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    expect(decideDeviceControlActionConfirmation).toHaveBeenCalledExactlyOnceWith(action.id, "confirm", "OPEN SAMPLE.MSI");
+    expect(await card.findByRole("alert")).toHaveTextContent("Type the confirmation phrase exactly as shown, then confirm again. Ask Chat to try again.");
+    expect(card.getByRole("textbox", { name: "Confirmation phrase" })).toHaveValue(" OPEN SAMPLE.MSI ");
+  });
+});
 
 describe("device control in Chat", () => {
   it.each([
@@ -132,6 +245,31 @@ describe("device control in the shell", () => {
     expect(await screen.findByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-1");
     await userEvent.click(screen.getByRole("link", { name: "Review" }));
     expect(screen.queryByRole("link", { name: "Review" })).toBeNull();
+  });
+
+  it("counts pending desktop actions outside the current conversation", async () => {
+    const bridge = makeMockBridge({ listDeviceControlActionConfirmations: async () => [desktopAction(), desktopAction({ id: "action-2" })] });
+    renderWithAppState(<DeviceControlReviewBanner />, { bridge, route: "/settings/providers" });
+    expect(await screen.findByRole("status")).toHaveTextContent("Windows MCP is waiting for 2 desktop action confirmations.");
+    const link = screen.getByRole("link", { name: "Review" });
+    expect(link).toHaveAttribute("href", "/chat/chat-1");
+    await userEvent.click(link);
+    expect(screen.queryByRole("link", { name: "Review" })).toBeNull();
+  });
+
+  it.each([
+    [desktopSession.target, "Windows MCP is controlling Sample Notes · Read and write"],
+    [{ ...desktopSession.target!, name: "A long Windows desktop application name" }, "Windows MCP is controlling A long Windows desktop application name · Read and write"],
+    [null, "Windows MCP is reading the window list · Read and write"],
+  ] as const)("shows the active desktop status for %j", async (target, label) => {
+    const stopDeviceControlSession = vi.fn(async () => {});
+    const bridge = makeMockBridge({ listDeviceControlSessions: async () => [{ ...desktopSession, target }], stopDeviceControlSession });
+    renderWithAppState(<DeviceControlStatus />, { bridge });
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(label);
+    expect(status).toHaveAttribute("title", label);
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(stopDeviceControlSession).toHaveBeenCalledExactlyOnceWith(desktopSession.id);
   });
 
   it("shows the active session and sends Stop", async () => {
