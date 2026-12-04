@@ -1172,6 +1172,50 @@ describe("reads that overlap a manual scan (review round 5, item 1)", () => {
   });
 });
 
+it("shows Codex recovery details from sign-in detection and the Settings smoke test", { skip: process.platform === "win32" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-codex-test-"));
+  const filePath = join(dir, "state.json");
+  const binaryPath = join(dir, "codex");
+  const signedInMarker = join(dir, "signed-in");
+  await writeFile(filePath, JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
+  await writeFile(binaryPath, `#!/bin/sh
+case "$1" in
+  --version) echo "codex-cli 9.9.9" ;;
+  login)
+    if [ -f "${signedInMarker}" ]; then exit 0; fi
+    echo "Not logged in." >&2
+    exit 1 ;;
+  exec)
+    cat >/dev/null
+    echo '{"type":"turn.failed","error":{"message":"HTTP 403: Workspace policy disabled Codex."}}'
+    exit 1 ;;
+esac
+`);
+  await chmod(binaryPath, 0o755);
+  const originalBinary = process.env.OPENADMINOS_CODEX_BINARY;
+  const originalCodexHome = process.env.CODEX_HOME;
+  process.env.OPENADMINOS_CODEX_BINARY = binaryPath;
+  process.env.CODEX_HOME = dir;
+  const store = new AppStateStore({ filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+  try {
+    const signedOut = await store.testProvider("openai");
+    assert.equal(signedOut.ok, false);
+    assert.match(signedOut.message ?? "", /Run `codex login` in a terminal/);
+
+    await writeFile(signedInMarker, "");
+    const denied = await store.testProvider("openai");
+    assert.equal(denied.ok, false);
+    assert.match(denied.message ?? "", /Ask your workspace admin to allow Codex/);
+  } finally {
+    if (originalBinary === undefined) delete process.env.OPENADMINOS_CODEX_BINARY;
+    else process.env.OPENADMINOS_CODEX_BINARY = originalBinary;
+    if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = originalCodexHome;
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 describe("Gemini Test refreshes what listing serves (review round 4, item 2)", { skip: process.platform === "win32" }, () => {
   const run = async (succeeds: boolean) => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-gemini-test-"));

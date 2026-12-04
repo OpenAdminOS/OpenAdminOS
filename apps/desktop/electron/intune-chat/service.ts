@@ -1,4 +1,4 @@
-import { HostedRedactionResidueError } from "@openadminos/runtime";
+import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
 import type { RedactionScope } from "../hosted-redaction.js";
 import type { RedactionDisclosure } from "@openadminos/agent-sdk";
 import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheListLimitNotice } from "./cache-table.js";
@@ -1808,6 +1808,7 @@ export class IntuneChatService {
       })).text.trim(), prompt);
       return { text: text || deterministic };
     } catch (error) {
+      if (error instanceof CodexCliError) console.warn("[codex] Completion failed", error.detail);
       const message = error instanceof Error ? error.message : String(error);
       const text = `${deterministic}\n\nThe selected LLM provider failed while summarizing this multi-tenant result. ${message}`;
       if (error instanceof HostedRedactionResidueError) return { text: message, error: message };
@@ -2591,11 +2592,14 @@ export class IntuneChatService {
             responseModel = undefined;
           } else {
             assistantStatus = "failed";
+            if (caught instanceof CodexCliError) console.warn("[codex] Completion failed", caught.detail);
             assistantError = caught instanceof Error ? caught.message : String(caught);
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
             redactionBlocked = caught instanceof HostedRedactionResidueError;
-            assistantContent = redactionBlocked ? assistantError
-              : [roadmapFailure, `The selected LLM provider failed while answering this chat message. ${assistantError}`].filter(Boolean).join(" ");
+            const failureMessage = caught instanceof CodexCliError
+              ? assistantError
+              : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
+            assistantContent = redactionBlocked ? assistantError : [roadmapFailure, failureMessage].filter(Boolean).join(" ");
           }
         }
       }
@@ -3603,6 +3607,7 @@ export class IntuneChatService {
             emitDelta(assistantContent);
           } else {
             assistantStatus = "failed";
+            if (caught instanceof CodexCliError) console.warn("[codex] Completion failed", caught.detail);
             assistantError = turn.switchedFrom && caught instanceof Error && caught.name === "ProviderEndpointChangedError"
               ? "The provider's settings changed after you chose it, so nothing was sent with the new settings. Send the question again."
               : caught instanceof Error ? caught.message : String(caught);
@@ -3610,10 +3615,10 @@ export class IntuneChatService {
             // A reply with reasoning and no answer has its own cause, whatever its text (a model name) matches.
             modelFit = options.voice || options.scope || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
             redactionBlocked = caught instanceof HostedRedactionResidueError;
-            assistantContent = redactionBlocked ? assistantError
-              : assistantContent.trim()
-              ? `${assistantContent.trim()}\n\nThe selected LLM provider failed while answering this chat message. ${assistantError}`
+            const failureMessage = caught instanceof CodexCliError
+              ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
+            assistantContent = redactionBlocked ? assistantError : [assistantContent.trim(), failureMessage].filter(Boolean).join("\n\n");
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
             if (roadmapFailure && !redactionBlocked) assistantContent = `${roadmapFailure} ${assistantContent}`;
           }

@@ -4419,6 +4419,10 @@ They disable project instructions, skill instructions, hooks, plugins, apps, she
 browser/computer tools, web search and subagents. Unsupported isolation flags fail
 with an instruction to update Codex CLI. This prevents a global terminal setup from
 changing the app's evidence review or opening a separate action path.
+Codex failures in Chat and Settings use the CLI's error events and recent process
+output to explain how to recover. Chat shows a short sanitized reason and records
+the bounded, sanitized diagnostics in the main process log. Failure diagnostics
+keep hosted redaction identifiers masked.
 
 ## 5a. v0.1: Public preview foundation
 

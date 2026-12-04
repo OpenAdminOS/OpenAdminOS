@@ -1,4 +1,11 @@
-import { cliFailure, type CliFailure } from "./cli-provider.js";
+import type { CliFailure } from "./cli-provider.js";
+import {
+  appendCodexOutputTail,
+  CodexCliError,
+  codexEventReason,
+  describeCodexFailure,
+  sanitizeCodexDiagnostic,
+} from "./codex-failure.js";
 import { cliExecutablePath, cliSpawn, killCliProcess } from "./cli-invocation.js";
 import { cliWatchdogLimits, startCliWatchdog, type CliWatchdogLimits } from "./cli-watchdog.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -93,7 +100,7 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
     defaults: { idleMs: DEFAULT_IDLE_TIMEOUT_MS, maxMs: DEFAULT_TIMEOUT_MS },
     env: { idleMs: "OPENADMINOS_CODEX_IDLE_TIMEOUT_MS", maxMs: "OPENADMINOS_CODEX_TIMEOUT_MS" },
   });
-  const binaryPathPromise = resolveCodexBinary(options.binaryPath);
+  let binaryPathPromise: Promise<string> | undefined;
 
   return {
     available: true,
@@ -115,7 +122,10 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
       await writeFile(outputPath, "", "utf8");
 
       try {
-        const binaryPath = await binaryPathPromise;
+        const binaryPath = await (binaryPathPromise ??= resolveCodexBinary(options.binaryPath).catch((error) => {
+          binaryPathPromise = undefined;
+          throw error;
+        }));
         yield* runCodexExecStream({
           binaryPath,
           homePath,
@@ -143,17 +153,14 @@ export async function probeCodexLlm(
   const { versionResult } = binaryProbe;
 
   if (versionResult.exitCode !== 0) {
-    const detail = compactProcessMessage(versionResult.stderr || versionResult.stdout);
+    const failure = new CodexCliError(describeCodexFailure(versionResult));
     return {
       installed: versionResult.exitCode !== "spawn-error",
       ready: false,
       authPath,
       models: [],
-      detail:
-        detail ||
-        (versionResult.exitCode === "spawn-error"
-          ? "Codex CLI (`codex`) is not installed or not on PATH."
-          : `Codex CLI exited with code ${versionResult.exitCode}.`),
+      failure: failure.failure,
+      detail: failure.message,
     };
   }
 
@@ -167,7 +174,10 @@ export async function probeCodexLlm(
     env: { CODEX_HOME: homePath },
   });
   if (authResult.exitCode !== 0) {
-    const failure = cliFailure("Codex CLI", authResult.stderr || authResult.stdout || (authResult.exitCode === 1 ? "not signed in" : "request failed"));
+    const failure = new CodexCliError(describeCodexFailure({
+      ...authResult,
+      stdout: authResult.stdout || (authResult.exitCode === 1 && !authResult.stderr ? "Not logged in." : ""),
+    }));
     return {
       failure: failure.failure,
       installed: true,
@@ -176,7 +186,7 @@ export async function probeCodexLlm(
       binaryPath: binaryProbe.binaryPath,
       authPath,
       models: [],
-      detail: failure.failure === "signed-out" ? "Codex CLI is installed. Run `codex login` in a terminal to authenticate." : failure.message,
+      detail: failure.message,
     };
   }
 
@@ -229,8 +239,7 @@ export function createCodexProcessEnv(input: {
 async function resolveCodexBinary(preferredBinaryPath?: string): Promise<string> {
   const probe = await probeCodexBinary(preferredBinaryPath);
   if (probe.versionResult.exitCode === 0) return probe.binaryPath;
-  const detail = compactProcessMessage(probe.versionResult.stderr || probe.versionResult.stdout);
-  throw new Error(detail || "Codex CLI is not installed or not executable.");
+  throw new CodexCliError(describeCodexFailure(probe.versionResult));
 }
 
 async function probeCodexBinary(preferredBinaryPath?: string, signal?: AbortSignal): Promise<{
@@ -395,12 +404,25 @@ async function* runCodexExecStream(input: {
     stdio: ["pipe", "pipe", "pipe"],
   });
   if (spawned.error) {
-    throw new Error(spawned.error.message);
+    throw new CodexCliError(describeCodexFailure({ exitCode: "spawn-error", stderr: spawned.error.message }));
   }
   const child = spawned.child;
 
   let stdout = "";
   let stderr = "";
+  let plainOutput = "";
+  const events: string[] = [];
+  const captureOutput = (line: string) => {
+    const event = parseCodexJsonLine(line);
+    if (!event && line.trim()) plainOutput = appendCodexOutputTail(plainOutput, line + "\n");
+    const reason = codexEventReason(event);
+    if (reason) {
+      const safe = sanitizeCodexDiagnostic(reason, input.prompt);
+      events.push(safe.length > 2048 ? safe.slice(0, 2045) + "..." : safe);
+      if (events.length > 4) events.shift();
+    }
+    return event;
+  };
   let accumulated = "";
   let tokenUsage: LlmTokenUsage | undefined;
   let yielded = false;
@@ -416,8 +438,9 @@ async function* runCodexExecStream(input: {
     input.signal?.addEventListener("abort", abortFromCaller, { once: true });
   }
   const model = input.model ?? "codex-default";
-  const closePromise = new Promise<number | null>((resolveResult, rejectResult) => {
-    child.on("error", rejectResult);
+  let spawnError: Error | undefined;
+  const closePromise = new Promise<number | null>((resolveResult) => {
+    child.on("error", (error) => { spawnError = error; });
     child.on("close", (code) => {
       closed = true;
       resolveResult(code);
@@ -430,8 +453,11 @@ async function* runCodexExecStream(input: {
   try {
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+      stderr = appendCodexOutputTail(stderr, String(chunk));
     });
+    // A CLI that rejects its arguments can close stdin before reading the prompt.
+    // Wait for its exit diagnostics instead of surfacing the pipe error.
+    child.stdin.on("error", () => undefined);
     child.stdin.end(input.prompt);
 
     if (!child.stdout) {
@@ -445,7 +471,7 @@ async function* runCodexExecStream(input: {
       const lines = stdout.split(/\r?\n/);
       stdout = lines.pop() ?? "";
       for (const line of lines) {
-        const event = parseCodexJsonLine(line);
+        const event = captureOutput(line);
         if (!event) continue;
         tokenUsage = codexTokenUsage(event) ?? tokenUsage;
         const next = extractCodexAssistantText(event);
@@ -476,7 +502,7 @@ async function* runCodexExecStream(input: {
     // The output has ended; only the hard cap bounds the wait for the exit.
     watchdog.endOutput();
 
-    tokenUsage = codexTokenUsage(parseCodexJsonLine(stdout)) ?? tokenUsage;
+    tokenUsage = codexTokenUsage(captureOutput(stdout)) ?? tokenUsage;
     const exitCode = await closePromise;
     watchdog.clear();
 
@@ -486,15 +512,14 @@ async function* runCodexExecStream(input: {
       }
       const stopped = watchdog.error();
       if (stopped) throw stopped;
-      const detail = stderr || stdout;
-      if (/unexpected argument.*--ignore-(?:user-config|rules)|unknown feature/i.test(detail)) {
-        throw new Error("Update Codex CLI to a version that supports isolated app completions, then test the provider again in Settings.");
-      }
-      throw new Error(
-        detail
-          ? `Codex CLI command failed: ${truncate(detail, 500)}`
-          : `Codex CLI command failed with code ${exitCode}.`,
-      );
+      throw new CodexCliError(describeCodexFailure({
+        exitCode: spawnError ? "spawn-error" : exitCode,
+        events,
+        stderr: spawnError?.message ?? stderr,
+        stdout: plainOutput,
+        model: input.model,
+        prompt: input.prompt,
+      }));
     }
 
     const finalText = (await readFile(input.outputPath, "utf8").catch(() => "")).trim() || accumulated.trim();
@@ -623,17 +648,17 @@ async function runProcess(input: {
       resolveResult({
         exitCode: -1,
         stdout,
-        stderr: stderr || `Codex CLI timed out after ${input.timeoutMs}ms.`,
+        stderr: `Codex CLI timed out after ${input.timeoutMs}ms.\n${stderr}`,
       });
     }, input.timeoutMs);
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
+      stdout = appendCodexOutputTail(stdout, String(chunk));
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+      stderr = appendCodexOutputTail(stderr, String(chunk));
     });
     child.on("error", (error) => {
       if (settled) return;
@@ -665,20 +690,5 @@ function expandHome(value: string): string {
 }
 
 function parseVersion(output: string): string | undefined {
-  const trimmed = output.trim();
-  if (!trimmed) return undefined;
-  const match = trimmed.match(/\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/);
-  return match?.[1] ?? trimmed.split(/\s+/).at(-1);
-}
-
-function compactProcessMessage(value: string): string {
-  const firstLine = value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  return firstLine ? truncate(firstLine, 220) : "";
-}
-
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max)}...`;
+  return output.match(/\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/)?.[1];
 }
