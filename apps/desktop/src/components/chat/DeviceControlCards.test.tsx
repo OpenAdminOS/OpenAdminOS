@@ -1,8 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation } from "../../shared/openAdminOS";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlCaptureConsent } from "../../shared/openAdminOS";
 import { makeMockBridge, renderWithAppState } from "../../test/test-utils";
 import { DeviceControlReviewBanner, DeviceControlStatus } from "../DeviceControlStatus";
 import { DeviceControlIntro, DeviceControlReviews } from "./DeviceControlCards";
@@ -279,5 +279,59 @@ describe("device control in the shell", () => {
     expect(await screen.findByText("Windows MCP is using Intune · Read and write")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(stopDeviceControlSession).toHaveBeenCalledExactlyOnceWith(session.id);
+  });
+});
+
+function captureConsent(fields: Partial<DeviceControlCaptureConsent> = {}): DeviceControlCaptureConsent {
+  return {
+    id: "capture-1", sessionId: desktopSession.id, conversationId: "chat-1", surface: "desktop",
+    target: desktopSession.target, screenshot: "data:image/png;base64,c2FtcGxl",
+    provider: { name: "Claude Code", kind: "hosted", destination: "Claude Code · location set by your account" },
+    expiresAt: new Date(Date.now() + 120_000).toISOString(), ...fields,
+  };
+}
+
+describe("desktop capture consent", () => {
+  it.each(["Send", "Skip"] as const)("shows the exact preview and sends %s", async (decision) => {
+    const capture = captureConsent();
+    const decideDeviceControlCaptureConsent = vi.fn(async () => {});
+    const bridge = makeMockBridge({
+      listDeviceControlCaptureConsents: async () => [capture, captureConsent({ conversationId: "chat-2" })],
+      decideDeviceControlCaptureConsent,
+    });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const region = await screen.findByRole("region", { name: "Send this capture to Claude Code?" });
+    expect(region).toHaveAttribute("data-device-control-capture-consent");
+    const card = within(region);
+    for (const text of ["App", "Sample Notes", "SampleNotes.exe", "Destination", capture.provider.destination, "Redaction", "Not applied to images", "Expires"]) {
+      expect(card.getByText(text)).toBeInTheDocument();
+    }
+    const preview = card.getByRole("img", { name: "Window capture of Sample Notes" });
+    expect(preview).toHaveAttribute("src", capture.screenshot);
+    expect(card.getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.load(preview);
+    await userEvent.click(card.getByRole("button", { name: decision }));
+    expect(decideDeviceControlCaptureConsent).toHaveBeenCalledExactlyOnceWith(capture.id, decision.toLowerCase());
+  });
+
+  it("shows a capture expiry with recovery", async () => {
+    const bridge = makeMockBridge({
+      listDeviceControlCaptureConsents: async () => [captureConsent({ expiresAt: new Date(0).toISOString() })],
+    });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const card = within(await screen.findByRole("region", { name: "Send this capture to Claude Code?" }));
+    expect(card.getByRole("alert")).toHaveTextContent("The capture request expired. Ask Chat to try again.");
+    expect(card.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(card.getByRole("button", { name: "Skip" })).toBeDisabled();
+  });
+
+  it("counts window capture consents and desktop actions in the shell", async () => {
+    const bridge = makeMockBridge({
+      listDeviceControlCaptureConsents: async () => [captureConsent()],
+      listDeviceControlActionConfirmations: async () => [desktopAction({ conversationId: "chat-2" })],
+    });
+    renderWithAppState(<DeviceControlReviewBanner />, { bridge });
+    expect(await screen.findByText("Windows MCP is waiting for 2 desktop reviews.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-2");
   });
 });

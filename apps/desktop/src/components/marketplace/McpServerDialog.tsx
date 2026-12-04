@@ -102,6 +102,7 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
                 <li>Confirm every click, typed text, key press and app launch on this device. Installers and destructive names need a typed phrase.</li>
               </>
             ) : null}
+            {server.id === "windows" ? <li>Approve each window capture before it goes to a hosted model.</li> : null}
           </ul>
         </section>
         {server.installed && server.portalUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.portalUnavailableReason}</p> : null}

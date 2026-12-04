@@ -17,7 +17,7 @@ import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import { executeIntuneChatTool } from "./tools.js";
 import { resolveRedactionSettings } from "../hosted-redaction.js";
-import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
+import { DESKTOP_CAPTURE_TOOL, desktopToolDefinitions } from "../device-control/desktop/tools.js";
 import { fencePortalOutput } from "../device-control/snapshot.js";
 import { HostedRedactionSession, TENANT_DATA_INSTRUCTIONS, withHostedRedaction } from "@openadminos/runtime";
 import { VOICE_ANSWER_INSTRUCTIONS } from "./voice-context.js";
@@ -1560,6 +1560,64 @@ it("reports a held portal write as waiting and keeps its run link in the local t
     });
     assert.equal(result.ok, true);
     assert.deepEqual(result.toolTrace[0]?.awaitingRunIds, [run]);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("offers captures for vision models and attaches each image to one call without tracing its bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-images-"));
+  const store = seededStore(dir);
+  const responses = [
+    { tool: DESKTOP_CAPTURE_TOOL, params: { windowId: "sample" } },
+    { tool: DESKTOP_CAPTURE_TOOL, params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_list_windows", params: {} },
+    { final: true, answer: "Reviewed the sample window." },
+  ];
+  try {
+    for (const [vision, permitted] of [[false, true], [true, false], [true, true]] as const) {
+      const calls: Parameters<RunLlmApi["complete"]>[0][] = [];
+      const captures: string[] = [];
+      const offered = vision && permitted;
+      const llm: RunLlmApi = {
+        available: true, acceptsImages: async () => vision,
+        async complete(options) {
+          calls.push(options);
+          assert.equal(options.system?.includes(DESKTOP_CAPTURE_TOOL), offered);
+          return { text: JSON.stringify(offered ? responses[calls.length - 1] : responses.at(-1)), model: "fixture" };
+        },
+        async *stream() {},
+      };
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        question: "Inspect this desktop window.",
+        desktopQuestion: true,
+        tools: {
+          ...toolContext(store),
+          desktop: {
+            mode: "read", tools: desktopToolDefinitions("read"),
+            captureTool: permitted ? desktopToolDefinitions("read", true).find(tool => tool.name === DESKTOP_CAPTURE_TOOL) : undefined,
+            async call(tool, _params, _signal, _waiting, attach) {
+              if (tool !== DESKTOP_CAPTURE_TOOL) return { windows: [] };
+              const base64 = Buffer.from(`synthetic-window-image-${captures.length}`).toString("base64");
+              captures.push(base64);
+              attach?.({ mimeType: "image/png", base64 });
+              return { content: "Capture of Sample Notes attached." };
+            },
+          },
+        },
+      });
+      if (!offered) {
+        assert.deepEqual(captures, []);
+        continue;
+      }
+      assert.equal(result.ok, true);
+      assert.deepEqual(calls.map(call => call.images?.map(image => image.base64)), [undefined, [captures[0]], [captures[1]], undefined]);
+      assert.match(calls[3]?.prompt ?? "", /Capture of Sample Notes attached/);
+      const persisted = JSON.stringify({ result, prompts: calls.map(call => call.prompt) });
+      for (const base64 of captures) assert.equal(persisted.includes(base64), false);
+    }
   } finally {
     store.close();
     await rm(dir, { recursive: true, force: true });

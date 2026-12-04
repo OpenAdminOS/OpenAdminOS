@@ -11,14 +11,19 @@ export function DeviceControlReviewBanner() {
   const api = window.openAdminOS;
   const { items: clicks } = useDeviceControlList(api?.listDeviceControlClickConfirmations);
   const { items: actions } = useDeviceControlList(api?.listDeviceControlActionConfirmations);
+  const { items: captures } = useDeviceControlList(api?.listDeviceControlCaptureConsents);
   const elsewhere = (id: string) => pathname !== `/chat/${encodeURIComponent(id)}`;
   const desktopReviews = actions.filter(({ conversationId }) => elsewhere(conversationId));
   const portalReview = clicks.find(({ session }) => elsewhere(session.conversationId));
-  const desktopReview = desktopReviews[0];
-  const desktopCount = desktopReviews.length;
+  const captureReviews = captures.filter(({ conversationId }) => elsewhere(conversationId));
+  const desktopReview = desktopReviews[0] ?? captureReviews[0];
+  const desktopCount = desktopReviews.length + captureReviews.length;
+  const reviewName = captureReviews.length === 0 ? "desktop action confirmation"
+    : desktopReviews.length === 0 ? "window capture consent" : "desktop review";
+  const desktopLabel = desktopCount === 1 ? reviewName : `${desktopCount} ${reviewName}s`;
   const review = desktopReview ? {
     conversationId: desktopReview.conversationId,
-    label: `Windows MCP is waiting for ${desktopCount === 1 ? "desktop action confirmation" : `${desktopCount} desktop action confirmations`}.`,
+    label: `Windows MCP is waiting for ${desktopLabel}.`,
   } : portalReview ? {
     conversationId: portalReview.session.conversationId,
     label: `${portalReview.session.mcp.name} is waiting for click confirmation in ${portalReview.portal.name}.`,

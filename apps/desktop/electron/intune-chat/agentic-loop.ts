@@ -10,6 +10,7 @@ import type {
   IntuneChatInvestigationToolName,
   IntuneChatQuestionKind,
   IntuneChatToolTraceEntry,
+  LlmImage,
   ProviderId,
   RunLlmApi,
   TenantRecord,
@@ -376,6 +377,11 @@ export async function runAgenticChat(
     };
   }
 
+  const desktop = input.tools.desktop;
+  if (!input.voice && desktop?.captureTool && await input.llm.acceptsImages?.(input.model).catch(() => false)) {
+    input = { ...input, tools: { ...input.tools, desktop: { ...desktop, tools: [...desktop.tools, desktop.captureTool] } } };
+  }
+  let nextImage: LlmImage | undefined;
   const turns: LoopTurn[] = [];
   const toolTrace: IntuneChatToolTraceEntry[] = [];
   let malformedCount = 0;
@@ -471,7 +477,9 @@ export async function runAgenticChat(
       temperature: 0.1,
       maxTokens: Math.max(500, input.maxTokens),
       signal: input.signal,
+      ...(nextImage ? { images: [nextImage] } : {}),
     };
+    nextImage = undefined;
     let completion: { text: string; model: string };
     consultedSources = citations.sources.length;
     input.modelStep?.start();
@@ -493,6 +501,11 @@ export async function runAgenticChat(
       completion = await input.llm.complete(options);
     }
     } catch (caught) {
+      // A provider error may echo the image-bearing request.
+      if (options.images?.length) {
+        assertNotCancelled(input.signal);
+        throw new Error("The model could not use this window capture. Check the selected model or ask Chat to continue without the image.");
+      }
       // A reply with reasoning and no answer has its own typed cause: the
       // message fails with it, whatever its text (a model name) matches.
       if (caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught)) throw caught;
@@ -857,6 +870,7 @@ export async function runAgenticChat(
     } : undefined;
     const execution = await executeIntuneChatTool({
       ...input.tools,
+      onDesktopImage: (image) => { nextImage = image; },
       onDesktopWaiting: (message) => {
         turns.push({ role: "observation", content: message, source: "tool:desktop-confirmation" });
         input.onDesktopWaiting?.(message);
