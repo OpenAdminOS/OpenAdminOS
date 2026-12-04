@@ -6,49 +6,43 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
-- Hosted model requests replace tenant identifiers by default, with category switches, managed policy controls, and a local Chat inspector.
-- Blocked model requests explain how to recover, and Chat makes the local redaction key easier to review.
-
-- Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
-
-- Added a blog post by Ugur Koc about moving from the Intune and Entra portals to asking questions in plain language.
-
-- Nova local voice offers hands-free conversations with interruption, a live microphone indicator, inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
-
-- The floating Nova window supports local voice setup, streamed playback and typed questions alongside screen questions.
-
-- Nova can answer questions about a screen region using on-device OCR, with an editable, byte-counted preview, per-share consent for hosted reasoning, and a question-only handoff to Chat.
-
-- Open Nova over other apps with a configurable system-wide shortcut for voice and typed questions, including public Microsoft questions without an organization.
-- Nova answers public Microsoft feature and how-to questions without a connected organization, using the local documentation index when available and explaining when it is missing, unavailable for search, or has no matching passages.
-- Nova local voice: download verified speech models from the panel and use the built-in Whisper and Kokoro runtimes. Type a question while setting up voice, hear the remainder with an installed device voice if synthesis fails, or select your own local servers in Settings.
-
 ### Changed
-
-- Clarified what Sophos Central Preview supports in Connections, Marketplace, and the service guide.
-
-- Nova plays on-device speech in shorter chunks, pronounces common Microsoft administration terms, and uses an installed system voice for non-English answers.
-- Nova selects Small for CPU-only transcription, labels Turbo as slow in Settings, trims quiet edges from recordings, and speeds up short recordings with Small.
-
-- Stable releases require approval for the exact version. Nightly builds continue automatically while stable approval is pending.
-- CI, documentation, and release workflows opt out of build-tool telemetry.
 
 ### Removed
 
 ### Fixed
 
+### Security
+
+## [0.8.1] - 2026-12-04
+
+Nova can answer public Microsoft questions by voice without a connected organization and read selected screen regions on-device, and OpenAdminOS redacts tenant identifiers before sending prompts to hosted models.
+
+### Added
+
+- Hosted model requests replace tenant identifiers by default, with category switches, managed policy controls, and a local Chat inspector. Blocked requests explain how to recover.
+- Nova answers public Microsoft feature and how-to questions without a connected organization, using the local documentation index when available and explaining when it cannot find relevant passages. Consent for hosted voice in this mode is saved in Chat and audit history.
+- Open the floating Nova window over other apps with a configurable system-wide shortcut to ask questions by voice or by typing.
+- Nova can answer questions about a selected screen region using on-device OCR, with an editable text preview, per-share consent for hosted reasoning, and a question-only handoff to Chat.
+- Download verified speech models from the floating Nova window and use the built-in Whisper and Kokoro runtimes for local voice. Nova streams playback and can fall back to an installed device voice if synthesis fails. You can also select your own local speech servers in Settings.
+- Nova local voice offers hands-free conversations with interruption, a live microphone indicator, an inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
+
+### Changed
+
+- Chat's compact privacy footer shows model destinations, tool hosts, and privacy details on demand.
+- Clarified what Sophos Central Preview supports in Connections, Marketplace, and the service guide.
+- Nova plays on-device speech in shorter chunks, pronounces common Microsoft administration terms, and uses an installed system voice for non-English answers.
+- Nova selects Small for CPU-only transcription, labels Turbo as slow in Settings, trims quiet edges from recordings, and speeds up short recordings with Small.
+- Stable releases require approval for the exact version. Nightly builds continue automatically while stable approval is pending.
+- CI, documentation, and release workflows opt out of build-tool telemetry.
+
+### Fixed
+
 - Codex CLI failures in Chat and Settings explain what failed and how to recover.
-
-- Fixed server errors on the blog index and article pages caused by missing embedded images in the website deployment.
-
-- Keep Chat’s privacy footer on one line and show model destinations, tool hosts, and privacy details on demand.
 - Nova keeps utterances together while a local answer is pending and keeps the floating microphone active when focus changes.
 - Nova keeps a live session while the floating window awaits consent, recovers when its global shortcut is unavailable, and reopens the main window for answer links and conversations.
 - Nova can repair corrupt local voice models and uses more reliable language detection for short answers.
-
 - An approved stable release can be retried from Auto-tag when its tag is on the current main commit and publication has not completed.
-
-### Security
 
 ## [0.8.0] - 2026-11-25
 
