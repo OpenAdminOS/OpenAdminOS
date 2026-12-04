@@ -12,18 +12,21 @@ export function DeviceControlReviewBanner() {
   const { items: clicks } = useDeviceControlList(api?.listDeviceControlClickConfirmations);
   const { items: actions } = useDeviceControlList(api?.listDeviceControlActionConfirmations);
   const { items: captures } = useDeviceControlList(api?.listDeviceControlCaptureConsents);
+  const { items: permissions } = useDeviceControlList(api?.listDeviceControlPermissionNotices);
   const elsewhere = (id: string) => pathname !== `/chat/${encodeURIComponent(id)}`;
   const desktopReviews = actions.filter(({ conversationId }) => elsewhere(conversationId));
   const portalReview = clicks.find(({ session }) => elsewhere(session.conversationId));
   const captureReviews = captures.filter(({ conversationId }) => elsewhere(conversationId));
-  const desktopReview = desktopReviews[0] ?? captureReviews[0];
-  const desktopCount = desktopReviews.length + captureReviews.length;
-  const reviewName = captureReviews.length === 0 ? "desktop action confirmation"
-    : desktopReviews.length === 0 ? "window capture consent" : "desktop review";
+  const permissionReviews = permissions.filter(({ conversationId }) => elsewhere(conversationId));
+  const desktopReview = desktopReviews[0] ?? captureReviews[0] ?? permissionReviews[0];
+  const desktopCount = desktopReviews.length + captureReviews.length + permissionReviews.length;
+  const reviewName = permissionReviews.length === desktopCount ? "permission notice"
+    : captureReviews.length === desktopCount ? "window capture consent"
+    : desktopReviews.length === desktopCount ? "desktop action confirmation" : "desktop review";
   const desktopLabel = desktopCount === 1 ? reviewName : `${desktopCount} ${reviewName}s`;
   const review = desktopReview ? {
     conversationId: desktopReview.conversationId,
-    label: `Windows MCP is waiting for ${desktopLabel}.`,
+    label: `${"kind" in desktopReview ? "macOS MCP" : desktopReview.mcp?.name ?? "Windows MCP"} is waiting for ${desktopLabel}.`,
   } : portalReview ? {
     conversationId: portalReview.session.conversationId,
     label: `${portalReview.session.mcp.name} is waiting for click confirmation in ${portalReview.portal.name}.`,

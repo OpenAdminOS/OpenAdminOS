@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { win32 } from "node:path";
-import type { DeviceControlActionConfirmation, DeviceControlApp, DeviceControlApproval, LlmImage } from "@openadminos/agent-sdk";
+import { posix, win32 } from "node:path";
+import type { DeviceControlActionConfirmation, DeviceControlApp, DeviceControlApproval, DeviceControlPermission, DeviceControlPermissions, LlmImage } from "@openadminos/agent-sdk";
 import type { AuditLogEventSeed } from "../../audit-log.js";
 import { DESKTOP_OPEN_EXTENSIONS } from "../desktop-policy.js";
 import type { DeviceControlInteraction } from "../interaction.js";
+import { desktopMcpName, type DeviceControlPlatform } from "../policy.js";
 import { DeviceControlRefusal } from "../refusal.js";
 import {
   DESKTOP_ACTIONS_PER_SECOND, DESKTOP_SESSION_ABSOLUTE_MS, DESKTOP_SESSION_ACTION_LIMIT, DESKTOP_SESSION_IDLE_MS,
@@ -11,11 +12,12 @@ import {
 } from "../session.js";
 import { pruneScreenshots, saveDeviceControlPng } from "../screenshots.js";
 import { systemClock, type SessionClock } from "../write-gate.js";
-import type { WindowsMcpHelperClient } from "./helper-client.js";
-import type { DesktopElement, DesktopEvent, DesktopSnapshot, DesktopToolArgs, DesktopWindow } from "./protocol.js";
+import type { DesktopMcpHelperClient } from "./helper-client.js";
+import type { DesktopElement, DesktopEvent, DesktopSnapshot, DesktopToolArgs, DesktopToolResults, DesktopWindow } from "./protocol.js";
 import { DESKTOP_READ_TOOLS, DESKTOP_WAITING, desktopTools, type DesktopTool } from "./tools.js";
 
-type DesktopHelper = Pick<WindowsMcpHelperClient, "call" | "on" | "overlay" | "clearOverlay" | "reviewPending" | "stop">;
+type DesktopHelper = Pick<DesktopMcpHelperClient, "call" | "on" | "overlay" | "clearOverlay" | "reviewPending" | "stop">;
+type PermissionHelper = Partial<Pick<DesktopMcpHelperClient, "initialPermissions" | "recheckPermissions">>;
 type Action = Omit<DeviceControlActionConfirmation, "id" | "expiresAt">;
 interface SessionOptions {
   interaction: DeviceControlInteraction;
@@ -24,7 +26,8 @@ interface SessionOptions {
   mode: "read" | "write";
   provider: DeviceControlApproval["provider"];
   captureAllowed?: boolean;
-  startHelper(): Promise<DesktopHelper>;
+  platform?: DeviceControlPlatform;
+  startHelper(): Promise<DesktopHelper & PermissionHelper>;
   eligible(): boolean;
   verifyPolicy?(): Promise<boolean>;
   isAppFocused(): boolean;
@@ -33,14 +36,20 @@ interface SessionOptions {
   clock?: SessionClock;
 }
 
-const mcp = { id: "windows", name: "Windows MCP" } as const;
+function fileManager(platform: DeviceControlPlatform): string {
+  return platform === "macos" ? "Finder" : "File Explorer";
+}
+
+function isFileManager(target: DeviceControlApp, platform: DeviceControlPlatform): boolean {
+  return target.image.toLowerCase() === (platform === "macos" ? "com.apple.finder" : "explorer.exe");
+}
 const changed = () => new DeviceControlRefusal("window-changed", "The window changed after you confirmed. Ask Chat to try again.");
 const stale = () => new DeviceControlRefusal("stale-snapshot", "The desktop selection is no longer available. Take a new snapshot and try again.");
 const ended = () => new DeviceControlRefusal("session-ended", "The desktop control session has ended. Ask Chat to start a new session.");
 
-function requireElement(element: DesktopElement | undefined): DesktopElement {
+function requireElement(element: DesktopElement | undefined, mcpName: string): DesktopElement {
   if (!element || !element.states.enabled) throw stale();
-  if (element.secure) throw new DeviceControlRefusal("secure-field", "Windows MCP cannot use secure fields. Enter the value yourself.");
+  if (element.secure) throw new DeviceControlRefusal("secure-field", `${mcpName} cannot use secure fields. Enter the value yourself.`);
   return element;
 }
 
@@ -48,21 +57,32 @@ function unique<T>(items: T[]): T | undefined {
   return items.length === 1 ? items[0] : undefined;
 }
 
-export function desktopActionPhrase(target: DeviceControlApp, element: DesktopElement, key?: string): string | undefined {
-  if (target.image.toLowerCase() === "explorer.exe" &&
-      (key !== undefined || element.role === "list-item" || element.role === "data-item")) {
-    if (!element.fileName || !["list-item", "data-item"].includes(element.role)) {
-      throw new DeviceControlRefusal("not-allowed", "Windows could not identify this Explorer item. Open it yourself or take a new snapshot.");
+export function desktopActionPhrase(
+  target: DeviceControlApp, element: DesktopElement, key?: string, platform: DeviceControlPlatform = "windows",
+): string | undefined {
+  const fileItem = element.role === "list-item" || element.role === "data-item" || Boolean(element.fileName);
+  if (isFileManager(target, platform) && (platform === "macos" || key !== undefined || fileItem)) {
+    const mcpName = desktopMcpName(platform);
+    if (!element.fileName || !fileItem || (platform === "windows" && !["list-item", "data-item"].includes(element.role))) {
+      const manager = platform === "macos" ? "Finder" : "Explorer";
+      throw new DeviceControlRefusal("not-allowed", `${platform === "macos" ? mcpName : "Windows"} could not identify this ${manager} item. Open it yourself or take a new snapshot.`);
     }
-    const extensions = element.fileKind === "folder" ? [] : [element.extension, win32.extname(element.fileName)].map(extension => extension?.toLowerCase());
-    const rules = DESKTOP_OPEN_EXTENSIONS.windows;
-    if (element.fileKind === "shortcut" || rules.shortcuts.some(extension => extensions.includes(extension))) {
-      throw new DeviceControlRefusal("shortcut-blocked", "Shortcuts cannot be opened by Windows MCP. Open it yourself if you trust it.");
+    const rules = DESKTOP_OPEN_EXTENSIONS[platform];
+    const suffix = (platform === "macos" ? posix : win32).extname(element.fileName);
+    const extensions = [element.extension, suffix].map(extension => extension?.toLowerCase());
+    const shortcutExtension = platform === "windows" && DESKTOP_OPEN_EXTENSIONS.windows.shortcuts.some(extension => extensions.includes(extension));
+    if (element.fileKind === "shortcut" || element.fileKind === "alias" || element.fileKind === "symlink" ||
+        (platform === "macos" && ["shortcut", "alias", "symlink"].includes(element.itemType?.toLowerCase() ?? "")) ||
+        (element.fileKind !== "folder" && shortcutExtension)) {
+      throw new DeviceControlRefusal("shortcut-blocked", `Shortcuts cannot be opened by ${mcpName}. Open it yourself if you trust it.`);
     }
-    if (rules.scripts.some(extension => extensions.includes(extension))) {
-      throw new DeviceControlRefusal("script-blocked", "Script files cannot be opened by Windows MCP. Open it yourself if you trust it.");
+    if ((platform === "macos" || element.fileKind !== "folder") && rules.scripts.some(extension => extensions.includes(extension))) {
+      throw new DeviceControlRefusal("script-blocked", `Script files cannot be opened by ${mcpName}. Open it yourself if you trust it.`);
     }
-    if (rules.executables.some(extension => extensions.includes(extension))) return `OPEN ${element.fileName.toUpperCase()}`;
+    if ((platform === "macos" || element.fileKind !== "folder") &&
+        (rules.executables.some(extension => extensions.includes(extension)) || (platform === "macos" && element.itemType === "executable"))) {
+      return `OPEN ${element.fileName.toUpperCase()}`;
+    }
   }
   const destructive = destructiveControlName(element.name);
   return destructive?.name.replace(/\s+/gu, " ").toUpperCase();
@@ -76,6 +96,8 @@ function sameElement(before: DesktopElement, after: DesktopElement): boolean {
 
 export class DesktopControlSession {
   readonly id = randomUUID();
+  private readonly mcp;
+  private permissions?: DeviceControlPermissions;
   private readonly clock: SessionClock;
   private readonly started: number;
   private lastAction: number;
@@ -85,7 +107,7 @@ export class DesktopControlSession {
   private busy = false;
   private stopped = false;
   private stopping?: Promise<void>;
-  private helper?: Promise<DesktopHelper>;
+  private helper?: Promise<DesktopHelper & PermissionHelper>;
   private cancelDeadline?: () => void;
   private cancelPolicyCheck?: () => void;
   private target: DeviceControlApp | null = null;
@@ -94,13 +116,15 @@ export class DesktopControlSession {
   private reviewing = false;
 
   constructor(private readonly options: SessionOptions) {
+    const platform = options.platform ?? "windows";
+    this.mcp = { id: platform, name: desktopMcpName(platform) };
     this.clock = options.clock ?? systemClock;
     this.started = this.lastAction = this.clock.now();
   }
 
   private publish(): void {
     this.options.interaction.setSession({
-      id: this.id, surface: "desktop", target: this.target, organization: null, mcp, mode: this.options.mode,
+      id: this.id, surface: "desktop", target: this.target, organization: null, mcp: this.mcp, mode: this.options.mode,
       startedAt: new Date(this.started).toISOString(), conversationId: this.options.conversationId,
     }, reason => this.stop(reason ?? "stopped-by-admin"));
   }
@@ -245,13 +269,14 @@ export class DesktopControlSession {
     }
   }
 
-  private async startHelper(): Promise<DesktopHelper> {
+  private async startHelper(): Promise<DesktopHelper & PermissionHelper> {
     try {
       await pruneScreenshots(this.options.appDataDir, this.clock.now());
       this.ensureActive();
       await this.audit("session-start", "started");
       this.ensureActive();
       const helper = await this.options.startHelper();
+      this.permissions = helper.initialPermissions;
       helper.on("event", event => this.handleEvent(event));
       helper.on("closed", () => this.stopFromEvent("helper-closed"));
       return helper;
@@ -261,7 +286,54 @@ export class DesktopControlSession {
     }
   }
 
-  private async review<T>(helper: DesktopHelper, decide: () => Promise<T>): Promise<T> {
+  private async readPermissions(helper: PermissionHelper): Promise<DeviceControlPermissions | undefined> {
+    if (this.mcp.id !== "macos") return;
+    if (!helper.recheckPermissions) {
+      throw new DeviceControlRefusal("helper-protocol", "The macOS MCP desktop helper cannot check permissions. Reinstall OpenAdminOS.");
+    }
+    this.permissions = await helper.recheckPermissions();
+    this.ensureActive();
+    return this.permissions;
+  }
+
+  private async denyPermission(permission: DeviceControlPermission, notice: boolean): Promise<never> {
+    const code = `${permission}-denied`;
+    const name = permission === "accessibility" ? "Accessibility" : "Screen Recording";
+    if (notice && this.permissions) {
+      await this.audit("permission-notice", "denied", { permission, permissions: this.permissions });
+      this.ensureActive();
+      this.options.interaction.noticePermissions(this.options.conversationId, this.permissions, permission);
+    }
+    throw new DeviceControlRefusal(code, `macOS MCP needs the ${name} permission. The admin can turn it on from the notice in Chat. Ask the admin before trying again.`);
+  }
+
+  private async callHelper<K extends keyof DesktopToolArgs>(
+    helper: DesktopHelper & PermissionHelper, tool: K, args: DesktopToolArgs[K], expectedImage?: string, confirmationCapture = false,
+  ): Promise<DesktopToolResults[K]> {
+    if (this.mcp.id !== "macos") return helper.call(tool, args, expectedImage);
+    const permissions = await this.readPermissions(helper);
+    if (permissions?.accessibility === "denied") return this.denyPermission("accessibility", true);
+    if (tool === "desktop_capture" && permissions?.screenRecording !== "granted") {
+      return this.denyPermission("screen-recording", !confirmationCapture);
+    }
+    try {
+      return await helper.call(tool, args, expectedImage);
+    } catch (error) {
+      if (error instanceof DeviceControlRefusal) {
+        if (error.code === "accessibility-denied" && this.permissions) {
+          this.permissions = { ...this.permissions, accessibility: "denied" };
+          return this.denyPermission("accessibility", true);
+        }
+        if (error.code === "screen-recording-denied" && this.permissions) {
+          this.permissions = { ...this.permissions, screenRecording: "denied" };
+          return this.denyPermission("screen-recording", !confirmationCapture);
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async review<T>(helper: DesktopHelper & PermissionHelper, decide: () => Promise<T>): Promise<T> {
     this.ensureActive();
     this.reviewing = true;
     try {
@@ -277,12 +349,15 @@ export class DesktopControlSession {
     }
   }
 
-  private async allow(helper: DesktopHelper, target: DeviceControlApp, window?: DesktopWindow): Promise<void> {
-    if (target.image.toLowerCase() !== this.target?.image.toLowerCase()) {
+  private async allow(helper: DesktopHelper & PermissionHelper, target: DeviceControlApp, window?: DesktopWindow): Promise<void> {
+    const sameApp = this.mcp.id === "macos"
+      ? target.image === this.target?.image
+      : target.image.toLowerCase() === this.target?.image.toLowerCase();
+    if (!sameApp) {
       await this.audit("session-approval", "requested", { app: target });
       const outcome = await this.review(helper, async () => {
         const decision = await this.options.interaction.approvals.request({
-          sessionId: this.id, surface: "desktop", mcp, target, organization: null, mode: this.options.mode,
+          sessionId: this.id, surface: "desktop", mcp: this.mcp, target, organization: null, mode: this.options.mode,
           conversationId: this.options.conversationId, provider: this.options.provider,
         }, this.id);
         await this.audit("session-approval", decision === "accept" ? "allowed" : decision === "reject" ? "denied" : decision, { app: target });
@@ -305,31 +380,46 @@ export class DesktopControlSession {
     }
   }
 
-  private async confirm(helper: DesktopHelper, action: Action, snapshot?: DesktopSnapshot, element?: DesktopElement, waiting?: (message: string) => void): Promise<void> {
+  private async confirm(helper: DesktopHelper & PermissionHelper, action: Action, snapshot?: DesktopSnapshot, element?: DesktopElement, waiting?: (message: string) => void): Promise<void> {
     // Batch form confirmation will need a separate review flow.
     let screenshotSha256: string | undefined;
     if (snapshot && element) {
       this.ensureActive();
-      if (snapshot.elements.some(candidate => candidate.secure)) {
-        throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat to prepare this action.");
-      }
-      const capture = await helper.call("desktop_capture", { windowId: snapshot.windowId, outline: element.id });
-      this.ensureActive();
-      try {
-        if (capture.mimeType !== "image/png" || typeof capture.png !== "string") throw new Error("Invalid capture");
-        screenshotSha256 = await saveDeviceControlPng(capture.png, this.options.appDataDir, this.clock.now(), 1600);
-        action.screenshot = `data:image/png;base64,${capture.png}`;
-        if (capture.outline && capture.width > 0 && capture.height > 0) {
-          const { left, top, right, bottom } = capture.outline;
-          action.screenshotFocus = {
-            x: (left + right) / (2 * capture.width),
-            y: (top + bottom) / (2 * capture.height),
-          };
+      const permissions = this.mcp.id === "macos" ? await this.readPermissions(helper) : undefined;
+      if (permissions?.accessibility === "denied") await this.denyPermission("accessibility", true);
+      if (permissions && permissions.screenRecording !== "granted") {
+        action.noCaptureReason = "screen-recording-denied";
+      } else {
+        if (snapshot.elements.some(candidate => candidate.secure)) {
+          throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat to prepare this action.");
         }
-      } catch {
-        throw new DeviceControlRefusal("screenshot", "The desktop screenshot could not be saved. Check free disk space and app data folder permissions, then try again.");
+        let capture;
+        try {
+          capture = await this.callHelper(helper, "desktop_capture", { windowId: snapshot.windowId, outline: element.id }, undefined, true);
+        } catch (error) {
+          if (this.mcp.id !== "macos" || !(error instanceof DeviceControlRefusal) || error.code !== "screen-recording-denied") throw error;
+          action.noCaptureReason = "screen-recording-denied";
+        }
+        this.ensureActive();
+        if (capture) {
+          try {
+            if (capture.mimeType !== "image/png" || typeof capture.png !== "string") throw new Error("Invalid capture");
+            screenshotSha256 = await saveDeviceControlPng(capture.png, this.options.appDataDir, this.clock.now(), 1600);
+            action.screenshot = `data:image/png;base64,${capture.png}`;
+            if (capture.outline && capture.width > 0 && capture.height > 0) {
+              const { left, top, right, bottom } = capture.outline;
+              action.screenshotFocus = {
+                x: (left + right) / (2 * capture.width),
+                y: (top + bottom) / (2 * capture.height),
+              };
+            }
+          } catch {
+            throw new DeviceControlRefusal("screenshot", "The desktop screenshot could not be saved. Check free disk space and app data folder permissions, then try again.");
+          }
+        }
       }
     }
+    action.mcp = this.mcp;
     this.ensureActive();
     const details = {
       tool: action.verb, elementRole: element?.role, elementName: element?.secure ? "Secure field" : element?.name,
@@ -350,16 +440,16 @@ export class DesktopControlSession {
   }
 
   private async capture(
-    helper: DesktopHelper, windowId: string, target: DeviceControlApp,
+    helper: DesktopHelper & PermissionHelper, windowId: string, target: DeviceControlApp,
     waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
   ): Promise<{ content: string }> {
     if (this.captureCount >= 20) {
       throw new DeviceControlRefusal("capture-limit", "This session reached 20 window captures. Ask Chat to start a new session.");
     }
     if (this.lastCapture !== undefined && this.clock.now() - this.lastCapture < 10_000) {
-      throw new DeviceControlRefusal("capture-rate", "Windows MCP can capture one window every 10 seconds. Wait before trying again.");
+      throw new DeviceControlRefusal("capture-rate", `${this.mcp.name} can capture one window every 10 seconds. Wait before trying again.`);
     }
-    const snapshot = await helper.call("desktop_snapshot", { windowId });
+    const snapshot = await this.callHelper(helper, "desktop_snapshot", { windowId });
     if (snapshot.elements.some(element => element.secure)) {
       throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat for a capture.");
     }
@@ -367,7 +457,7 @@ export class DesktopControlSession {
     this.lastCapture = this.clock.now();
     this.captureCount++;
     this.snapshot = undefined;
-    const capture = await helper.call("desktop_capture", { windowId });
+    const capture = await this.callHelper(helper, "desktop_capture", { windowId });
     this.ensureActive();
     let screenshotSha256: string;
     try {
@@ -380,13 +470,13 @@ export class DesktopControlSession {
     const details = { app: target, screenshotSha256, provider: provider.name, destination: provider.destination };
     if (provider.kind === "hosted") {
       if (!provider.destination) {
-        throw new DeviceControlRefusal("capture-destination", "Windows MCP could not identify the capture destination. Check the selected provider in Settings and try again.");
+        throw new DeviceControlRefusal("capture-destination", `${this.mcp.name} could not identify the capture destination. Check the selected provider in Settings and try again.`);
       }
       const destination = provider.destination;
       await this.audit("capture-consent", "requested", details);
       const outcome = await this.review(helper, async () => {
         const pending = this.options.interaction.captures.request({
-          sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", target,
+          sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", mcp: this.mcp, target,
           screenshot: `data:image/png;base64,${capture.png}`,
           provider: { name: provider.name, kind: "hosted", destination },
         }, this.id);
@@ -406,15 +496,21 @@ export class DesktopControlSession {
   }
 
   private async dispatch(
-    helper: DesktopHelper, tool: DesktopTool, args: DesktopToolArgs[DesktopTool],
+    helper: DesktopHelper & PermissionHelper, tool: DesktopTool, args: DesktopToolArgs[DesktopTool],
     waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
   ): Promise<unknown> {
-    if (tool === "desktop_list_windows") return { windows: await helper.call(tool, {}) };
-    if (tool === "desktop_list_apps") return { apps: await helper.call(tool, {}) };
+    if (tool === "desktop_capture" && this.mcp.id === "macos") {
+      const permissions = await this.readPermissions(helper);
+      if (permissions?.accessibility === "denied") return this.denyPermission("accessibility", true);
+      if (permissions?.screenRecording !== "granted") return this.denyPermission("screen-recording", true);
+    }
+    if (tool === "desktop_list_windows") return { windows: await this.callHelper(helper, tool, {}) };
+    if (tool === "desktop_list_apps") return { apps: await this.callHelper(helper, tool, {}) };
     if (tool === "desktop_launch" && "appId" in args) {
-      const entry = async () => (await helper.call("desktop_list_apps", {})).find(app => app.appId === args.appId);
+      const entry = async () => (await this.callHelper(helper, "desktop_list_apps", {})).find(app => app.appId === args.appId);
       const app = await entry();
-      if (!app?.image || !app.name) throw new DeviceControlRefusal("not-found", "List Start-menu apps and choose an available app by its returned ID.");
+      const apps = this.mcp.id === "macos" ? "installed apps" : "Start-menu apps";
+      if (!app?.image || !app.name) throw new DeviceControlRefusal("not-found", `List ${apps} and choose an available app by its returned ID.`);
       const target = { kind: "app", name: app.name, image: app.image } as const;
       await this.allow(helper, target);
       await this.confirm(helper, {
@@ -423,26 +519,26 @@ export class DesktopControlSession {
       }, undefined, undefined, waiting);
       const current = await entry();
       if (app.name !== current?.name || app.image !== current?.image) {
-        throw new DeviceControlRefusal("app-changed", "The app changed after you confirmed. List Start-menu apps and ask Chat to try again.");
+        throw new DeviceControlRefusal("app-changed", `The app changed after you confirmed. List ${apps} and ask Chat to try again.`);
       }
       await this.verifyPolicy();
-      return helper.call(tool, { appId: app.appId }, app.image);
+      return this.callHelper(helper, tool, { appId: app.appId }, app.image);
     }
     if (!("windowId" in args) || typeof args.windowId !== "string") throw stale();
     const { windowId } = args;
-    const window = (await helper.call("desktop_list_windows", {})).find(window => window.id === windowId);
+    const window = (await this.callHelper(helper, "desktop_list_windows", {})).find(window => window.id === windowId);
     this.ensureActive();
     if (!window?.available || window.elevated || !window.processImage) {
       throw new DeviceControlRefusal("window-unavailable", "This window is unavailable for desktop control. List windows and choose an available target.");
     }
     const target = {
       kind: "app", image: window.processImage,
-      name: window.appName || (window.processImage.toLowerCase() === "explorer.exe" ? "File Explorer" : win32.parse(window.processImage).name),
+      name: window.appName || (this.mcp.id === "macos" ? window.processImage : window.processImage.toLowerCase() === "explorer.exe" ? "File Explorer" : win32.parse(window.processImage).name),
     } as const;
     const key = "key" in args ? args.key : undefined;
     const editingKey = key === "Delete" || key === "Backspace";
-    if (editingKey && target.image.toLowerCase() === "explorer.exe") {
-      throw new DeviceControlRefusal("not-allowed", "Use Delete and Backspace yourself in File Explorer.");
+    if (editingKey && isFileManager(target, this.mcp.id)) {
+      throw new DeviceControlRefusal("not-allowed", `Use Delete and Backspace yourself in ${fileManager(this.mcp.id)}.`);
     }
     await this.allow(helper, target, window);
     this.ensureActive();
@@ -452,24 +548,24 @@ export class DesktopControlSession {
       const query = tool === "desktop_find" ? {
         windowId, text: "text" in args ? args.text : undefined, role: "role" in args ? args.role : undefined,
       } : { windowId };
-      return this.snapshot = await helper.call(tool, query);
+      return this.snapshot = await this.callHelper(helper, tool, query);
     }
-    if (tool === "desktop_focus") return helper.call(tool, { windowId });
+    if (tool === "desktop_focus") return this.callHelper(helper, tool, { windowId });
 
     const confirmsKey = key === "Enter" || key === "Space" || editingKey;
-    const snapshot = confirmsKey ? await helper.call("desktop_snapshot", { windowId }) : this.snapshot;
+    const snapshot = confirmsKey ? await this.callHelper(helper, "desktop_snapshot", { windowId }) : this.snapshot;
     if (!snapshot || snapshot.windowId !== windowId) throw stale();
     if (tool === "desktop_invoke" || tool === "desktop_type" || (tool === "desktop_key" && confirmsKey)) {
       const element = requireElement("elementId" in args
         ? snapshot.elements.find(candidate => candidate.id === args.elementId)
-        : unique(snapshot.elements.filter(candidate => candidate.states.focused)));
+        : unique(snapshot.elements.filter(candidate => candidate.states.focused)), this.mcp.name);
       const text = "text" in args ? args.text : undefined;
-      if (tool === "desktop_type" && (target.image.toLowerCase() === "explorer.exe" || /\p{Cc}/u.test(text ?? ""))) {
-        throw new DeviceControlRefusal("not-allowed", "Enter this text yourself. Windows MCP accepts plain text in supported app fields.");
+      if (tool === "desktop_type" && (isFileManager(target, this.mcp.id) || /\p{Cc}/u.test(text ?? ""))) {
+        throw new DeviceControlRefusal("not-allowed", `Enter this text yourself. ${this.mcp.name} accepts plain text in supported app fields.`);
       }
-      const phrase = desktopActionPhrase(target, element, key);
-      const full = confirmsKey ? snapshot : await helper.call("desktop_snapshot", { windowId });
-      const outlined = requireElement(unique(full.elements.filter(candidate => sameElement(element, candidate))));
+      const phrase = desktopActionPhrase(target, element, key, this.mcp.id);
+      const full = confirmsKey ? snapshot : await this.callHelper(helper, "desktop_snapshot", { windowId });
+      const outlined = requireElement(unique(full.elements.filter(candidate => sameElement(element, candidate))), this.mcp.name);
       await this.confirm(helper, {
         sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", target,
         verb: tool, role: element.role, name: element.name, fileName: element.fileName, fileType: element.itemType,
@@ -482,9 +578,9 @@ export class DesktopControlSession {
       await this.verifyPolicy();
       this.snapshot = undefined;
       try {
-        if (tool === "desktop_key" && key) return await helper.call(tool, { windowId, key });
-        if (tool === "desktop_type" && text !== undefined) return await helper.call(tool, { windowId, elementId: match.id, text });
-        return await helper.call("desktop_invoke", { windowId, elementId: match.id });
+        if (tool === "desktop_key" && key) return await this.callHelper(helper, tool, { windowId, key });
+        if (tool === "desktop_type" && text !== undefined) return await this.callHelper(helper, tool, { windowId, elementId: match.id, text });
+        return await this.callHelper(helper, "desktop_invoke", { windowId, elementId: match.id });
       } catch (error) {
         if (error instanceof DeviceControlRefusal && ["stale-element", "not-found", "secure-field"].includes(error.code)) throw changed();
         throw error;
@@ -492,24 +588,27 @@ export class DesktopControlSession {
     }
     this.snapshot = undefined;
     if (tool === "desktop_scroll" && "direction" in args) {
-      return helper.call(tool, { windowId, direction: args.direction, elementId: "elementId" in args ? args.elementId : undefined });
+      return this.callHelper(helper, tool, { windowId, direction: args.direction, elementId: "elementId" in args ? args.elementId : undefined });
     }
-    if (tool === "desktop_key" && key) return helper.call(tool, { windowId, key });
+    if (tool === "desktop_key" && key) return this.callHelper(helper, tool, { windowId, key });
     throw stale();
   }
 
-  private async refreshConfirmedTarget(helper: DesktopHelper, windowId: string): Promise<DesktopSnapshot> {
+  private async refreshConfirmedTarget(helper: DesktopHelper & PermissionHelper, windowId: string): Promise<DesktopSnapshot> {
     this.snapshot = undefined;
     try {
-      await helper.call("desktop_focus", { windowId });
+      await this.callHelper(helper, "desktop_focus", { windowId });
       this.ensureActive();
-      const fresh = await helper.call("desktop_snapshot", { windowId });
+      const fresh = await this.callHelper(helper, "desktop_snapshot", { windowId });
       if (fresh.windowId !== windowId) throw changed();
       return fresh;
     } catch (error) {
       this.ensureActive();
+      if (error instanceof DeviceControlRefusal && error.code === "accessibility-denied") throw error;
       if (error instanceof DeviceControlRefusal && error.code === "focus-failed") {
-        throw new DeviceControlRefusal("focus-failed", "Windows kept another window in front. Bring the target forward yourself, then ask Chat to try again.");
+        throw new DeviceControlRefusal("focus-failed", this.mcp.id === "macos"
+          ? "macOS MCP could not bring the window forward. Bring the target forward yourself, then ask Chat to try again."
+          : "Windows kept another window in front. Bring the target forward yourself, then ask Chat to try again.");
       }
       throw changed();
     }
@@ -520,7 +619,7 @@ export class DesktopControlSession {
       await this.options.audit({
         id: randomUUID(), timestamp: new Date(this.clock.now()).toISOString(), source: "device-control",
         type: `device-control.${event}`,
-        details: { sessionId: this.id, mcpId: "windows", scope: "This device", surface: "desktop", outcome, ...details },
+        details: { sessionId: this.id, mcpId: this.mcp.id, scope: "This device", surface: "desktop", outcome, ...details },
       });
     } catch {
       throw new DeviceControlRefusal("audit", "Desktop activity could not be saved to the audit log. Check app data folder permissions and free space, then try again.");

@@ -92,6 +92,26 @@ describe("Marketplace", () => {
     expect(installMcpServer).toHaveBeenCalledExactlyOnceWith("windows", true);
   });
 
+  it("shows macOS desktop details, mode and the minimum version note", async () => {
+    const reason = "macOS MCP desktop control needs macOS 14 or later.";
+    const macos: typeof windows = {
+      ...windows, id: "macos", name: "macOS MCP", platform: "darwin",
+      desktopMode: "read", desktopUnavailableReason: reason,
+    };
+    const windowsOnMac: typeof windows = {
+      ...windows, availableOnThisDevice: false, surfaces: { portal: "available", desktop: "not in this build" },
+    };
+    render("/marketplace?kind=mcp", { mcpServers: [macos, windowsOnMac] });
+    expect(await screen.findByText("Runs on Windows")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "macOS MCP, MCP tool by OpenAdminOS" }));
+    const details = within(screen.getByRole("dialog", { name: "macOS MCP details" }));
+    expect(within(details.getByText("Desktop").closest("div")!).getByRole("definition")).toHaveTextContent("Available");
+    expect(details.getByText("Read only")).toBeInTheDocument();
+    expect(details.getByText(reason)).toBeInTheDocument();
+    expect(details.getByText("Allow each app before Chat controls it.")).toBeInTheDocument();
+    expect(details.getByText("Approve each window capture before it goes to a hosted model.")).toBeInTheDocument();
+  });
+
   it.each([
     { ...windows, desktopUnavailableReason: "Desktop control is pending verification. Check for an update." },
     { ...windows, desktopMode: "off" as const },

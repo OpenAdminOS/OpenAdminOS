@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
-import { WindowsMcpHelperClient } from "./helper-client.js";
+import { DesktopMcpHelperClient } from "./helper-client.js";
 import { DESKTOP_TOOLS } from "./protocol.js";
 
 const fakeHelper = String.raw`
@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
 const tools = JSON.parse(process.argv[1]);
 const mode = process.argv[2];
+const macos = process.argv[3] === "darwin";
+const permissions = () => ({ oaosPermissions: scenario.permissions ?? { accessibility: "granted", screenRecording: "granted" } });
 let phase = 0;
 let nonce;
 let reviewed = false;
@@ -25,7 +27,7 @@ lines.on("line", (line) => {
   const request = JSON.parse(line);
   if (phase++ === 0) {
     assert.equal(request.oaos, "hello");
-    assert.deepEqual(request.blockedApps, ["sample.exe"]);
+    assert.deepEqual(request.blockedApps, [macos ? "com.example.Blocked" : "sample.exe"]);
     assert.equal(request.parentPid, process.ppid);
     nonce = request.nonce;
     assert.equal(Buffer.from(nonce, "base64url").length, 32);
@@ -35,7 +37,7 @@ lines.on("line", (line) => {
     case "initialize":
       assert.equal(phase, 2);
       assert.equal(request.params.protocolVersion, "2025-06-18");
-      send({ id: request.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+      send({ id: request.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, ...(macos ? { _meta: permissions() } : {}) } });
       break;
     case "notifications/initialized":
       assert.equal(phase, 3);
@@ -48,6 +50,12 @@ lines.on("line", (line) => {
     case "notifications/oaos/overlay-clear":
       if (mode === "session") process.send({ method: request.method, args: request.params });
       break;
+    case "oaos/permissions":
+      assert.equal(macos, true);
+      assert.equal(request.params._meta.oaosNonce, nonce);
+      process.send({ method: request.method });
+      send({ id: request.id, result: { _meta: permissions() } });
+      break;
     case "oaos/review-pending":
       assert.equal(request.params._meta.oaosNonce, nonce);
       reviewed = request.params.pending;
@@ -58,8 +66,8 @@ lines.on("line", (line) => {
       if (mode === "session") {
         const { name, arguments: args, _meta } = request.params;
         const bounds = { left: 10, top: 10, right: 100, bottom: 60 };
-        const first = { id: "company", title: "Synthetic window title", appName: "Company Portal", processImage: "CompanyPortal.exe", available: true, elevated: false, bounds };
-        const second = { id: "explorer", title: "Files", appName: "File Explorer", processImage: "explorer.exe", available: true, elevated: false, bounds };
+        const first = { id: "company", title: "Synthetic window title", appName: macos ? "Sample Notes" : "Company Portal", processImage: macos ? "com.example.SampleNotes" : "CompanyPortal.exe", available: true, elevated: false, bounds };
+        const second = { id: "explorer", title: "Files", appName: macos ? "Finder" : "File Explorer", processImage: macos ? "com.apple.finder" : "explorer.exe", available: true, elevated: false, bounds };
         process.send({ name, args, expectedImage: _meta.expectedImage });
         let result;
         switch (name) {
@@ -74,6 +82,7 @@ lines.on("line", (line) => {
               secure: scenario.secure ?? false, states: { enabled: true, focused: true },
               bounds: moved ? { ...bounds, left: bounds.left + 5 } : bounds,
               ...scenario.file,
+              ...(snapshotCount >= (scenario.renameAfter ?? Infinity) ? { fileName: "Different.pkg" } : {}),
             };
             result = { windowId: args.windowId, elements: [element], truncated: false };
             break;
@@ -116,15 +125,19 @@ lines.on("close", () => process.exit(phase >= 4 ? 0 : 2));
 
 export const fakeDesktopOptions = { isPackaged: false, appPath: "/sample/app", blockedApps: ["sample.exe"] };
 
-export async function startFakeDesktopHelper(mode: string, packaged = false) {
+export async function startFakeDesktopHelper(mode: string, packaged = false, platform: "win32" | "darwin" = "win32") {
   let child!: ChildProcessWithoutNullStreams;
-  const helper = await WindowsMcpHelperClient.start({ ...fakeDesktopOptions, isPackaged: packaged }, {
-    platform: "win32", resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
+  const macos = platform === "darwin";
+  const binary = macos ? "macos-mcp/oaos-macos-mcp" : "windows-mcp/oaos-windows-mcp.exe";
+  const helper = await DesktopMcpHelperClient.start({
+    ...fakeDesktopOptions, isPackaged: packaged, blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps,
+  }, {
+    platform, resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
     spawn: (path) => {
       assert.equal(path, packaged
-        ? join("/sample/resources", "native/windows-mcp/oaos-windows-mcp.exe")
-        : join(fakeDesktopOptions.appPath, "electron/native/windows-mcp/oaos-windows-mcp.exe"));
-      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(DESKTOP_TOOLS), mode];
+        ? join("/sample/resources", "native", binary)
+        : join(fakeDesktopOptions.appPath, "electron", "native", binary));
+      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(DESKTOP_TOOLS), mode, platform];
       child = mode === "session"
         ? spawn(process.execPath, args, { stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
         : spawn(process.execPath, args);

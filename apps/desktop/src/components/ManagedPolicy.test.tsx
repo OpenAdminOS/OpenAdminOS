@@ -55,7 +55,7 @@ describe("IT policy in the renderer", () => {
       files, issues: [], sources: { windowsMcp: "machine", macosMcp: "user" }, locked: ["windowsMcp"],
       values: {
         windowsMcp: { portal: "write", desktop: "off", portals: ["intune"], blockedApps: ["example.exe"], hostedCaptures: "off" },
-        macosMcp: { portal: "read" },
+        macosMcp: { portal: "read", desktop: "write", blockedApps: ["com.example.Blocked"] },
       },
     };
     renderRoute(<Settings />, {
@@ -67,7 +67,8 @@ describe("IT policy in the renderer", () => {
     for (const [label, value] of [
       ["Windows MCP portal", "Write"], ["Windows MCP desktop", "Off"], ["Windows MCP portals", "Intune"],
       ["Windows MCP blocked apps", "example.exe"], ["Windows MCP hosted captures", "Off"],
-      ["macOS MCP portal", "Read"], ["macOS MCP hosted captures", "Ask each time"],
+      ["macOS MCP portal", "Read"], ["macOS MCP desktop", "Write"],
+      ["macOS MCP blocked apps", "com.example.Blocked"], ["macOS MCP hosted captures", "Ask each time"],
     ]) {
       expect(panel.getByText(label).nextElementSibling).toHaveTextContent(value);
     }

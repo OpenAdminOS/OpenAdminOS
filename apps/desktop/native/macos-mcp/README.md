@@ -40,7 +40,7 @@ Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello:
 {"oaos":"hello","nonce":"<32 random bytes, unpadded base64url>","blockedApps":["com.example.app"],"parentPid":1234}
 ```
 
-The parent sends JSON-RPC 2.0 `initialize` with MCP version `2025-06-18`, then `notifications/initialized`, then `tools/list`. The initialize result includes `_meta.oaosPermissions` with `accessibility` of `granted` or `denied` and `screenRecording` of `granted`, `denied` or `unknown`. Each tool call sends `params.name`, `params.arguments` and `params._meta.oaosNonce`. Launch can also include `params._meta.expectedImage` with the expected bundle ID.
+The parent sends JSON-RPC 2.0 `initialize` with MCP version `2025-06-18`, then `notifications/initialized`, then `tools/list`. The initialize result includes `_meta.oaosPermissions` with `accessibility` of `granted` or `denied` and `screenRecording` of `granted`, `denied` or `unknown`. The nonce-protected `oaos/permissions` request returns the current status in the same `_meta.oaosPermissions` shape. Each tool call sends `params.name`, `params.arguments` and `params._meta.oaosNonce`. Launch can also include `params._meta.expectedImage` with the expected bundle ID.
 
 Results return ordinary MCP text and `result.structuredContent`. Captures have a short text status and place the base64 PNG only in structured content. Replies carry the request ID. Errors have a JSON-RPC `error.code`, recovery text in `error.message` and a stable refusal name in `error.data.code`. Stderr is reserved for startup and transport diagnostics.
 

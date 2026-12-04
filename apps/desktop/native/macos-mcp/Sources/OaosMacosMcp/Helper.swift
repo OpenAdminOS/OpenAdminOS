@@ -97,6 +97,9 @@ final class WireProtocol {
             let meta = params["_meta"] as? JSON ?? [:]
             switch method {
             case "tools/list": result = Catalog.list
+            case "oaos/permissions":
+                try hello.requireNonce(meta)
+                result = ["_meta": ["oaosPermissions": desktop.permissions]]
             case "oaos/review-pending":
                 try hello.requireNonce(meta)
                 guard let pending = boolean(params["pending"]) else { throw Refusal.invalid }

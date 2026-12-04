@@ -4,7 +4,8 @@ import { isSophosReadTool, SOPHOS_READ_TOOLS, type SophosReadTool } from "../sop
 import { formatCacheRefreshTime, type ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import type { WebSearch, WebSearchResult } from "./web-search.js";
 import { randomUUID } from "node:crypto";
-import { DESKTOP_CAPTURE_TOOL } from "../device-control/desktop/tools.js";
+import { desktopMcpName, type DeviceControlPlatform } from "../device-control/policy.js";
+import { isDesktopCaptureTool } from "../device-control/desktop/tools.js";
 
 import type {
   DriftTimelineInput,
@@ -652,7 +653,7 @@ export function tenantDataSourceForTool(tool: IntuneChatInvestigationToolName, p
   const values = params && typeof params === "object" ? params as Record<string, unknown> : {};
   if (tool === "graph_get" && typeof values.path === "string") return `graph:${values.path}`;
   if (isPortalChatToolName(tool)) return "third-party:managed-portal";
-  if (isDesktopChatToolName(tool)) return "third-party:windows-desktop";
+  if (isDesktopChatToolName(tool)) return `third-party:${desktopChatToolPlatform(tool)}-desktop`;
   if (isSophosReadTool(tool)) return `sophos:${tool}`;
   if (isSplashtopReadTool(tool)) return `splashtop:${tool}`;
   if ((tool === "query_cache" || tool === "count_cached") && typeof values.resource === "string") return `cache:${values.resource}`;
@@ -704,6 +705,7 @@ export function isPortalChatToolName(value: string): value is `mcp__${"windows" 
 }
 
 export interface DesktopChatContext {
+  platform?: DeviceControlPlatform;
   mode: "read" | "write";
   tools: PortalChatContext["tools"];
   captureTool?: PortalChatContext["tools"][number];
@@ -713,8 +715,18 @@ export interface DesktopChatContext {
   ): Promise<unknown>;
 }
 
-export function isDesktopChatToolName(value: string): value is `mcp__windows__desktop_${string}` {
-  return /^mcp__windows__desktop_[a-z_]+$/.test(value);
+type DesktopChatToolName = `mcp__${DeviceControlPlatform}__desktop_${string}`;
+
+export function isDesktopChatToolName(value: string): value is DesktopChatToolName {
+  return /^mcp__(?:windows|macos)__desktop_[a-z_]+$/.test(value);
+}
+
+function desktopChatToolPlatform(tool: DesktopChatToolName): DeviceControlPlatform {
+  return tool.startsWith("mcp__macos__") ? "macos" : "windows";
+}
+
+export function desktopChatToolMcpName(tool: DesktopChatToolName): string {
+  return desktopMcpName(desktopChatToolPlatform(tool));
 }
 
 export interface IntuneChatToolContext {
@@ -972,7 +984,7 @@ export async function executeIntuneChatTool(
   // An MCP call is traced with the params it wrote and checked, never the model's.
   const written: { args?: Record<string, unknown> } = {};
   const traceParams = () => {
-    if (tool === DESKTOP_CAPTURE_TOOL) return {};
+    if (isDesktopCaptureTool(tool)) return {};
     if (isDesktopChatToolName(tool)) {
       if (!params || typeof params !== "object") return {};
       const { text: _text, ...fields } = params as Record<string, unknown>;
@@ -1134,9 +1146,9 @@ function executeToolUnchecked(
   }
   if (isDesktopChatToolName(tool)) {
     if (!ctx.desktop?.tools.some((entry) => entry.name === tool)) {
-      throw new Error("Windows desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.");
+      throw new Error(`${desktopChatToolMcpName(tool)} desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.`);
     }
-    return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting, tool === DESKTOP_CAPTURE_TOOL ? ctx.onDesktopImage : undefined);
+    return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting, isDesktopCaptureTool(tool) ? ctx.onDesktopImage : undefined);
   }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
   if (isSophosReadTool(tool)) {
@@ -2132,10 +2144,10 @@ function summarizeToolResult(
   result: unknown,
 ): string {
   const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
-  if (tool === DESKTOP_CAPTURE_TOOL && result && typeof result === "object" && "content" in result && typeof result.content === "string") {
+  if (isDesktopCaptureTool(tool) && result && typeof result === "object" && "content" in result && typeof result.content === "string") {
     return result.content;
   }
-  if (isDesktopChatToolName(tool)) return "Windows MCP responded.";
+  if (isDesktopChatToolName(tool)) return `${desktopChatToolMcpName(tool)} responded.`;
   if (isPortalChatToolName(tool)) return Array.isArray(record.awaitingRunIds) && record.awaitingRunIds.length
     ? "Portal request is waiting for the admin to review it in Runs."
     : "Managed portal responded.";
@@ -2210,7 +2222,7 @@ export function summarizeToolCallForProgress(
 ): string {
   const record = params && typeof params === "object" ? params as Record<string, unknown> : {};
   if (isPortalChatToolName(tool)) return "Using the managed portal.";
-  if (isDesktopChatToolName(tool)) return "Using Windows MCP on this device.";
+  if (isDesktopChatToolName(tool)) return `Using ${desktopChatToolMcpName(tool)} on this device.`;
   if (isMcpChatToolName(tool)) return mcp ? `Asking ${mcp.serverName} at ${mcp.host}: ${mcp.tool}.` : `Calling ${tool}.`;
   if (tool === "web_search") return "Researching public sources with OpenAI.";
   if (isSophosReadTool(tool)) return "Reading Sophos Central.";

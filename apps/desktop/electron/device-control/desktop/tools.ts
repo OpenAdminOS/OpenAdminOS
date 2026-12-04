@@ -1,8 +1,11 @@
 import { z } from "zod";
+import type { DeviceControlPlatform } from "../policy.js";
 import type { DesktopToolArgs } from "./protocol.js";
 
 export const DESKTOP_ROUTING = "Use desktop tools only for questions about this device or when the admin asks to work in a desktop app. Prefer Graph and the cache for tenant questions.";
-export const DESKTOP_CAPTURE_TOOL = "mcp__windows__desktop_capture";
+export function isDesktopCaptureTool(tool: string): boolean {
+  return tool === "mcp__windows__desktop_capture" || tool === "mcp__macos__desktop_capture";
+}
 export const DESKTOP_WAITING = "Waiting for the admin to confirm this action in OpenAdminOS.";
 
 const windowId = z.string().max(80);
@@ -33,12 +36,12 @@ export const DESKTOP_READ_TOOLS: ReadonlySet<DesktopTool> = new Set([
   "desktop_list_windows", "desktop_snapshot", "desktop_find", "desktop_list_apps", "desktop_capture",
 ]);
 
-export function desktopToolDefinitions(mode: "read" | "write", captures = false) {
+export function desktopToolDefinitions(mode: "read" | "write", captures = false, platform: DeviceControlPlatform = "windows") {
   return (Object.keys(desktopTools) as DesktopTool[])
     .filter(tool => (mode === "write" || DESKTOP_READ_TOOLS.has(tool)) && (tool !== "desktop_capture" || captures))
     .map(tool => ({
-      name: `mcp__windows__${tool}` as const,
-      description: `${desktopTools[tool].description} ${DESKTOP_ROUTING}`,
+      name: `mcp__${platform}__${tool}` as const,
+      description: `${platform === "macos" ? (desktopTools[tool].description ?? "").replace("Start-menu ", "installed ") : desktopTools[tool].description} ${DESKTOP_ROUTING}`,
       inputSchema: z.toJSONSchema(desktopTools[tool], { io: "input" }),
     }));
 }

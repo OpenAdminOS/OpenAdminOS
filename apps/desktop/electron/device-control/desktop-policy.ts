@@ -17,6 +17,6 @@ export function hostedCapturePolicy(platform: "windows" | "macos", policy: Manag
   return (platform === "windows" ? policy?.windowsMcp : policy?.macosMcp)?.hostedCaptures ?? DEFAULT_HOSTED_CAPTURES;
 }
 
-export function permitsDesktopCapture(provider: DeviceControlApproval["provider"], policy: ManagedPolicyValues | undefined): boolean {
-  return provider.kind === "local" || (Boolean(provider.destination) && hostedCapturePolicy("windows", policy) === "ask");
+export function permitsDesktopCapture(provider: DeviceControlApproval["provider"], policy: ManagedPolicyValues | undefined, platform: "windows" | "macos" = "windows"): boolean {
+  return provider.kind === "local" || (Boolean(provider.destination) && hostedCapturePolicy(platform, policy) === "ask");
 }

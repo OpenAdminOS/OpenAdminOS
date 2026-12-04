@@ -10,14 +10,15 @@ import type { DeviceControlApproval, LlmImage } from "@openadminos/agent-sdk";
 import { permitsDesktopCapture } from "../desktop-policy.js";
 import type { AuditLogEventSeed } from "../../audit-log.js";
 import {
-  DEVICE_CONTROL_DECISION_MS, DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase,
+  DEVICE_CONTROL_DECISION_MS, DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase, validateDeviceControlIpc,
 } from "../interaction.js";
 import { eligibleDesktopMode } from "../policy.js";
 import { DESKTOP_SESSION_ABSOLUTE_MS, DESKTOP_SESSION_ACTION_LIMIT, DESKTOP_SESSION_IDLE_MS } from "../session.js";
 import type { SessionClock } from "../write-gate.js";
 import { startFakeDesktopHelper } from "./helper.fixture.js";
-import type { DesktopEvent } from "./protocol.js";
-import { DesktopControlSession } from "./session.js";
+import type { DesktopElement, DesktopEvent } from "./protocol.js";
+import { deviceControlPermissionSettings } from "./permissions.js";
+import { DesktopControlSession, desktopActionPhrase } from "./session.js";
 import { DESKTOP_WAITING, desktopToolDefinitions } from "./tools.js";
 
 class FakeClock implements SessionClock {
@@ -54,10 +55,10 @@ async function until<T>(read: () => T | undefined): Promise<T> {
 const hostedProvider = { kind: "hosted", name: "Fixture model", destination: "Hosted destination" } as const;
 
 async function fixture(
-  t: TestContext, mode: "read" | "write" = "write", provider: DeviceControlApproval["provider"] = hostedProvider,
+  t: TestContext, mode: "read" | "write" = "write", provider: DeviceControlApproval["provider"] = hostedProvider, platform: "windows" | "macos" = "windows",
 ) {
   const appDataDir = await mkdtemp(join(tmpdir(), "oaos-desktop-session-"));
-  const { helper, child } = await startFakeDesktopHelper("session");
+  const { helper, child } = await startFakeDesktopHelper("session", false, platform === "macos" ? "darwin" : "win32");
   const clock = new FakeClock();
   const interaction = new DeviceControlInteraction(() => {}, clock);
   const audit: AuditLogEventSeed[] = [];
@@ -71,7 +72,7 @@ async function fixture(
   let stopped = false;
   const session = new DesktopControlSession({
     clock, appDataDir, interaction, conversationId: "fixture-chat", mode,
-    provider, captureAllowed: permitsDesktopCapture(provider, undefined),
+    provider, platform, captureAllowed: permitsDesktopCapture(provider, undefined, platform),
     startHelper: async () => helper, eligible: () => eligible, isAppFocused: () => focused,
     verifyPolicy: async () => policyAllows,
     audit: event => { audit.push(event); }, onStopped: () => { stopped = true; },
@@ -111,7 +112,7 @@ async function fixture(
     return result;
   }
   return {
-    session, interaction, clock, audit, sent, child, appDataDir, snapshot, message,
+    session, interaction, clock, audit, sent, child, appDataDir, snapshot, message, helper,
     focus: (value: boolean) => { focused = value; }, invalidate: () => { eligible = false; },
     stopped: () => stopped ? true : undefined,
     blockByPolicy: () => { policyAllows = false; },
@@ -490,4 +491,155 @@ test("local captures need only Allow and respect both capture limits", async t =
 test("capture decision IPC rejects invalid IDs and decisions", () => {
   assert.throws(() => deviceControlIpcId("other"), /request is invalid/);
   assert.throws(() => deviceControlIpcDecision("allow", "send", "skip"), /Choose one of the actions/);
+});
+
+
+test("macOS eligibility checks its version, install, helper, policy and release verification", () => {
+  const input = {
+    installed: true, enabled: true, platform: "darwin", macosVersion: "14.1",
+    helperExists: true, pilot: false, verified: ["macos"],
+  } as const;
+  assert.equal(eligibleDesktopMode(input), "write");
+  for (const override of [
+    { installed: false }, { enabled: false }, { platform: "linux" }, { helperExists: false },
+    { macosVersion: "13.6" }, { verified: ["windows"] }, { verified: undefined },
+    { policy: { macosMcp: { desktop: "off" } } },
+  ] as const) assert.equal(eligibleDesktopMode({ ...input, ...override }), undefined);
+  assert.equal(eligibleDesktopMode({ ...input, verified: [], capture: true }), "write");
+  assert.equal(eligibleDesktopMode({ ...input, verified: [], capture: true, macosVersion: "13.6" }), undefined);
+  assert.equal(eligibleDesktopMode({ ...input, policy: { macosMcp: { desktop: "read" } } }), "read");
+  assert.deepEqual(desktopToolDefinitions("read", true, "macos").map(tool => tool.name), [
+    "mcp__macos__desktop_list_windows", "mcp__macos__desktop_capture", "mcp__macos__desktop_snapshot",
+    "mcp__macos__desktop_find", "mcp__macos__desktop_list_apps",
+  ]);
+  assert.equal(permitsDesktopCapture(hostedProvider, { macosMcp: { hostedCaptures: "off" } }, "macos"), false);
+  assert.equal(permitsDesktopCapture(hostedProvider, { windowsMcp: { hostedCaptures: "off" } }, "macos"), true);
+});
+
+test("Finder requires a phrase for installers and refuses scripts, aliases and symlinks", () => {
+  const target = { kind: "app", name: "Finder", image: "com.apple.finder" } as const;
+  const item: DesktopElement = {
+    id: 1, name: "Setup", role: "list-item", states: { enabled: true, focused: true }, secure: false,
+    bounds: { left: 0, top: 0, right: 25, bottom: 25 }, fileKind: "file",
+  };
+  for (const ext of ["app", "pkg", "mpkg", "dmg"]) {
+    assert.equal(desktopActionPhrase(target, { ...item, fileName: `Setup.${ext}` }, "Enter", "macos"), `OPEN SETUP.${ext.toUpperCase()}`);
+  }
+  assert.throws(() => desktopActionPhrase(target, { ...item, fileName: "Setup.command" }, undefined, "macos"), { code: "script-blocked" });
+  for (const fileKind of ["shortcut", "alias", "symlink"] as const) {
+    assert.throws(() => desktopActionPhrase(target, { ...item, fileKind, fileName: "Setup.pkg" }, undefined, "macos"), { code: "shortcut-blocked" });
+  }
+});
+
+test("Finder blocks Delete and Backspace before Allow, and re-matches file names after confirmation", async t => {
+  const f = await fixture(t, "write", hostedProvider, "macos");
+  for (const key of ["Delete", "Backspace"]) {
+    await assert.rejects(f.session.call("desktop_key", { windowId: "explorer", key }), { code: "not-allowed" });
+    assert.equal(f.interaction.approvals.list().length, 0);
+    assert.equal(f.interaction.actions.list().length, 0);
+    f.clock.advance();
+  }
+  await f.message({ scenario: {
+    name: "Setup", file: { fileName: "Setup.pkg", fileKind: "file", itemType: "executable" }, renameAfter: 3,
+  } });
+  await f.snapshot("explorer");
+  f.clock.advance();
+  const result = f.session.call("desktop_key", { windowId: "explorer", key: "Enter" });
+  const denied = assert.rejects(result, { code: "window-changed" });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.typedPhrase, "OPEN SETUP.PKG");
+  assert.equal(action.fileName, "Setup.pkg");
+  assert.equal(action.fileType, "executable");
+  f.interaction.decideAction(action.id, true, action.typedPhrase);
+  await denied;
+  assert.ok(f.sent.every(event => event.name !== "desktop_key"));
+});
+
+test("macOS permission notices are audited, survive Stop and clear after a successful recheck", async t => {
+  const f = await fixture(t, "write", hostedProvider, "macos");
+  assert.deepEqual(f.helper.initialPermissions, { accessibility: "granted", screenRecording: "granted" });
+  await f.message({ scenario: { permissions: { accessibility: "denied", screenRecording: "denied" } } });
+  await assert.rejects(f.session.call("desktop_list_apps", {}), {
+    code: "accessibility-denied",
+    message: "macOS MCP needs the Accessibility permission. The admin can turn it on from the notice in Chat. Ask the admin before trying again.",
+  });
+  const notice = f.interaction.permissionNotices()[0];
+  assert.ok(notice);
+  assert.equal(notice.kind, "permissions");
+  assert.equal(notice.conversationId, "fixture-chat");
+  assert.equal(f.interaction.actions.list().length, 0);
+  assert.ok(f.audit.some(event => event.type === "device-control.permission-notice" && event.details?.outcome === "denied"));
+  assert.equal(f.sent.some(event => event.name === "desktop_list_apps"), false);
+  const rechecks: string[] = [];
+  const audit = (result: { outcome: string }) => rechecks.push(result.outcome);
+  await assert.rejects(f.interaction.recheckPermissions(notice.id, () => f.helper.recheckPermissions(), audit), { code: "permission-denied" });
+  const permissions = { accessibility: "granted", screenRecording: "denied" } as const;
+  await f.message({ scenario: { permissions } });
+  const status = await f.helper.recheckPermissions();
+  await f.message({ event: { type: "real-input", device: "keyboard" } });
+  await until(f.stopped);
+  assert.equal(f.interaction.permissionNotices().length, 1);
+  await f.interaction.recheckPermissions(notice.id, async () => status, audit);
+  assert.deepEqual(rechecks, ["denied", "granted"]);
+  assert.deepEqual(f.interaction.permissionNotices(), []);
+});
+
+test("macOS action review works without Screen Recording and explicit capture shows a notice", async t => {
+  const provider = { name: "Local model", kind: "local" } as const;
+  const f = await fixture(t, "write", provider, "macos");
+  await f.message({ scenario: { permissions: { accessibility: "granted", screenRecording: "denied" } } });
+  await f.snapshot();
+  f.clock.advance();
+  const action = f.session.call("desktop_invoke", { windowId: "company", elementId: 1 });
+  void action.catch(() => undefined);
+  const pending = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(pending.target.image, "com.example.SampleNotes");
+  assert.equal(pending.noCaptureReason, "screen-recording-denied");
+  assert.equal(pending.screenshot, undefined);
+  assert.deepEqual(f.interaction.permissionNotices(), []);
+  f.interaction.decideAction(pending.id, true);
+  assert.deepEqual(await action, { ok: true });
+  assert.equal(f.sent.some(event => event.name === "desktop_capture"), false);
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_capture", { windowId: "company" }, undefined, () => assert.fail()), {
+    code: "screen-recording-denied",
+  });
+  assert.equal(f.interaction.permissionNotices()[0]?.permissions.screenRecording, "denied");
+});
+
+test("permission settings use fixed URLs and prompt for Accessibility once on click", async () => {
+  const prompts: boolean[] = [];
+  const urls: string[] = [];
+  const settings = deviceControlPermissionSettings("darwin", prompt => {
+    prompts.push(prompt);
+    return false;
+  }, async url => { urls.push(url); });
+  assert.deepEqual(prompts, []);
+  for (const invalid of [null, [], { permission: "accessibility" }, "https://example.test", "accessibility "]) {
+    await assert.rejects(settings(invalid), /Choose a permission/);
+  }
+  await settings("screen-recording");
+  assert.deepEqual(prompts, []);
+  await settings("accessibility");
+  await settings("accessibility");
+  assert.deepEqual(prompts, [true]);
+  assert.deepEqual(urls, [
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+  ]);
+});
+
+test("permission IPC requires the main frame, exact arity, and a notice UUID", () => {
+  const mainFrame = {} as Electron.WebFrameMain;
+  const sender = { mainFrame } as Electron.WebContents;
+  const mainEvent = { sender, senderFrame: mainFrame };
+  assert.doesNotThrow(() => validateDeviceControlIpc(mainEvent, sender, 0, 0));
+  assert.doesNotThrow(() => validateDeviceControlIpc(mainEvent, sender, 1, 1));
+  assert.throws(() => validateDeviceControlIpc(mainEvent, sender, 1, 0), /invalid/);
+  assert.throws(() => validateDeviceControlIpc(mainEvent, sender, 0, 1), /invalid/);
+  assert.throws(() => validateDeviceControlIpc(mainEvent, sender, 2, 1), /invalid/);
+  assert.throws(() => validateDeviceControlIpc({ ...mainEvent, senderFrame: {} as Electron.WebFrameMain }, sender, 1, 1), /main window/);
+  assert.throws(() => validateDeviceControlIpc(mainEvent, { mainFrame } as Electron.WebContents, 1, 1), /main window/);
+  assert.throws(() => deviceControlIpcId({ id: "mac-permissions" }), /invalid/);
 });

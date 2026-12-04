@@ -4941,8 +4941,8 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 
 ### macOS MCP desktop helper
 
-- The macOS package includes a Swift helper for macOS 14 or later. It uses the same private stdio protocol and tool names as the Windows helper. The host owns approvals and audit. Chat integration is a separate step.
-- The helper reports Accessibility and Screen Recording status without prompting. ScreenCaptureKit captures a single window at up to 1,600 pixels on the long edge. Native Accessibility snapshots and input are restricted to available windows, and secure field values are omitted.
+- The macOS package includes a Swift helper for macOS 14 or later. It uses the same private stdio protocol and tool names as the Windows helper. The host shares its Chat session, approval, capture consent, and audit paths with Windows. Desktop tools stay gated pending macOS verification.
+- The helper reports Accessibility and Screen Recording status without prompting. Chat shows a permission notice when a tool needs a missing permission. The notice stays until its required permissions pass a recheck, even when the session ends. The Accessibility button may prompt once per app run. A confirmation can proceed without an image if Screen Recording is off. ScreenCaptureKit captures a single window at up to 1,600 pixels on the long edge. Native Accessibility snapshots and input are restricted to available windows, and secure field values are omitted.
 - Finder items are checked through Accessibility and local metadata. Scripts, aliases and symlinks require manual opening. Executables and installers remain subject to typed approval in the host. A native frame and Stop control track the target window, and the helper uses HID idle polling to detect physical input without an Input Monitoring prompt.
 
 ### Marketplace MCP servers, second wave (2026-11-05)

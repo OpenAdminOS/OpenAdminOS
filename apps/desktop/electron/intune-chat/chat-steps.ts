@@ -10,7 +10,7 @@ import type {
 
 import { asksAboutMicrosoftRoadmap, definitionForResource, planChatContext } from "./planner.js";
 import { normalizeSourceUrl } from "../../src/shared/chat-steps.js";
-import { isMcpChatToolName, isPortalChatToolName, isDesktopChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
+import { desktopChatToolMcpName, isMcpChatToolName, isPortalChatToolName, isDesktopChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
 import { isSplashtopReadTool } from "../splashtop/reads.js";
 import { MCP_CATALOG } from "../mcp/catalog.js";
 
@@ -448,7 +448,7 @@ export function toolStepStart(
   mcp: McpChatTool | undefined,
   modelLabel: string,
 ): Omit<IntuneChatStep, "id" | "status" | "startedAt"> {
-  if (isDesktopChatToolName(tool)) return { kind: "tool", title: "Using Windows MCP", origin: "device", originLabel: ON_DEVICE };
+  if (isDesktopChatToolName(tool)) return { kind: "tool", title: `Using ${desktopChatToolMcpName(tool)}`, origin: "device", originLabel: ON_DEVICE };
   if (isPortalChatToolName(tool)) {
     return { kind: "tool", title: "Using the managed portal", origin: "device", originLabel: ON_DEVICE };
   }
@@ -530,7 +530,7 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
   }
   if (isDesktopChatToolName(entry.tool)) return {
     status: entry.error ? "failed" : "completed",
-    title: entry.error ? "Windows MCP stopped this action" : "Used Windows MCP",
+    title: entry.error ? `${desktopChatToolMcpName(entry.tool)} stopped this action` : `Used ${desktopChatToolMcpName(entry.tool)}`,
     detail: entry.error ?? entry.resultSummary,
     durationMs,
   };
@@ -619,7 +619,7 @@ function midSentenceLabel(label: string): string {
 /** The plain decision of a tool call, such as "Chose to ask Microsoft Learn" or "Chose to query cached managed devices". */
 export function toolDecision(tool: IntuneChatInvestigationToolName, params: unknown, mcp: McpChatTool | undefined): string {
   if (isPortalChatToolName(tool)) return "Chose to use the managed portal";
-  if (isDesktopChatToolName(tool)) return "Chose to use Windows MCP";
+  if (isDesktopChatToolName(tool)) return `Chose to use ${desktopChatToolMcpName(tool)}`;
   if (isMcpChatToolName(tool)) return `Chose to ask ${mcp?.serverName ?? "an MCP server"}`;
   if (isSophosReadTool(tool)) return "Chose to read Sophos Central";
   if (isSplashtopReadTool(tool)) return `Chose to read Splashtop ${splashtopToolLabel(tool)}`;
