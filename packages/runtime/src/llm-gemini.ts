@@ -46,6 +46,8 @@ export const GEMINI_PROVIDER_SETTINGS = {
 export function createGeminiLlm(options: GeminiProviderOptions = {}): RunLlmApi {
   return {
     available: true, defaultModel: options.defaultModel, streamsIncrementally: true,
+    // This adapter only sends text.
+    acceptsImages: async () => false,
     async complete(input) {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(input)) last = chunk;

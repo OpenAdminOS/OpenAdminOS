@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile, chmod, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, chmod, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, it } from "node:test";
@@ -165,8 +165,20 @@ if (process.argv.includes('--version')) {
 it("isolates app completions from user hooks and tools while preserving the auth backend", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-isolation-"));
   try {
+    const recordedImage = join(root, "image.json");
     const script = `#!/usr/bin/env node
-const text=JSON.stringify({args:process.argv.slice(2),home:process.env.CODEX_HOME});
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const index = args.indexOf("-i");
+if (index >= 0) {
+  const image = args[index + 1];
+  fs.writeFileSync(${JSON.stringify(recordedImage)}, JSON.stringify({
+    path: image, data: fs.readFileSync(image).toString("base64"), mode: fs.statSync(image).mode & 0o777,
+  }));
+}
+const prompt = fs.readFileSync(0, "utf8");
+if (prompt === "Reject capture") process.exit(1);
+const text=JSON.stringify({args,home:process.env.CODEX_HOME});
 console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text}}));
 process.stdout.write(JSON.stringify({type:"turn.completed",usage:{input_tokens:100,cached_input_tokens:40,output_tokens:20}}));
 `;
@@ -187,6 +199,30 @@ process.stdout.write(JSON.stringify({type:"turn.completed",usage:{input_tokens:1
     const chunks = [];
     for await (const chunk of llm.stream({ prompt: 'Review supplied evidence only.' })) chunks.push(chunk);
     assert.deepEqual(chunks.at(-1)?.tokenUsage, response.tokenUsage);
+    const empty = await llm.complete({ prompt: "Review supplied evidence only.", images: [] });
+    const textArgs = (result: string) => {
+      const { args } = JSON.parse(result) as { args: string[] };
+      // Each request creates a fresh work directory for the output file.
+      args[args.indexOf("--output-last-message") + 1] = "last-message.txt";
+      return args;
+    };
+    assert.deepEqual(textArgs(empty.text), textArgs(response.text));
+    assert.ok(textArgs(response.text).includes("features.view_image=false"));
+    assert.equal(textArgs(response.text).includes("-i"), false);
+    assert.equal(await llm.acceptsImages?.(), true);
+    for (const prompt of ["Describe the capture", "Reject capture"]) {
+      const completion = llm.complete({ prompt, images: [{ mimeType: "image/png", base64: "c2FtcGxl" }] });
+      if (prompt === "Reject capture") await assert.rejects(completion, CodexCliError);
+      else {
+        const { text } = await completion;
+        assert.ok(textArgs(text).includes("features.view_image=true"));
+        assert.ok(textArgs(text).includes("-i"));
+      }
+      const recorded = JSON.parse(await readFile(recordedImage, "utf8")) as { path: string; data: string; mode: number };
+      assert.equal(recorded.data, "c2FtcGxl");
+      if (process.platform !== "win32") assert.equal(recorded.mode, 0o600);
+      await assert.rejects(stat(recorded.path), { code: "ENOENT" });
+    }
     const captured = JSON.parse(response.text) as { args: string[]; home: string };
     assert.equal(captured.home, root);
     for (const arg of ['--ignore-user-config', '--ignore-rules', '--ephemeral', 'read-only', 'cli_auth_credentials_store="keyring"', 'project_doc_max_bytes=0', 'features.hooks=false', 'features.plugins=false', 'features.apps=false', 'features.shell_tool=false', 'features.multi_agent=false', 'web_search="disabled"']) assert.ok(captured.args.includes(arg), arg);

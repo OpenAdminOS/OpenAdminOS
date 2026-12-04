@@ -1,4 +1,4 @@
-import type { DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
+import type { DeviceControlCaptureConsent, DeviceControlCaptureDecision, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
@@ -3831,6 +3831,8 @@ export interface OpenAdminOSApi {
   decideDeviceControlApproval?(id: string, decision: DeviceControlApprovalDecision): Promise<void>;
   listDeviceControlClickConfirmations?(): Promise<DeviceControlClickConfirmation[]>;
   decideDeviceControlClickConfirmation?(id: string, decision: DeviceControlClickDecision): Promise<void>;
+  listDeviceControlCaptureConsents?(): Promise<DeviceControlCaptureConsent[]>;
+  decideDeviceControlCaptureConsent?(id: string, decision: DeviceControlCaptureDecision): Promise<void>;
   listDeviceControlActionConfirmations?(): Promise<DeviceControlActionConfirmation[]>;
   decideDeviceControlActionConfirmation?(id: string, decision: DeviceControlClickDecision, typedPhrase?: string): Promise<void>;
   listDeviceControlSessions?(): Promise<ActiveDeviceControlSession[]>;
@@ -4842,7 +4844,13 @@ export interface GraphRequestInput {
   signal?: AbortSignal;
 }
 
+export interface LlmImage {
+  mimeType: "image/png";
+  base64: string;
+}
+
 export interface LlmOptions {
+  images?: readonly LlmImage[];
   /** Keep response pseudonyms for queries bound for a public reference. */
   preserveRedactionTokens?: boolean;
   prompt: string;
@@ -4920,6 +4928,7 @@ export interface RunLlmApi {
    * the request without a size check. Hosted providers leave this out.
    */
   contextWindow?(model?: string): Promise<number | undefined>;
+  acceptsImages?(model?: string): Promise<boolean>;
   /**
    * Text this adapter appends to every system prompt, after a blank line
    * (for example approved self-training instructions). Size checks count it.

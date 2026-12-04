@@ -1,5 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -80,4 +82,24 @@ describe("createAppleFoundationLlm", () => {
       }
     }, /only exposes the system language model/);
   });
+});
+
+it("keeps the Apple Foundation helper request text-only", { skip: process.platform === "win32" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "oaos-apple-text-"));
+  try {
+    const helperPath = join(dir, "helper");
+    await writeFile(helperPath, `#!/usr/bin/env node
+const body = require("node:fs").readFileSync(0, "utf8");
+console.log(JSON.stringify({ type: "chunk", delta: body, accumulated: body, done: true }));
+`, { mode: 0o700 });
+    const llm = createAppleFoundationLlm({ helperPath });
+    const options = { prompt: "Describe the window", system: "Only supplied evidence" };
+    const baseline = await llm.complete(options);
+    const empty = await llm.complete({ ...options, images: [] });
+    assert.equal(await llm.acceptsImages?.(), false);
+    assert.deepEqual(empty, baseline);
+    assert.deepEqual(JSON.parse(baseline.text), { command: "stream", system: options.system, prompt: options.prompt });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

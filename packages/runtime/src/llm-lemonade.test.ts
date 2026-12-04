@@ -110,11 +110,13 @@ describe("probeLemonadeLlm", () => {
 
 describe("createLemonadeLlm", () => {
   it("posts chat completions and names errors after Lemonade", async () => {
+    const bodies: string[] = [];
     let capturedUrl = "";
     let capturedBody: Record<string, unknown> | undefined;
     await withFetch(async (input, init) => {
       if (String(input).endsWith("/models")) return listed("Qwen3-0.6B-GGUF");
       capturedUrl = String(input);
+      bodies.push(String(init?.body));
       capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       return jsonResponse({
         model: "Qwen3-0.6B-GGUF",
@@ -122,10 +124,15 @@ describe("createLemonadeLlm", () => {
         usage: { prompt_tokens: 26, completion_tokens: 6, total_tokens: 32 },
       });
     }, async () => {
-      const completion = await createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" }).complete({
+      const llm = createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" });
+      const options = {
         system: "Answer in one word.",
         prompt: "Capital of France?",
-      });
+      };
+      const completion = await llm.complete(options);
+      await llm.complete({ ...options, images: [] });
+      assert.equal(await llm.acceptsImages?.(), false);
+      assert.equal(bodies[0], bodies[1]);
       assert.equal(capturedUrl, "http://127.0.0.1:13305/v1/chat/completions");
       assert.equal(capturedBody?.model, "Qwen3-0.6B-GGUF");
       assert.equal(completion.text, "France");
