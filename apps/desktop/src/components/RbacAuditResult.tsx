@@ -15,6 +15,7 @@ const buckets = {
 };
 
 const itemTitleClass = "text-xs font-medium";
+const tablePillClass = "!h-auto min-h-[22px]";
 
 const assignments: Record<string, string> = {
   direct: "Direct", group: "Group", pimEligible: "PIM eligible", pimActive: "PIM active",
@@ -30,7 +31,7 @@ const actionOptions = [
 
 function PrincipalName({ principal, breakGlass }: Pick<AccessRow, "principal" | "breakGlass">) {
   return (
-    <div className="min-w-[10rem] break-words">
+    <div className="min-w-[9rem] [overflow-wrap:anywhere]">
       <div>{principal.displayName}</div>
       {(principal.upn || principal.appId) && (
         <div className="text-xs text-[var(--color-text-muted)]">{principal.upn ?? principal.appId}</div>
@@ -42,7 +43,7 @@ function PrincipalName({ principal, breakGlass }: Pick<AccessRow, "principal" | 
 
 function Activity({ activity }: Pick<AccessRow, "activity">) {
   return (
-    <div className="min-w-[8rem]">
+    <div className="min-w-[7rem]">
       <div className="capitalize">{activity.status}</div>
       <div className="text-xs text-[var(--color-text-muted)]">{activity.source}</div>
     </div>
@@ -52,8 +53,8 @@ function Activity({ activity }: Pick<AccessRow, "activity">) {
 function accessColumns(action: string): OutputTableColumn<AccessRow>[] {
   return [
     { id: "principal", header: "Principal", render: row => <PrincipalName {...row} /> },
-    { id: "path", header: "Path", render: row => <Pill>{buckets[row.bucket]}</Pill> },
-    { id: "via", header: "Via", render: row => <div className="min-w-[12rem] break-words">{row.path.join(" → ")}</div> },
+    { id: "path", header: "Path", render: row => <Pill className={tablePillClass}>{buckets[row.bucket]}</Pill> },
+    { id: "via", header: "Via", render: row => <div className="min-w-[8rem] [overflow-wrap:anywhere]">{row.path.join(" → ")}</div> },
     { id: "assignment", header: "Assignment", render: row => assignments[row.assignmentMode] ?? row.assignmentMode },
     { id: "activity", header: "Activity", render: row => <Activity {...row} /> },
     { id: "maa", header: "MAA", render: row => {
@@ -61,7 +62,7 @@ function accessColumns(action: string): OutputTableColumn<AccessRow>[] {
       const outcomes = action === "destructive" && byAction
         ? [...new Set([byAction.wipe, byAction.retire, byAction.delete].filter(Boolean))].join(", ")
         : byAction?.[action as keyof typeof byAction];
-      return <Pill>{outcomes || row.maa}</Pill>;
+      return <Pill className={tablePillClass}>{outcomes || row.maa}</Pill>;
     } },
   ];
 }
@@ -100,7 +101,7 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
           <div key={index} className="flex items-start gap-2 rounded border border-[var(--color-border-soft)] px-2 py-1.5 text-xs text-[var(--color-text-soft)]">
             <Pill tone="warning" className="shrink-0">Coverage gap</Pill>
             <p className="min-w-0 break-words font-normal [text-wrap:pretty]">
-              {gap.source} not fully checked. {gap.reason}. {gap.recovery}
+              <span>{gap.source} not fully checked.</span> {gap.reason}. {gap.recovery}
             </p>
           </div>
         ))}
@@ -113,7 +114,7 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
           <p className="px-3 py-2 text-xs font-normal [text-wrap:pretty] text-[var(--color-text-muted)]">
             Approval required means a policy covers the action. Global Administrators and Intune Administrators can still change approver groups.
           </p>
-          <OutputDataTable rows={rows} columns={accessColumns(action)} getRowId={(_row, index) => String(index)}
+          <OutputDataTable rows={rows} columns={accessColumns(action)} tableClassName="!text-xs [&_td]:!py-1.5" getRowId={(_row, index) => String(index)}
             emptyMessage="No paths found for this target and action in the collected evidence." />
         </OutputPaneSection>
         <OutputPaneSection title="Active admins" subtitle={`Activity window: ${audit.activityWindowDays} days`} className="min-w-0 overflow-hidden">
