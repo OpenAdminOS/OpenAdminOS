@@ -1,3 +1,5 @@
+import { DeviceControlRefusal } from "./device-control/refusal.js";
+import type { PortalRuns, WriteDecision, WriteOutcome } from "./device-control/write-gate.js";
 import type { RedactionScope } from "./hosted-redaction.js";
 import { isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
 import { guardModelFitLlm } from "./intune-chat/model-fit.js";
@@ -104,6 +106,8 @@ export function noOrganizationRunCopy(agent: Pick<AgentSummary, "name" | "scopes
     : "uses the Microsoft 365 sign-in";
   return `No organization is active. ${agent.name} ${needs}, so it runs only in an organization where that is connected. Choose or add an organization in Connections, then run it again.`;
 }
+
+const PORTAL_REVIEW_EXPIRED_COPY = "The held portal request expired. Re-open the portal and prepare a new plan.";
 
 export const OTHER_ORGANIZATION_RUN_COPY =
   "That run belongs to an organization that is not active. Switch to it in the organization menu, then run the agent again.";
@@ -455,6 +459,7 @@ export interface RunServiceHost {
 }
 
 export class RunService {
+  private readonly portalReviews = new Map<string, { signal: AbortSignal; decide(decision: WriteDecision): void }>();
   private readonly controllers = new Map<string, AbortController>();
   /** The work driving each run, so a disconnect can wait for it to stop. */
   private readonly drives = new Map<string, Promise<void>>();
@@ -601,6 +606,7 @@ export class RunService {
         existing.id === runId ? cancelled : existing,
       );
       await this.host.write({ ...persisted, runs: nextRuns });
+      if (run.origin === "device-control") this.portalReviews.get(runId)?.decide("reject");
       return cancelled;
     });
     this.host.emitStateChanged("run-cancelled", runId);
@@ -1157,6 +1163,65 @@ export class RunService {
     return run;
   }
 
+  private async persistPendingPlan(run: RunRecord, persisted: RunPersistedState): Promise<void> {
+    run.riskAssessment ??= this.assessPlan(run, persisted);
+    await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+  }
+
+  /**
+   * Parks an in-memory browser request at the typed confirmation gate.
+   * The run's plan is for display. It never becomes a request replay.
+   */
+  readonly portalRuns: PortalRuns = {
+    park: async (input, signal) => {
+      const queuedAt = new Date().toISOString();
+      const run: RunRecord = {
+        id: `run_${randomUUID()}`, agentSlug: "device-control", origin: "device-control",
+        deviceControl: { sessionId: input.sessionId, mcpId: input.mcpId, portal: input.portal },
+        tenantId: input.tenantId, status: "awaiting-confirmation", queuedAt, trigger: "manual",
+        initiator: input.initiator, summary: input.plan.summary, steps: [], logs: [],
+        plan: input.plan, riskAssessment: input.riskAssessment,
+        ...(input.dryRun ? { dryRun: true } : {}),
+      };
+      let decide!: (decision: WriteDecision) => void;
+      const decision = new Promise<WriteDecision>((resolve) => { decide = resolve; });
+      await this.host.serialize(async () => {
+        signal.throwIfAborted();
+        this.assertTenantOpen(input.tenantId);
+        const persisted = await this.host.read();
+        if (persisted.activeTenantId !== input.tenantId) {
+          throw new OrganizationBoundaryError("Select the original organization and re-open the portal before preparing a new plan.");
+        }
+        signal.throwIfAborted();
+        await this.persistPendingPlan(run, persisted);
+        this.portalReviews.set(run.id, { signal, decide });
+      });
+      if (!input.dryRun) this.host.emitStateChanged("device-control-plan-queued", run.id);
+      return {
+        runId: run.id,
+        decision,
+        finish: (outcome, summary) => this.finishPortalReview(run.id, outcome, summary),
+      };
+    },
+  };
+
+  private async finishPortalReview(runId: string, outcome: WriteOutcome, summary: string): Promise<void> {
+    this.portalReviews.delete(runId);
+    await this.host.serialize(async () => {
+      const persisted = await this.host.read();
+      const run = persisted.runs.find((candidate) => candidate.id === runId);
+      if (run?.origin !== "device-control" || !["awaiting-confirmation", "running", "rejected"].includes(run.status)) return;
+      const status = outcome === "confirm" ? "completed" : outcome === "dry-run" ? "planned" :
+        outcome === "reject" ? "rejected" : "failed";
+      const updated: RunRecord = {
+        ...run, status, summary, finishedAt: new Date().toISOString(),
+        ...(status === "failed" ? { error: summary } : {}),
+      };
+      await this.host.write({ ...persisted, runs: persisted.runs.map((candidate) => candidate.id === runId ? updated : candidate) });
+    });
+    this.host.emitStateChanged("device-control-plan-finished", runId);
+  }
+
   /**
    * Queue an external gateway proposal as a system run. The plan was
    * validated by the gateway host; it parks at the same typed
@@ -1228,8 +1293,7 @@ export class RunService {
       if (pending.length >= GATEWAY_PENDING_PROPOSALS_PER_CLIENT) {
         throw new GatewayProposalRefusedError("pending-limit", gatewayPendingLimitCopy(input.clientName), { planDigest });
       }
-      run.riskAssessment = this.assessPlan(run, persisted);
-      await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+      await this.persistPendingPlan(run, persisted);
       return undefined;
     });
     if (existing) return { run: existing, alreadyWaiting: true };
@@ -1359,7 +1423,7 @@ export class RunService {
       // A plan with no organization has no tenant to apply to, whatever is
       // active now; it is refused here so it stays exactly as it was.
       if (!run.tenantId) throw new OrganizationBoundaryError(PLAN_NO_ORGANIZATION_COPY);
-      if (boundary.activeOrganizationOnly && run.tenantId !== persisted.activeTenantId) {
+      if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {
         const name =
           organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
           persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ??
@@ -1371,6 +1435,21 @@ export class RunService {
       }
 
       if (run.office) await this.host.validateOfficeApproval?.(run);
+
+      if (run.origin === "device-control") {
+        const review = this.portalReviews.get(runId);
+        if (!review || review.signal.aborted) {
+          throw new DeviceControlRefusal("review-expired", PORTAL_REVIEW_EXPIRED_COPY);
+        }
+        const now = new Date().toISOString();
+        const updated: RunRecord = {
+          ...run, status: "running", confirmedAt: now, startedAt: now, summary: "Sending the approved portal request.",
+        };
+        await this.host.write({
+          ...persisted, runs: persisted.runs.map((candidate) => candidate.id === runId ? updated : candidate),
+        });
+        return { kind: "portal" as const, updated, review };
+      }
 
       // System runs (baseline rollback, external gateway proposals) are
       // host-generated and have no installed agent behind them;
@@ -1445,6 +1524,11 @@ export class RunService {
       };
     });
 
+    if (transition.kind === "portal") {
+      transition.review.decide("confirm");
+      return transition.updated;
+    }
+
     if (transition.kind === "rollback") {
       this.trackApply(transition.updated.id, transition.updated.tenantId, () => this.driveSystemApply({ run: transition.updated }));
       this.host.recordLearningEventSafely({
@@ -1512,6 +1596,10 @@ export class RunService {
           existing.id === runId ? updated : existing,
         ),
       });
+      if (updated.origin === "device-control") {
+        this.portalReviews.get(runId)?.decide("reject");
+        return updated;
+      }
       this.host.recordLearningEventSafely({
         tenantId: updated.tenantId,
         agentSlug: updated.agentSlug,
@@ -1557,6 +1645,18 @@ export class RunService {
       const state = await this.host.read();
       const finishedAt = new Date().toISOString();
       const runs = state.runs.map((run): RunRecord => {
+        if (run.origin === "device-control") {
+          if (!["awaiting-confirmation", "running"].includes(run.status) || this.portalReviews.has(run.id)) return run;
+          return {
+            ...run,
+            status: "failed",
+            finishedAt,
+            summary: PORTAL_REVIEW_EXPIRED_COPY,
+            error: PORTAL_REVIEW_EXPIRED_COPY,
+            graphDenialChecked: true,
+            liveSummary: undefined,
+          };
+        }
         if (!["running", "queued"].includes(run.status) || this.controllers.has(run.id)) return run;
         const message = run.confirmedAt
           ? "OpenAdminOS closed during this run. Requests already sent may have completed. Review the tenant before running it again."
