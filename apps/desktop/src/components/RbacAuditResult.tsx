@@ -114,7 +114,8 @@ export function RbacAuditResult({ audit }: { audit: RbacAudit }) {
           <p className="px-3 py-2 text-xs font-normal [text-wrap:pretty] text-[var(--color-text-muted)]">
             Approval required means a policy covers the action. Global Administrators and Intune Administrators can still change approver groups.
           </p>
-          <OutputDataTable rows={rows} columns={accessColumns(action)} tableClassName="!text-xs [&_td]:!py-1.5" getRowId={(_row, index) => String(index)}
+          <OutputDataTable rows={rows} columns={accessColumns(action)} minWidthClassName="min-w-[48rem]"
+            tableClassName="!text-xs [&_td]:!py-1.5" getRowId={(_row, index) => String(index)}
             emptyMessage="No paths found for this target and action in the collected evidence." />
         </OutputPaneSection>
         <OutputPaneSection title="Active admins" subtitle={`Activity window: ${audit.activityWindowDays} days`} className="min-w-0 overflow-hidden">
