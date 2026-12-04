@@ -59,6 +59,39 @@ test("expired, scoped and untrusted Entra assignments do not bypass Intune", () 
   assert.throws(() => buildAudit(evidence, settings, observedAt, { target: "missing", action: "wipe" }), /Device was not found/);
 });
 
+const allDevicesTarget = { "@odata.type": "#microsoft.graph.allDevicesAssignmentTarget" };
+const deploymentFilter = {
+  deviceAndAppManagementAssignmentFilterId: "contoso-filter",
+  deviceAndAppManagementAssignmentFilterType: "include",
+};
+
+test("a filtered deployment inclusion preserves a possible SYSTEM path", () => {
+  const evidence = contosoRbacEvidence();
+  const report = buildAudit({
+    ...evidence,
+    scripts: [{ runAsAccount: "system", assignments: [{ target: { ...allDevicesTarget, ...deploymentFilter } }] }],
+  }, settings, observedAt);
+  assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.path.includes("System-level deployment")));
+});
+
+test("only an unfiltered deployment exclusion removes the SYSTEM path", () => {
+  const evidence = contosoRbacEvidence();
+  const exclusion = {
+    "@odata.type": "#microsoft.graph.exclusionGroupAssignmentTarget",
+    groupId: "contoso-deployment-exclusions",
+  };
+  const groups = [...evidence.groups, { id: exclusion.groupId, members: [{ id: "srv", "@odata.type": "#microsoft.graph.device" }] }];
+  for (const [target, expected] of [[{ ...exclusion, ...deploymentFilter }, true], [exclusion, false]] as const) {
+    const report = buildAudit({
+      ...evidence,
+      groups,
+      scripts: [{ runAsAccount: "system", assignments: [{ target: allDevicesTarget }, { target }] }],
+    }, settings, observedAt);
+    assert.equal(report.access.srv?.some(row => row.principal.id === "helpdesk" &&
+      row.path.includes("System-level deployment")), expected);
+  }
+});
+
 test("collector follows beta nextLink, bounds fan-out and keeps optional failures visible", async () => {
   const seen: string[] = [];
   let active = 0;
@@ -75,17 +108,18 @@ test("collector follows beta nextLink, bounds fan-out and keeps optional failure
     }
     if (request.path === SOURCES.devices![0]) return { value: [{ id: "pc" }] };
     if (request.path === SOURCES.roleAssignments![0]) return { value: [{
-      members: Array.from({ length: 60 }, (_, index) => `contoso-${index}`),
+      members: Array.from({ length: 151 }, (_, index) => `contoso-${index}`),
     }] };
     if (/^\/groups\/[^/]+$/.test(request.path)) return { id: request.path.split("/").at(-1), isAssignableToRole: false };
     return { value: [] };
   }, {}, { now: observedAt });
   assert.equal((evidence.devices as unknown[]).length, 2);
   assert.equal(peak, 4);
-  assert(seen.filter(path => path.startsWith("/groups/")).length <= 160);
+  assert.equal((evidence.groups as unknown[]).length, 150);
+  assert.equal(seen.filter(path => path.startsWith("/groups/") || path === SOURCES.groupEligibility![0]).length, 600);
   assert(!seen.includes("/groups"));
   assert(evidence.coverageGaps.some(gap => gap.source === "PIM eligibility"));
-  assert(evidence.coverageGaps.some(gap => /Fan-out capped/.test(gap.reason)));
+  assert(evidence.coverageGaps.some(gap => gap.reason === "Fan-out capped at 600 relationship reads"));
 });
 
 test("collector refuses nextLink that changes the endpoint or version", async () => {

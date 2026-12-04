@@ -48,7 +48,7 @@ const LABELS = {
 
 const COLLECTION_LIMIT = 25_000;
 const PAGE_LIMIT = 100;
-const FANOUT_LIMIT = 160;
+const FANOUT_LIMIT = 600;
 const CONCURRENCY = 4;
 const array = (value) => Array.isArray(value) ? value : [];
 const distinct = (ids) => [...new Set(ids.filter(id => typeof id === "string" && /^[a-z0-9-]+$/i.test(id)))].sort();

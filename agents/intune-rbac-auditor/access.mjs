@@ -512,14 +512,16 @@ function deploymentTargets(permissions, targets, input, groups) {
     const assignments = array(item.assignments);
     const includes = assignments.filter(assignment => !assignment.target?.["@odata.type"]?.includes("exclusion"));
     const excludes = assignments.filter(assignment => assignment.target?.["@odata.type"]?.includes("exclusion"));
+    const hasFilter = ({ target }) => target?.deviceAndAppManagementAssignmentFilterId &&
+      target.deviceAndAppManagementAssignmentFilterType !== "none";
     const matches = ({ target }) => {
-      if (target?.deviceAndAppManagementAssignmentFilterId && target.deviceAndAppManagementAssignmentFilterType !== "none") return false;
       const type = target?.["@odata.type"];
       if (type?.endsWith(".allDevicesAssignmentTarget")) return true;
       if (type?.endsWith(".allLicensedUsersAssignmentTarget")) return array(input.users).some(user =>
         user.id === device.userId && array(user.assignedLicenses).length > 0);
       return memberInScope(device, groups.get(target?.groupId));
     };
-    return includes.some(matches) && !excludes.some(matches);
+    // Filter results are unknown. Keep possible inclusions and apply only definite exclusions.
+    return includes.some(matches) && !excludes.some(assignment => !hasFilter(assignment) && matches(assignment));
   }));
 }
