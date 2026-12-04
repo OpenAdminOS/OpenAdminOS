@@ -376,6 +376,7 @@ import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
 import { GatewayService, type GatewayConfig, type GatewayConfigContext } from "./gateway/service.js";
 import {
+  fetchLoopback,
   RetrievalIndex,
   ollamaEmbedQuery,
   type RetrievalStatus,
@@ -10134,9 +10135,17 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // A model fit binding is checked on the address the adapter is built with.
       if (binding?.scope === "model-fit" || binding?.scope === "schedule") {
         requireBound(endpoint.replace(/\/$/, ""));
-        return protect(createLemonadeLlm({ endpoint, ...(defaultModel ? { defaultModel } : {}) }), local);
       }
-      return protect(createLemonadeLlm(defaultModel ? { defaultModel } : {}), local);
+      return protect(createLemonadeLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(local ? {
+          imageFetch: async (url, init) => {
+            const target = url instanceof Request ? url.url : String(url);
+            return (await fetchLoopback(target, "", init ?? {})).response;
+          },
+        } : {}),
+      }), local);
     }
     if (providerId === "anthropic") {
       return protect(createClaudeCodeLlm({ defaultModel }), false);

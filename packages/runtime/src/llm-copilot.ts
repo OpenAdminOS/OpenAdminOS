@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -112,10 +112,36 @@ export async function probeCopilotLlm(options: CopilotProviderOptions = {}): Pro
 }
 
 export function createCopilotLlm(options: CopilotProviderOptions = {}): RunLlmApi {
+  const modelAcceptsImages = async (rpc: CliRpc, model: string) => {
+    const catalog = await rpc.request("models.list");
+    const models = Array.isArray(catalog.models) ? catalog.models : [];
+    const entry = models.map(rpcObject).find((candidate) => candidate.id === model);
+    return !!entry && rpcObject(entry.policy).state !== "disabled" &&
+      rpcObject(rpcObject(entry.capabilities).supports).vision === true;
+  };
+
   return {
     available: true, defaultModel: options.defaultModel, streamsIncrementally: true,
-    // This adapter only sends text.
-    acceptsImages: async () => false,
+    async acceptsImages(model = options.defaultModel) {
+      // The catalog does not report vision for the implicit default or virtual Fusion tiers.
+      if (!model || model === "fusion" || copilotFusionTier(model)) return false;
+      let folder: string | undefined;
+      let rpc: CliRpc | undefined;
+      try {
+        const env = cliProviderEnv("copilot");
+        const detected = await discoverCli("copilot", env, options.binaryPath);
+        requireCliVersion(detected.version, "1.0.83", "GitHub Copilot");
+        folder = await mkdtemp(join(tmpdir(), "openadminos-copilot-probe-"));
+        rpc = new CliRpc(detected.binaryPath, env, folder);
+        await rpc.request("ping");
+        return await modelAcceptsImages(rpc, model);
+      } catch {
+        return false;
+      } finally {
+        await rpc?.dispose();
+        if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    },
     async complete(input) {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(input)) last = chunk;
@@ -177,6 +203,17 @@ export function createCopilotLlm(options: CopilotProviderOptions = {}): RunLlmAp
       try {
         input.signal?.throwIfAborted();
         await rpc.request("ping");
+        const attachments: { type: "file"; path: string }[] = [];
+        if (input.images?.length) {
+          if (!model || model === "fusion" || fusionTier || !await modelAcceptsImages(rpc, model)) {
+            throw new Error("Image input is unavailable for this Copilot model. Select a model with vision support or remove the image.");
+          }
+          for (const [index, image] of input.images.entries()) {
+            const path = join(folder, `capture-${index}.png`);
+            await writeFile(path, Buffer.from(image.base64, "base64"), { mode: 0o600, flag: "wx" });
+            attachments.push({ type: "file", path });
+          }
+        }
         const created = await rpc.request("session.create", {
           sessionId, ...(fusionTier ? { model: "fusion", capi: { fusionTier } } : model ? { model } : {}), clientName: "OpenAdminOS", workingDirectory: folder, configDir: folder,
           systemMessage: { mode: "replace", content: input.system ?? "Answer the user's question using only the supplied context. Do not execute actions." },
@@ -190,7 +227,9 @@ export function createCopilotLlm(options: CopilotProviderOptions = {}): RunLlmAp
         if (fusionTier && rpcObject(created.modelState).fusionTier !== fusionTier) {
           throw new Error(`Copilot did not start ${FUSION_TIERS[model as FusionModel].label}. Update the Copilot CLI with \`copilot update\`, then test again.`);
         }
-        await rpc.request("session.send", { sessionId, prompt: input.prompt });
+        await rpc.request("session.send", {
+          sessionId, prompt: input.prompt, ...(attachments.length ? { attachments } : {}),
+        });
         for await (const chunk of events) yield chunk;
         if (!done || !accumulated.trim()) throw new Error("Copilot finished without an answer. Test the provider in Settings.");
         yield { delta: "", accumulated, done: true, model: model ?? "copilot-default" };

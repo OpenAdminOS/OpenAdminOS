@@ -49,6 +49,17 @@ interface AzureOpenAiChatResponse {
 
 const DEFAULT_AZURE_OPENAI_TIMEOUT_MS = 180_000;
 
+// TODO(ugur): confirm the Azure vision model families
+const VISION_MODELS = [
+  { names: /^gpt-(?:4o(?:-mini)?|4\.1(?:-mini|-nano)?)$/, reasoning: false },
+  { names: /^(?:gpt-5(?:-mini|-nano)?|o3|o4-mini)$/, reasoning: true },
+];
+
+function visionModel(model: string) {
+  const name = model.trim().toLowerCase().replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  return VISION_MODELS.find((family) => family.names.test(name));
+}
+
 export function createAzureOpenAiLlm(
   options: AzureOpenAiProviderOptions,
 ): RunLlmApi {
@@ -57,6 +68,18 @@ export function createAzureOpenAiLlm(
   const apiVersion = options.apiVersion.trim();
   const apiKey = options.apiKey.trim();
   const defaultModel = options.defaultModel ?? deployment;
+  const available = Boolean(endpoint && deployment && apiVersion && apiKey);
+  let responseModel: string | undefined;
+  const getVisionModel = (model: string) =>
+    available && (model === defaultModel || model === deployment)
+      ? visionModel(responseModel ?? defaultModel)
+      : undefined;
+  const imageModel = (opts: LlmOptions) => {
+    if (!opts.images?.length) return undefined;
+    const model = getVisionModel(opts.model ?? defaultModel);
+    if (!model) throw new Error("Image input is unavailable for this Azure OpenAI deployment. Select a supported deployment or remove the image.");
+    return model;
+  };
   const timeoutMs =
     options.timeoutMs ??
     Number.parseInt(
@@ -66,11 +89,10 @@ export function createAzureOpenAiLlm(
     );
 
   return {
-    available: Boolean(endpoint && deployment && apiVersion && apiKey),
+    available,
     defaultModel,
     streamsIncrementally: true,
-    // This adapter only sends text.
-    acceptsImages: async () => false,
+    acceptsImages: async (model = defaultModel) => Boolean(getVisionModel(model)),
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       assertConfigured({ endpoint, deployment, apiVersion, apiKey });
       const url = buildChatCompletionsUrl({ endpoint, deployment, apiVersion });
@@ -80,6 +102,7 @@ export function createAzureOpenAiLlm(
         timeoutMs,
         opts,
         stream: false,
+        imageModel: imageModel(opts),
       });
       const payload = (await response.json()) as AzureOpenAiChatResponse;
       if (payload.error?.message) {
@@ -89,6 +112,7 @@ export function createAzureOpenAiLlm(
       if (!text) {
         throw new Error("Azure OpenAI returned no content.");
       }
+      if (typeof payload.model === "string" && payload.model) responseModel = payload.model;
       const tokenUsage = tokenUsageFromAzureOpenAi(payload);
       return {
         text,
@@ -105,6 +129,7 @@ export function createAzureOpenAiLlm(
         timeoutMs,
         opts,
         stream: true,
+        imageModel: imageModel(opts),
       });
 
       if (!response.body) {
@@ -148,6 +173,7 @@ export function createAzureOpenAiLlm(
             if (payload.error?.message) {
               throw new Error(`Azure OpenAI error: ${payload.error.message}`);
             }
+            if (typeof payload.model === "string" && payload.model) responseModel = payload.model;
             const tokenUsage = tokenUsageFromAzureOpenAi(payload);
             if (tokenUsage) finalTokenUsage = tokenUsage;
             const delta = payload.choices?.[0]?.delta?.content ?? "";
@@ -257,6 +283,7 @@ async function postAzureChatCompletion(input: {
   timeoutMs: number;
   opts: LlmOptions;
   stream: boolean;
+  imageModel: ReturnType<typeof visionModel>;
 }): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), input.timeoutMs);
@@ -276,8 +303,9 @@ async function postAzureChatCompletion(input: {
         "api-key": input.apiKey,
       },
       body: JSON.stringify(
-        createChatRequestBody({ ...input.opts, stream: input.stream }),
+        createChatRequestBody({ ...input.opts, stream: input.stream }, input.imageModel),
       ),
+      ...(input.imageModel ? { redirect: "error" as const } : {}),
       signal: controller.signal,
     });
   } catch (error) {
@@ -303,22 +331,31 @@ async function postAzureChatCompletion(input: {
 
 function createChatRequestBody(
   opts: LlmOptions & { stream: boolean },
+  imageModel: ReturnType<typeof visionModel>,
 ): Record<string, unknown> {
-  const messages: { role: string; content: string }[] = [];
+  type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+  const messages: { role: string; content: string | ContentPart[] }[] = [];
   if (opts.system) {
     messages.push({ role: "system", content: opts.system });
   }
-  messages.push({ role: "user", content: opts.prompt });
+  const content: string | ContentPart[] = imageModel && opts.images?.length ? [
+    { type: "text", text: opts.prompt },
+    ...opts.images.map((image): ContentPart => ({
+      type: "image_url",
+      image_url: { url: `data:image/png;base64,${image.base64}` },
+    })),
+  ] : opts.prompt;
+  messages.push({ role: "user", content });
 
   const body: Record<string, unknown> = {
     messages,
     stream: opts.stream,
   };
-  if (typeof opts.temperature === "number") {
+  if (!imageModel?.reasoning && typeof opts.temperature === "number") {
     body.temperature = opts.temperature;
   }
   if (typeof opts.maxTokens === "number") {
-    body.max_tokens = opts.maxTokens;
+    body[imageModel?.reasoning ? "max_completion_tokens" : "max_tokens"] = opts.maxTokens;
   }
   return body;
 }
