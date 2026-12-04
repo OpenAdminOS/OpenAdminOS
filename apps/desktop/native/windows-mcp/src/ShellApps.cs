@@ -1,0 +1,167 @@
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
+using System.Text;
+using System.Xml;
+
+namespace Oaos.WindowsMcp;
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct PropertyKey(Guid Format, uint Id);
+
+[GeneratedComInterface, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
+internal partial interface IShellItem
+{
+    void BindToHandler(nint bind, in Guid handler, in Guid iid, out nint result);
+    void UnusedGetParent();
+    void GetDisplayName(uint kind, out nint name);
+    void GetAttributes(uint mask, out uint attributes);
+    void UnusedCompare();
+}
+
+[GeneratedComInterface, Guid("7e9fb0d3-919f-4307-ab2e-9b1860310c93")]
+internal partial interface IShellItem2 : IShellItem
+{
+    void UnusedGetPropertyStore();
+    void UnusedGetPropertyStoreWithCreateObject();
+    void UnusedGetPropertyStoreForKeys();
+    void UnusedGetPropertyDescriptionList();
+    void UnusedUpdate();
+    void UnusedGetProperty();
+    void UnusedGetClsid();
+    void UnusedGetFileTime();
+    void UnusedGetInt32();
+    [PreserveSig] int GetString(in PropertyKey key, out nint value);
+}
+
+[GeneratedComInterface, Guid("70629033-e363-4a28-a567-0db78006e6d7")]
+internal partial interface IShellItems
+{
+    [PreserveSig] int Next(uint count, out nint item, out uint fetched);
+}
+
+[GeneratedComInterface(StringMarshalling = StringMarshalling.Utf16), Guid("2e941141-7f97-4756-ba1d-9decde894a3d")]
+internal partial interface IActivationManager
+{
+    void ActivateApplication(string appId, string? arguments, uint options, out uint processId);
+}
+
+internal sealed class ShellApps(BlockList blocked)
+{
+    private static readonly PropertyKey AppId = new(new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 5);
+    private static readonly PropertyKey LinkTarget = new(new Guid("b9b4b3fc-2b51-4a42-b5d8-324146afcf25"), 2);
+
+    internal App[] List() => Entries().Where(entry => entry.Available)
+        .Select(entry => entry.App).DistinctBy(app => app.AppId, StringComparer.OrdinalIgnoreCase)
+        .Take(Limits.AppCount).ToArray();
+
+    internal void Launch(string appId, Action validate)
+    {
+        var entries = Entries().Where(entry => entry.App.AppId.Equals(appId, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (entries.Length == 0)
+            throw new Refusal("not-found", "List Start-menu apps and choose an app by its returned ID.");
+        if (entries.Any(entry => !entry.Available))
+            throw new Refusal("blocked-app", "Choose an available app from the Start-menu list.");
+        var manager = Com.Create<IActivationManager>(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"), typeof(IActivationManager).GUID);
+        validate();
+        try { manager.ActivateApplication(entries[0].App.AppId, null, 0, out _); }
+        catch (COMException)
+        {
+            throw new Refusal("launch-failed", "Windows could not activate that app. Open it from Start, then list windows.");
+        }
+    }
+
+    private IEnumerable<(App App, bool Available)> Entries()
+    {
+        var iid = typeof(IShellItem).GUID;
+        Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName("shell:AppsFolder", 0, in iid, out nint folderPtr));
+        var folder = Com.Wrap<IShellItem>(folderPtr) ?? throw Refusal.Unavailable();
+        var handler = new Guid("94f60519-2850-4924-aa5a-d15e84868039");
+        iid = typeof(IShellItems).GUID;
+        folder.BindToHandler(0, in handler, in iid, out nint enumerator);
+        var items = Com.Wrap<IShellItems>(enumerator) ?? throw Refusal.Unavailable();
+        for (int count = 0; count < 2048; count++)
+        {
+            int status = items.Next(1, out nint pointer, out uint fetched);
+            Marshal.ThrowExceptionForHR(status);
+            if (fetched != 1) yield break;
+            if (Com.Wrap<IShellItem>(pointer) is not IShellItem2 item) continue;
+            string id = GetString(item, AppId);
+            if (id.Length is 0 or > 512) continue;
+            item.GetDisplayName(0, out nint display);
+            string name = Limits.Cap(Com.TakeString(display));
+            string target = GetString(item, LinkTarget);
+            bool available = id.Contains('!') ? PackageAllowed(id) : IsAllowedImage(target);
+            yield return (new App(id, name), available);
+        }
+    }
+
+    private bool IsAllowedImage(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\") &&
+        Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) && !blocked.Image(Path.GetFileName(path));
+
+    private bool PackageAllowed(string id)
+    {
+        int separator = id.IndexOf('!');
+        string family = id[..separator];
+        string application = id[(separator + 1)..];
+        uint count = 0, length = 0;
+        // Apply the image policy to every installed version or architecture for this app ID.
+        if (GetPackagesByPackageFamily(family, ref count, 0, ref length, 0) != 122 ||
+            count is 0 or > 64 || length is 0 or > 32768) return false;
+        nint names = Marshal.AllocHGlobal(checked((int)count * nint.Size));
+        nint buffer = Marshal.AllocHGlobal(checked((int)length * 2));
+        try
+        {
+            if (GetPackagesByPackageFamily(family, ref count, names, ref length, buffer) != 0 || count == 0) return false;
+            for (int i = 0; i < count; i++)
+            {
+                string? fullName = Marshal.PtrToStringUni(Marshal.ReadIntPtr(names, i * nint.Size));
+                if (fullName is null || !PackageImageAllowed(fullName, application)) return false;
+            }
+            return true;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+            Marshal.FreeHGlobal(names);
+        }
+    }
+
+    private bool PackageImageAllowed(string package, string app)
+    {
+        uint length = 0;
+        if (GetPackagePathByFullName(package, ref length, null) != 122 || length is 0 or > 32768) return false;
+        var path = new StringBuilder((int)length);
+        if (GetPackagePathByFullName(package, ref length, path) != 0) return false;
+        try
+        {
+            using var reader = XmlReader.Create(Path.Combine(path.ToString(), "AppxManifest.xml"), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                MaxCharactersInDocument = 2 * 1024 * 1024,
+                XmlResolver = null
+            });
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Application" ||
+                    !app.Equals(reader.GetAttribute("Id"), StringComparison.OrdinalIgnoreCase)) continue;
+                string file = reader.GetAttribute("Executable") ?? "";
+                return file.Length > 0 && !Path.IsPathRooted(file) &&
+                    IsAllowedImage(Path.Combine(path.ToString(), file));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or XmlException) { }
+        return false;
+    }
+
+    private static string GetString(IShellItem2 item, PropertyKey key) =>
+        item.GetString(in key, out nint value) >= 0 ? Com.TakeString(value) : "";
+
+    [DllImport("shell32", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHCreateItemFromParsingName(string path, nint bind, in Guid iid, out nint result);
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackagesByPackageFamily(string family, ref uint count, nint fullNames, ref uint bufferLength, nint buffer);
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackagePathByFullName(string package, ref uint length, StringBuilder? path);
+}

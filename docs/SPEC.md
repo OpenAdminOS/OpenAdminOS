@@ -4929,6 +4929,12 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 - The top bar and the sandboxed always-on-top indicator offer an outlined Stop button. The top bar session status can move below the title row when space is tight. Stop and CommandOrControl+Alt+Shift+X end the session and fail held requests. The Electron managed browser prefixes its title with `[AI control]`. The external browser uses the primary display for the indicator and keeps its native title because the allowed browser commands do not set it.
 - The backend host list is best effort. Before activation, verify each portal's sign-in, tenant signals, navigation and request interception on Windows and macOS, including requests from secondary browser targets and non-HTTP channels. An unsupported request body is blocked when it cannot be reviewed.
 
+### Windows MCP desktop helper
+
+- The Windows x64 desktop package includes a native helper that Electron main can start over private stdio. The helper uses MCP 2025-06-18 with a per-process nonce. The host owns session approval, policy, limits, and audit. Desktop tools are reserved for a later Chat integration.
+- The helper runs as the current user, refuses blocked and elevated windows, omits password values, and checks the foreground window and snapshot bounds before posting input. It renders a window frame and Stop control on the native desktop and reports physical input, session lock, and target closure to the host. Window capture uses PrintWindow for a single window and scales the PNG to at most 1,600 pixels on the long edge.
+- File Explorer actions require per-action host approval. The host requires typed confirmation to open executables and installers. The helper resolves items against the active Shell view, including when Explorer hides extensions, and refuses scripts, shortcuts, and unresolved items. Enter and Space require a single focused item. Delete, Backspace, and Explorer typing require manual input. The verified Explorer search and address boxes share the same control ID and class.
+
 ### Marketplace MCP servers, second wave (2026-11-05)
 
 Three more public servers that need no sign-in, probed live on 2026-11-05 (handshake, tools/list and one read call per tool family).

@@ -1,0 +1,75 @@
+# Windows MCP desktop helper
+
+Electron main starts `oaos-windows-mcp.exe` over private stdio. OpenAdminOS manages policy, approvals, audit, and session limits in Electron. The helper adds Windows-side refusals and an on-screen Stop control. It runs with the caller's privileges using an `asInvoker` manifest.
+
+## Build and test
+
+Use the .NET 10 SDK and the Visual Studio C++ x64 build tools with a Windows SDK to build Native AOT. From the repository root:
+
+```sh
+npm run build:windows-mcp-helper -w @openadminos/desktop
+node scripts/smoke-windows-mcp-helper.mjs apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
+```
+
+The build copies only the executable into Electron's native resources. The build skips other platforms and missing SDKs. Set `OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER=1` to make a skip fail. The Windows release build uses this setting, signs the copied executable through the existing electron-builder Azure Trusted Signing hook, and checks the signature and protocol on the unpacked executable.
+
+From this directory, the following commands build and run the Windows console tests without the native linker:
+
+```sh
+dotnet build OaosWindowsMcp.csproj -p:PublishAot=false
+dotnet run --project tests/OaosWindowsMcp.Tests.csproj -p:PublishAot=false
+```
+
+On Linux, build with `dotnet build OaosWindowsMcp.csproj -p:EnableWindowsTargeting=true`. For an interactive smoke test on Windows, launch Notepad and a command console independently of the helper's parent. List windows, snapshot Notepad, decode and inspect its capture PNG, and confirm the command console has a masked title. Run this from an interactive Windows logon session so the fixtures and helper share the same desktop.
+
+## Stdio protocol
+
+Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello, before JSON-RPC requests:
+
+```json
+{"oaos":"hello","nonce":"<32 random bytes, unpadded base64url>","blockedApps":["sample.exe"],"parentPid":1234}
+```
+
+The parent sends JSON-RPC 2.0 `initialize` with MCP version `2025-06-18`, then `notifications/initialized`, then `tools/list`. The latter returns descriptions and argument schemas. Each tool call sends `params.name`, `params.arguments` and `params._meta.oaosNonce`. The helper checks the nonce on every call. Read results use an object in `result.structuredContent` with ordinary MCP text content. For captures the text is a short status message and the PNG is present once in structured content. Replies carry the request ID. Errors use `error.code`, a recovery step in `error.message`, and a stable refusal name in `error.data.code`.
+
+The parent can show the frame and pill with `notifications/oaos/overlay` and `params.windowId`, remove them with `notifications/oaos/overlay-clear`, or end the helper with `notifications/oaos/stop`. Closing stdin or the parent process also ends the helper. Output on stderr is reserved for startup and transport diagnostics. The helper sends these `notifications/oaos/event` notifications:
+
+| `params.type` | Other fields |
+| --- | --- |
+| `real-input` | `device` is `keyboard` or `mouse`. No keys or coordinates. |
+| `session-locked` | None. |
+| `target-closed` | `windowId` for the overlay target. |
+| `overlay-stop` | None. |
+| `log` | `level: "error"`, stable `code`, and recovery `message`. |
+
+Physical input is reported at most once per 500 ms. Mouse motion under 3 pixels is ignored. Injected input is ignored by both hooks. The frame follows the target. The pill sits on the target monitor and pressing Stop removes the overlay and suspends input. Physical input with an active target, lock, and target closure also suspend subsequent input for this helper instance.
+
+## Tools and results
+
+Window IDs are opaque and local to the helper process. Element IDs are numbers from the latest snapshot or find response and become stale when another snapshot replaces it or a mutation succeeds. Window and element bounds use desktop pixel coordinates. `desktop_find` returns the same shape as snapshot and uses a case-insensitive substring on name and value and an exact role match.
+
+| Tool | Arguments | Structured content |
+| --- | --- | --- |
+| `desktop_list_windows` | None | `{windows}` with ID, title, process image, elevation, bounds, and availability. |
+| `desktop_snapshot` | `windowId` | `{windowId, elements, truncated}`. Elements carry ID, optional parent ID, role, name, optional value, states, bounds, secure flag, and the filename, extension and item type of resolved Explorer items. |
+| `desktop_find` | `windowId`, optional `text`, `role` | Fresh snapshot filtered to matching elements. |
+| `desktop_capture` | `windowId`, optional numeric `outline` | `{mimeType: "image/png", png, width, height}` with standard base64. |
+| `desktop_focus` | `windowId` | `{ok: true}`. |
+| `desktop_invoke` | `windowId`, `elementId` | `{ok: true}`. |
+| `desktop_type` | `windowId`, `elementId`, `text` | `{ok: true}`. |
+| `desktop_key` | `windowId`, `key` | `{ok: true}`. |
+| `desktop_scroll` | `windowId`, optional `elementId`, `direction` | `{ok: true}`. Directions are up, down, left, and right. |
+| `desktop_list_apps` | None | `{apps}` with `appId` and `name`. |
+| `desktop_launch` | `appId` from AppsFolder | `{ok: true}`. |
+
+The helper bounds request lines, result sizes, snapshot depth and count, field lengths, fallback typing, and capture dimensions. It currently omits optional signer information. The snapshot uses UI Automation control view and skips providers owned by another process. It preserves tree order and parent IDs. Selected, expanded, and toggled states are present when the corresponding UI Automation pattern has a Boolean state.
+
+Capture uses `PrintWindow` with `PW_RENDERFULLCONTENT`, then scales the window-only bitmap to at most 1,600 pixels on the long edge. Windows.Graphics.Capture requires WinRT projections outside the dependency budget. Minimized windows and windows that cannot render into the bitmap return a capture refusal.
+
+## Refusals
+
+The block list covers shells, scripting hosts, administration consoles, security and consent windows, browsers, and OpenAdminOS and its descendants. The parent's list can add process image names. Blocked and elevated windows appear as “Not available”. A failed process or token query makes the target unavailable. The helper will never ask for elevation.
+
+For input, bring the window forward, take a fresh snapshot, and use the element ID from that snapshot. The helper checks window identity, foreground, and element bounds before acting. It refuses password fields, covered targets for pointer fallbacks, and keys with physically held modifiers. Input is restricted to Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete, and Backspace. Type accepts plain text. File Explorer opens resolved folders and regular files with host approval. The host requires typed confirmation for executables and installers. The helper checks names and types against the active Shell view even when extensions are hidden. It refuses scripts, shortcuts and unresolved items. Enter and Space require one focused item that passes the same check. Delete and Backspace require manual input. Explorer typing also requires manual input because the Search and Address controls expose the same edit ID and class. The helper has no shell, file, registry, process-control, or clipboard tools.
+
+Start-menu entries come from AppsFolder. A classic shortcut needs an identifiable local executable and a packaged app needs a resolvable manifest executable. Windows can refuse activation for entries it cannot launch by AppUserModelID. Open those entries from Start and list windows.

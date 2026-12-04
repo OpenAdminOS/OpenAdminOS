@@ -6,6 +6,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added the Windows MCP native desktop helper with window snapshots, capture, input safeguards, and a visible Stop control ahead of Chat integration. The helper resolves File Explorer items with hidden extensions and refuses scripts and shortcuts.
+
 - Added Marketplace install review, Chat portal approvals, active session controls, and IT policy details for Windows MCP and macOS MCP.
 - Added the dormant Windows and macOS portal control core with per-organization browser profiles, managed policy, and standard write review.
 - Added the desktop host for Windows MCP and macOS MCP installs, portal approvals, and Stop controls. Live portal use remains gated on platform verification.

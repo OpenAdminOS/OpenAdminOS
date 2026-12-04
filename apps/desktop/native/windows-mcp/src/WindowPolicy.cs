@@ -1,0 +1,184 @@
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Oaos.WindowsMcp;
+
+internal sealed class BlockList(IEnumerable<string> additions)
+{
+    // IT can add entries and never remove them.
+    private static readonly string[] BuiltIn =
+    [
+        "powershell.exe", "pwsh.exe", "powershell_ise.exe", "cmd.exe", "WindowsTerminal.exe",
+        "wt.exe", "OpenConsole.exe", "conhost.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+        "regedit.exe", "gpedit.msc", "taskschd.msc", "services.msc", "compmgmt.msc", "mmc.exe",
+        "CredentialUIBroker.exe", "SecHealthUI.exe", "LogonUI.exe", "LockApp.exe", "consent.exe",
+        "OpenAdminOS.exe", "oaos-windows-mcp.exe", "msedge.exe", "chrome.exe", "firefox.exe",
+        "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe"
+    ];
+
+    private readonly HashSet<string> images = new(BuiltIn.Concat(additions.Select(image => Path.GetFileName(image.Trim()))),
+        StringComparer.OrdinalIgnoreCase);
+
+    internal bool Image(string image) => images.Contains(image);
+
+    internal bool Window(string image, string className, string title) =>
+        Image(image) || (image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) && className == "#32770" &&
+        title.Trim().Equals("Run", StringComparison.OrdinalIgnoreCase));
+}
+
+internal sealed record Target(string Id, nint Hwnd, uint Pid, string Image, long ProcessCreated);
+
+internal sealed class WindowPolicy(BlockList blocked, int parentPid)
+{
+    private readonly Dictionary<string, Target> targets = new(StringComparer.Ordinal);
+    private readonly Dictionary<nint, Target> byHandle = new();
+    private const int TargetLimit = 1024;
+    private readonly int? integrity = ReadToken(Win32.GetCurrentProcess())?.Integrity;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> watched = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, byte> destroyed = new();
+
+    internal void TrackDestroyed(nint hwnd)
+    {
+        if (watched.ContainsKey(hwnd)) destroyed.TryAdd(hwnd, 0);
+    }
+
+    private void DrainDestroyed()
+    {
+        foreach (nint hwnd in destroyed.Keys)
+        {
+            destroyed.TryRemove(hwnd, out _);
+            watched.TryRemove(hwnd, out _);
+            if (byHandle.Remove(hwnd, out var old)) targets.Remove(old.Id);
+        }
+    }
+
+    internal Window[] List()
+    {
+        // A callback invalidates IDs when Windows recycles a handle, even in the same process.
+        DrainDestroyed();
+        var result = new List<Window>();
+        var processes = ParentMap();
+        Win32.EnumWindows((hwnd, _) =>
+        {
+            if (Visible(hwnd) && Win32.GetWindowRect(hwnd, out var bounds))
+            {
+                var inspected = Inspect(hwnd, bounds, processes);
+                result.Add(inspected.Window);
+            }
+            return result.Count < Limits.WindowCount;
+        }, 0);
+        return result.ToArray();
+    }
+
+    internal Target Require(string id)
+    {
+        DrainDestroyed();
+        if (!targets.TryGetValue(id, out var target) || !Visible(target.Hwnd) ||
+            !Win32.GetWindowRect(target.Hwnd, out var bounds))
+            throw new Refusal("not-found", "The window is gone. List windows and choose an available target.");
+        var live = Inspect(target.Hwnd, bounds, ParentMap());
+        if (live.Target.Id != target.Id) throw Refusal.Stale();
+        if (live.Window.Elevated)
+            throw new Refusal("elevated-window", "Choose a window that runs without administrator privileges.");
+        if (!live.Window.Available)
+            throw new Refusal("blocked-app", "Choose an available app from the window list.");
+        return live.Target;
+    }
+
+    private (Window Window, Target Target) Inspect(nint hwnd, Rect bounds, Dictionary<uint, uint> processes)
+    {
+        Win32.GetWindowThreadProcessId(hwnd, out uint pid);
+        var (image, elevated, created) = Process(pid);
+        var title = new StringBuilder(257);
+        Win32.GetWindowText(hwnd, title, title.Capacity);
+        var className = new StringBuilder(128);
+        Win32.GetClassName(hwnd, className, className.Capacity);
+        bool available = !elevated && image.Length > 0 && !blocked.Window(image, className.ToString(), title.ToString()) &&
+            !IsDescendant(pid, processes);
+
+        if (!byHandle.TryGetValue(hwnd, out var target) || target.Pid != pid || target.Image != image || target.ProcessCreated != created)
+        {
+            if (target is not null) targets.Remove(target.Id);
+            if (targets.Count >= TargetLimit)
+            {
+                var oldest = targets.Values.First();
+                targets.Remove(oldest.Id);
+                byHandle.Remove(oldest.Hwnd);
+                watched.TryRemove(oldest.Hwnd, out _);
+            }
+            target = new Target(Guid.NewGuid().ToString("N"), hwnd, pid, image, created);
+            targets[target.Id] = target;
+            byHandle[hwnd] = target;
+            watched.TryAdd(hwnd, 0);
+        }
+        return (Describe(target.Id, title.ToString(), image, elevated, bounds, available), target);
+    }
+
+    internal static Window Describe(string id, string title, string image, bool elevated, Rect bounds, bool available) =>
+        new(id, available ? Limits.Cap(title) : "Not available", image, elevated, bounds, available);
+
+    internal static bool Visible(nint hwnd) => Win32.IsWindowVisible(hwnd) &&
+        (Win32.DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) != 0 || cloaked == 0);
+
+    private (string Image, bool Elevated, long Created) Process(uint pid)
+    {
+        nint process = Win32.OpenProcess(0x1000, false, pid);
+        if (process == 0) return ("", true, 0);
+        try
+        {
+            var path = new StringBuilder(32768);
+            int length = path.Capacity;
+            string image = Win32.QueryFullProcessImageName(process, 0, path, ref length) ? Path.GetFileName(path.ToString()) : "";
+            var token = ReadToken(process);
+            bool haveIdentity = Win32.GetProcessTimes(process, out long created, out _, out _, out _);
+            return (image, !haveIdentity || integrity is null || token is null ||
+                token.Value.Elevated || token.Value.Integrity > integrity, created);
+        }
+        finally { Win32.CloseHandle(process); }
+    }
+
+    private static unsafe (bool Elevated, int Integrity)? ReadToken(nint process)
+    {
+        if (!Win32.OpenProcessToken(process, 0x0008, out nint token)) return null;
+        try
+        {
+            int elevated;
+            if (!Win32.GetTokenInformation(token, 20, (nint)(&elevated), sizeof(int), out _)) return null;
+            byte* label = stackalloc byte[256];
+            if (!Win32.GetTokenInformation(token, 25, (nint)label, 256, out _)) return null;
+            nint sid = *(nint*)label;
+            if (sid == 0) return null;
+            byte count = *(byte*)Win32.GetSidSubAuthorityCount(sid);
+            if (count == 0) return null;
+            return (elevated != 0, *(int*)Win32.GetSidSubAuthority(sid, (uint)count - 1));
+        }
+        finally { Win32.CloseHandle(token); }
+    }
+
+    private bool IsDescendant(uint pid, Dictionary<uint, uint> processes)
+    {
+        for (int step = 0; pid != 0 && step < 128; step++)
+        {
+            if (pid == (uint)parentPid || pid == (uint)Environment.ProcessId) return true;
+            if (!processes.TryGetValue(pid, out pid)) return false;
+        }
+        return pid != 0;
+    }
+
+    private static Dictionary<uint, uint> ParentMap()
+    {
+        var result = new Dictionary<uint, uint>();
+        nint snapshot = Win32.CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == -1) throw Refusal.Unavailable();
+        try
+        {
+            var entry = new Win32.ProcessEntry { Size = (uint)Marshal.SizeOf<Win32.ProcessEntry>() };
+            if (!Win32.Process32First(snapshot, ref entry)) throw Refusal.Unavailable();
+            do { result[entry.Pid] = entry.ParentPid; }
+            while (Win32.Process32Next(snapshot, ref entry));
+        }
+        finally { Win32.CloseHandle(snapshot); }
+        return result;
+    }
+
+}

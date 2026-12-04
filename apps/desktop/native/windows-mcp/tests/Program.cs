@@ -1,0 +1,191 @@
+using System.Text.Json.Nodes;
+using Oaos.WindowsMcp;
+
+const string nonce = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+string hello = "{\"oaos\":\"hello\",\"nonce\":\"" + nonce + "\",\"blockedApps\":[],\"parentPid\":1}";
+const string initialize = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+const string initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
+const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
+
+var tests = new (string Name, Action Run)[]
+{
+    ("hello is required", () => Equal("hello-required", Error(Messages(initialize).Single()))),
+    ("bad nonce", () => Equal("bad-nonce", Error(Messages(hello, initialize, initialized, Call("desktop_list_windows", "bad"))[1]))),
+    ("unknown tool", () => Equal("unknown-tool", Error(Messages(hello, initialize, initialized, Call("desktop_unknown", nonce))[1]))),
+    ("malformed JSON", () => Equal("invalid-json", Error(Messages("}").Single()))),
+    ("handshake and EOF disposal", () =>
+    {
+        var desktop = new FakeDesktop();
+        using var output = new StringWriter();
+        new Protocol(new StringReader(string.Join('\n', hello, initialize, initialized, list, "") + "\n"),
+            output, _ => desktop).Run();
+        True(desktop.Disposed);
+        True(output.ToString().Contains("desktop_list_windows", StringComparison.Ordinal));
+    }),
+    ("stop and valid call", () =>
+    {
+        var desktop = new FakeDesktop();
+        using var output = new StringWriter();
+        string stop = """{"jsonrpc":"2.0","method":"notifications/oaos/stop"}""";
+        new Protocol(new StringReader(string.Join('\n', hello, initialize, initialized, Call("desktop_list_windows", nonce), stop, list, "")),
+            output, _ => desktop).Run();
+        True(desktop.Disposed);
+        Equal(1, desktop.Calls);
+        Equal(2, output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+    }),
+    ("built-in and additive blocks", () =>
+    {
+        var block = new BlockList(["Custom.EXE", "mmc.exe"]);
+        foreach (string image in new[] { "MmC.ExE", "pwsh.exe", "CHROME.EXE", "msedge.exe", "custom.exe", "VIVALDI.exe" })
+            True(block.Image(image));
+        True(block.Window("EXPLORER.exe", "#32770", "Run"));
+        True(!block.Window("explorer.exe", "CabinetWClass", "Run"));
+        True(!block.Image("notepad.exe"));
+        True(new BlockList([]).Image("mmc.exe"));
+    }),
+    ("allowed keys are exact", () =>
+    {
+        Equal(15, KeyRules.Keys.Count);
+        True(KeyRules.Keys.ContainsKey("Shift+Tab"));
+        foreach (string key in new[] { "Win", "Alt+F4", "Ctrl+Alt+Del", "Ctrl+Shift+Esc", "Shift+Enter", "enter" })
+            True(!KeyRules.Keys.ContainsKey(key));
+    }),
+    ("snapshot compaction and secure subtree", () =>
+    {
+        var secure = new FakeNode("secure", Secure: true, Child: new("secret"));
+        var root = new FakeNode("root", Child: new("first", Sibling: secure, Child: new("deeper")));
+        int id = 0;
+        var (nodes, truncated) = SnapshotCompactor.Read(new FakeTree(), root, () => ++id);
+        Equal("root,first,deeper,secure", string.Join(',', nodes.Select(node => node.Element.Name)));
+        Equal(2, nodes[2].Element.ParentId);
+        True(nodes[3].Element.Value is null);
+        True(!truncated);
+        var (limited, hitLimit) = SnapshotCompactor.Read(new FakeTree(), root, () => ++id, maxCount: 2);
+        Equal(2, limited.Length);
+        True(hitLimit);
+        var (shallow, hitDepth) = SnapshotCompactor.Read(new FakeTree(), root, () => ++id, maxDepth: 1);
+        Equal("root,first,secure", string.Join(',', shallow.Select(node => node.Element.Name)));
+        True(hitDepth);
+    }),
+    ("Explorer allows folders, regular files and executable files", () =>
+    {
+        foreach (var item in new ExplorerItem[]
+        {
+            new("folder.ps1", null, true, false, "folder"),
+            new("notes.txt", ".txt", false, false, "text file"),
+            new("notes", null, false, false, "extensionless file"),
+        }.Concat(ExplorerRules.ExecutableExtensions.Select(extension =>
+            new ExplorerItem("setup" + extension, extension, false, false, "installer"))))
+            Equal(item, ExplorerRules.RequireOpenable(ExplorerRow(item.Name, item)));
+    }),
+    ("Explorer refuses scripts and shortcuts using resolved metadata", () =>
+    {
+        var script = new ExplorerItem("notes.txt.PS1", ".PS1", false, false, "script");
+        Equal("script-blocked", ExplorerRefusal(ExplorerRow("notes.txt", script)));
+        foreach (string extension in new[] { ".LNK", ".url", ".pif" })
+            Equal("shortcut-blocked", ExplorerRefusal(ExplorerRow("shortcut",
+                new ExplorerItem("shortcut" + extension, extension, false, false, "link"))));
+        Equal("shortcut-blocked", ExplorerRefusal(ExplorerRow("shortcut",
+            new ExplorerItem("shortcut", null, true, true, "shell link"))));
+    }),
+    ("Explorer refuses unresolved names and types", () =>
+    {
+        var file = new ExplorerItem("notes.txt", ".txt", false, false, "file");
+        Equal("not-allowed", ExplorerRefusal(ExplorerRow("", file)));
+        Equal("not-allowed", ExplorerRefusal(ExplorerRow("notes.txt", null)));
+    }),
+    ("unavailable titles are masked", () =>
+    {
+        Equal("Not available", WindowPolicy.Describe("opaque", "Private title", "cmd.exe", false, default, false).Title);
+        Equal("Not available", WindowPolicy.Describe("opaque", "Private title", "sample.exe", true, default, false).Title);
+        Equal("Visible title", WindowPolicy.Describe("opaque", "Visible title", "sample.exe", false, default, true).Title);
+    }),
+    ("capture size and outline", () =>
+    {
+        Equal((1600, 900), WindowCapture.Scale(3840, 2160));
+        Equal((900, 1600), WindowCapture.Scale(900, 1600));
+        Equal((1, 1600), WindowCapture.Scale(1, 2000));
+        var window = new Rect(-100, 50, 100, 150);
+        Equal(new Rect(0, 5, 75, 50), WindowCapture.Outline(new(-150, 60, 50, 170), window, 100, 50));
+        True(WindowCapture.Outline(new(100, 50, 120, 70), window, 100, 50) is null);
+    }),
+};
+
+int failures = 0;
+foreach (var (name, run) in tests)
+{
+    try
+    {
+        run();
+        Console.WriteLine("PASS " + name);
+    }
+    catch (Exception error)
+    {
+        failures++;
+        Console.Error.WriteLine("FAIL " + name + ": " + error.Message);
+    }
+}
+Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed.");
+return failures == 0 ? 0 : 1;
+
+static string Call(string tool, string nonce) =>
+    $$$$"""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"{{{{tool}}}}","_meta":{"oaosNonce":"{{{{nonce}}}}"}}}""";
+
+static JsonNode[] Messages(params string[] lines)
+{
+    using var output = new StringWriter();
+    new Protocol(new StringReader(string.Join('\n', lines) + "\n"), output, _ => new FakeDesktop()).Run();
+    return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!).ToArray();
+}
+
+static string? Error(JsonNode message) => message["error"]?["data"]?["code"]?.GetValue<string>();
+
+static Element ExplorerRow(string name, ExplorerItem? item) =>
+    SnapshotCompactor.Read(new FakeTree(), new FakeNode(name, Role: "list-item", ExplorerItem: item), () => 1)
+        .Nodes.Single().Element;
+
+static string ExplorerRefusal(Element element)
+{
+    try { ExplorerRules.RequireOpenable(element); }
+    catch (Refusal refusal) { return refusal.Code; }
+    throw new Exception("Expected Explorer to refuse the item.");
+}
+
+static void True(bool value)
+{
+    if (!value) throw new Exception("Expected true.");
+}
+
+static void Equal<T>(T expected, T actual)
+{
+    if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        throw new Exception($"Expected {expected}, received {actual}.");
+}
+
+internal sealed class FakeDesktop : IDesktop
+{
+    internal bool Disposed { get; private set; }
+    internal int Calls { get; private set; }
+
+    public JsonNode Call(string name, System.Text.Json.JsonElement args)
+    {
+        Calls++;
+        return new JsonObject { ["ok"] = true };
+    }
+
+    public void Overlay(string? windowId) { }
+    public void Dispose() => Disposed = true;
+}
+
+internal sealed record FakeNode(string Name, FakeNode? Child = null, FakeNode? Sibling = null, bool Secure = false,
+    string Role = "text", ExplorerItem? ExplorerItem = null);
+
+internal sealed class FakeTree : ITreeSource<FakeNode>
+{
+    public Element Read(FakeNode node, int id, int? parentId) =>
+        new(id, parentId, node.Role, node.Name, node.Secure ? null : "sample", new(true, false, null, null, null),
+            default, node.Secure, node.ExplorerItem?.Name, node.ExplorerItem?.Extension) { ExplorerItem = node.ExplorerItem };
+
+    public FakeNode? Child(FakeNode node) => node.Child;
+    public FakeNode? Sibling(FakeNode node) => node.Sibling;
+}
