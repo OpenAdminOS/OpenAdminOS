@@ -237,6 +237,14 @@ const WELL_KNOWN_GRAPH_ENDPOINT_DOCS = new Map<string, EndpointDocLite>([
     "GET /security/secureScores",
     endpointDoc("/security/secureScores", "GET", ["SecurityEvents.Read.All"]),
   ],
+  [
+    "GET /deviceManagement/managedDevices/{id}",
+    endpointDoc("/deviceManagement/managedDevices/{id}", "GET", ["DeviceManagementManagedDevices.Read.All"]),
+  ],
+  [
+    "GET /deviceManagement/roleAssignments/{id}",
+    endpointDoc("/deviceManagement/roleAssignments/{id}", "GET", ["DeviceManagementRBAC.Read.All"]),
+  ],
   ["GET /devices", endpointDoc("/devices", "GET", ["Device.Read.All"])],
 ]);
 
