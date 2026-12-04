@@ -145,6 +145,7 @@ Agents in the registry that declare this service. An agent cannot run while a se
 | [Conditional Access explainer](../agents/conditional-access-explainer.md) | `read` | `Policy.Read.All` |
 | [Dormant app registrations](../agents/dormant-app-registrations.md) | `read` | `Application.Read.All` |
 | [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md) | `read` | `DeviceManagementManagedDevices.Read.All`<br>`DeviceManagementRBAC.Read.All`<br>`DeviceManagementScripts.Read.All`<br>`DeviceManagementApps.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`AuditLog.Read.All`<br>`DeviceManagementConfiguration.Read.All`<br>`GroupMember.Read.All`<br>`Application.Read.All` |
+| [Intune RBAC Hardener](../agents/intune-rbac-hardener.md) | `write` | `DeviceManagementRBAC.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`GroupMember.Read.All`<br>`DeviceManagementRBAC.ReadWrite.All` |
 | [Risky user triage](../agents/risky-sign-in-triage.md) | `read` | `IdentityRiskyUser.Read.All` |
 | [Sign-in failure explainer](../agents/sign-in-failure-explainer.md) | `read` | `AuditLog.Read.All` |
 | [Stale guest cleanup](../agents/stale-guest-cleanup.md) | `write` | `User.Read.All`<br>`AuditLog.Read.All`<br>`User.ReadWrite.All` |
