@@ -21,6 +21,20 @@ test("sends hello and nonce, initializes, maps tool errors and reports events wi
   } finally { await helper.stop(); }
 });
 
+test("strips the live-check environment and omits the hello flag", async (t) => {
+  const variables = process.platform === "win32" ? ["OAOS_LIVE_CHECK"] : ["OAOS_LIVE_CHECK", "oaos_live_check"];
+  for (const key of variables) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = "1";
+  }
+  const { helper } = await start("normal");
+  await helper.stop();
+});
+
 test("closes stdin and lets the helper exit normally", async () => {
   const { helper, child } = await start("normal");
   const exit = once(child, "close");

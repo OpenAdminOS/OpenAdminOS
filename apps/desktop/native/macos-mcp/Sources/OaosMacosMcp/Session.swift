@@ -166,13 +166,13 @@ final class Session {
         }
     }
 
-    func key(_ key: UInt16, shift: Bool, text: String? = nil, pid: pid_t) throws {
+    func key(_ key: UInt16, modifiers: CGEventFlags = [], text: String? = nil, pid: pid_t) throws {
         try requireInput()
         try requireReleasedModifiers()
         guard let source,
               let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { throw Refusal.unavailable }
-        down.flags = shift ? .maskShift : []
+        down.flags = modifiers
         up.flags = down.flags
         if let text {
             let utf16 = Array(text.utf16)

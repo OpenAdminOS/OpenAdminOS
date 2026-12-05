@@ -6,14 +6,17 @@ import { release } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createInterface as createPrompt } from "node:readline/promises";
+import { pathToFileURL } from "node:url";
 import { HelperRefusal, markdownReport, PROTOCOL_VERSION, runLiveCheck, within } from "./live-check-desktop-helper-steps.mjs";
 
 const EVENT_METHOD = "notifications/oaos/event";
 const privateMethod = (name) => `oaos/${name}`;
 const notification = (name) => `notifications/${privateMethod(name)}`;
 
-function openHelper(binary) {
-  const child = spawn(binary, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+export function openHelper(binary, spawnHelper = spawn) {
+  const child = spawnHelper(binary, [], {
+    stdio: ["pipe", "pipe", "ignore"], windowsHide: true, env: { ...process.env, OAOS_LIVE_CHECK: "1" },
+  });
   const lines = createInterface({ input: child.stdout });
   const events = new EventEmitter();
   const nonce = randomBytes(32).toString("base64url");
@@ -70,7 +73,7 @@ function openHelper(binary) {
 
   return {
     async initialize() {
-      send({ oaos: "hello", nonce, blockedApps: [], parentPid: process.pid });
+      send({ oaos: "hello", nonce, blockedApps: [], parentPid: process.pid, liveCheck: true });
       const result = await request("initialize", {
         protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "live-check", version: "1" },
       });
@@ -185,9 +188,11 @@ async function main() {
   }
 }
 
-try {
-  process.exitCode = await main();
-} catch {
-  console.error("The live check could not finish. Close the test document by hand and discard the changes.");
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    process.exitCode = await main();
+  } catch {
+    console.error("The live check could not finish. Close the test document by hand and discard the changes.");
+    process.exitCode = 1;
+  }
 }

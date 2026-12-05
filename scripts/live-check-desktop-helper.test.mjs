@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { HelperRefusal, markdownReport, MARKER, PROTOCOL_VERSION, runLiveCheck } from "./live-check-desktop-helper-steps.mjs";
+
+import { openHelper } from "./live-check-desktop-helper.mjs";
 
 const privateText = "Private window text for Sample User";
 
@@ -15,6 +18,7 @@ function fakeCheck(overrides = {}) {
   let time = 0;
   let document;
   let confirmingDiscard = false;
+  let launchingSession;
   let elementId = 0;
   const png = Buffer.alloc(60);
   png.set([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -40,6 +44,7 @@ function fakeCheck(overrides = {}) {
         async initialize() {
           return {
             protocolVersion: PROTOCOL_VERSION,
+            _meta: { oaosLiveCheck: true },
             serverInfo: { name: `oaos-${platform}-mcp`, version: overrides.helperVersion ?? "1.2.3" },
           };
         },
@@ -65,13 +70,14 @@ function fakeCheck(overrides = {}) {
             }
             case "desktop_launch":
               assert.equal(options.expectedImage, image);
+              launchingSession = session;
               document = "";
               break;
             case "desktop_snapshot":
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
-                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: "Don't Save",
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Don't Save" : "Don't save",
                   states: { enabled: true }, secure: false }] };
               }
               return { windowId, truncated: false, elements: [{ id: ++elementId, role: "edit", name: privateText,
@@ -84,7 +90,11 @@ function fakeCheck(overrides = {}) {
               break;
             case "desktop_key":
               if (args.key === "Enter") document += "\r\n";
-              else if (overrides.acceptClose) confirmingDiscard = true;
+              else if (overrides.acceptClose) {
+                assert.equal(session, launchingSession);
+                assert.equal(args.key, platform === "macos" ? "Command+W" : "Alt+F4");
+                confirmingDiscard = true;
+              }
               else throw new HelperRefusal("invalid-arguments");
               break;
             case "desktop_invoke":
@@ -137,12 +147,44 @@ test("operator skips all manual steps and the close-key refusal asks for manual 
   assert.match(fake.prompts.at(-1), /by hand/);
 });
 
-test("cleanup invokes the discard button from a fresh snapshot if the close key is accepted", async () => {
-  const fake = fakeCheck({ platform: "macos", acceptClose: true, ask: async () => "skip" });
-  const report = await fake.run();
-  assert.equal(report.steps.at(-1)?.status, "pass");
-  assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Command+W"));
-  assert.equal(fake.calls.filter(([name]) => name === "desktop_invoke").length, 1);
+for (const [platform, key] of [["windows", "Alt+F4"], ["macos", "Command+W"]]) {
+  test(`cleanup uses the launching helper and invokes discard from a fresh ${platform} snapshot`, async () => {
+    const fake = fakeCheck({ platform, acceptClose: true, ask: async () => "skip" });
+    const report = await fake.run();
+    assert.equal(report.steps.at(-1)?.status, "pass");
+    const close = fake.calls.findIndex(([name, args]) => name === "desktop_key" && args.key === key);
+    const freshSnapshot = fake.calls.findIndex(([name], index) => index > close && name === "desktop_snapshot");
+    const discard = fake.calls.findIndex(([name], index) => index > freshSnapshot && name === "desktop_invoke");
+    assert.ok(close >= 0 && freshSnapshot > close && discard > freshSnapshot);
+    assert.deepEqual(fake.helpers(), [1, 1]);
+  });
+}
+
+test("starts the script helper with both live-check opt-ins", async () => {
+  const script = `
+    import assert from "node:assert/strict";
+    import { createInterface } from "node:readline";
+    assert.equal(process.env.OAOS_LIVE_CHECK, "1");
+    const lines = createInterface({ input: process.stdin });
+    let hello;
+    lines.on("line", (line) => {
+      const request = JSON.parse(line);
+      if (!hello) {
+        assert.equal(request.oaos, "hello");
+        assert.equal(request.liveCheck, true);
+        hello = request;
+      } else if (request.method === "initialize") {
+        console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { _meta: { oaosLiveCheck: true } } }));
+      }
+    });
+  `;
+  const helper = openHelper(process.execPath, (binary, args, options) =>
+    spawn(binary, ["--input-type=module", "-e", script, ...args], options));
+  try {
+    assert.equal((await helper.initialize())._meta.oaosLiveCheck, true);
+  } finally {
+    await helper.close();
+  }
 });
 
 test("refuses to write when macOS permissions are missing", async () => {

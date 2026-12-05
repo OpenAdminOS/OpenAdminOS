@@ -57,7 +57,7 @@ internal sealed class ShellApps(BlockList blocked)
         .Select(group => group.FirstOrDefault(entry => entry.App.ShortcutArguments == true, group.First()).App)
         .Take(Limits.AppCount).ToArray();
 
-    internal void Launch(string appId, Action validate, string? expectedImage)
+    internal (uint Pid, long Created)? Launch(string appId, Action validate, string? expectedImage, bool liveCheck)
     {
         var entries = Entries().Where(entry => entry.App.AppId.Equals(appId, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (entries.Length == 0)
@@ -69,11 +69,24 @@ internal sealed class ShellApps(BlockList blocked)
             throw new Refusal("app-changed", "The app changed after you confirmed. List Start-menu apps and ask Chat to try again.");
         var manager = Com.Create<IActivationManager>(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"), typeof(IActivationManager).GUID);
         validate();
-        try { manager.ActivateApplication(entries[0].App.AppId, null, 0, out _); }
+        long beforeLaunch = DateTime.UtcNow.ToFileTimeUtc();
+        uint pid;
+        try { manager.ActivateApplication(entries[0].App.AppId, null, 0, out pid); }
         catch (COMException)
         {
             throw new Refusal("launch-failed", "Windows could not activate that app. Open it from Start, then list windows.");
         }
+
+        if (!liveCheck || !KeyRules.IsLiveCheckImage(entries[0].App.Image)) return null;
+        // Activation can return an existing process. Remember only a newly started process.
+        nint process = Win32.OpenProcess(0x1000, false, pid);
+        if (process == 0) return null;
+        try
+        {
+            return Win32.GetProcessTimes(process, out long created, out _, out _, out _) && created >= beforeLaunch
+                ? (pid, created) : null;
+        }
+        finally { Win32.CloseHandle(process); }
     }
 
     internal static void RequireNoArguments(IEnumerable<App> entries)

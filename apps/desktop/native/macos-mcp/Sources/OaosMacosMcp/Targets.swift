@@ -191,7 +191,7 @@ final class AppCatalog {
         return listed.values.sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }.map(\.wire)
     }
 
-    func launch(_ id: String, expectedImage: String?) async throws {
+    func launch(_ id: String, expectedImage: String?, liveCheck: Bool) async throws -> WindowIdentity? {
         guard let old = listed[id] else {
             throw Refusal("not-found", "List apps and choose an app by its returned ID.")
         }
@@ -202,6 +202,9 @@ final class AppCatalog {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.promptsUserIfNeeded = false
         configuration.allowsRunningApplicationSubstitution = false
+        let tracksLaunch = liveCheck && live.id == Catalog.liveCheckBundle
+        if tracksLaunch { configuration.createsNewApplicationInstance = true }
+        let beforeLaunch = Date()
         let running: NSRunningApplication
         do {
             running = try await NSWorkspace.shared.openApplication(at: live.url, configuration: configuration)
@@ -211,5 +214,7 @@ final class AppCatalog {
         guard running.bundleIdentifier == live.id else {
             throw Refusal("app-changed", "Check the app that opened, then list apps again.")
         }
+        guard tracksLaunch, let date = running.launchDate, date >= beforeLaunch else { return nil }
+        return WindowIdentity(pid: running.processIdentifier, bundle: live.id, launched: date)
     }
 }

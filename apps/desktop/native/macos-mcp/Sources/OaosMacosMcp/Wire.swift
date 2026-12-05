@@ -64,8 +64,9 @@ struct Hello {
     let nonce: String
     let blockedApps: [String]
     let parentPid: Int32
+    let liveCheck: Bool
 
-    init(_ json: JSON) throws {
+    init(_ json: JSON, liveCheckEnvironment: String? = ProcessInfo.processInfo.environment["OAOS_LIVE_CHECK"]) throws {
         guard json["oaos"] as? String == "hello", let nonce = json["nonce"] as? String,
               Self.validNonce(nonce), let pid = integer(json["parentPid"]), pid > 0,
               let blocked = json["blockedApps"] as? [String], blocked.count <= 512,
@@ -75,6 +76,7 @@ struct Hello {
         self.nonce = nonce
         self.blockedApps = blocked
         self.parentPid = Int32(pid)
+        self.liveCheck = liveCheckEnvironment == "1" && boolean(json["liveCheck"]) == true
     }
 
     static func validNonce(_ nonce: String) -> Bool {
@@ -120,6 +122,13 @@ struct Field {
 }
 
 enum Catalog {
+    static let liveCheckClose = "Command+W"
+    static let liveCheckBundle = "com.apple.TextEdit"
+
+    static func allowsLiveCheckClose(_ key: String, liveCheck: Bool, bundle: String, launchedHere: Bool) -> Bool {
+        liveCheck && key == liveCheckClose && bundle == liveCheckBundle && launchedHere
+    }
+
     static let keys: [String: UInt16] = [
         "Enter": 36, "Tab": 48, "Shift+Tab": 48, "Escape": 53,
         "Left": 123, "Up": 126, "Right": 124, "Down": 125,
@@ -158,7 +167,7 @@ enum Catalog {
         return ["tools": schemas]
     }
 
-    static func validate(_ name: String?, _ args: Any?) throws -> (String, JSON) {
+    static func validate(_ name: String?, _ args: Any?, liveCheck: Bool = false) throws -> (String, JSON) {
         guard let name, let tool = tools.first(where: { $0.0 == name }) else {
             throw Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.")
         }
@@ -166,7 +175,10 @@ enum Catalog {
         if fields.isEmpty, args == nil { return (name, [:]) }
         guard let args = args as? JSON,
               args.keys.allSatisfy({ key in fields.contains { $0.name == key } }),
-              fields.allSatisfy({ $0.accepts(args[$0.name]) }) else { throw Refusal.invalid }
+              fields.allSatisfy({ field in
+                  field.accepts(args[field.name]) || (liveCheck && name == "desktop_key" && field.name == "key" &&
+                      args[field.name] as? String == liveCheckClose)
+              }) else { throw Refusal.invalid }
         return (name, args)
     }
 

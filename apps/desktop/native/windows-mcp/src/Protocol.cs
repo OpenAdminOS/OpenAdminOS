@@ -5,7 +5,11 @@ using System.Text.Json.Nodes;
 
 namespace Oaos.WindowsMcp;
 
-internal sealed record Hello(string Nonce, string[] BlockedApps, int ParentPid);
+internal sealed record Hello(string Nonce, string[] BlockedApps, int ParentPid, bool LiveCheck)
+{
+    internal static bool LiveCheckEnabled(string? environment, JsonElement flag) =>
+        environment == "1" && flag.ValueKind == JsonValueKind.True;
+}
 
 internal interface IDesktop : IDisposable
 {
@@ -84,9 +88,12 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                 root.Get("blockedApps") is not { ValueKind: JsonValueKind.Array } blocked || blocked.GetArrayLength() > 512 ||
                 blocked.EnumerateArray().Any(item => item.AsString() is not { Length: > 0 and <= 256 }))
                 throw new Refusal("hello-required", "Send the helper hello with a valid nonce, block list and parent process ID first.");
-            var connection = new Hello(nonce, blocked.EnumerateArray().Select(item => item.GetString()!).ToArray(), parentPid);
+            var connection = new Hello(nonce, blocked.EnumerateArray().Select(item => item.GetString()!).ToArray(), parentPid,
+                Hello.LiveCheckEnabled(Environment.GetEnvironmentVariable("OAOS_LIVE_CHECK"), root.Get("liveCheck")));
             desktop = start(connection);
             hello = connection;
+            if (connection.LiveCheck)
+                Log("info", "live-check", "Live check mode is on. The close-window key is allowed for applications this helper launched.");
             return false;
         }
 
@@ -120,6 +127,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                 ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
                 ["serverInfo"] = new JsonObject { ["name"] = "oaos-windows-mcp", ["version"] = "1" }
             };
+            if (hello.LiveCheck) result["_meta"] = new JsonObject { ["oaosLiveCheck"] = true };
         }
         else
         {
@@ -142,7 +150,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                     if (tool is null || !ToolCatalog.Names.Contains(tool))
                         throw new Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.");
                     var toolArgs = args.Get("arguments");
-                    ToolCatalog.Validate(tool, toolArgs);
+                    ToolCatalog.Validate(tool, toolArgs, hello.LiveCheck);
                     var data = desktop!.Call(tool, toolArgs, args.Get("_meta").Text("expectedImage", 260, true));
                     result = new JsonObject
                     {
@@ -180,12 +188,14 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
         Send(new JsonObject { ["method"] = "notifications/oaos/event", ["params"] = data });
     }
 
-    private void Log(Refusal error) => Send(new JsonObject
+    private void Log(Refusal error) => Log("error", error.Code, error.Message);
+
+    private void Log(string level, string code, string message) => Send(new JsonObject
     {
         ["method"] = "notifications/oaos/event",
         ["params"] = new JsonObject
         {
-            ["type"] = "log", ["level"] = "error", ["code"] = error.Code, ["message"] = error.Message
+            ["type"] = "log", ["level"] = level, ["code"] = code, ["message"] = message
         }
     });
 

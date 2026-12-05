@@ -18,6 +18,9 @@ internal static class DesktopInput
         else Send(hwnd, [down, up]);
     }
 
+    internal static void CloseLiveCheckWindow(nint hwnd) =>
+        Send(hwnd, [Keyboard(0x12, 0, 0), Keyboard(0x73, 0, 0), Keyboard(0x73, 0, KeyUp), Keyboard(0x12, 0, KeyUp)]);
+
     internal static void Type(nint hwnd, string text)
     {
         var input = new Win32.Input[text.Length * 2];

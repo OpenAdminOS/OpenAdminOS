@@ -7,6 +7,7 @@ namespace Oaos.WindowsMcp;
 internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesktop
 {
     private readonly BlockList blocked = new(hello.BlockedApps);
+    private readonly HashSet<(uint Pid, long Created)> liveCheckLaunches = [];
     private WindowPolicy? windows;
     private WindowEvents? events;
     private Automation? automation;
@@ -54,13 +55,19 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_list_apps": return new JsonObject { ["apps"] = JsonSerializer.SerializeToNode(Apps.List(), WireJson.Default.AppArray) };
             case "desktop_launch":
                 _ = Windows;
-                Apps.Launch(args.Text("appId", 512)!, events!.RequireInput, expectedImage);
+                if (Apps.Launch(args.Text("appId", 512)!, events!.RequireInput, expectedImage, hello.LiveCheck) is { } launched)
+                    liveCheckLaunches.Add(launched);
                 latest = null;
                 return Done();
         }
 
         string id = args.Text("windowId", 80)!;
-        var target = Windows.Require(id);
+        bool liveCheckClose = name == "desktop_key" && args.Get("key").AsString() == KeyRules.LiveCheckClose;
+        Target target;
+        try { target = Windows.Require(id); }
+        catch (Refusal) when (liveCheckClose) { throw Refusal.Invalid(); }
+        if (liveCheckClose && !KeyRules.AllowsLiveCheckClose(hello.LiveCheck, KeyRules.LiveCheckClose, target.Image,
+            liveCheckLaunches.Contains((target.Pid, target.ProcessCreated)))) throw Refusal.Invalid();
         switch (name)
         {
             case "desktop_snapshot":
@@ -97,7 +104,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_type": Type(target, selected!, args.Text("text", Limits.TextLength)!); break;
             case "desktop_key":
                 var key = args.Text("key", 32)!;
-                var archive = Key(target, key, args.Number("confirmedElementId", true));
+                var archive = Key(target, key, args.Number("confirmedElementId", true), liveCheckClose);
                 if (archive is not null) return archive;
                 break;
             case "desktop_scroll": Scroll(target, selected, args.Text("direction", 32)!); break;
@@ -265,7 +272,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         DesktopInput.Type(target.Hwnd, text);
     }
 
-    private JsonObject? Key(Target target, string key, int? confirmedElementId)
+    private JsonObject? Key(Target target, string key, int? confirmedElementId, bool liveCheckClose)
     {
         bool explorer = ExplorerView.IsExplorer(target);
         if (explorer && key is ("Delete" or "Backspace"))
@@ -298,7 +305,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         BeforeElementInput(target, selected);
         if (explorer && key is ("Enter" or "Space") && selected.Element.ExplorerItem is { IsZip: true })
             return BrowseArchive(target, selected, forKey: true);
-        DesktopInput.Key(target.Hwnd, key);
+        if (liveCheckClose) DesktopInput.CloseLiveCheckWindow(target.Hwnd);
+        else DesktopInput.Key(target.Hwnd, key);
         return null;
     }
 

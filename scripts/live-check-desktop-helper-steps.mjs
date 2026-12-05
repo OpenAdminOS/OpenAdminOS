@@ -5,8 +5,8 @@ export const MARKER = "OAOS LIVE CHECK";
 export const PROTOCOL_VERSION = "2025-06-18";
 
 const TARGETS = {
-  windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4" },
-  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W" },
+  windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4", discard: "Don't save" },
+  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Don't Save" },
 };
 const MANUAL = [
   ["real-input", "Move the mouse now"],
@@ -160,7 +160,7 @@ export async function runLiveCheck({
     await step("initialize", async () => {
       helper = openHelper();
       const initialized = await helper.initialize();
-      requireCheck(initialized?.protocolVersion === PROTOCOL_VERSION &&
+      requireCheck(initialized?.protocolVersion === PROTOCOL_VERSION && initialized._meta?.oaosLiveCheck === true &&
         initialized.serverInfo?.name === `oaos-${platform}-mcp`);
       report.helperVersion = safeVersion(initialized.serverInfo.version);
       requireCheck(report.helperVersion !== "unknown");
@@ -238,59 +238,54 @@ export async function runLiveCheck({
     await step("bad-nonce", connected && (() => checkRefusal(
       () => helper.tool("desktop_list_apps", {}, { badNonce: true }), "bad-nonce", record,
     )));
+
+    for (const [event, prompt] of MANUAL) {
+      await step(event, blankConfirmed && (async () => {
+        announce(`${prompt}. Press Enter when ready, or type s and press Enter to skip.`);
+        if (await within(manualTimeoutMs, (signal) => ask(signal)) === "skip") return skip;
+        const session = openHelper();
+        try {
+          await session.initialize();
+          const id = await findTarget(session, target);
+          requireCheck(id);
+          // Keep the overlay armed during the intentional click, lock or close.
+          // The mouse check measures ordinary input with review mode off.
+          await session.reviewPending(true);
+          await session.overlay(id);
+          if (event === "real-input") await session.reviewPending(false);
+          await within(manualTimeoutMs, (signal) => {
+            const result = session.waitForEvent(event, id, signal);
+            announce(event === "target-closed" ? `${prompt}. Discard any changes when prompted.` : prompt);
+            return result;
+          });
+        } finally {
+          await session.close();
+        }
+      }));
+    }
+
+    // Only the launching helper can send the close key.
+    await step("cleanup", blankConfirmed && (async () => {
+      if (passed("target-closed")) return;
+      const id = await findTarget(helper, target);
+      requireCheck(id === windowId);
+      await action(helper, "desktop_focus", { windowId: id });
+      const editors = (await snapshot(helper, id)).filter(isFocusedEditor);
+      requireCheck(editors.length === 1 && ["", MARKER].includes(documentValue(editors[0])));
+      await action(helper, "desktop_key", { windowId: id, key: target.closeKey });
+      await delay(250);
+      const remaining = (await list(helper, "windows")).filter((window) => isTarget(window, target));
+      if (remaining.length === 0) return;
+      requireCheck(remaining.length === 1 && remaining[0].id === id && remaining[0].available && !remaining[0].elevated);
+      const discard = (await snapshot(helper, id)).filter((element) => element.role === "button" &&
+        element.states?.enabled && element.name.replaceAll("’", "'") === target.discard);
+      requireCheck(discard.length === 1);
+      await action(helper, "desktop_invoke", { windowId: id, elementId: discard[0].id });
+      requireCheck(!(await list(helper, "windows")).some((window) => isTarget(window, target)));
+    }));
   } finally {
     await helper?.close();
   }
-
-  for (const [event, prompt] of MANUAL) {
-    await step(event, blankConfirmed && (async () => {
-      announce(`${prompt}. Press Enter when ready, or type s and press Enter to skip.`);
-      if (await within(manualTimeoutMs, (signal) => ask(signal)) === "skip") return skip;
-      const session = openHelper();
-      try {
-        await session.initialize();
-        const id = await findTarget(session, target);
-        requireCheck(id);
-        // Keep the overlay armed during the intentional click, lock or close.
-        // The mouse check measures ordinary input with review mode off.
-        await session.reviewPending(true);
-        await session.overlay(id);
-        if (event === "real-input") await session.reviewPending(false);
-        await within(manualTimeoutMs, (signal) => {
-          const result = session.waitForEvent(event, id, signal);
-          announce(event === "target-closed" ? `${prompt}. Discard any changes when prompted.` : prompt);
-          return result;
-        });
-      } finally {
-        await session.close();
-      }
-    }));
-  }
-
-  await step("cleanup", blankConfirmed && (async () => {
-    if (passed("target-closed")) return;
-    const session = openHelper();
-    try {
-      await session.initialize();
-      const id = await findTarget(session, target);
-      requireCheck(id);
-      await action(session, "desktop_focus", { windowId: id });
-      const editors = (await snapshot(session, id)).filter(isFocusedEditor);
-      requireCheck(editors.length === 1 && ["", MARKER].includes(documentValue(editors[0])));
-      await action(session, "desktop_key", { windowId: id, key: target.closeKey });
-      await delay(250);
-      const remaining = await findTarget(session, target);
-      if (!remaining) return;
-      requireCheck(remaining === id);
-      const discard = (await snapshot(session, id)).filter((element) => element.role === "button" &&
-        element.states?.enabled && /^(?:don't save|don’t save|discard)$/i.test(element.name));
-      requireCheck(discard.length === 1);
-      await action(session, "desktop_invoke", { windowId: id, elementId: discard[0].id });
-      requireCheck(!await findTarget(session, target));
-    } finally {
-      await session.close();
-    }
-  }));
   if (launched && !passed("cleanup")) announce("Close the test document by hand. Discard the marker and keep any pre-existing work.");
   return report;
 }
