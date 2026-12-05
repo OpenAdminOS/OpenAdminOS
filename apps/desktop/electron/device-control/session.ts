@@ -142,6 +142,7 @@ export class DeviceControlSession {
   get hasStopped(): boolean { return this.stopped; }
   get platform(): DeviceControlPlatform { return this.options.platform; }
   get portal(): PortalId { return this.currentPortal; }
+  get failure(): DeviceControlRefusal | undefined { return this.stopError; }
   get url(): string { return this.currentUrl; }
   get element(): PortalElement | undefined { return this.toolElement; }
   get screenshotSha256(): string | undefined { return this.lastScreenshot; }
@@ -266,7 +267,10 @@ export class DeviceControlSession {
         return !!current && this.verifyTenant(current, accountDirectoryText(nodes)) && this.canWrite();
       },
       audit: (outcome, url, portal) => this.audit("write-request", outcome, { rawUrl: url?.href, portal }),
-      gateFailed: () => { void this.stop("write-gate").catch(() => undefined); },
+      gateFailed: (error) => {
+        this.stopError ??= error;
+        void this.stop("write-gate").catch(() => undefined);
+      },
     });
     await this.gate.enable();
     this.ensureActive();
@@ -328,7 +332,7 @@ export class DeviceControlSession {
       await this.page.transport.send("Target.closeTarget", { targetId: target.targetId });
       return;
     }
-    if (event.method === "Fetch.requestPaused") {
+    if (event.method === "Fetch.requestPaused" || event.method === "Network.webSocketCreated") {
       if (event.sessionId !== this.page.sessionId && (event.sessionId === undefined || !this.childSessions.has(event.sessionId))) {
         return;
       }
@@ -428,7 +432,11 @@ export class DeviceControlSession {
     this.toolElement = undefined;
     this.lastScreenshot = undefined;
     try {
-      return await work();
+      const result = await work();
+      if (this.stopError) throw this.stopError;
+      return result;
+    } catch (error) {
+      throw this.stopError ?? error;
     } finally {
       this.busy = false;
     }

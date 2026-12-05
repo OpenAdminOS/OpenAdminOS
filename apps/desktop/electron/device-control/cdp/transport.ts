@@ -38,9 +38,11 @@ export function assertAllowedMethod(method: string, params: Record<string, unkno
   const denyPermission = method === "Browser.setPermission" && params.setting === "denied";
   // Request continuation must preserve all original request fields.
   const unchangedRequest = method !== "Fetch.continueRequest" || Object.keys(params).every((key) => key === "requestId");
+  // Network is enabled only to observe WebSocket creation.
+  const subscribeNetwork = method === "Network.enable" && Object.keys(params).length === 0;
   // DOM mutation is limited to cancelling file input. It cannot provide a local file.
   const cancelFiles = method === "DOM.setFileInputFiles" && Array.isArray(params.files) && params.files.length === 0;
-  if ((!METHODS.has(method) || !unchangedRequest) && !denyDownloads && !denyPermission && !cancelFiles) {
+  if ((!METHODS.has(method) || !unchangedRequest) && !denyDownloads && !denyPermission && !cancelFiles && !subscribeNetwork) {
     throw new DeviceControlRefusal("cdp-method", "This browser command is unavailable. Use a portal tool instead.");
   }
 }
@@ -78,7 +80,12 @@ export class NulFrames {
   }
 }
 
-function eventParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+function eventParams(method: string, params: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (method.startsWith("Network.")) {
+    if (method !== "Network.webSocketCreated" || typeof params.url !== "string") return;
+    try { return { url: new URL(params.url).origin }; }
+    catch { return; }
+  }
   if (method !== "Fetch.requestPaused") return params;
   const request = params.request as Record<string, unknown>;
   const url = typeof request.url === "string" ? secureUrl(request.url) : undefined;
@@ -123,7 +130,9 @@ export class PipeCdpTransport implements CdpTransport {
       this.pending.get(message.id)?.(message.error ? browserCommandFailed() : undefined, message.result);
     } else if (typeof message.method === "string") {
       const params = eventParams(message.method, message.params ?? {});
-      for (const listener of this.listeners) listener({ method: message.method, params, sessionId: message.sessionId });
+      if (params) {
+        for (const listener of this.listeners) listener({ method: message.method, params, sessionId: message.sessionId });
+      }
     }
   }
 
@@ -251,7 +260,10 @@ export async function openElectronBrowser(organizationId: string, mayNavigate: (
   });
   debug.on("detach", closed);
   debug.on("message", (_event, method, params, sessionId) => {
-    for (const listener of listeners) listener({ method, params: eventParams(method, params), sessionId });
+    const event = eventParams(method, params);
+    if (event) {
+      for (const listener of listeners) listener({ method, params: event, sessionId });
+    }
   });
   try {
     // A fresh BrowserWindow needs a committed local document before Page

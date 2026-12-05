@@ -161,6 +161,7 @@ struct SnapshotNode {
         ]
         result["parentId"] = parent
         result["value"] = value
+        result["itemPath"] = item?.url.absoluteString
         result["fileName"] = item.map { cap($0.fileName) }
         result["extension"] = item?.fileExtension
         result["itemType"] = item?.itemType
@@ -178,6 +179,7 @@ struct Snapshot: @unchecked Sendable {
     let target: DesktopWindow
     let root: AXUIElement
     let foregroundGeneration: Int?
+    private var defaultButton: AXUIElement?
     private(set) var nodes: [SnapshotNode] = []
     private(set) var truncated = false
 
@@ -188,6 +190,7 @@ struct Snapshot: @unchecked Sendable {
     }
 
     mutating func read(nextID: () -> Int) {
+        defaultButton = AX.element(root, kAXDefaultButtonAttribute)
         let deadline = ProcessInfo.processInfo.systemUptime + 4
         visit(root, parent: nil, depth: 0, deadline: deadline, nextID: nextID)
     }
@@ -208,6 +211,7 @@ struct Snapshot: @unchecked Sendable {
             "focused": AX.flag(node, kAXFocusedAttribute) ?? false
         ]
         if secure == false {
+            if let defaultButton, CFEqual(defaultButton, node) { states["default"] = true }
             states["selected"] = AX.flag(node, kAXSelectedAttribute)
             states["expanded"] = AX.flag(node, kAXExpandedAttribute)
             if role == "checkbox" || role == "radio-button" {

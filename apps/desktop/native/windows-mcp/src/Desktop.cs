@@ -70,7 +70,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
-                var capture = WindowCapture.Read(target, outline, () => { Windows.Require(id); });
+                CheckCapture(target);
+                var capture = WindowCapture.Read(target, outline, () => CheckCapture(target));
                 return JsonSerializer.SerializeToNode(capture, WireJson.Default.Capture);
             case "desktop_focus":
                 Focus(target);
@@ -82,15 +83,23 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         {
             // Refuse a blocked item from the snapshot before checking whether input can be posted.
             var row = RequireElement(target, invokeId, false).Element;
-            if (ExplorerRules.IsItem(row.Role)) ExplorerRules.RequireOpenable(row);
+            if (ExplorerRules.IsItem(row.Role) && row.ExplorerItem is not null) ExplorerRules.RequireOpenable(row);
+            else if (row.ExplorerNavigation != true) throw ExplorerRules.InvokeRefusal();
         }
         RequireSnapshot(target);
         var selected = elementId is int inputId ? RequireElement(target, inputId, true) : null;
         switch (name)
         {
-            case "desktop_invoke": Invoke(target, selected!); break;
+            case "desktop_invoke":
+                if (selected!.Element.ExplorerItem is { IsZip: true }) return BrowseArchive(target, selected, forKey: false);
+                Invoke(target, selected);
+                break;
             case "desktop_type": Type(target, selected!, args.Text("text", Limits.TextLength)!); break;
-            case "desktop_key": Key(target, args.Text("key", 32)!); break;
+            case "desktop_key":
+                var key = args.Text("key", 32)!;
+                var archive = Key(target, key, args.Number("confirmedElementId", true));
+                if (archive is not null) return archive;
+                break;
             case "desktop_scroll": Scroll(target, selected, args.Text("direction", 32)!); break;
             default: throw Refusal.Invalid();
         }
@@ -117,6 +126,14 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             (text is null || element.Name.Contains(text, StringComparison.OrdinalIgnoreCase) ||
                 element.Value?.Contains(text, StringComparison.OrdinalIgnoreCase) == true)).ToArray();
         return JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated), WireJson.Default.Snapshot);
+    }
+
+    private void CheckCapture(Target target)
+    {
+        Windows.Require(target.Id);
+        int sequence = 0;
+        var (nodes, truncated) = SnapshotCompactor.Read(new AutomationTree(Uia, target), Uia.Root(target.Hwnd), () => ++sequence);
+        DesktopInputPolicy.RequireCaptureSafe(nodes.Any(node => node.Element.Secure), truncated);
     }
 
     private void Focus(Target target)
@@ -186,8 +203,11 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
     {
         bool explorer = ExplorerView.IsExplorer(target);
         bool item = explorer && ExplorerRules.IsItem(selected.Element.Role);
-        if (explorer && selected.Element.Role is ("edit" or "combobox"))
-            throw new Refusal("not-allowed", "Enter paths yourself in File Explorer.");
+        if (explorer && !item &&
+            (selected.Element.ExplorerNavigation != true ||
+             !AutomationTree.IsExplorerNavigation(Uia, selected.Node, target, selected.Element.Role)))
+            throw ExplorerRules.InvokeRefusal();
+        if (item) ExplorerRules.RequireOpenable(selected.Element);
         IElement node = selected.Node;
         var invoke = Automation.Pattern<IInvokePattern>(node, 10000);
         var toggle = Automation.Pattern<ITogglePattern>(node, 10015);
@@ -245,7 +265,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         DesktopInput.Type(target.Hwnd, text);
     }
 
-    private void Key(Target target, string key)
+    private JsonObject? Key(Target target, string key, int? confirmedElementId)
     {
         bool explorer = ExplorerView.IsExplorer(target);
         if (explorer && key is ("Delete" or "Backspace"))
@@ -254,6 +274,21 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Uia.RequireNonSecure(focused, target);
         var selected = latest!.Nodes.FirstOrDefault(node => Uia.Same(node.Node, focused));
         if (selected is null || ((key is "Enter" or "Space") && !selected.Element.States.Focused)) throw Refusal.Stale();
+        DesktopInputPolicy.RequireKeyConfirmation(key, selected.Element.Role, confirmedElementId == selected.Element.Id);
+        if (key == "Enter")
+        {
+            foreach (var button in latest!.Nodes.Where(node => node.Element.Role == "button"))
+            {
+                bool wasDefault = button.Element.States.Default == true;
+                if (AutomationTree.IsDefault(button.Node, button.Element.Role) != wasDefault) throw Refusal.Stale();
+                if (wasDefault)
+                {
+                    RequireElement(target, button.Element.Id, false);
+                    button.Node.GetName(out nint name);
+                    if (Limits.Cap(Com.TakeBstr(name)) != button.Element.Name) throw Refusal.Stale();
+                }
+            }
+        }
         if (explorer && key is ("Enter" or "Space"))
         {
             ExplorerRules.RequireOpenable(selected.Element);
@@ -261,7 +296,19 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
         if (Uia.Focused() is not { } current || !Uia.Same(current, focused)) throw Refusal.Stale();
         BeforeElementInput(target, selected);
+        if (explorer && key is ("Enter" or "Space") && selected.Element.ExplorerItem is { IsZip: true })
+            return BrowseArchive(target, selected, forKey: true);
         DesktopInput.Key(target.Hwnd, key);
+        return null;
+    }
+
+    private JsonObject BrowseArchive(Target target, SnapshotNode<IElement> selected, bool forKey)
+    {
+        var item = ExplorerRules.RequireOpenable(selected.Element);
+        RequireExplorerItem(target, selected, forKey);
+        BeforeElementInput(target, selected);
+        latest = null;
+        return ExplorerRules.BrowseArchive(item);
     }
 
     private void Scroll(Target target, SnapshotNode<IElement>? selected, string direction)
@@ -286,19 +333,31 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         else
         {
             Point point = selected?.Element.Bounds.Center ?? latest!.Bounds.Center;
-            RequirePointer(target, point, selected?.Node);
+            var hit = RequirePointer(target, point, selected?.Node);
+            var root = Uia.Root(target.Hwnd);
+            var walker = Uia.Walker(true);
+            for (int depth = 0; depth <= Limits.ElementDepth; depth++)
+            {
+                DesktopInputPolicy.RequireWheelAllowed(AutomationTree.ReadRole(hit));
+                if (Uia.Same(hit, root)) break;
+                walker.GetParentElement(hit, out nint parent);
+                if (depth == Limits.ElementDepth || Com.Wrap<IElement>(parent) is not { } ancestor) throw Refusal.Stale();
+                Uia.RequireOwned(ancestor, target);
+                hit = ancestor;
+            }
             if (selected is not null) BeforeElementInput(target, selected);
             else RequireSnapshot(target);
             DesktopInput.Wheel(target.Hwnd, point, direction);
         }
     }
 
-    private void RequirePointer(Target target, Point point, IElement? expected)
+    private IElement RequirePointer(Target target, Point point, IElement? expected)
     {
         if (Win32.GetAncestor(Win32.WindowFromPoint(point), 2) != target.Hwnd ||
             Uia.At(point) is not { } hit) throw Refusal.Stale();
         Uia.RequireNonSecure(hit, target);
         if (expected is not null && !Uia.Same(hit, expected)) throw Refusal.Stale();
+        return hit;
     }
 
     private void RequireExplorerItem(Target target, SnapshotNode<IElement> selected, bool forKey)

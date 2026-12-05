@@ -14,7 +14,14 @@ internal sealed class BlockList(IEnumerable<string> additions)
         "regedit.exe", "gpedit.msc", "taskschd.msc", "services.msc", "compmgmt.msc", "mmc.exe",
         "CredentialUIBroker.exe", "SecHealthUI.exe", "LogonUI.exe", "LockApp.exe", "consent.exe",
         "OpenAdminOS.exe", "oaos-windows-mcp.exe", "msedge.exe", "chrome.exe", "firefox.exe",
-        "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe"
+        "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe",
+        "mintty.exe", "wsl.exe", "bash.exe", "python.exe", "pythonw.exe",
+        "py.exe", "node.exe", "Code.exe", "Taskmgr.exe", "Microsoft.AAD.BrokerPlugin.exe",
+        "rundll32.exe", "regsvr32.exe", "KeePass.exe", "KeePassXC.exe", "1Password.exe",
+        "1Password-BrowserSupport.exe", "Bitwarden.exe", "Dashlane.exe", "DashlanePlugin.exe", "Keeper.exe",
+        "KeeperPasswordManager.exe", "LastPass.exe", "LastPassForApplications.exe", "Enpass.exe", "NordPass.exe",
+        "RoboForm.exe", "RoboForm2Go.exe", "ProtonPass.exe", "Proton-Pass.exe", "Proton Pass.exe",
+        "SearchHost.exe", "StartMenuExperienceHost.exe", "ShellExperienceHost.exe"
     ];
 
     private readonly HashSet<string> images = new(BuiltIn.Concat(additions.Select(image => Path.GetFileName(image.Trim()))),
@@ -22,9 +29,20 @@ internal sealed class BlockList(IEnumerable<string> additions)
 
     internal bool Image(string image) => images.Contains(image);
 
-    internal bool Window(string image, string className, string title) =>
-        Image(image) || (image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) && className == "#32770" &&
-        title.Trim().Equals("Run", StringComparison.OrdinalIgnoreCase));
+    internal static bool IsExplorer(string image) => image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsFolderWindow(string className) => className is "CabinetWClass" or "ExploreWClass";
+
+    internal bool Window(string image, string className, string? location) =>
+        Image(image) || className is "ConsoleWindowClass" or "CASCADIA_HOSTING_WINDOW_CLASS" ||
+        (IsExplorer(image) && (className is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW" or "#32770" ||
+            (className == "CabinetWClass" && IsControlPanel(location))));
+
+    internal static bool IsControlPanel(string? location) =>
+        location is not null && (location.Equals("Control Panel", StringComparison.OrdinalIgnoreCase) ||
+            location.Equals("shell:ControlPanelFolder", StringComparison.OrdinalIgnoreCase) ||
+            location.Contains("26EE0668-A00A-44D7-9371-BEB064C98683", StringComparison.OrdinalIgnoreCase) ||
+            location.Contains("21EC2020-3AEA-1069-A2DD-08002B30309D", StringComparison.OrdinalIgnoreCase) ||
+            location.Contains("82A74AEB-AEB4-465C-A014-D097EE346D63", StringComparison.OrdinalIgnoreCase));
 }
 
 internal sealed record Target(string Id, nint Hwnd, uint Pid, string Image, long ProcessCreated);
@@ -94,7 +112,10 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
         Win32.GetWindowText(hwnd, title, title.Capacity);
         var className = new StringBuilder(128);
         Win32.GetClassName(hwnd, className, className.Capacity);
-        bool available = !elevated && image.Length > 0 && !blocked.Window(image, className.ToString(), title.ToString()) &&
+        string windowClass = className.ToString();
+        bool explorer = BlockList.IsExplorer(image);
+        string? location = explorer && windowClass == "CabinetWClass" ? ExplorerView.ReadLocation(hwnd) : null;
+        bool available = !elevated && image.Length > 0 && !blocked.Window(image, windowClass, location) &&
             !IsDescendant(pid, processes);
 
         if (!byHandle.TryGetValue(hwnd, out var target) || target.Pid != pid || target.Image != image || target.ProcessCreated != created)
@@ -113,7 +134,7 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
             watched.TryAdd(hwnd, 0);
         }
         return (Describe(target.Id, title.ToString(), image, elevated, bounds, available) with
-        { AppName = available && includeAppName ? DisplayName(image, path) : null }, target);
+        { AppName = available && includeAppName ? DisplayName(image, path, windowClass) : null }, target);
     }
 
     internal static Window Describe(string id, string title, string image, bool elevated, Rect bounds, bool available) =>
@@ -122,9 +143,9 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
     internal static bool Visible(nint hwnd) => Win32.IsWindowVisible(hwnd) &&
         (Win32.DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) != 0 || cloaked == 0);
 
-    private static string? DisplayName(string image, string path)
+    internal static string? DisplayName(string image, string path, string className)
     {
-        if (image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)) return "File Explorer";
+        if (BlockList.IsExplorer(image)) return BlockList.IsFolderWindow(className) ? "File Explorer" : "Windows Shell";
         if (path.Length == 0 || path.StartsWith(@"\\")) return null;
         try
         {

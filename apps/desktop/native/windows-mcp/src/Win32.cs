@@ -15,6 +15,7 @@ internal static class Win32
     [DllImport("user32")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     [DllImport("user32", CharSet = CharSet.Unicode)] internal static extern int GetWindowText(nint hwnd, StringBuilder text, int length);
     [DllImport("user32", CharSet = CharSet.Unicode)] internal static extern int GetClassName(nint hwnd, StringBuilder text, int length);
+    [DllImport("user32", CharSet = CharSet.Unicode)] internal static extern int GetWindowLong(nint hwnd, int index);
     [DllImport("user32")] internal static extern bool GetWindowRect(nint hwnd, out Rect rect);
     [DllImport("user32")] internal static extern nint GetForegroundWindow();
     [DllImport("user32")] internal static extern bool SetForegroundWindow(nint hwnd);

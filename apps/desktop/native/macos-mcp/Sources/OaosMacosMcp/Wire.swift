@@ -138,7 +138,8 @@ enum Catalog {
             ("desktop_focus", "Bring an available window forward.", [window]),
             ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
             ("desktop_type", "Enter text in a non-secure field.", [window, element, Field(name: "text", max: 2000)]),
-            ("desktop_key", "Send one allowed key to the target window.", [window, Field(name: "key", choices: keys.keys.sorted())]),
+            ("desktop_key", "Send one allowed key to the target window.", [window, Field(name: "key", choices: keys.keys.sorted()),
+                Field(name: "confirmedElementId", optional: true, numeric: true)]),
             ("desktop_scroll", "Scroll the target window or an element.", [window, Field(name: "elementId", optional: true, numeric: true), Field(name: "direction", choices: ["up", "down", "left", "right"])]),
             ("desktop_list_apps", "List available macOS apps.", []),
             ("desktop_launch", "Launch an available macOS app.", [Field(name: "appId", max: 512)])

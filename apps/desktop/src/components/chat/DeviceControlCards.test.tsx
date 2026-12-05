@@ -60,7 +60,9 @@ describe("desktop reviews in Chat", () => {
     for (const row of ["App", "Sample Notes", "SampleNotes.exe", "Mode", "Read and write", "Scope", "This device", "Model", provider.name, label, "Expires"]) {
       expect(card.getByText(row)).toBeInTheDocument();
     }
-    expect(card.getByText("SampleNotes.exe").tagName).toBe("CODE");
+    const imageName = card.getByText("SampleNotes.exe");
+    expect(imageName.tagName).toBe("CODE");
+    expect(imageName.parentElement?.className).toBe(card.getByText("Sample Notes").className);
     const disclosure = card.queryByText("Window text goes to Hosted account after redaction.");
     if (provider.kind === "hosted") expect(disclosure).toBeInTheDocument();
     else expect(disclosure).toBeNull();

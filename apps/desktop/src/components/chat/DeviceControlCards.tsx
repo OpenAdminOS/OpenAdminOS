@@ -170,7 +170,7 @@ function useReviewCountdown(expiresAt: string) {
 }
 
 function appProperty(app: { name: string; image: string }) {
-  return <><PropertyChip>{app.name}</PropertyChip>{app.image ? <code className="font-mono">{app.image}</code> : null}</>;
+  return <><PropertyChip>{app.name}</PropertyChip>{app.image ? <PropertyChip><code className="font-mono">{app.image}</code></PropertyChip> : null}</>;
 }
 
 export function ApprovalCard({ approval, onError }: { approval: DeviceControlApproval; onError: ReportError }) {

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Oaos.WindowsMcp;
 
@@ -173,6 +174,41 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
         return type >= 50000 && type < 50000 + Roles.Length ? Roles[type - 50000] : "custom";
     }
 
+    internal static bool IsDefault(IElement node, string role)
+    {
+        if (role != "button") return false;
+        if (Automation.Pattern<ILegacyAccessiblePattern>(node, 10018) is { } legacy)
+        {
+            legacy.GetState(out uint state);
+            if ((state & 0x100) != 0) return true; // STATE_SYSTEM_DEFAULT
+        }
+        node.GetNativeWindowHandle(out nint hwnd);
+        if (hwnd == 0) return false;
+        var className = new StringBuilder(16);
+        return Win32.GetClassName(hwnd, className, className.Capacity) != 0 &&
+            className.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase) &&
+            (Win32.GetWindowLong(hwnd, -16) & 0xf) == 1; // GWL_STYLE, BS_TYPEMASK, BS_DEFPUSHBUTTON
+    }
+
+    internal static bool IsExplorerNavigation(Automation automation, IElement node, Target target, string role)
+    {
+        node.GetAutomationId(out nint id);
+        if (ExplorerRules.IsNavigation(role, Com.TakeBstr(id))) return true;
+        if (role is not ("tree-item" or "button" or "split-button")) return false;
+        var root = automation.Root(target.Hwnd);
+        var walker = automation.Walker(false);
+        for (int depth = 0; depth < Limits.ElementDepth && !automation.Same(node, root); depth++)
+        {
+            walker.GetParentElement(node, out nint parent);
+            if (Com.Wrap<IElement>(parent) is not { } ancestor) return false;
+            automation.RequireOwned(ancestor, target);
+            ancestor.GetAutomationId(out id);
+            if (ExplorerRules.IsNavigationChild(role, ReadRole(ancestor), Com.TakeBstr(id))) return true;
+            node = ancestor;
+        }
+        return false;
+    }
+
     public Element Read(IElement node, int id, int? parentId)
     {
         automation.RequireOwned(node, target);
@@ -213,10 +249,19 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
                 item = explorer.Resolve(explorerName);
             itemType ??= item is null ? null : item.Folder ? "folder" : item.Extension ?? "file";
         }
+        var scroll = secure ? null : Automation.Pattern<IScrollPattern>(node, 10004);
+        int horizontal = 0, vertical = 0;
+        scroll?.GetHorizontallyScrollable(out horizontal);
+        scroll?.GetVerticallyScrollable(out vertical);
         return new(id, parentId, role, secure ? "" : name, secure ? null : value,
             new States(enabled != 0, focused != 0, secure ? null : Automation.Selected(node),
-                secure ? null : Automation.Expanded(node), secure ? null : Automation.Toggle(node)),
-            bounds, secure, item?.Name, item?.Extension) { ExplorerItem = item, ItemType = itemType };
+                secure ? null : Automation.Expanded(node), secure ? null : Automation.Toggle(node),
+                !secure && IsDefault(node, role) ? true : null, horizontal != 0 ? true : null, vertical != 0 ? true : null),
+            bounds, secure, item?.Name, item?.Extension) {
+                ExplorerItem = item, ItemType = itemType,
+                ExplorerNavigation = !secure && explorer is not null && item is null &&
+                    IsExplorerNavigation(automation, node, target, role) ? true : null,
+            };
     }
 
     public IElement? Child(IElement node)
