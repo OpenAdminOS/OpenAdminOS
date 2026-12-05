@@ -22,6 +22,32 @@ The build uses the runner's architecture and copies the binary to the app's nati
 
 Run the smoke from SSH with `OPENADMINOS_EXPECT_MACOS_TCC_DENIED=1` to require both permission refusals. The Swift tests run without Accessibility or Screen Recording. In an unlocked graphical session where the test process already has permission to post input, set `OPENADMINOS_TEST_MACOS_HID=1` for the private-source HID idle probe. Keep physical input idle during the probe.
 
+## Live check
+
+Use an unlocked macOS test machine. Quit TextEdit with all documents closed and open Terminal. The script checks that the Terminal window cannot be read. Grant Accessibility and Screen Recording to the process running the standalone helper, then restart that process before testing. The helper launches TextEdit and checks for a blank document.
+
+Build the helper locally using the prerequisites above. From an interactive terminal at the repository root, run:
+
+```sh
+npm run build:macos-mcp-helper -w @openadminos/desktop
+node scripts/live-check-desktop-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
+```
+
+Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 60 seconds to respond to each prompt and 60 seconds for the expected event.
+
+| Prompt | Expected result |
+| --- | --- |
+| Move the mouse now | A physical mouse movement of more than a few pixels sends `real-input`. |
+| Click Stop on the overlay pill | The visible native Stop button sends `overlay-stop`. |
+| Lock the screen, then unlock it | Locking sends `session-locked`. Unlock to continue. |
+| Close the target window | Close the TextEdit test window and discard the marker when prompted. The helper sends `target-closed`. |
+
+The stop shortcut belongs to the app, not the helper, so it is checked in the app, not by this script.
+
+If the test window is still open at cleanup, the script tries Command+W. The current helper refuses that key combination. Close the test window by hand and discard the marker when asked.
+
+The script writes `live-check-macos-<timestamp>.json` and a matching Markdown summary to the current directory. The reports contain versions, step timings, outcomes and refusal codes. Window text, capture bytes and user names are excluded. This check is run by hand and is never part of CI. Ugur reviews a full pass from both platforms before a platform is added to `VERIFIED_DESKTOP_CONTROL_PLATFORMS`.
+
 ## macOS permissions and behavior
 
 TCC attributes the packaged helper to OpenAdminOS as its responsible process because the app bundle spawns it. The helper checks Accessibility and Screen Recording without prompting. Enable the required permission for OpenAdminOS in System Settings under Privacy and Security, then start a new session. Standalone builds launched for testing use the test process's permission context.

@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { HelperRefusal, markdownReport, MARKER, PROTOCOL_VERSION, runLiveCheck } from "./live-check-desktop-helper-steps.mjs";
+
+const privateText = "Private window text for Sample User";
+
+function fakeCheck(overrides = {}) {
+  const platform = overrides.platform ?? "windows";
+  const image = platform === "macos" ? "com.apple.TextEdit" : "notepad.exe";
+  const blocked = platform === "macos" ? "com.apple.Terminal" : "cmd.exe";
+  const calls = [];
+  const prompts = [];
+  let helperCount = 0;
+  let closedHelpers = 0;
+  let time = 0;
+  let document;
+  let confirmingDiscard = false;
+  let elementId = 0;
+  const png = Buffer.alloc(60);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  png.writeUInt32BE(13, 8);
+  png.write("IHDR", 12);
+  png.writeUInt32BE(120, 16);
+  png.writeUInt32BE(80, 20);
+  png.write("IEND", png.length - 8);
+  const pngText = png.toString("base64");
+
+  const settings = {
+    platform,
+    osVersion: "11.22.33",
+    now: () => time++,
+    announce: (message) => prompts.push(message),
+    ask: async () => "ready",
+    manualTimeoutMs: 50,
+    openHelper() {
+      const session = ++helperCount;
+      const windowId = `target-${session}`;
+      const blockedId = `blocked-${session}`;
+      return {
+        async initialize() {
+          return {
+            protocolVersion: PROTOCOL_VERSION,
+            serverInfo: { name: `oaos-${platform}-mcp`, version: overrides.helperVersion ?? "1.2.3" },
+          };
+        },
+        async permissions() { return { accessibility: "granted", screenRecording: "granted", ...overrides.permissions }; },
+        async close() { closedHelpers++; },
+        async reviewPending(pending) { calls.push(["review", pending]); },
+        async overlay(id) { calls.push(["overlay", id]); },
+        async waitForEvent(event, id) {
+          calls.push(["event", event]);
+          assert.equal(id, windowId);
+          if (event === "target-closed") document = undefined;
+        },
+        async tool(name, args, options) {
+          calls.push([name, args]);
+          if (options?.badNonce) throw new HelperRefusal(overrides.badNonceCode ?? "bad-nonce");
+          switch (name) {
+            case "desktop_list_apps":
+              return { apps: [{ image, appId: image, name: privateText }] };
+            case "desktop_list_windows": {
+              const windows = [{ id: blockedId, processImage: blocked, available: false, elevated: false, title: privateText }];
+              if (document !== undefined) windows.push({ id: windowId, processImage: image, available: true, elevated: false, title: privateText });
+              return { windows };
+            }
+            case "desktop_launch":
+              assert.equal(options.expectedImage, image);
+              document = "";
+              break;
+            case "desktop_snapshot":
+              if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
+              assert.equal(args.windowId, windowId);
+              if (confirmingDiscard) {
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: "Don't Save",
+                  states: { enabled: true }, secure: false }] };
+              }
+              return { windowId, truncated: false, elements: [{ id: ++elementId, role: "edit", name: privateText,
+                value: document, states: { focused: true, enabled: true }, secure: false }] };
+            case "desktop_type":
+              assert.equal(args.windowId, windowId);
+              assert.equal(args.elementId, elementId);
+              assert.equal(args.text, MARKER);
+              document = args.text;
+              break;
+            case "desktop_key":
+              if (args.key === "Enter") document += "\r\n";
+              else if (overrides.acceptClose) confirmingDiscard = true;
+              else throw new HelperRefusal("invalid-arguments");
+              break;
+            case "desktop_invoke":
+              assert.equal(confirmingDiscard, true);
+              assert.deepEqual(args, { windowId, elementId });
+              document = undefined;
+              break;
+            case "desktop_capture":
+              return { mimeType: "image/png", width: 120, height: 80, png: pngText };
+          }
+          return { ok: true };
+        },
+      };
+    },
+  };
+  return {
+    run: () => runLiveCheck({ ...settings, ...overrides }), calls, prompts, pngText,
+    helpers: () => [helperCount, closedHelpers],
+  };
+}
+
+test("live check records helper results and a manual skip", async () => {
+  let promptCount = 0;
+  const fake = fakeCheck({ ask: async () => ++promptCount === 1 ? "skip" : "ready" });
+  const report = await fake.run();
+  const byId = Object.fromEntries(report.steps.map((step) => [step.id, step]));
+  assert.deepEqual(report.refusalCodes, ["blocked-app", "bad-nonce"]);
+  assert.equal(report.helperVersion, "1.2.3");
+  assert.equal(report.osVersion, "11.22.33");
+  assert.deepEqual(byId["real-input"], { id: "real-input", status: "skipped", reason: "operator", durationMs: 1 });
+  assert.deepEqual(report.steps.filter(({ status }) => status !== "pass").map(({ id }) => id), ["real-input"]);
+  assert.deepEqual(fake.helpers(), [4, 4]);
+  assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Enter"));
+  assert.ok(fake.calls.some(([name]) => name === "desktop_scroll"));
+  for (const output of [JSON.stringify(report), markdownReport(report)]) {
+    assert.ok(!output.includes(privateText));
+    assert.ok(!output.includes(fake.pngText));
+    assert.ok(!output.includes(MARKER));
+  }
+});
+
+test("operator skips all manual steps and the close-key refusal asks for manual cleanup", async () => {
+  const fake = fakeCheck({ ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.filter(({ status, reason }) => status === "skipped" && reason === "operator").length, 4);
+  assert.deepEqual(report.steps.at(-1), {
+    id: "cleanup", status: "fail", durationMs: 1, reason: "invalid-arguments",
+  });
+  assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Alt+F4"));
+  assert.match(fake.prompts.at(-1), /by hand/);
+});
+
+test("cleanup invokes the discard button from a fresh snapshot if the close key is accepted", async () => {
+  const fake = fakeCheck({ platform: "macos", acceptClose: true, ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.at(-1)?.status, "pass");
+  assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Command+W"));
+  assert.equal(fake.calls.filter(([name]) => name === "desktop_invoke").length, 1);
+});
+
+test("refuses to write when macOS permissions are missing", async () => {
+  const fake = fakeCheck({ platform: "macos", permissions: { screenRecording: "denied" }, ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "permissions")?.reason, "screen-recording-denied");
+  assert.equal(fake.calls.some(([name]) => name === "desktop_launch"), false);
+});
+
+test("excludes unrecognized versions and free-form refusal codes from reports", async () => {
+  const invalidVersion = await fakeCheck({ helperVersion: privateText, osVersion: privateText }).run();
+  assert.equal(invalidVersion.helperVersion, "unknown");
+  assert.equal(invalidVersion.osVersion, "unknown");
+
+  const fake = fakeCheck({ badNonceCode: privateText, ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "bad-nonce")?.status, "fail");
+  assert.ok(report.refusalCodes.includes("unrecognized-code"));
+  assert.ok(!JSON.stringify(report).includes(privateText));
+  assert.ok(!markdownReport(report).includes(privateText));
+});
