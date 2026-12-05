@@ -17,17 +17,19 @@ internal readonly record struct Rect(int Left, int Top, int Right, int Bottom)
 internal readonly record struct Point(int X, int Y);
 
 internal sealed record Window(string Id, string Title, string ProcessImage, bool Elevated, Rect Bounds, bool Available, string? AppName = null);
-internal sealed record States(bool Enabled, bool Focused, bool? Selected, bool? Expanded, bool? Toggled);
+internal sealed record States(bool Enabled, bool Focused, bool? Selected, bool? Expanded, bool? Toggled, bool? Default = null, bool? ScrollHorizontal = null, bool? ScrollVertical = null);
 internal sealed record Element(int Id, int? ParentId, string Role, string Name, string? Value, States States,
     Rect Bounds, bool Secure, string? FileName, string? Extension)
 {
     public string? ItemType { get; init; }
     public string? FileKind => ExplorerItem is { } item ? item.Shortcut ? "shortcut" : item.Folder ? "folder" : "file" : null;
+    public string? ItemPath => ExplorerItem?.Identity;
+    public bool? ExplorerNavigation { get; init; }
     internal ExplorerItem? ExplorerItem { get; init; }
 }
 internal sealed record Snapshot(string WindowId, Element[] Elements, bool Truncated);
 internal sealed record Capture(string MimeType, string Png, int Width, int Height, Rect? Outline = null);
-internal sealed record App(string AppId, string Name, string? Image);
+internal sealed record App(string AppId, string Name, string? Image, bool? ShortcutArguments = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

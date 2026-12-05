@@ -353,7 +353,7 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: apps/desktop/native/windows-mcp/global.json
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -760,11 +760,14 @@ jobs:
             echo "::error::The packaged macOS MCP helper is missing or is not executable."
             exit 1
           fi
-          if [ -n "${CSC_LINK:-}" ]; then
-            codesign --verify --strict --verbose=2 "$helper"
-            signature="$(codesign -dv --verbose=4 "$helper" 2>&1)"
-            grep -Eq 'flags=0x[[:xdigit:]]+\([^)]*runtime' <<< "$signature"
+          if [ -z "${CSC_LINK:-}" ]; then
+            echo "::error::The macOS MCP helper requires a configured signing identity."
+            exit 1
           fi
+          codesign --verify --strict --verbose=2 "$helper"
+          signature="$(codesign -dv --verbose=4 "$helper" 2>&1)"
+          grep -Eq '^Authority=Developer ID Application:' <<< "$signature"
+          grep -Eq 'flags=0x[[:xdigit:]]+\([^)]*runtime' <<< "$signature"
           node scripts/smoke-macos-mcp-helper.mjs "$helper"
 
       - name: Verify MXC macOS executor was packaged

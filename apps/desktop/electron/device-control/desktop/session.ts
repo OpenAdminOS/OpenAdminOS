@@ -10,7 +10,6 @@ import { desktopMcpName, type DeviceControlPlatform } from "../policy.js";
 import { DeviceControlRefusal } from "../refusal.js";
 import {
   DESKTOP_ACTIONS_PER_SECOND, DESKTOP_SESSION_ABSOLUTE_MS, DESKTOP_SESSION_ACTION_LIMIT, DESKTOP_SESSION_IDLE_MS,
-  destructiveControlName,
 } from "../session.js";
 import { pruneScreenshots, saveDeviceControlPng } from "../screenshots.js";
 import { systemClock, type SessionClock } from "../write-gate.js";
@@ -60,39 +59,78 @@ function unique<T>(items: T[]): T | undefined {
   return items.length === 1 ? items[0] : undefined;
 }
 
+const destructiveVerb = /\b(?:permanently delete|move to trash|move to recycle bin|empty recycle bin|empty trash|delete|remove|uninstall|retire|wipe|reset|erase|format|disable|revoke|block|discard|overwrite|replace|sign out)\b/i;
+const genericConfirm = /^(?:yes|ok|confirm|continue|apply|allow)$/i;
+const navigationKeys = new Set(["Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown"]);
+const statefulRoles = new Set(["radio-button", "slider", "combobox", "spinner", "spin-button", "tab", "tab-item"]);
+
+function normalizeLabel(label: string): string {
+  return label.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().replace(/\s+/gu, " ");
+}
+
 export function desktopActionPhrase(
   target: DeviceControlApp, element: DesktopElement, key?: string, platform: DeviceControlPlatform = "windows",
+  snapshot?: DesktopSnapshot, windowTitle = "",
 ): string | undefined {
-  const fileItem = element.role === "list-item" || element.role === "data-item" || Boolean(element.fileName);
-  if (isFileManager(target, platform) && (platform === "macos" || key !== undefined || fileItem)) {
-    const mcpName = desktopMcpName(platform);
-    if (!element.fileName || !fileItem || (platform === "windows" && !["list-item", "data-item"].includes(element.role))) {
-      const manager = platform === "macos" ? "Finder" : "Explorer";
-      throw new DeviceControlRefusal("not-allowed", `${platform === "macos" ? mcpName : "Windows"} could not identify this ${manager} item. Open it yourself or take a new snapshot.`);
+  const defaultButton = key === "Enter" && snapshot?.elements.find(candidate => candidate.states.default && candidate.states.enabled);
+  const staticText = snapshot?.elements.filter(candidate => candidate.role === "text" && !candidate.secure)
+    .flatMap(candidate => [candidate.name, candidate.value ?? ""]).filter(text => text.trim()) ?? [];
+  // TODO(ugur): non-English destructive detection
+  const nonEnglishPhrase = staticText.length && !staticText.some(text => /[a-z]/i.test(text))
+    ? `CONFIRM ${normalizeLabel((defaultButton || element).name).toUpperCase() || "ELEMENT"}` : undefined;
+
+  const opening = key === undefined || key === "Enter" || key === "Space";
+  if (isFileManager(target, platform) && opening) {
+    if (platform === "windows" && key === undefined && element.explorerNavigation && !element.fileName) return nonEnglishPhrase;
+    if (!element.fileName || !["list-item", "data-item"].includes(element.role)) {
+      if (platform === "windows" && key === undefined) {
+        throw new DeviceControlRefusal("not-allowed", "Open files in File Explorer yourself, or ask Chat to select a single file.");
+      }
+      throw new DeviceControlRefusal("not-allowed", `${desktopMcpName(platform)} could not identify this ${fileManager(platform)} item. Open it yourself or take a new snapshot.`);
     }
     const rules = DESKTOP_OPEN_EXTENSIONS[platform];
-    const suffix = (platform === "macos" ? posix : win32).extname(element.fileName);
-    const extensions = [element.extension, suffix].map(extension => extension?.toLowerCase());
-    const shortcutExtension = platform === "windows" && DESKTOP_OPEN_EXTENSIONS.windows.shortcuts.some(extension => extensions.includes(extension));
-    if (element.fileKind === "shortcut" || element.fileKind === "alias" || element.fileKind === "symlink" ||
-        (platform === "macos" && ["shortcut", "alias", "symlink"].includes(element.itemType?.toLowerCase() ?? "")) ||
-        (element.fileKind !== "folder" && shortcutExtension)) {
-      throw new DeviceControlRefusal("shortcut-blocked", `Shortcuts cannot be opened by ${mcpName}. Open it yourself if you trust it.`);
+    const suffix = (platform === "macos" ? posix : win32).extname(element.fileName).toLowerCase();
+    const extensions = [element.extension?.toLowerCase(), suffix];
+    if (["shortcut", "alias", "symlink"].some(kind => kind === element.fileKind || kind === element.itemType?.toLowerCase()) ||
+        (platform === "windows" && element.fileKind !== "folder" &&
+          DESKTOP_OPEN_EXTENSIONS.windows.shortcuts.some(ext => extensions.includes(ext)))) {
+      throw new DeviceControlRefusal("shortcut-blocked", `Shortcuts cannot be opened by ${desktopMcpName(platform)}. Open it yourself if you trust it.`);
     }
-    if ((platform === "macos" || element.fileKind !== "folder") && rules.scripts.some(extension => extensions.includes(extension))) {
-      throw new DeviceControlRefusal("script-blocked", `Script files cannot be opened by ${mcpName}. Open it yourself if you trust it.`);
+    if (element.fileKind === "folder") return nonEnglishPhrase;
+    if (rules.scripts.some(ext => extensions.includes(ext))) {
+      throw new DeviceControlRefusal("script-blocked", `Script files cannot be opened by ${desktopMcpName(platform)}. Open it yourself if you trust it.`);
     }
-    if ((platform === "macos" || element.fileKind !== "folder") &&
-        (rules.executables.some(extension => extensions.includes(extension)) || (platform === "macos" && element.itemType === "executable"))) {
-      return `OPEN ${element.fileName.toUpperCase()}`;
-    }
+    if (rules.executables.some(ext => extensions.includes(ext))) return `OPEN ${element.fileName.toUpperCase()}`;
+    if (extensions.every(ext => !ext || rules.documents.some(document => document === ext)) && extensions.some(Boolean)) return nonEnglishPhrase;
+    throw new DeviceControlRefusal("file-type-blocked", "OpenAdminOS does not open this file type. Open it yourself if you trust it.");
   }
-  const destructive = destructiveControlName(element.name);
-  return destructive?.name.replace(/\s+/gu, " ").toUpperCase();
+
+  if (nonEnglishPhrase) return nonEnglishPhrase;
+  const buttons = defaultButton ? [defaultButton, element] : [element];
+  const contextVerb = [windowTitle, ...staticText].map(text => destructiveVerb.exec(normalizeLabel(text))?.[0]).find(Boolean);
+  for (const button of buttons) {
+    const name = normalizeLabel(button.name);
+    if (destructiveVerb.test(name)) return name.toUpperCase();
+    if (genericConfirm.test(name) && contextVerb) return `${contextVerb} ${name}`.toUpperCase();
+  }
+}
+
+function requireCaptureSafe(snapshot: DesktopSnapshot): void {
+  if (snapshot.elements.some(element => element.secure)) {
+    throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat for a capture.");
+  }
+  if (snapshot.truncated) {
+    throw new DeviceControlRefusal("capture-truncated", "The window snapshot is incomplete. Close extra panels or choose a smaller window, then try again.");
+  }
+}
+
+function requireLaunchable(app: { shortcutArguments?: boolean } | undefined): void {
+  if (app?.shortcutArguments) throw new DeviceControlRefusal("shortcut-arguments", "This Start entry passes extra options. Start it yourself.");
 }
 
 function sameElement(before: DesktopElement, after: DesktopElement): boolean {
   return before.role === after.role && before.name === after.name && before.fileName === after.fileName &&
+    before.itemPath === after.itemPath && before.explorerNavigation === after.explorerNavigation &&
     before.extension === after.extension && before.itemType === after.itemType && before.fileKind === after.fileKind &&
     (["left", "top", "right", "bottom"] as const).every(edge => Math.abs(before.bounds[edge] - after.bounds[edge]) <= 4);
 }
@@ -397,9 +435,7 @@ export class DesktopControlSession {
       if (permissions && permissions.screenRecording !== "granted") {
         action.noCaptureReason = "screen-recording-denied";
       } else {
-        if (snapshot.elements.some(candidate => candidate.secure)) {
-          throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat to prepare this action.");
-        }
+        requireCaptureSafe(snapshot);
         let capture;
         try {
           capture = await this.callHelper(helper, "desktop_capture", { windowId: snapshot.windowId, outline: element.id }, undefined, true);
@@ -457,9 +493,7 @@ export class DesktopControlSession {
       throw new DeviceControlRefusal("capture-rate", `${this.mcp.name} can capture one window every 10 seconds. Wait before trying again.`);
     }
     const snapshot = await this.callHelper(helper, "desktop_snapshot", { windowId });
-    if (snapshot.elements.some(element => element.secure)) {
-      throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat for a capture.");
-    }
+    requireCaptureSafe(snapshot);
     await this.verifyPolicy();
     this.lastCapture = this.clock.now();
     this.captureCount++;
@@ -526,6 +560,7 @@ export class DesktopControlSession {
     if (tool === "desktop_launch" && "appId" in args) {
       const entry = async () => (await this.callHelper(helper, "desktop_list_apps", {})).find(app => app.appId === args.appId);
       const app = await entry();
+      requireLaunchable(app);
       const apps = this.mcp.id === "macos" ? "installed apps" : "Start-menu apps";
       if (!app?.image || !app.name) throw new DeviceControlRefusal("not-found", `List ${apps} and choose an available app by its returned ID.`);
       const target = { kind: "app", name: app.name, image: app.image } as const;
@@ -535,6 +570,7 @@ export class DesktopControlSession {
         verb: tool, requiresTypedPhrase: false,
       }, undefined, undefined, waiting);
       const current = await entry();
+      requireLaunchable(current);
       if (app.name !== current?.name || app.image !== current?.image) {
         throw new DeviceControlRefusal("app-changed", `The app changed after you confirmed. List ${apps} and ask Chat to try again.`);
       }
@@ -550,7 +586,7 @@ export class DesktopControlSession {
     }
     const target = {
       kind: "app", image: window.processImage,
-      name: window.appName || (this.mcp.id === "macos" ? window.processImage : window.processImage.toLowerCase() === "explorer.exe" ? "File Explorer" : win32.parse(window.processImage).name),
+      name: window.appName || (this.mcp.id === "macos" ? window.processImage : win32.parse(window.processImage).name),
     } as const;
     const key = "key" in args ? args.key : undefined;
     const editingKey = key === "Delete" || key === "Backspace";
@@ -565,23 +601,49 @@ export class DesktopControlSession {
       const query = tool === "desktop_find" ? {
         windowId, text: "text" in args ? args.text : undefined, role: "role" in args ? args.role : undefined,
       } : { windowId };
-      return this.snapshot = await this.callHelper(helper, tool, query);
+      const snapshot = this.snapshot = await this.callHelper(helper, tool, query);
+      return { ...snapshot, elements: snapshot.elements.map(({ itemPath, explorerNavigation, ...element }) => element) };
     }
-    const confirmsKey = key === "Enter" || key === "Space" || editingKey;
+    const navigationKey = key !== undefined && navigationKeys.has(key);
+    const keySnapshot = navigationKey || key === "Enter" || key === "Space" || editingKey
+      ? await this.callHelper(helper, "desktop_snapshot", { windowId }) : undefined;
+    const focused = keySnapshot && unique(keySnapshot.elements.filter(candidate => candidate.states.focused));
+    if (navigationKey) requireElement(focused, this.mcp.name);
+    const confirmsKey = key === "Enter" || key === "Space" || editingKey ||
+      (navigationKey && !!focused && statefulRoles.has(focused.role));
+    const scrollElementId = tool === "desktop_scroll" && "elementId" in args ? args.elementId : undefined;
+    let scrollElement: DesktopElement | undefined;
+    if (tool === "desktop_scroll" && "direction" in args) {
+      if (!this.snapshot || this.snapshot.windowId !== windowId) throw stale();
+      scrollElement = scrollElementId === undefined ? undefined
+        : requireElement(this.snapshot.elements.find(node => node.id === scrollElementId), this.mcp.name);
+      const root = this.snapshot.elements.find(node => node.role === "window" && node.parentId === undefined);
+      const scrollTarget = scrollElement ?? root;
+      const horizontal = args.direction === "left" || args.direction === "right";
+      const usesScrollPattern = this.mcp.id === "windows" &&
+        (horizontal ? scrollTarget?.states.scrollHorizontal : scrollTarget?.states.scrollVertical);
+      const bounds = scrollElement?.bounds ?? window.bounds;
+      const x = (bounds.left + bounds.right) / 2;
+      const y = (bounds.top + bounds.bottom) / 2;
+      if (!usesScrollPattern && this.snapshot.elements.some(node => {
+        if (!statefulRoles.has(node.role)) return false;
+        const { left, top, right, bottom } = node.bounds;
+        return node.id === scrollElementId || (left <= x && x < right && top <= y && y < bottom);
+      })) {
+        throw new DeviceControlRefusal("not-allowed", "Scroll this control yourself, or choose a scrollable container.");
+      }
+    }
     if (this.options.origin.kind === "gateway" &&
         (tool === "desktop_focus" || tool === "desktop_scroll" || (tool === "desktop_key" && !confirmsKey))) {
-      const element = tool === "desktop_scroll" && "elementId" in args && args.elementId !== undefined
-        ? requireElement(this.snapshot?.elements.find(candidate => candidate.id === args.elementId), this.mcp.name)
-        : undefined;
       await this.confirm(helper, {
         sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target, verb: tool,
-        key, role: element?.role, name: "direction" in args ? `Scroll ${args.direction}` : element?.name,
+        key, role: scrollElement?.role, name: "direction" in args ? `Scroll ${args.direction}` : scrollElement?.name,
         requiresTypedPhrase: false,
       }, undefined, undefined, waiting);
     }
     if (tool === "desktop_focus") return this.callHelper(helper, tool, { windowId });
 
-    const snapshot = confirmsKey ? await this.callHelper(helper, "desktop_snapshot", { windowId }) : this.snapshot;
+    const snapshot = keySnapshot ?? this.snapshot;
     if (!snapshot || snapshot.windowId !== windowId) throw stale();
     if (tool === "desktop_invoke" || tool === "desktop_type" || (tool === "desktop_key" && confirmsKey)) {
       const element = requireElement("elementId" in args
@@ -591,9 +653,14 @@ export class DesktopControlSession {
       if (tool === "desktop_type" && (isFileManager(target, this.mcp.id) || /\p{Cc}/u.test(text ?? ""))) {
         throw new DeviceControlRefusal("not-allowed", `Enter this text yourself. ${this.mcp.name} accepts plain text in supported app fields.`);
       }
-      const phrase = desktopActionPhrase(target, element, key, this.mcp.id);
       const full = confirmsKey ? snapshot : await this.callHelper(helper, "desktop_snapshot", { windowId });
       const outlined = requireElement(unique(full.elements.filter(candidate => sameElement(element, candidate))), this.mcp.name);
+      const phraseFor = (candidate: DesktopElement, state: DesktopSnapshot) =>
+        desktopActionPhrase(target, candidate, key, this.mcp.id, state,
+          state.elements.find(node => node.role === "window" && node.parentId === undefined)?.name ?? window.title);
+      const phrase = phraseFor(outlined, full);
+      const defaults = (state: DesktopSnapshot) => state.elements.filter(node => node.states.default && node.states.enabled);
+      const defaultButtons = key === "Enter" ? defaults(full) : [];
       await this.confirm(helper, {
         sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
         verb: tool, role: element.role, name: element.name, fileName: element.fileName, fileType: element.itemType,
@@ -603,10 +670,20 @@ export class DesktopControlSession {
       const match = unique(fresh.elements.filter(candidate => sameElement(element, candidate)));
       if (!match || match.secure || !match.states.enabled ||
           (confirmsKey && unique(fresh.elements.filter(candidate => candidate.states.focused))?.id !== match.id)) throw changed();
+      const freshDefaults = key === "Enter" ? defaults(fresh) : [];
+      if (freshDefaults.length !== defaultButtons.length ||
+          defaultButtons.some((button, index) => !sameElement(button, freshDefaults[index]!))) throw changed();
+      try {
+        if (phraseFor(match, fresh) !== phrase) throw changed();
+      } catch {
+        throw changed();
+      }
       await this.verifyPolicy();
       this.snapshot = undefined;
       try {
-        if (tool === "desktop_key" && key) return await this.callHelper(helper, tool, { windowId, key });
+        if (tool === "desktop_key" && key) return await this.callHelper(helper, tool, {
+          windowId, key, ...(navigationKey ? { confirmedElementId: match.id } : {}),
+        });
         if (tool === "desktop_type" && text !== undefined) return await this.callHelper(helper, tool, { windowId, elementId: match.id, text });
         return await this.callHelper(helper, "desktop_invoke", { windowId, elementId: match.id });
       } catch (error) {
@@ -616,7 +693,7 @@ export class DesktopControlSession {
     }
     this.snapshot = undefined;
     if (tool === "desktop_scroll" && "direction" in args) {
-      return this.callHelper(helper, tool, { windowId, direction: args.direction, elementId: "elementId" in args ? args.elementId : undefined });
+      return this.callHelper(helper, tool, { windowId, direction: args.direction, elementId: scrollElementId });
     }
     if (tool === "desktop_key" && key) return this.callHelper(helper, tool, { windowId, key });
     throw stale();

@@ -179,7 +179,7 @@ interface GateOptions {
   canWrite(): boolean;
   stillMayWrite(portal: PortalId): Promise<boolean>;
   audit(outcome: string, url: URL | undefined, portal?: PortalId): Promise<void>;
-  gateFailed(): void;
+  gateFailed(error?: DeviceControlRefusal): void;
 }
 
 interface Held {
@@ -213,7 +213,7 @@ export class WriteGate {
   constructor(private options: GateOptions) {}
 
   async enable(): Promise<void> {
-    await this.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, this.options.page.sessionId);
+    await this.enableSession(this.options.page.sessionId);
   }
 
   async enableChild(sessionId: string): Promise<void> {
@@ -222,11 +222,16 @@ export class WriteGate {
     }
     this.childSessions.add(sessionId);
     try {
-      await this.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId);
+      await this.enableSession(sessionId);
     } catch (error) {
       this.childSessions.delete(sessionId);
       throw error;
     }
+  }
+
+  private async enableSession(sessionId: string | undefined): Promise<void> {
+    await this.send("Network.enable", {}, sessionId);
+    await this.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId);
   }
 
   detachChild(sessionId: string): void {
@@ -249,10 +254,23 @@ export class WriteGate {
   }
 
   async handle(event: CdpEvent): Promise<void> {
-    if (event.method !== "Fetch.requestPaused") return;
     const isMainSession = event.sessionId === this.options.page.sessionId;
     const isChildSession = event.sessionId !== undefined && this.childSessions.has(event.sessionId);
     if (!isMainSession && !isChildSession) return;
+    if (event.method === "Network.webSocketCreated") {
+      const portal = this.options.portal();
+      if (this.halted || !portal || typeof event.params.url !== "string") return;
+      let url: URL;
+      try { url = new URL(event.params.url); }
+      catch { return; }
+      if ((url.protocol === "wss:" || url.protocol === "ws:") && hostMatches(url.hostname.replace(/\.$/, ""), PORTALS[portal].backendHosts)) {
+        this.halted = true;
+        this.options.gateFailed(new DeviceControlRefusal("portal-websocket",
+          "This portal page opened a live connection that OpenAdminOS cannot review. The session stopped. Re-open the portal to try again."));
+      }
+      return;
+    }
+    if (event.method !== "Fetch.requestPaused") return;
     const requestId = event.params.requestId as string;
     const request = event.params.request as PausedRequest;
     const url = secureUrl(request.url);

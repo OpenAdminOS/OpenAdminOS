@@ -48,6 +48,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Security
 
+- Hardened desktop and portal control with stricter action confirmations, file opening, capture checks, and portal connection handling.
+
 ## [0.8.1] - 2026-12-04
 
 Nova can answer public Microsoft questions by voice without a connected organization and read selected screen regions on-device, and OpenAdminOS redacts tenant identifiers before sending prompts to hosted models.

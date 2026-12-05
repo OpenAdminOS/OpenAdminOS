@@ -233,7 +233,7 @@ test("typed phrases use the normalized destructive name and are compared exactly
   assert.deepEqual(await result, { ok: true });
 });
 
-for (const [fileName, code] of [["setup.msi", undefined], ["setup.ps1", "script-blocked"], ["docs.lnk", "shortcut-blocked"]] as const) {
+for (const [fileName, code] of [["setup.msi", undefined], ["setup.ps1", "script-blocked"], ["docs.lnk", "shortcut-blocked"], ["docs.cpl", "script-blocked"], ["README", "file-type-blocked"], ["example.unknown", "file-type-blocked"], ["suite.appinstaller", undefined], ["bundle.msixbundle", undefined], ["bundle.appxbundle", undefined]] as const) {
   test(`Explorer Enter checks ${fileName} in the core`, async t => {
     const f = await fixture(t);
     await f.message({ scenario: { name: "Setup", file: { fileName, itemType: "File" } } });
@@ -250,7 +250,7 @@ for (const [fileName, code] of [["setup.msi", undefined], ["setup.ps1", "script-
     assert.equal(request.fileName, fileName);
     assert.equal(request.fileType, "File");
     assert.equal(request.key, "Enter");
-    assert.equal(request.typedPhrase, "OPEN SETUP.MSI");
+    assert.equal(request.typedPhrase, `OPEN ${fileName.toUpperCase()}`);
     f.interaction.decideAction(request.id, true, request.typedPhrase);
     assert.deepEqual(await result, { ok: true });
   });
@@ -683,4 +683,132 @@ test("gateway discovery and window capture require local approval and audit the 
   assert.ok(f.audit.some(event => event.type === "device-control.session-start"));
   assert.ok(f.audit.some(event => event.type === "device-control.session-stop"));
   assert.ok(!JSON.stringify(f.audit).includes(base64));
+});
+
+for (const [scenario, phrase] of [
+  [{ role: "edit", name: "Device name", extra: [{ role: "button", name: "Delete", states: { enabled: true, default: true } }] }, "DELETE"],
+  [{ name: "Yes", title: "Delete 47 devices?" }, "DELETE YES"],
+  [{ name: "Yes", extra: [{ name: "This will permanently delete the file." }] }, "PERMANENTLY DELETE YES"],
+  [{ name: "Permanently remove this item" }, "PERMANENTLY REMOVE THIS ITEM"],
+  [{ name: "続行", extra: [{ value: "保存しますか" }] }, "CONFIRM 続行"],
+] as const) {
+  test(`desktop review requires ${phrase}`, async t => {
+    const f = await fixture(t);
+    await f.message({ scenario });
+    await f.snapshot();
+    f.clock.advance();
+    const result = "role" in scenario
+      ? f.session.call("desktop_key", { windowId: "company", key: "Enter" })
+      : f.session.call("desktop_invoke", { windowId: "company", elementId: 1 });
+    const action = await until(() => f.interaction.actions.list()[0]);
+    assert.equal(action.typedPhrase, phrase);
+    f.interaction.decideAction(action.id, true, phrase);
+    assert.deepEqual(await result, { ok: true });
+  });
+}
+
+test("Explorer non-item invocation needs a navigation control", async t => {
+  const f = await fixture(t);
+  await f.message({ scenario: { role: "button", name: "New" } });
+  await f.snapshot("explorer");
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_invoke", { windowId: "explorer", elementId: 1 }), {
+    code: "not-allowed", message: "Open files in File Explorer yourself, or ask Chat to select a single file.",
+  });
+  assert.equal(f.interaction.actions.list().length, 0);
+  await f.message({ scenario: { role: "button", name: "Back", file: { explorerNavigation: true } } });
+  await f.snapshot("explorer", false);
+  f.clock.advance();
+  const result = f.session.call("desktop_invoke", { windowId: "explorer", elementId: 3 });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.requiresTypedPhrase, false);
+  f.interaction.decideAction(action.id, true);
+  assert.deepEqual(await result, { ok: true });
+});
+
+for (const platform of ["windows", "macos"] as const) {
+  test(`${platform} stateful navigation keys require review and wheel fallback is refused`, async t => {
+    const f = await fixture(t, "write", hostedProvider, platform);
+    await f.message({ scenario: { role: "slider" } });
+    await f.snapshot();
+    f.clock.advance();
+    await assert.rejects(f.session.call("desktop_scroll", { windowId: "company", elementId: 1, direction: "up" }), { code: "not-allowed" });
+    f.clock.advance();
+    const result = f.session.call("desktop_key", { windowId: "company", key: "Right" });
+    const action = await until(() => f.interaction.actions.list()[0]);
+    assert.equal(action.key, "Right");
+    assert.equal(f.sent.some(call => call.name === "desktop_key"), false);
+    f.interaction.decideAction(action.id, true, action.typedPhrase);
+    assert.deepEqual(await result, { ok: true });
+    const sent = await until(() => f.sent.find(call => call.name === "desktop_key"));
+    assert.equal(sent.args?.confirmedElementId, 3);
+
+    await f.message({ scenario: { role: "edit" } });
+    f.clock.advance();
+    assert.deepEqual(await f.session.call("desktop_key", { windowId: "company", key: "Right" }), { ok: true });
+    assert.equal(f.interaction.actions.list().length, 0);
+  });
+
+  test(`${platform} refuses capture and prevents review images from a truncated snapshot`, async t => {
+    const f = await fixture(t, "write", hostedProvider, platform);
+    await f.message({ scenario: { truncated: true } });
+    await f.snapshot();
+    f.clock.advance();
+    await assert.rejects(f.session.call("desktop_capture", { windowId: "company" }, undefined, () => assert.fail()), { code: "capture-truncated" });
+    await f.snapshot("company", false);
+    f.clock.advance();
+    await assert.rejects(f.session.call("desktop_invoke", { windowId: "company", elementId: 3 }), { code: "capture-truncated" });
+    assert.equal(f.sent.some(call => call.name === "desktop_capture"), false);
+  });
+
+  test(`${platform} refuses a capture when the accessibility snapshot contains a secure field`, async t => {
+    const f = await fixture(t, "write", hostedProvider, platform);
+    await f.message({ scenario: { extra: [{ role: "edit", secure: true }] } });
+    await f.snapshot();
+    f.clock.advance();
+    await assert.rejects(f.session.call("desktop_capture", { windowId: "company" }, undefined, () => assert.fail()), { code: "secure-capture" });
+    assert.equal(f.sent.some(call => call.name === "desktop_capture"), false);
+  });
+
+  test(`${platform} rejects an item path change after confirmation and keeps paths private`, async t => {
+    const f = await fixture(t, "write", hostedProvider, platform);
+    await f.message({ scenario: { file: { fileName: "Setup.pdf", fileKind: "file", itemPath: "first/Setup.pdf" }, pathChangesAfter: 3 } });
+    const snapshot = await f.snapshot("explorer");
+    assert.doesNotMatch(JSON.stringify(snapshot), /first\/Setup/);
+    f.clock.advance();
+    const result = f.session.call("desktop_invoke", { windowId: "explorer", elementId: 1 });
+    const refused = assert.rejects(result, { code: "window-changed" });
+    const action = await until(() => f.interaction.actions.list()[0]);
+    assert.equal(action.requiresTypedPhrase, false);
+    assert.doesNotMatch(JSON.stringify(action), /first\/Setup/);
+    f.interaction.decideAction(action.id, true);
+    await refused;
+    assert.equal(f.sent.some(call => call.name === "desktop_invoke"), false);
+  });
+}
+
+test("Start-menu entries carrying arguments are refused before approval", async t => {
+  const f = await fixture(t);
+  await f.message({ scenario: { shortcutArguments: true } });
+  await assert.rejects(f.session.call("desktop_launch", { appId: "company-app" }), {
+    code: "shortcut-arguments", message: "This Start entry passes extra options. Start it yourself.",
+  });
+  assert.equal(f.interaction.approvals.list().length, 0);
+  assert.equal(f.sent.some(call => call.name === "desktop_launch"), false);
+});
+
+test("paired client Enter uses the same default-button confirmation", async t => {
+  const origin = { kind: "gateway", clientId: "client_sample", clientName: "Sample Client" } as const;
+  const f = await fixture(t, "write", hostedProvider, "windows", origin);
+  await f.message({ scenario: { role: "edit", extra: [
+    { role: "button", name: "Delete", states: { enabled: true, default: true } },
+  ] } });
+  await f.snapshot();
+  f.clock.advance();
+  const result = f.session.call("desktop_key", { windowId: "company", key: "Enter" });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.deepEqual(action.origin, origin);
+  assert.equal(action.typedPhrase, "DELETE");
+  f.interaction.decideAction(action.id, true, "DELETE");
+  assert.deepEqual(await result, { ok: true });
 });

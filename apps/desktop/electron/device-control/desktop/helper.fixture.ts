@@ -66,25 +66,30 @@ lines.on("line", (line) => {
       if (mode === "session") {
         const { name, arguments: args, _meta } = request.params;
         const bounds = { left: 10, top: 10, right: 100, bottom: 60 };
-        const first = { id: "company", title: "Synthetic window title", appName: macos ? "Sample Notes" : "Company Portal", processImage: macos ? "com.example.SampleNotes" : "CompanyPortal.exe", available: true, elevated: false, bounds };
+        const first = { id: "company", title: scenario.title ?? "Synthetic window title", appName: macos ? "Sample Notes" : "Company Portal", processImage: macos ? "com.example.SampleNotes" : "CompanyPortal.exe", available: true, elevated: false, bounds };
         const second = { id: "explorer", title: "Files", appName: macos ? "Finder" : "File Explorer", processImage: macos ? "com.apple.finder" : "explorer.exe", available: true, elevated: false, bounds };
         process.send({ name, args, expectedImage: _meta.expectedImage });
         let result;
         switch (name) {
           case "desktop_list_windows": result = { windows: [first, second, { ...first, id: "company-2" }] }; break;
-          case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage }] }; break;
+          case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage, shortcutArguments: scenario.shortcutArguments }] }; break;
           case "desktop_find":
           case "desktop_snapshot": {
             snapshotCount++;
             const moved = snapshotCount >= (scenario.moveAfter ?? Infinity);
             const element = {
-              id: snapshotCount, role: args.windowId === "explorer" ? "list-item" : "button", name: scenario.name ?? "Sync",
+              id: snapshotCount, role: scenario.role ?? (args.windowId === "explorer" ? "list-item" : "button"), name: scenario.name ?? "Sync",
               secure: scenario.secure ?? false, states: { enabled: true, focused: true },
               bounds: moved ? { ...bounds, left: bounds.left + 5 } : bounds,
               ...scenario.file,
               ...(snapshotCount >= (scenario.renameAfter ?? Infinity) ? { fileName: "Different.pkg" } : {}),
+              ...(snapshotCount >= (scenario.pathChangesAfter ?? Infinity) ? { itemPath: "other/Setup.pdf" } : {}),
             };
-            result = { windowId: args.windowId, elements: [element], truncated: false };
+            const elements = [element, ...(scenario.extra ?? []).map((extra, i) => ({
+              id: 100 + i, role: "text", name: "", secure: false, bounds,
+              states: { enabled: true, focused: false }, ...extra,
+            }))];
+            result = { windowId: args.windowId, elements, truncated: scenario.truncated ?? false };
             break;
           }
           case "desktop_capture":

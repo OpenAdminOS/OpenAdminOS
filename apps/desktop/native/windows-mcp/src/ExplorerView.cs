@@ -1,21 +1,31 @@
+using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using System.Runtime.InteropServices.Marshalling;
 using System.Text;
 
 namespace Oaos.WindowsMcp;
 
-internal sealed record ExplorerItem(string Name, string? Extension, bool Folder, bool Shortcut, string Identity);
+internal sealed record ExplorerItem(string Name, string? Extension, bool Folder, bool Shortcut, string Identity)
+{
+    internal string? FilePath { get; init; }
+    internal bool IsZip => !Folder && string.Equals(Extension, ".zip", StringComparison.OrdinalIgnoreCase);
+}
 
 internal static class ExplorerRules
 {
     // Keep these lists in sync with desktop-policy.ts. The host owns typed confirmation.
     internal static readonly HashSet<string> ScriptExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msc", ".reg", ".scr"
+        ".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msc", ".reg", ".scr", ".cpl", ".application", ".appref-ms", ".msp", ".jar", ".py", ".pyw", ".chm", ".inf", ".wsc", ".sct", ".scf", ".settingcontent-ms", ".diagcab"
     };
     internal static readonly HashSet<string> ExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".exe", ".msi", ".msix", ".appx", ".com"
+        ".exe", ".msi", ".msix", ".appx", ".com", ".appinstaller", ".msixbundle", ".appxbundle"
+    };
+    internal static readonly HashSet<string> DocumentExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdf", ".txt", ".log", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".md", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".zip"
     };
     private static readonly HashSet<string> ShortcutExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -23,6 +33,18 @@ internal static class ExplorerRules
     };
 
     internal static bool IsItem(string role) => role is "list-item" or "data-item";
+
+    internal static bool IsNavigation(string role, string id) =>
+        (role is "button" or "split-button" or "menu-item") &&
+        id is ("BackButton" or "ForwardButton" or "UpButton" or "ParentFolderButton" or "SortButton" or "ViewButton");
+
+    internal static bool IsNavigationChild(string role, string parentRole, string parentId) =>
+        (role == "tree-item" && parentRole == "tree" && parentId is ("NavPaneTree" or "NavigationPaneTree" or "100")) ||
+        ((role is "button" or "split-button") && parentRole == "toolbar" &&
+            parentId is ("BreadcrumbBar" or "AddressBandRoot"));
+
+    internal static Refusal InvokeRefusal() =>
+        new("not-allowed", "Open files in File Explorer yourself, or ask Chat to select a single file.");
 
     internal static ExplorerItem RequireOpenable(Element element)
     {
@@ -33,7 +55,28 @@ internal static class ExplorerRules
             throw new Refusal("shortcut-blocked", "Shortcuts cannot be opened by Windows MCP. Open it yourself if you trust it.");
         if (!item.Folder && item.Extension is { } extension && ScriptExtensions.Contains(extension))
             throw new Refusal("script-blocked", "Script files cannot be opened by Windows MCP. Open it yourself if you trust it.");
+        if (!item.Folder && (item.Extension is not { } ext || !DocumentExtensions.Contains(ext) && !ExecutableExtensions.Contains(ext)))
+            throw new Refusal("file-type-blocked", "OpenAdminOS does not open this file type. Open it yourself if you trust it.");
         return item;
+    }
+
+    internal static JsonObject BrowseArchive(ExplorerItem item)
+    {
+        if (item.FilePath is not { } path || !item.IsZip) throw Refusal.Stale();
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > 64 * 1024 * 1024)
+                throw new Refusal("archive-limit", "This ZIP is too large to browse here. Open it yourself to view its contents.");
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+            var entries = new JsonArray(zip.Entries.Take(Limits.ElementCount)
+                .Select(entry => (JsonNode?)JsonValue.Create(Limits.Cap(entry.FullName))).ToArray());
+            return new JsonObject { ["ok"] = true, ["archiveEntries"] = entries, ["truncated"] = zip.Entries.Count > entries.Count };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new Refusal("archive-read", "OpenAdminOS could not read this ZIP. Open it yourself if you trust it.");
+        }
     }
 }
 
@@ -86,8 +129,8 @@ internal partial interface IExplorerWindow
     void UnusedPutWidth();
     void UnusedGetHeight();
     void UnusedPutHeight();
-    void UnusedGetLocationName();
-    void UnusedGetLocationUrl();
+    [PreserveSig] int GetLocationName(out nint bstr);
+    [PreserveSig] int GetLocationUrl(out nint bstr);
     void UnusedGetBusy();
     void UnusedQuit();
     void UnusedClientToWindow();
@@ -121,12 +164,20 @@ internal partial interface IShellBrowser
     [PreserveSig] int QueryActiveShellView(out nint view);
 }
 
+[GeneratedComInterface, Guid("1ac3d9f0-175c-11d1-95be-00609797ea4f")]
+internal partial interface IPersistFolder2
+{
+    void UnusedGetClassId();
+    void UnusedInitialize();
+    [PreserveSig] int GetCurrentFolder(out nint pidl);
+}
+
 [GeneratedComInterface, Guid("1af3a467-214f-4298-908e-06b03e0b39f9")]
 internal partial interface IShellFolderView
 {
     void UnusedGetCurrentViewMode();
     void UnusedSetCurrentViewMode();
-    void UnusedGetFolder();
+    [PreserveSig] int GetFolder(in Guid iid, out nint folder);
     void UnusedItem();
     void ItemCount(uint flags, out int count);
     void UnusedItems();
@@ -171,6 +222,57 @@ internal sealed class ExplorerView(nint hwnd, IShellFolderView view)
 
     internal static bool IsExplorer(Target target) => target.Image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);
 
+    internal static string? ReadLocation(nint target)
+    {
+        try
+        {
+            var windows = Com.Create<IShellWindows>(new Guid("9ba05972-f6a8-11cf-a442-00a0c90a8f39"), typeof(IShellWindows).GUID, LocalServer);
+            windows.GetCount(out int count);
+            if (count > 128) return null;
+            string? found = null;
+            for (int i = 0; i < count; i++)
+            {
+                if (windows.Item(new(i), out nint window) != 0 ||
+                    Com.Wrap<object>(window) is not IExplorerWindow entry ||
+                    entry.GetHwnd(out nint hwnd) < 0 || hwnd != target) continue;
+                string? location = entry.GetLocationUrl(out nint url) >= 0 ? Com.TakeBstr(url) : null;
+                if (string.IsNullOrEmpty(location))
+                    location = ReadParsingLocation(entry) ?? (entry.GetLocationName(out nint name) >= 0 ? Com.TakeBstr(name) : null);
+                if (BlockList.IsControlPanel(location)) return location;
+                found ??= location;
+            }
+            return found;
+        }
+        catch (COMException) { return null; }
+    }
+
+    private static string? ReadParsingLocation(IExplorerWindow entry)
+    {
+        var iid = typeof(IPersistFolder2).GUID;
+        if (ActiveFolderView(entry) is not { } view ||
+            view.GetFolder(in iid, out nint folder) < 0 ||
+            Com.Wrap<IPersistFolder2>(folder) is not { } persist ||
+            persist.GetCurrentFolder(out nint pidl) < 0 || pidl == 0) return null;
+        try
+        {
+            return SHGetNameFromIDList(pidl, DesktopAbsoluteParsing, out nint name) >= 0 ? Com.TakeString(name) : null;
+        }
+        finally { Marshal.FreeCoTaskMem(pidl); }
+    }
+
+    private static IShellFolderView? ActiveFolderView(IExplorerWindow entry)
+    {
+        var browserId = typeof(IShellBrowser).GUID;
+        if (entry is not IShellServiceProvider service ||
+            service.QueryService(in TopLevelBrowser, in browserId, out nint browser) < 0 ||
+            Com.Wrap<object>(browser) is not IShellBrowser shell ||
+            shell.QueryActiveShellView(out nint pointer) < 0) return null;
+        return Com.Wrap<object>(pointer) as IShellFolderView;
+    }
+
+    [DllImport("shell32")]
+    private static extern int SHGetNameFromIDList(nint pidl, uint kind, out nint name);
+
     internal static ExplorerView? Read(Target target)
     {
         try
@@ -178,7 +280,6 @@ internal sealed class ExplorerView(nint hwnd, IShellFolderView view)
             var windows = Com.Create<IShellWindows>(new Guid("9ba05972-f6a8-11cf-a442-00a0c90a8f39"), typeof(IShellWindows).GUID, LocalServer);
             windows.GetCount(out int count);
             if (count > 128) return null;
-            var browserId = typeof(IShellBrowser).GUID;
             nint hwnd = FindVisibleView(target);
             if (hwnd == 0) return null;
             IShellFolderView? match = null;
@@ -189,13 +290,8 @@ internal sealed class ExplorerView(nint hwnd, IShellFolderView view)
                     entry.GetHwnd(out nint top) < 0 || top != target.Hwnd)
                     continue;
                 if (match is not null) return null;
-                if (entry is not IShellServiceProvider service ||
-                    service.QueryService(in TopLevelBrowser, in browserId, out nint browser) < 0 ||
-                    Com.Wrap<object>(browser) is not IShellBrowser shell ||
-                    shell.QueryActiveShellView(out nint pointer) < 0 ||
-                    Com.Wrap<object>(pointer) is not IShellFolderView folder)
-                    return null;
-                match = folder;
+                match = ActiveFolderView(entry);
+                if (match is null) return null;
             }
             if (match is null || FindVisibleView(target) != hwnd) return null;
             var explorer = new ExplorerView(hwnd, match);
@@ -232,7 +328,7 @@ internal sealed class ExplorerView(nint hwnd, IShellFolderView view)
         {
             view.GetItem(i, in itemId, out nint pointer);
             if (Com.Wrap<IShellItem>(pointer) is not { } item) return false;
-            item.GetDisplayName(0, out nint displayPointer);
+            if (item.GetDisplayName(0, out nint displayPointer) < 0) return false;
             string display = Com.TakeString(displayPointer);
             if (string.IsNullOrWhiteSpace(display)) continue;
             // Keep unresolved rows in the map so they still make duplicate display names ambiguous.
@@ -249,12 +345,29 @@ internal sealed class ExplorerView(nint hwnd, IShellFolderView view)
             item.GetAttributes(Folder | Link, out uint attributes);
             bool folder = (attributes & Folder) != 0;
             bool shortcut = (attributes & Link) != 0;
-            item.GetDisplayName(folder ? DesktopAbsoluteParsing : FileSystemPath, out nint path);
-            string identity = Com.TakeString(path);
-            string name = folder ? display : Path.GetFileName(identity);
+            if (item.GetDisplayName(DesktopAbsoluteParsing, out nint parsingName) < 0) return null;
+            string identity = Com.TakeString(parsingName);
+            string? filePath = null;
+            if (item.GetDisplayName(FileSystemPath, out nint path) >= 0)
+            {
+                filePath = Com.TakeString(path);
+                try
+                {
+                    var fileAttributes = File.GetAttributes(filePath);
+                    folder = fileAttributes.HasFlag(FileAttributes.Directory);
+                    if (fileAttributes.HasFlag(FileAttributes.ReparsePoint))
+                    {
+                        FileSystemInfo fileSystemItem = folder ? new DirectoryInfo(filePath) : new FileInfo(filePath);
+                        shortcut |= fileSystemItem.LinkTarget is not null;
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+            }
+            else if (!folder) return null;
+            string name = folder ? display : Path.GetFileName(filePath!);
             if (string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(name)) return null;
             string extension = folder ? "" : Path.GetExtension(name);
-            return new(name, extension.Length == 0 ? null : extension, folder, shortcut, identity);
+            return new(name, extension.Length == 0 ? null : extension, folder, shortcut, identity) { FilePath = filePath };
         }
         catch (COMException) { return null; }
     }

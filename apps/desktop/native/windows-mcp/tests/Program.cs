@@ -53,8 +53,15 @@ var tests = new (string Name, Action Run)[]
         var block = new BlockList(["Custom.EXE", "mmc.exe"]);
         foreach (string image in new[] { "MmC.ExE", "pwsh.exe", "CHROME.EXE", "msedge.exe", "custom.exe", "VIVALDI.exe" })
             True(block.Image(image));
-        True(block.Window("EXPLORER.exe", "#32770", "Run"));
-        True(!block.Window("explorer.exe", "CabinetWClass", "Run"));
+        foreach (string windowClass in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "#32770" })
+            True(block.Window("EXPLORER.exe", windowClass, null));
+        True(block.Window("explorer.exe", "CabinetWClass", "::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
+        True(!block.Window("explorer.exe", "CabinetWClass", "file:///C:/Documents"));
+        True(!block.Window("notepad.exe", "#32770", null));
+        True(block.Window("renamed.exe", "ConsoleWindowClass", null));
+        True(block.Window("renamed.exe", "CASCADIA_HOSTING_WINDOW_CLASS", null));
+        Equal("File Explorer", WindowPolicy.DisplayName("explorer.exe", "", "CabinetWClass"));
+        Equal("Windows Shell", WindowPolicy.DisplayName("explorer.exe", "", "Shell_TrayWnd"));
         True(!block.Image("notepad.exe"));
         True(new BlockList([]).Image("mmc.exe"));
     }),
@@ -112,7 +119,7 @@ var tests = new (string Name, Action Run)[]
         {
             new("folder.ps1", null, true, false, "folder"),
             new("notes.txt", ".txt", false, false, "text file"),
-            new("notes", null, false, false, "extensionless file"),
+            new("archive.zip", ".zip", false, false, "archive"),
         }.Concat(ExplorerRules.ExecutableExtensions.Select(extension =>
             new ExplorerItem("setup" + extension, extension, false, false, "installer"))))
             Equal(item, ExplorerRules.RequireOpenable(ExplorerRow(item.Name, item)));
@@ -126,6 +133,57 @@ var tests = new (string Name, Action Run)[]
                 new ExplorerItem("shortcut" + extension, extension, false, false, "link"))));
         Equal("shortcut-blocked", ExplorerRefusal(ExplorerRow("shortcut",
             new ExplorerItem("shortcut", null, true, true, "shell link"))));
+    }),
+    ("Explorer rejects unlisted file types and allows only recognized navigation controls", () =>
+    {
+        foreach (string? extension in new string?[] { null, ".unknown" })
+            Equal("file-type-blocked", ExplorerRefusal(ExplorerRow("file",
+                new ExplorerItem("file" + extension, extension, false, false, "file"))));
+        True(ExplorerRules.IsNavigation("button", "BackButton"));
+        True(ExplorerRules.IsNavigation("split-button", "SortButton"));
+        True(ExplorerRules.IsNavigationChild("button", "toolbar", "BreadcrumbBar"));
+        True(ExplorerRules.IsNavigationChild("tree-item", "tree", "NavPaneTree"));
+        True(!ExplorerRules.IsNavigation("edit", "BackButton"));
+        True(!ExplorerRules.IsNavigation("button", "DeleteButton"));
+        True(!ExplorerRules.IsNavigationChild("tree-item", "tree", "Unrecognized"));
+    }),
+    ("stateful controls need key confirmation and reject wheel fallback", () =>
+    {
+        foreach (string role in new[] { "radio-button", "slider", "combobox", "spinner", "tab", "tab-item" })
+        {
+            ExpectRefusal("confirmation-required", () => DesktopInputPolicy.RequireKeyConfirmation("Right", role, false));
+            DesktopInputPolicy.RequireKeyConfirmation("Right", role, true);
+            DesktopInputPolicy.RequireKeyConfirmation("Tab", role, false);
+            ExpectRefusal("not-allowed", () => DesktopInputPolicy.RequireWheelAllowed(role));
+        }
+        DesktopInputPolicy.RequireKeyConfirmation("Right", "edit", false);
+        DesktopInputPolicy.RequireWheelAllowed("list");
+    }),
+    ("capture refuses secure fields and incomplete snapshots", () =>
+    {
+        ExpectRefusal("secure-capture", () => DesktopInputPolicy.RequireCaptureSafe(true, false));
+        ExpectRefusal("capture-truncated", () => DesktopInputPolicy.RequireCaptureSafe(false, true));
+        DesktopInputPolicy.RequireCaptureSafe(false, false);
+    }),
+    ("Start entries carrying arguments are refused", () =>
+    {
+        ShellApps.RequireNoArguments([new App("app", "App", "app.exe")]);
+        ExpectRefusal("shortcut-arguments", () => ShellApps.RequireNoArguments([new App("app", "App", "app.exe", true)]));
+    }),
+    ("ZIP browsing reads entry names without extracting files", () =>
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".zip");
+        try
+        {
+            using (var stream = File.Create(path))
+            using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
+                zip.CreateEntry("hello.txt");
+            var item = new ExplorerItem("archive.zip", ".zip", false, false, "archive") { FilePath = path };
+            var result = ExplorerRules.BrowseArchive(item);
+            Equal("hello.txt", result["archiveEntries"]![0]!.GetValue<string>());
+            Equal(false, result["truncated"]!.GetValue<bool>());
+        }
+        finally { File.Delete(path); }
     }),
     ("Explorer refuses unresolved names and types", () =>
     {
@@ -182,6 +240,13 @@ static string? Error(JsonNode message) => message["error"]?["data"]?["code"]?.Ge
 static Element ExplorerRow(string name, ExplorerItem? item) =>
     SnapshotCompactor.Read(new FakeTree(), new FakeNode(name, Role: "list-item", ExplorerItem: item), () => 1)
         .Nodes.Single().Element;
+
+static void ExpectRefusal(string expected, Action action)
+{
+    try { action(); }
+    catch (Refusal refusal) { Equal(expected, refusal.Code); return; }
+    throw new Exception($"Expected {expected}");
+}
 
 static string ExplorerRefusal(Element element)
 {

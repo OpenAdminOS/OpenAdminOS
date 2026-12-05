@@ -45,6 +45,7 @@ export function createDeviceControl(options: DeviceControlOptions) {
           throw new DeviceControlRefusal("read-only", "Portal policy allows reads only. Ask IT to enable portal writes to use this tool.");
         }
         if (!session || session.hasStopped) {
+          if (name !== "portal_open" && session?.failure?.code === "portal-websocket") throw session.failure;
           session = undefined;
           if (name !== "portal_open") {
             throw new DeviceControlRefusal("no-session", "Open an approved portal to start a portal session.");

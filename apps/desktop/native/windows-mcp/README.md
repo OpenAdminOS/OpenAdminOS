@@ -4,7 +4,7 @@ Electron main starts `oaos-windows-mcp.exe` over private stdio. OpenAdminOS mana
 
 ## Build and test
 
-Use the .NET 10 SDK and the Visual Studio C++ x64 build tools with a Windows SDK to build Native AOT. From the repository root:
+Use the .NET SDK pinned in `global.json` and the Visual Studio C++ x64 build tools with a Windows SDK to build Native AOT. The publish script restores dependencies in locked mode. From the repository root:
 
 ```sh
 npm run build:windows-mcp-helper -w @openadminos/desktop
@@ -16,11 +16,11 @@ The build copies only the executable into Electron's native resources. The build
 From this directory, the following commands build and run the Windows console tests without the native linker:
 
 ```sh
-dotnet build OaosWindowsMcp.csproj -p:PublishAot=false
-dotnet run --project tests/OaosWindowsMcp.Tests.csproj -p:PublishAot=false
+dotnet build OaosWindowsMcp.csproj -p:RestoreLockedMode=true
+dotnet run --project tests/OaosWindowsMcp.Tests.csproj -p:RestoreLockedMode=true
 ```
 
-On Linux, build with `dotnet build OaosWindowsMcp.csproj -p:EnableWindowsTargeting=true`. For an interactive smoke test on Windows, launch Notepad and a command console independently of the helper's parent. List windows, snapshot Notepad, decode and inspect its capture PNG, and confirm the command console has a masked title. Run this from an interactive Windows logon session so the fixtures and helper share the same desktop.
+On Linux, add `-p:EnableWindowsTargeting=true` to both commands. For an interactive smoke test on Windows, launch Notepad and a command console independently of the helper's parent. List windows, snapshot Notepad, decode and inspect its capture PNG, and confirm the command console has a masked title. Run this from an interactive Windows logon session so the fixtures and helper share the same desktop.
 
 ## Stdio protocol
 
@@ -70,6 +70,6 @@ Capture uses `PrintWindow` with `PW_RENDERFULLCONTENT`, then scales the window-o
 
 The block list covers shells, scripting hosts, administration consoles, security and consent windows, browsers, and OpenAdminOS and its descendants. The parent's list can add process image names. Blocked and elevated windows appear as “Not available”. A failed process or token query makes the target unavailable. The helper will never ask for elevation.
 
-For input, bring the window forward, take a fresh snapshot, and use the element ID from that snapshot. The helper checks window identity, foreground, and element bounds before acting. It refuses password fields, covered targets for pointer fallbacks, and keys with physically held modifiers. Input is restricted to Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete, and Backspace. Type accepts plain text. File Explorer opens resolved folders and regular files with host approval. The host requires typed confirmation for executables and installers. The helper checks names and types against the active Shell view even when extensions are hidden. It refuses scripts, shortcuts and unresolved items. Enter and Space require one focused item that passes the same check. Delete and Backspace require manual input. Explorer typing also requires manual input because the Search and Address controls expose the same edit ID and class. The helper has no shell, file, registry, process-control, or clipboard tools.
+For input, bring the window forward, take a fresh snapshot, and use the element ID from that snapshot. The helper checks window identity, foreground, and element bounds before acting. It refuses password fields, covered targets for pointer fallbacks, and keys with physically held modifiers. Input is restricted to Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete, and Backspace. Type accepts plain text. File Explorer opens resolved folders, allowlisted documents, and allowlisted images with host approval. For ZIPs, the helper lists entries without extracting them. The host requires typed confirmation for executables and installers. The helper checks names and types against the active Shell view even when extensions are hidden. It refuses scripts, shortcuts and unresolved items. Enter and Space require one focused item that passes the same check. Delete and Backspace require manual input. Explorer typing also requires manual input because the Search and Address controls expose the same edit ID and class. The helper has no shell, file, registry, process-control, or clipboard tools.
 
-Start-menu entries come from AppsFolder. A classic shortcut needs an identifiable local executable and a packaged app needs a resolvable manifest executable. Windows can refuse activation for entries it cannot launch by AppUserModelID. Open those entries from Start and list windows.
+Start-menu entries come from AppsFolder. A classic shortcut needs an identifiable local executable and may carry no arguments. A packaged app needs a resolvable manifest executable. Windows can refuse activation for entries it cannot launch by AppUserModelID. Open those entries from Start and list windows.

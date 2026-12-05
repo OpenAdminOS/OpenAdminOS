@@ -197,10 +197,11 @@ test("host matching requires a full DNS label boundary and HTTPS", () => {
 
 test("both system and generic CDP operations are denied unless expressly permitted", async () => {
   const client = new PipeCdpTransport(new PassThrough(), new PassThrough(), () => {});
-  for (const method of ["Network.getCookies", "Network.getAllCookies", "Storage.clearDataForOrigin",
+  for (const method of ["Network.webSocketCreated", "Network.getCookies", "Network.getAllCookies", "Storage.clearDataForOrigin",
     "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.enable", "Page.addScriptToEvaluateOnNewDocument", "DOM.setAttributeValue"]) {
     await assert.rejects(client.send(method), code("cdp-method"));
   }
+  await assert.rejects(client.send("Network.enable", { maxTotalBufferSize: 1024 }), code("cdp-method"));
   await assert.rejects(client.send("Browser.setDownloadBehavior", { behavior: "allow" }), code("cdp-method"));
   await assert.rejects(client.send("Fetch.continueRequest", { requestId: "1", method: "PATCH" }), code("cdp-method"));
   await assert.rejects(client.send("DOM.setFileInputFiles", { files: ["example"] }), code("cdp-method"));
@@ -223,6 +224,24 @@ test("pipe reassembles NUL frames, including a split UTF-8 character, and projec
   assert.deepEqual(await command, { title: "café" });
   assert.equal(JSON.stringify(events).includes("Authorization"), false);
   assert.equal(events.length, 1);
+  await client.close();
+});
+
+test("CDP projects WebSocket origins and drops all other Network events", async () => {
+  const output = new PassThrough();
+  const client = new PipeCdpTransport(new PassThrough(), output, () => {});
+  const events: CdpEvent[] = [];
+  client.onEvent(event => events.push(event));
+  for (const [method, params] of [
+    ["Network.requestWillBeSent", { request: { headers: { Cookie: "private" } } }],
+    ["Network.webSocketFrameSent", { response: { payloadData: "private" } }],
+    ["Network.webSocketCreated", { url: "wss://portal.example/socket?token=private", initiator: "private" }],
+  ]) {
+    output.write(JSON.stringify({ method, params, sessionId: "test" }) + "\0");
+  }
+  assert.deepEqual(events, [{
+    method: "Network.webSocketCreated", params: { url: "wss://portal.example" }, sessionId: "test",
+  }]);
   await client.close();
 });
 
@@ -463,7 +482,7 @@ test("gate passes GET, HEAD, all-read Graph batches and ARM Resource Graph queri
   await gate.handle(paused("2", "HEAD", `${graph}/devices`));
   await gate.handle(paused("3", "POST", `${graph}/$batch`, { requests: [{ id: "1", method: "GET", url: "/devices" }] }));
   await gate.handle(paused("4", "POST", "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=example", { query: "Resources | count" }));
-  assert.deepEqual(cdp.calls.map(({ method }) => method), ["Fetch.enable", ...Array(4).fill("Fetch.continueRequest")]);
+  assert.deepEqual(cdp.calls.map(({ method }) => method), ["Network.enable", "Fetch.enable", ...Array(4).fill("Fetch.continueRequest")]);
   assert.deepEqual(proposals, []);
 });
 
@@ -472,8 +491,8 @@ for (const mode of ["read", "write"] as const) {
     const { gate, cdp, proposals } = gateFixture({ mode });
     await gate.enable();
     await gate.handle(paused("opt-1", "OPTIONS", `${graph}/devices`));
-    assert.deepEqual(cdp.calls.map(({ method }) => method), ["Fetch.enable", "Fetch.continueRequest"]);
-    assert.deepEqual(cdp.calls[1]?.params, { requestId: "opt-1" });
+    assert.deepEqual(cdp.calls.map(({ method }) => method), ["Network.enable", "Fetch.enable", "Fetch.continueRequest"]);
+    assert.deepEqual(cdp.calls[2]?.params, { requestId: "opt-1" });
     assert.deepEqual(proposals, []);
   });
 }
@@ -482,7 +501,7 @@ test("OPTIONS preflight still enforces the backend tenant check", async () => {
   const { gate, cdp, proposals } = gateFixture({ observeTenant: () => false });
   await gate.enable();
   await gate.handle(paused("opt-foreign", "OPTIONS", `${graph}/tenants/${foreignTenant}/devices`));
-  assert.deepEqual(cdp.calls.map(({ method }) => method), ["Fetch.enable", "Fetch.failRequest"]);
+  assert.deepEqual(cdp.calls.map(({ method }) => method), ["Network.enable", "Fetch.enable", "Fetch.failRequest"]);
   assert.deepEqual(proposals, []);
 });
 
@@ -509,6 +528,7 @@ test("iframe child targets get Fetch enabled before auto-attach and resume, and 
 
   const childCalls = cdp.calls.slice(before).filter((call) => call.sessionId === "iframe-1");
   assert.deepEqual(childCalls.map(({ method }) => method), [
+    "Network.enable",
     "Fetch.enable",
     "Target.setAutoAttach",
     "Runtime.runIfWaitingForDebugger",
@@ -861,11 +881,15 @@ test("device control IPC accepts only UUIDs and the expected decisions", () => {
   assert.equal(deviceControlIpcDecision("cancel", "confirm", "cancel"), false);
 });
 
-test("the desktop helpers have per-platform script and executable extensions", () => {
-  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.windows.scripts, ".ps1 .psm1 .bat .cmd .vbs .vbe .js .jse .wsf .wsh .hta .msc .reg .scr".split(" "));
-  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.windows.executables, ".exe .msi .msix .appx .com".split(" "));
-  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.macos.scripts, ".command .sh .zsh .bash .tool .scpt .applescript .workflow .shortcut".split(" "));
-  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.macos.executables, ".app .pkg .mpkg .dmg".split(" "));
+test("the desktop helpers allowlist documents and classify scripts and installers by platform", () => {
+  assert.deepEqual(DESKTOP_OPEN_EXTENSIONS.windows.documents, DESKTOP_OPEN_EXTENSIONS.macos.documents);
+  for (const suffix of [".pdf", ".docx", ".heic", ".zip"] as const) {
+    assert.ok(DESKTOP_OPEN_EXTENSIONS.windows.documents.includes(suffix));
+  }
+  assert.ok(DESKTOP_OPEN_EXTENSIONS.windows.scripts.includes(".appref-ms"));
+  assert.ok(DESKTOP_OPEN_EXTENSIONS.macos.scripts.includes(".webloc"));
+  assert.ok(DESKTOP_OPEN_EXTENSIONS.windows.executables.includes(".msixbundle"));
+  assert.ok(DESKTOP_OPEN_EXTENSIONS.macos.executables.includes(".appxbundle"));
 });
 
 test("portal tool eligibility checks installation, organization, pilot and policy", () => {
@@ -1068,4 +1092,25 @@ test("the gateway shares Chat eligibility and refuses cross-origin preemption", 
 
   await store.setMcpServerEnabled("windows", false);
   assert.deepEqual(await tools(), []);
+});
+
+test("a backend WebSocket from an attached portal worker stops the session", async t => {
+  const { host, cdp } = await open(t);
+  cdp.emit({
+    method: "Target.attachedToTarget",
+    params: { sessionId: "worker", targetInfo: { targetId: "worker-target", type: "worker" } },
+  });
+  await setImmediate();
+  assert.ok(cdp.calls.some(call => call.method === "Network.enable" && call.sessionId === "worker"));
+  const socket = (url: string, sessionId: string): CdpEvent => ({
+    method: "Network.webSocketCreated", params: { url }, sessionId,
+  });
+  cdp.emit(socket("wss://unrelated.example/socket", "worker"));
+  cdp.emit(socket("wss://manage.microsoft.com/socket", "unmanaged"));
+  await setImmediate();
+  assert.equal(cdp.closed, false);
+  cdp.emit(socket("wss://manage.microsoft.com/socket", "worker"));
+  await setImmediate();
+  assert.equal(cdp.closed, true);
+  await assert.rejects(host.callTool("portal_snapshot", {}), code("portal-websocket"));
 });

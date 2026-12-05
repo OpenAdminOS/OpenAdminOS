@@ -13,7 +13,7 @@ internal partial interface IShellItem
 {
     void BindToHandler(nint bind, in Guid handler, in Guid iid, out nint result);
     void UnusedGetParent();
-    void GetDisplayName(uint kind, out nint name);
+    [PreserveSig] int GetDisplayName(uint kind, out nint name);
     void GetAttributes(uint mask, out uint attributes);
     void UnusedCompare();
 }
@@ -50,8 +50,11 @@ internal sealed class ShellApps(BlockList blocked)
     private static readonly PropertyKey AppId = new(new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 5);
     private static readonly PropertyKey LinkTarget = new(new Guid("b9b4b3fc-2b51-4a42-b5d8-324146afcf25"), 2);
 
-    internal App[] List() => Entries().Where(entry => entry.Available)
-        .Select(entry => entry.App).DistinctBy(app => app.AppId, StringComparer.OrdinalIgnoreCase)
+    private static readonly PropertyKey LinkArguments = new(new Guid("436f2667-14e2-4feb-b30a-146c53b5b674"), 100);
+
+    internal App[] List() => Entries().GroupBy(entry => entry.App.AppId, StringComparer.OrdinalIgnoreCase)
+        .Where(group => group.All(entry => entry.Available))
+        .Select(group => group.FirstOrDefault(entry => entry.App.ShortcutArguments == true, group.First()).App)
         .Take(Limits.AppCount).ToArray();
 
     internal void Launch(string appId, Action validate, string? expectedImage)
@@ -59,6 +62,7 @@ internal sealed class ShellApps(BlockList blocked)
         var entries = Entries().Where(entry => entry.App.AppId.Equals(appId, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (entries.Length == 0)
             throw new Refusal("not-found", "List Start-menu apps and choose an app by its returned ID.");
+        RequireNoArguments(entries.Select(entry => entry.App));
         if (entries.Any(entry => !entry.Available))
             throw new Refusal("blocked-app", "Choose an available app from the Start-menu list.");
         if (expectedImage is not null && entries.Any(entry => !expectedImage.Equals(entry.App.Image, StringComparison.OrdinalIgnoreCase)))
@@ -70,6 +74,12 @@ internal sealed class ShellApps(BlockList blocked)
         {
             throw new Refusal("launch-failed", "Windows could not activate that app. Open it from Start, then list windows.");
         }
+    }
+
+    internal static void RequireNoArguments(IEnumerable<App> entries)
+    {
+        if (entries.Any(app => app.ShortcutArguments == true))
+            throw new Refusal("shortcut-arguments", "This Start entry passes extra options. Start it yourself.");
     }
 
     private IEnumerable<(App App, bool Available)> Entries()
@@ -89,11 +99,12 @@ internal sealed class ShellApps(BlockList blocked)
             if (Com.Wrap<IShellItem>(pointer) is not IShellItem2 item) continue;
             string id = GetString(item, AppId);
             if (id.Length is 0 or > 512) continue;
-            item.GetDisplayName(0, out nint display);
+            if (item.GetDisplayName(0, out nint display) < 0) continue;
             string name = Limits.Cap(Com.TakeString(display));
             string target = GetString(item, LinkTarget);
             string? image = id.Contains('!') ? PackageImage(id) : AllowedImage(target);
-            yield return (new App(id, name, image), image is not null);
+            bool hasArguments = GetString(item, LinkArguments).Length > 0;
+            yield return (new App(id, name, image, hasArguments ? true : null), image is not null);
         }
     }
 
