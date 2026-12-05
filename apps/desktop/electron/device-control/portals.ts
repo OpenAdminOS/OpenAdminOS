@@ -63,7 +63,7 @@ export function hostMatches(host: string, allowed: readonly string[]): boolean {
 export function secureUrl(raw: string): URL | undefined {
   try {
     const url = new URL(raw);
-    if (url.protocol === "https:" && !url.port && !url.username && !url.password) return url;
+    if (url.protocol === "https:" && !url.port && !url.username && !url.password && !url.hostname.endsWith(".")) return url;
   } catch {
     // Invalid browser URL.
   }

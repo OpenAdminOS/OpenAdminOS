@@ -30,7 +30,6 @@ function createSession(clientId: string, context: GatewayRedactionContext, optio
   values?: () => readonly RedactionValue[];
   save?: (entries: RedactionEntry[]) => void;
 } = {}) {
-  // TODO(ugur): confirm pseudonyms are scoped per paired client
   const hash = createHash("sha256").update(clientId).digest();
   return new HostedRedactionSession({
     tokenNamespace: hash.readBigUInt64BE().toString().padStart(20, "0"),

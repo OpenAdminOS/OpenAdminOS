@@ -35,7 +35,6 @@ export interface ConfirmationState {
   focused: boolean;
 }
 
-// TODO(ugur): confirm the 600 ms enable delay
 export const CONFIRMATION_ENABLE_DELAY_MS = 600;
 
 export interface ConfirmationBridge {

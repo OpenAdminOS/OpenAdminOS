@@ -4943,6 +4943,8 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 - The top bar and the sandboxed always-on-top indicator offer an outlined Stop button. The top bar session status can move below the title row when space is tight. Stop and CommandOrControl+Alt+Shift+X end the session and fail held requests. The Electron managed browser prefixes its title with `[AI control]`. The external browser uses the primary display for the indicator and keeps its native title because the allowed browser commands do not set it.
 - A WebSocket to a guarded portal backend stops the managed browser session, including connections opened by attached frames and workers.
 - The backend host list is best effort. Before activation, verify each portal's sign-in, tenant signals, navigation and request interception on Windows and macOS, including requests from secondary browser targets and non-HTTP channels. An unsupported request body is blocked when it cannot be reviewed.
+- An offline replay suite feeds synthetic CDP events for every supported portal and shared malformed and redirect cases through the real write gate.
+- The maintainer confirmed that paired-client pseudonyms stay scoped per client and that confirmation controls keep their 600 ms enable delay.
 
 ### Windows MCP desktop helper
 
