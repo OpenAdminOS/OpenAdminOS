@@ -49,7 +49,6 @@ interface AzureOpenAiChatResponse {
 
 const DEFAULT_AZURE_OPENAI_TIMEOUT_MS = 180_000;
 
-// TODO(ugur): confirm the Azure vision model families
 const VISION_MODELS = [
   { names: /^gpt-(?:4o(?:-mini)?|4\.1(?:-mini|-nano)?)$/, reasoning: false },
   { names: /^(?:gpt-5(?:-mini|-nano)?|o3|o4-mini)$/, reasoning: true },

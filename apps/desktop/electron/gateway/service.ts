@@ -11,6 +11,7 @@ import type {
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../../src/shared/gateway-copy.js";
 import { lookupEndpoint } from "../graph-catalog.js";
 import { GatewayDeviceRequests, type GatewayDeviceTool } from "./device-control.js";
+import type { GatewayRedactionContext } from "./redaction.js";
 import { GatewayProposalRefusedError } from "../runs.js";
 import {
   startGatewayServer,
@@ -51,8 +52,8 @@ const CLIENT_NAME_MAX_LENGTH = 100;
 
 export { GATEWAY_TENANT_NOT_CONNECTED_COPY };
 
-/** A gateway refusal written to the audit log. */
-export interface GatewayAuditEvent {
+/** Gateway activity written to the audit log. */
+export type GatewayAuditEvent = {
   type: "gateway.proposal.refused";
   tenantId: string;
   timestamp: string;
@@ -64,7 +65,12 @@ export interface GatewayAuditEvent {
     actionCount: number;
     retryAfter?: string;
   };
-}
+} | {
+  type: "gateway.tool.redaction";
+  tenantId: string;
+  timestamp: string;
+  details: { clientId: string; tool: string; enabled: boolean; replacementCount: number };
+};
 
 /** What a config change may check about the state file it is written to. */
 export interface GatewayConfigContext {
@@ -89,6 +95,7 @@ export interface GatewayServiceHost {
   readLegacyToken(): Promise<string | undefined>;
   clearLegacyToken(): Promise<void>;
   tenantName(tenantId: string): Promise<string | undefined>;
+  withRedaction<T>(tenantId: string, clientId: string, work: (context: GatewayRedactionContext) => T): Promise<T>;
   executeReadTool(
     tenantId: string,
     name: string,
@@ -225,7 +232,6 @@ export class GatewayService {
           name,
           createdAt: new Date().toISOString(),
           tokenHash: hashToken(token),
-          // TODO(ugur): confirm per-client device control is off by default
           deviceControl: false,
         };
         paired = { record, token };
@@ -452,6 +458,11 @@ export class GatewayService {
     const gatewayHost: GatewayHost = {
       tenantName: async () =>
         (await this.host.tenantName(boundTenantId)) ?? "the connected tenant",
+      withRedaction: (client, work) => this.host.withRedaction(boundTenantId, client.id, work),
+      auditRedaction: (client, tool, enabled, replacementCount) => this.host.recordAudit({
+        type: "gateway.tool.redaction", tenantId: boundTenantId, timestamp: new Date().toISOString(),
+        details: { clientId: client.id, tool, enabled, replacementCount },
+      }),
       executeReadTool: (name, input) =>
         this.host.executeReadTool(boundTenantId, name, input),
       proposeWritePlan: (client, input) => this.propose(boundTenantId, client, input),
