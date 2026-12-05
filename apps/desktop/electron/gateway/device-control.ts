@@ -36,7 +36,6 @@ interface PendingCall {
 
 export const DEVICE_CONTROL_RATE_COPY = "This paired client reached 60 device control calls in one minute. Wait a minute, then try again.";
 
-// TODO(ugur): confirm 50 second long-poll plus device_control_status
 const LONG_POLL_MS = 50_000;
 const EXPIRED = "This device control request expired. Ask the client to try again.";
 const CANCELLED = "The device control request was cancelled. Ask the admin before trying again.";

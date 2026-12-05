@@ -31,6 +31,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Applied hosted text redaction to paired gateway clients using the bound organization's privacy settings and per-client pseudonyms.
+
 - Clarified Windows MCP desktop permissions in Marketplace and made active session status and typed confirmations easier to read in Chat.
 
 - Made the portal approval countdown shorter and the active-session Stop control more compact in Chat.

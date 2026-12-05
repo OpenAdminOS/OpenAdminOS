@@ -1,5 +1,6 @@
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
+import type { GatewayRedactionContext } from "./gateway/redaction.js";
 import type { GatewayClientIdentity } from "./gateway/server.js";
 import { directFetch } from "./retrieval/direct-fetch.js";
 import { DesktopControlSession } from "./device-control/desktop/session.js";
@@ -2303,6 +2304,7 @@ export class AppStateStore {
         const persisted = await host.read();
         return persisted.tenants.find((entry) => entry.id === tenantId)?.displayName;
       },
+      withRedaction: (tenantId, clientId, work) => this.withGatewayRedaction(tenantId, clientId, work),
       executeReadTool: (tenantId, name, input) =>
         this.chatService.executeReadTool(tenantId, name, input),
       queueExternalProposal: async (input) => {
@@ -2843,7 +2845,6 @@ export class AppStateStore {
     return result;
   }
 
-  // TODO(ugur): confirm no cross-origin preemption
   private requireDeviceControlOrigin(origin: DeviceControlOrigin): void {
     const other = [this.portalController?.origin, this.desktopController?.origin].some(owner => owner &&
       (origin.kind === "gateway" || owner.kind === "gateway") && originKey(origin) !== originKey(owner));
@@ -2851,6 +2852,7 @@ export class AppStateStore {
   }
 
   async startGatewayIfEnabled(): Promise<void> {
+    await this.serialize(async () => this.pruneGatewayRedactionMaps(gatewayConfigOf(await this.read())));
     await this.gatewayService.startIfEnabled();
   }
 
@@ -4480,6 +4482,7 @@ export class AppStateStore {
           this.tenantLifecycle.phase(tenantId) === "open",
       });
       await this.write({ ...persisted, gateway });
+      this.pruneGatewayRedactionMaps(gateway);
       return gateway;
     });
     this.emitStateChanged("gateway-config-changed");
@@ -9858,6 +9861,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         this.tenantLifecycle.abortClose(id);
         throw cause;
       }
+      if (gatewayUnbound) this.pruneGatewayRedactionMaps(gatewayConfigOf(next));
     });
     // A license check of the removed connection saves nothing.
     this.supersedeTenantCheck(id, "disconnected");
@@ -10048,6 +10052,44 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     return this.runService.getRun(id);
   }
 
+  private withGatewayRedaction<T>(tenantId: string, clientId: string, work: (context: GatewayRedactionContext) => T): Promise<T> {
+    return this.serialize(async () => {
+      const state = await this.read();
+      const gateway = gatewayConfigOf(state);
+      if (!gateway.enabled || gateway.boundTenantId !== tenantId ||
+          !gateway.clients.some(client => client.id === clientId && client.tokenHash)) {
+        throw new Error("The gateway pairing changed. Check Settings > Gateway and pair the client again.");
+      }
+      const store = this.requireIntelligenceStore();
+      return work({
+        settings: this.redactionSettings(state, [tenantId]),
+        values: () => [...store.redactionValues(tenantId), ...this.redactionIdentityValues(state, [tenantId])],
+        load: () => store.readGatewayRedactionMap(tenantId, clientId),
+        save: entries => store.saveGatewayRedactionMap(tenantId, clientId, entries),
+      });
+    });
+  }
+
+  private pruneGatewayRedactionMaps(gateway: GatewayConfig): void {
+    this.intelligenceStore?.pruneGatewayRedactionMaps(
+      gateway.enabled ? gateway.boundTenantId : undefined,
+      gateway.enabled ? gateway.clients.filter(client => client.tokenHash).map(client => client.id) : [],
+    );
+  }
+
+  private redactionIdentityValues(state: PersistedState, tenantIds: readonly string[]): RedactionValue[] {
+    const values: RedactionValue[] = [];
+    for (const id of tenantIds) {
+      const tenant = state.tenants.find(record => record.id === id);
+      const organization = organizationForTenant(state.organizations ?? [], id);
+      if (tenant) collectRedactionValues({
+        tenantDisplayName: tenant.displayName, id: tenant.id, userPrincipalName: tenant.username,
+        ...(organization ? { organizationName: organization.name } : {}),
+      }, "organization", value => values.push(value));
+    }
+    return values;
+  }
+
   private redactionSettings(state: PersistedState, tenantIds: readonly (string | undefined)[]): RedactionSettings {
     const organizations = tenantIds.map(id => organizationForTenant(state.organizations ?? [], id)?.id);
     return resolveRedactionSettings(state.redaction, organizations, this.managedPolicy?.values.redaction);
@@ -10133,17 +10175,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           }
         },
       } : {};
-      const identityValues: RedactionValue[] = [];
+      const identityValues = this.redactionIdentityValues(persisted, tenantIds);
       let sourceValues: readonly (readonly RedactionValue[] | undefined)[] | undefined;
       let combinedValues: readonly RedactionValue[] = identityValues;
-      for (const id of tenantIds) {
-        const tenant = persisted.tenants.find(record => record.id === id);
-        const organization = organizationForTenant(persisted.organizations ?? [], id);
-        if (tenant) collectRedactionValues({
-          tenantDisplayName: tenant.displayName, id: tenant.id, userPrincipalName: tenant.username,
-          ...(organization ? { organizationName: organization.name } : {}),
-        }, "organization", value => identityValues.push(value));
-      }
       const values = () => {
         const current = tenantIds.map(id => intelligence?.redactionValues(id));
         if (!sourceValues || current.some((cache, index) => cache !== sourceValues?.[index])) {
