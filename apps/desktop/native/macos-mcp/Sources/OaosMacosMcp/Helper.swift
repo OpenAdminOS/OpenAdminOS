@@ -52,6 +52,10 @@ final class WireProtocol {
             try watchParent(connection.parentPid)
             self.hello = connection
             self.desktop = Desktop(hello: connection) { [weak self] in self?.event($0, $1) }
+            if connection.liveCheck {
+                notification(["type": "log", "level": "info", "code": "live-check",
+                              "message": "Live check mode is on. The close-window key is allowed for applications this helper launched."])
+            }
             return
         }
 
@@ -85,10 +89,12 @@ final class WireProtocol {
         let result: JSON
         if method == "initialize", initialized == false {
             initialized = true
+            var meta: JSON = ["oaosPermissions": desktop.permissions]
+            if hello.liveCheck { meta["oaosLiveCheck"] = true }
             result = [
                 "protocolVersion": "2025-06-18", "capabilities": ["tools": JSON()],
                 "serverInfo": ["name": "oaos-macos-mcp", "version": "1"],
-                "_meta": ["oaosPermissions": desktop.permissions]
+                "_meta": meta
             ]
         } else {
             guard ready else {
@@ -107,7 +113,7 @@ final class WireProtocol {
                 result = ["ok": true]
             case "tools/call":
                 try hello.requireNonce(meta)
-                let (name, args) = try Catalog.validate(params["name"] as? String, params["arguments"])
+                let (name, args) = try Catalog.validate(params["name"] as? String, params["arguments"], liveCheck: hello.liveCheck)
                 let expected: String?
                 if let value = meta["expectedImage"] {
                     guard let text = boundedText(value, 260) else { throw Refusal.invalid }

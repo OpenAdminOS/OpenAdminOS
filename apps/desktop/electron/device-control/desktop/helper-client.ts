@@ -24,7 +24,7 @@ export interface HelperOptions {
 interface HelperEnvironment {
   platform?: NodeJS.Platform;
   resourcesPath?: string;
-  spawn?: (file: string) => ChildProcessWithoutNullStreams;
+  spawn?: (file: string, env: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
   timeoutMs?: number;
   captureTimeoutMs?: number;
 }
@@ -139,12 +139,16 @@ export class DesktopMcpHelperClient extends EventEmitter<{
 
     const name = desktopMcpName(platform);
     const file = desktopHelperPath({ ...options, platform: os }, environment.resourcesPath);
-    const start = environment.spawn ?? ((path: string) => spawn(path, [], {
-      stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "OAOS_LIVE_CHECK") delete env[key];
+    }
+    const start = environment.spawn ?? ((path: string, childEnv: NodeJS.ProcessEnv) => spawn(path, [], {
+      stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: childEnv,
     }));
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = start(file);
+      child = start(file, env);
     } catch (error) {
       throw (error as NodeJS.ErrnoException).code === "ENOENT" ? missing(name) : crashed(name);
     }

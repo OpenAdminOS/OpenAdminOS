@@ -8,6 +8,8 @@ final class Desktop {
     private let windows: Windows
     private let applications: AppCatalog
     private let session: Session
+    private let liveCheck: Bool
+    private var liveCheckLaunches: [pid_t: Date] = [:]
     private var latest: Snapshot?
     private var elementSequence = 0
 
@@ -15,6 +17,7 @@ final class Desktop {
         let policy = AppPolicy(hello.blockedApps)
         let windows = Windows(policy: policy, parentPid: hello.parentPid)
         self.windows = windows
+        liveCheck = hello.liveCheck
         applications = AppCatalog(policy: policy)
         session = Session(windows: windows, parentPid: hello.parentPid, emit: emit)
         session.start()
@@ -43,7 +46,10 @@ final class Desktop {
         case "desktop_launch":
             guard let id = args["appId"] as? String else { throw Refusal.invalid }
             try session.requireInput()
-            try await applications.launch(id, expectedImage: expectedImage)
+            if let launched = try await applications.launch(id, expectedImage: expectedImage, liveCheck: liveCheck),
+               let date = launched.launched {
+                liveCheckLaunches[launched.pid] = date
+            }
             latest = nil
             return ["ok": true]
         case "desktop_capture":
@@ -53,7 +59,20 @@ final class Desktop {
         }
 
         guard let key = args["windowId"] as? String else { throw Refusal.invalid }
-        let target = try windows.require(key)
+        let liveCheckClose = name == "desktop_key" && args["key"] as? String == Catalog.liveCheckClose
+        let target: DesktopWindow
+        do {
+            target = try windows.require(key)
+        } catch is Refusal where liveCheckClose {
+            throw Refusal.invalid
+        }
+        if liveCheckClose {
+            let launchedHere = liveCheckLaunches[target.pid].map { $0 == target.identity.launched } ?? false
+            guard Catalog.allowsLiveCheckClose(Catalog.liveCheckClose, liveCheck: liveCheck,
+                                               bundle: target.identity.bundle, launchedHere: launchedHere) else {
+                throw Refusal.invalid
+            }
+        }
         switch name {
         case "desktop_snapshot", "desktop_find":
             return try await snapshot(target, text: args["text"] as? String, role: args["role"] as? String)
@@ -239,7 +258,7 @@ final class Desktop {
                 guard let focused = AX.element(app, kAXFocusedUIElementAttribute), CFEqual(focused, node.node) else { throw Refusal.stale }
                 _ = try requireSnapshot(target)
                 _ = try selected(target, id: node.id)
-                try session.key(0, shift: false, text: chunk, pid: target.pid)
+                try session.key(0, text: chunk, pid: target.pid)
                 sent = true
             }
         } catch {
@@ -250,7 +269,10 @@ final class Desktop {
 
     private func sendKey(_ key: String, target: DesktopWindow, state: Snapshot, confirmedElementID: Int?) throws -> JSON {
         let app = AX.app(target.pid)
-        guard let code = Catalog.keys[key], let focused = AX.element(app, kAXFocusedUIElementAttribute) else { throw Refusal.stale }
+        let liveCheckClose = key == Catalog.liveCheckClose
+        let modifiers: CGEventFlags = liveCheckClose ? .maskCommand : key == "Shift+Tab" ? .maskShift : []
+        guard let code = liveCheckClose ? UInt16(13) : Catalog.keys[key],
+              let focused = AX.element(app, kAXFocusedUIElementAttribute) else { throw Refusal.stale }
         try AX.requireWithin(focused, root: state.root, pid: target.pid)
         guard let cached = state.nodes.first(where: { CFEqual($0.node, focused) }) else { throw Refusal.stale }
         let node = try selected(target, id: cached.id)
@@ -275,7 +297,7 @@ final class Desktop {
         if target.isFinder, isActivation, let item = node.item, item.isZip {
             return try item.browseArchive()
         }
-        try session.key(code, shift: key == "Shift+Tab", pid: target.pid)
+        try session.key(code, modifiers: modifiers, pid: target.pid)
         return ["ok": true]
     }
 

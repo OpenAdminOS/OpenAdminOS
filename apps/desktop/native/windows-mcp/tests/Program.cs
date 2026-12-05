@@ -10,6 +10,46 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 var tests = new (string Name, Action Run)[]
 {
     ("hello is required", () => Equal("hello-required", Error(Messages(initialize).Single()))),
+    ("live check requires both opt-ins and the exact launch target and key", () =>
+    {
+        const string key = "Alt+F4";
+        const string image = "notepad.exe";
+        using var on = System.Text.Json.JsonDocument.Parse("true");
+        using var wrongType = System.Text.Json.JsonDocument.Parse("1");
+        True(KeyRules.AllowsLiveCheckClose(Hello.LiveCheckEnabled("1", on.RootElement), key, image, true));
+        True(!KeyRules.AllowsLiveCheckClose(Hello.LiveCheckEnabled(null, on.RootElement), key, image, true));
+        True(!KeyRules.AllowsLiveCheckClose(Hello.LiveCheckEnabled("1", default), key, image, true));
+        True(!Hello.LiveCheckEnabled("1", wrongType.RootElement));
+        True(!KeyRules.AllowsLiveCheckClose(true, key, "other-notepad.exe", true));
+        True(!KeyRules.AllowsLiveCheckClose(true, key, image, false));
+        True(!KeyRules.AllowsLiveCheckClose(true, "Control+Alt+F4", image, true));
+        True(!KeyRules.Keys.ContainsKey(key));
+
+        using var args = System.Text.Json.JsonDocument.Parse("""{"windowId":"window","key":"Alt+F4"}""");
+        ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate("desktop_key", args.RootElement));
+        ToolCatalog.Validate("desktop_key", args.RootElement, liveCheck: true);
+        using var extra = System.Text.Json.JsonDocument.Parse("""{"windowId":"window","key":"Control+Alt+F4"}""");
+        ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate("desktop_key", extra.RootElement, liveCheck: true));
+    }),
+    ("live check handshake logs and reports the mode only with both opt-ins", () =>
+    {
+        const string variable = "OAOS_LIVE_CHECK";
+        var previous = Environment.GetEnvironmentVariable(variable);
+        string optedIn = hello[..^1] + ",\"liveCheck\":true}";
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+            True(Messages(optedIn, initialize).Single()["result"]?["_meta"] is null);
+            Environment.SetEnvironmentVariable(variable, "1");
+            True(Messages(hello, initialize).Single()["result"]?["_meta"] is null);
+            var messages = Messages(optedIn, initialize);
+            Equal("log", messages[0]["params"]?["type"]?.GetValue<string>());
+            Equal("Live check mode is on. The close-window key is allowed for applications this helper launched.",
+                messages[0]["params"]?["message"]?.GetValue<string>());
+            Equal(true, messages[1]["result"]?["_meta"]?["oaosLiveCheck"]?.GetValue<bool>());
+        }
+        finally { Environment.SetEnvironmentVariable(variable, previous); }
+    }),
     ("bad nonce", () => Equal("bad-nonce", Error(Messages(hello, initialize, initialized, Call("desktop_list_windows", "bad"))[1]))),
     ("unknown tool", () => Equal("unknown-tool", Error(Messages(hello, initialize, initialized, Call("desktop_unknown", nonce))[1]))),
     ("malformed JSON", () => Equal("invalid-json", Error(Messages("}").Single()))),

@@ -27,6 +27,8 @@ lines.on("line", (line) => {
   const request = JSON.parse(line);
   if (phase++ === 0) {
     assert.equal(request.oaos, "hello");
+    assert.equal(Object.hasOwn(request, "liveCheck"), false);
+    assert.equal(Object.keys(process.env).some((key) => key.toUpperCase() === "OAOS_LIVE_CHECK"), false);
     assert.deepEqual(request.blockedApps, [macos ? "com.example.Blocked" : "sample.exe"]);
     assert.equal(request.parentPid, process.ppid);
     nonce = request.nonce;
@@ -138,14 +140,14 @@ export async function startFakeDesktopHelper(mode: string, packaged = false, pla
     ...fakeDesktopOptions, isPackaged: packaged, blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps,
   }, {
     platform, resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
-    spawn: (path) => {
+    spawn: (path, env) => {
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));
       const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(DESKTOP_TOOLS), mode, platform];
       child = mode === "session"
-        ? spawn(process.execPath, args, { stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
-        : spawn(process.execPath, args);
+        ? spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
+        : spawn(process.execPath, args, { env });
       return child;
     },
   });

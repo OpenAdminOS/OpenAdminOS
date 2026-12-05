@@ -6,6 +6,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Limited automatic desktop live-check cleanup to test editors started by the same helper instance.
 - Added PNG capture input for supported Azure OpenAI, Lemonade, and GitHub Copilot CLI models.
 - Added per-client gateway device control settings and a review drawer for portal and desktop requests, including window capture consent. Live use remains gated on platform verification.
 
