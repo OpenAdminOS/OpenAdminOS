@@ -1,5 +1,6 @@
+import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
-import { DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase, validateDeviceControlIpc } from "./device-control/interaction.js";
+import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
 import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
@@ -402,6 +403,7 @@ const deviceControlInteraction = new DeviceControlInteraction(() => {
     queueMicrotask(() => { void deviceControlInteraction.stopCurrent().catch((caught: unknown) =>
       console.error("[device-control] Device control stop failed", caught)); });
   }
+  deviceControlConfirmation.sync();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:device-control-state-changed");
 });
 const deviceControlIndicator = new DeviceControlIndicator(
@@ -409,6 +411,51 @@ const deviceControlIndicator = new DeviceControlIndicator(
   join(app.getAppPath(), app.isPackaged ? "dist" : "public", "device-control", "indicator.html"),
   join(currentDir, "device-control-indicator-preload.cjs"),
   { BrowserWindow, globalShortcut, screen },
+);
+
+const confirmationPage = "device-control-confirmation.html";
+const confirmationUrl = app.isPackaged
+  ? pathToFileURL(join(app.getAppPath(), "dist", confirmationPage)).href
+  : new URL(confirmationPage, devServerUrl).href;
+let confirmationSession: Electron.Session | undefined;
+const deviceControlConfirmation = new DeviceControlConfirmationWindow(
+  deviceControlInteraction,
+  confirmationUrl,
+  () => {
+    confirmationSession ??= session.fromPartition("device-control-confirmation");
+    confirmationSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    confirmationSession.setPermissionCheckHandler(() => false);
+    const display = mainWindow && !mainWindow.isDestroyed()
+      ? screen.getDisplayMatching(mainWindow.getBounds())
+      : screen.getPrimaryDisplay();
+    const area = display.workArea;
+    const width = 460;
+    const height = 560;
+    return new BrowserWindow({
+      x: Math.round(area.x + (area.width - width) / 2),
+      y: Math.round(area.y + (area.height - height) / 2),
+      width,
+      height,
+      useContentSize: true,
+      title: "Device control confirmation",
+      backgroundColor: NATIVE_THEME_COLORS[nativeTheme.shouldUseDarkColors ? "dark" : "light"].background,
+      alwaysOnTop: true,
+      resizable: false,
+      maximizable: false,
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: {
+        session: confirmationSession,
+        preload: join(currentDir, "device-control-confirmation-preload.cjs"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        devTools: false,
+      },
+    });
+  },
+  entry => store.recordDeviceControlConfirmation(entry),
 );
 
 /** The Nova service, once IPC is registered: settings changes check its live voice session. */
@@ -1488,6 +1535,37 @@ function syntheticDesktopConfirmationPng(outline = true): string {
 }
 
 async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const waiting = "Waiting for your decision in the confirmation window.";
+  const waitForConfirmation = async (expected: string[], selector: string, button: string, preview = false) => {
+    const confirmation = deviceControlConfirmation.captureWindow;
+    if (!confirmation) throw new Error("The confirmation window did not open.");
+    if (confirmation.webContents.isLoading()) {
+      await new Promise<void>(resolve => confirmation.webContents.once("did-finish-load", () => resolve()));
+    }
+    await confirmation.webContents.executeJavaScript(`(async () => {
+      const expected = ${JSON.stringify(expected)};
+      const until = performance.now() + 5000;
+      while (performance.now() < until) {
+        const card = document.querySelector(${JSON.stringify(selector)});
+        const button = [...(card?.querySelectorAll("button") ?? [])].find(item => item.textContent.trim() === ${JSON.stringify(button)});
+        if (button && !button.disabled && expected.every(text => document.body.innerText.includes(text))) {
+          if (window.openAdminOS || Object.keys(window.deviceControlConfirmation).sort().join() !== "decide,list,showNext") {
+            throw new Error("The confirmation window has an unexpected IPC bridge.");
+          }
+          if (${preview}) await card.querySelector("img").decode();
+          if (card.getBoundingClientRect().bottom > innerHeight) throw new Error("The confirmation card is clipped.");
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error("The confirmation window did not show: " + expected.join(", ") + ". Visible text: " + document.body.innerText);
+    })()`);
+    return confirmation;
+  };
+  const confirmationShot = async (slug: string, expected: string[], selector: string, button: string, preview = false) => {
+    const confirmation = await waitForConfirmation(expected, selector, button, preview);
+    await writeWindowScreenshot(confirmation, join(outDir, `${slug}.png`));
+  };
   const shot = async (slug: string, route: string, waitFor: string[], selector: string) => {
     for (const [width, height] of [[1440, 900], [390, 900]] as const) {
       console.info(`[screenshot-capture] preparing ${slug} at ${width}px`);
@@ -1555,35 +1633,19 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
           container: "nearest",
         })`);
       }
-      if (slug === "chat-desktop-confirm" || slug.endsWith("typed-phrase") || slug === "chat-capture-consent") {
+      if (waitFor.includes(waiting)) {
         await window.webContents.executeJavaScript(`(async () => {
           const card = document.querySelector(${JSON.stringify(selector)});
-          const preview = card?.querySelector("img");
-          if (!preview) throw new Error("Missing desktop capture preview.");
-          await preview.decode();
-          const label = [...card.querySelectorAll("label")].find(label => label.textContent.trim() === "Confirmation phrase");
-          const phrase = label?.control;
-          if (${slug.endsWith("typed-phrase")} && (!label?.getClientRects().length || !(phrase instanceof HTMLInputElement) || phrase.value !== "")) {
-            throw new Error("Missing labeled, empty desktop confirmation phrase field.");
+          if (!card || !card.innerText.includes(${JSON.stringify("Show confirmation window")})) {
+            throw new Error("Missing the read-only confirmation card.");
           }
-          const transcript = card.closest('[role="log"]');
-          if (!transcript) throw new Error("Missing desktop capture conversation.");
-          let visibleSince;
-          for (let attempt = 0; attempt < 30; attempt++) {
-            const viewport = transcript.getBoundingClientRect();
-            const review = card.getBoundingClientRect();
-            const captureSend = [...card.querySelectorAll("button")].find(button => button.textContent.trim() === "Send");
-            const ready = ${slug !== "chat-capture-consent"} || (captureSend instanceof HTMLButtonElement && !captureSend.disabled);
-            if (ready && review.top >= viewport.top && review.bottom <= viewport.bottom - 28) {
-              visibleSince ??= performance.now();
-              if (performance.now() - visibleSince >= 200) return;
-            } else {
-              visibleSince = undefined;
-              transcript.scrollTo({ top: transcript.scrollHeight, behavior: "instant" });
-            }
-            await new Promise(resolve => setTimeout(resolve, 50));
+          if (card.querySelector("input") || [...card.querySelectorAll("button")].some(button =>
+            /^(Allow|Deny|Confirm|Cancel|Send|Skip)$/.test(button.textContent.trim()))) {
+            throw new Error("The read-only card still has decision controls.");
           }
-          throw new Error("The desktop review is clipped in the conversation at " + innerWidth + "px.");
+          const preview = card.querySelector("img");
+          if (preview) await preview.decode();
+          card.scrollIntoView({ block: "nearest", behavior: "instant" });
         })()`);
       }
       await window.webContents.executeJavaScript(`document.activeElement?.blur()`);
@@ -1636,7 +1698,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     ...chatOrigin(conversationId), provider: { name: "Ollama", kind: "local" },
   }, active.id);
   try {
-    await shot("chat-allow", route, ["Windows MCP wants to use Intune", "left"], '[aria-label="Windows MCP wants to use Intune"]');
+    await shot("chat-allow", route, ["Windows MCP wants to use Intune", "left", waiting], '[aria-label="Windows MCP wants to use Intune"]');
   } finally {
     deviceControlInteraction.approvals.cancel(active.id);
     await approval;
@@ -1674,7 +1736,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       session: active, ...chatOrigin(conversationId), portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
     }, active.id);
     try {
-      await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune"], '[aria-label="Confirm: Retire"]');
+      await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune", waiting], '[aria-label="Confirm: Retire"]');
       await indicatorShot("indicator");
     } finally {
       deviceControlInteraction.clicks.cancel(active.id);
@@ -1687,7 +1749,43 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       organization: null, ...chatOrigin(conversationId), provider: { name: "Ollama", kind: "local" },
     }, desktop.id);
     try {
-      await shot("chat-desktop-allow", route, ["Windows MCP wants to use Sample Notes", "This device"], '[data-device-control-desktop-allow]');
+      const selector = "[data-device-control-desktop-allow]";
+      const expected = ["Windows MCP wants to use Sample Notes", "This device"];
+      await confirmationShot("confirm-window-allow", expected, selector, "Allow");
+      deviceControlConfirmation.close();
+      await shot("chat-desktop-allow", route, [...expected, waiting], selector);
+      await shot("chat-waiting", route, [...expected, waiting], selector);
+      await window.webContents.executeJavaScript(`(async () => {
+        if (Object.keys(window.openAdminOS).some(key => key.startsWith("decideDeviceControl"))) {
+          throw new Error("The main preload exposes device control decisions.");
+        }
+        const card = document.querySelector(${JSON.stringify(selector)});
+        [...card.querySelectorAll("button")].find(button => button.textContent.trim() === "Show confirmation window").click();
+      })()`);
+      const until = Date.now() + 3000;
+      while (!deviceControlConfirmation.captureWindow && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!deviceControlConfirmation.captureWindow) throw new Error("Chat did not reopen the confirmation window.");
+      const reopened = await waitForConfirmation(expected, selector, "Allow");
+      const allowButton = `[...document.querySelector(${JSON.stringify(selector)}).querySelectorAll("button")]
+        .find(button => button.textContent.trim() === "Allow")`;
+      await reopened.webContents.executeJavaScript(`${allowButton}.focus()`);
+      for (const type of ["keyDown", "keyUp"] as const) reopened.webContents.sendInputEvent({ type, keyCode: "Enter" });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const requestId = deviceControlInteraction.approvals.list()[0]?.id;
+      if (!requestId) throw new Error("Enter decided the Allow request.");
+      void reopened.webContents.executeJavaScript(`${allowButton}.click()`).catch((error: unknown) => {
+        if (!reopened.isDestroyed()) console.error("[screenshot-capture] Allow click failed", error);
+      });
+      const outcome = await Promise.race([allow, new Promise(resolve => setTimeout(resolve, 3000))]);
+      if (outcome !== "accept") throw new Error("The confirmation window did not accept the fixture request.");
+      const audit = await store.exportAuditLog({ format: "json" });
+      const { events } = JSON.parse(audit.content) as { events: Array<{ type: string; details: Record<string, unknown> }> };
+      if (!events.some(({ type, details }) => type === "device-control.decision" && details.requestId === requestId &&
+          details.outcome === "accepted" && details.decisionSource === "confirmation-window")) {
+        throw new Error("The audit log did not record the confirmation window as the source.");
+      }
     } finally {
       deviceControlInteraction.approvals.cancel(desktop.id);
       await allow;
@@ -1708,8 +1806,14 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       try {
         const expected = [`Confirm: ${fields.name}`, `${session.mcp.name} is controlling ${session.target.name} · Read and write`];
         if (fields.noCaptureReason) expected.push("No capture: Screen Recording is off.");
-        if (fields.typedPhrase) expected.push(`Type ${fields.typedPhrase} to confirm.`);
-        await shot(slug, `/chat/${session.conversationId}`, expected, '[data-device-control-desktop-action]');
+        const selector = "[data-device-control-desktop-action]";
+        if (slug === "chat-desktop-typed-phrase") {
+          await confirmationShot("confirm-window-typed-phrase", [`Type ${fields.typedPhrase} to confirm.`], selector, "Cancel", true);
+        }
+        if (fields.noCaptureReason) {
+          await confirmationShot("confirm-window-no-capture", ["macOS MCP · Desktop action", "No capture: Screen Recording is off."], selector, "Confirm");
+        }
+        await shot(slug, `/chat/${session.conversationId}`, [...expected, waiting], selector);
       } finally {
         deviceControlInteraction.actions.cancel(session.id);
         await confirmation;
@@ -1730,7 +1834,9 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       provider: { name: "Claude Code", kind: "hosted", destination: "Claude Code · location set by your account" },
     }, desktop.id);
     try {
-      await shot("chat-capture-consent", route, ["Send this capture to Claude Code?", "Not applied to images", captureConsentModel], "[data-device-control-capture-consent]");
+      const selector = "[data-device-control-capture-consent]";
+      await confirmationShot("confirm-window-capture", ["Send this capture to Claude Code?", "Not applied to images"], selector, "Send", true);
+      await shot("chat-capture-consent", route, ["Send this capture to Claude Code?", "Not applied to images", captureConsentModel, waiting], selector);
     } finally {
       deviceControlInteraction.captures.cancel(desktop.id);
       await consent;
@@ -1766,7 +1872,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
       organization: null, ...chatOrigin(openNotes), provider: { name: "Ollama", kind: "local" },
     }, mac.id);
     try {
-      await shot("macos-chat-desktop-allow", macRoute, ["macOS MCP wants to use Sample Notes", "com.example.SampleNotes"], "[data-device-control-desktop-allow]");
+      await shot("macos-chat-desktop-allow", macRoute, ["macOS MCP wants to use Sample Notes", "com.example.SampleNotes", waiting], "[data-device-control-desktop-allow]");
     } finally {
       deviceControlInteraction.approvals.cancel(mac.id);
       await macAllow;
@@ -1793,7 +1899,23 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
         mode: "write", organization: null, provider,
       }, sessionId);
       try {
-        await shot("gateway-drawer-allow", route, ["Requests from paired clients", "From Sample Client via gateway", "Windows MCP wants to use Sample Notes"], "[data-device-control-desktop-allow]");
+        const selector = "[data-device-control-desktop-allow]";
+        const expected = ["Requests from paired clients", "From Sample Client via gateway", "Windows MCP wants to use Sample Notes", waiting];
+        const extra = ["Sample Editor", "Sample Calendar"].map(name => {
+          const id = randomUUID();
+          return { id, pending: deviceControlInteraction.approvals.request({
+            origin, sessionId: id, mcp: desktop.mcp, surface: "desktop", target: { ...desktop.target, name },
+            mode: "write", organization: null, provider,
+          }, id) };
+        });
+        try {
+          await confirmationShot("confirm-window-queue", ["1 of 3", "Windows MCP wants to use Sample Notes"], selector, "Allow");
+        } finally {
+          for (const { id } of extra) deviceControlInteraction.approvals.cancel(id);
+          await Promise.all(extra.map(({ pending }) => pending));
+        }
+        await shot("gateway-drawer-allow", route, expected, selector);
+        await shot("gateway-drawer-waiting", route, expected, selector);
       } finally {
         deviceControlInteraction.approvals.cancel(sessionId);
         await request;
@@ -1804,7 +1926,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
         screenshot: syntheticDesktopConfirmationPng(false), provider,
       }, sessionId);
       try {
-        await shot("gateway-drawer-capture", route, ["Requests from paired clients", "Send this capture to Sample Client?", provider.destination], "[data-device-control-capture-consent]");
+        await shot("gateway-drawer-capture", route, ["Requests from paired clients", "Send this capture to Sample Client?", provider.destination, waiting], "[data-device-control-capture-consent]");
       } finally {
         deviceControlInteraction.captures.cancel(sessionId);
         await capture;
@@ -4232,6 +4354,9 @@ function isAllowedAppNavigation(url: string): boolean {
 }
 
 function requireTrustedIpcSender(event: IpcMainInvokeEvent): void {
+  if (confirmationSession && event.sender.session === confirmationSession) {
+    throw new Error("Open the main window to use this action.");
+  }
   const senderUrl = event.senderFrame?.url || event.sender.getURL();
   if (!isAllowedAppNavigation(senderUrl)) {
     throw new Error("Rejected IPC call from an untrusted renderer frame.");
@@ -5772,6 +5897,7 @@ function installSecurityGuards(): void {
     contents.on("will-attach-webview", (event) => {
       event.preventDefault();
     });
+    if (confirmationSession && contents.session === confirmationSession) return;
     contents.setWindowOpenHandler(({ url }) => {
       openExternalUrl(url);
       return { action: "deny" };
@@ -7775,21 +7901,21 @@ function registerIpcHandlers() {
     }
     return store.setGatewayClientDeviceControl(clientId, enabled);
   });
+  handleDeviceControl("show-device-control-confirmation", 0, () => deviceControlConfirmation.show());
+  ipcMain.handle("openadminos:confirmation-show-next", (event, ...args: unknown[]) =>
+    deviceControlConfirmation.showNext(event, args));
+  ipcMain.handle("openadminos:confirmation-decide", (event, ...args: unknown[]) =>
+    deviceControlConfirmation.decide(event, args));
+  for (const kind of ["approval", "click-confirmation", "action-confirmation", "capture-consent"]) {
+    ipcMain.handle(`openadminos:decide-device-control-${kind}`, () => deviceControlConfirmation.refuseDecision());
+  }
   handleDeviceControl("list-device-control-approvals", 0, () => deviceControlInteraction.approvals.list());
-  handleDeviceControl("decide-device-control-approval", 2, (id, decision) =>
-    deviceControlInteraction.approvals.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "allow", "deny")));
   handleDeviceControl("list-device-control-click-confirmations", 0, () => deviceControlInteraction.clicks.list());
-  handleDeviceControl("decide-device-control-click-confirmation", 2, (id, decision) =>
-    deviceControlInteraction.clicks.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel")));
   handleDeviceControl("list-device-control-permission-notices", 0, () => deviceControlInteraction.permissionNotices());
   handleDeviceControl("open-device-control-permission-settings", 1, permission => openDeviceControlPermissionSettings(permission));
   handleDeviceControl("recheck-device-control-permissions", 1, id => store.recheckDeviceControlPermissions(deviceControlIpcId(id)));
   handleDeviceControl("list-device-control-capture-consents", 0, () => deviceControlInteraction.captures.list());
-  handleDeviceControl("decide-device-control-capture-consent", 2, (id, decision) =>
-    deviceControlInteraction.captures.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "send", "skip")));
   handleDeviceControl("list-device-control-action-confirmations", 0, () => deviceControlInteraction.actions.list());
-  handleDeviceControl("decide-device-control-action-confirmation", [2, 3], (id, decision, phrase) =>
-    deviceControlInteraction.decideAction(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel"), deviceControlIpcPhrase(phrase)));
   handleDeviceControl("list-device-control-sessions", 0, () => deviceControlInteraction.sessions());
   handleDeviceControl("stop-device-control-session", 1, (id) => deviceControlInteraction.stop(deviceControlIpcId(id)));
   handleDeviceControl("get-device-control-intro-seen", 0, () => store.getDeviceControlIntroSeen());
@@ -9156,6 +9282,7 @@ app.on("before-quit", (event) => {
 
 app.on("will-quit", () => {
   deviceControlIndicator.close();
+  deviceControlConfirmation.close();
   globalShortcut.unregisterAll();
   store?.stopEmbeddingModelDownload();
 });

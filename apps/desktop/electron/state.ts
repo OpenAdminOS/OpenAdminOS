@@ -1,3 +1,4 @@
+import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
 import type { GatewayRedactionContext } from "./gateway/redaction.js";
@@ -3048,6 +3049,17 @@ export class AppStateStore {
       id: `msg_${randomUUID()}`, conversationId: id, role: "user", content, status: "completed", createdAt: now,
     });
     return id;
+  }
+
+  recordDeviceControlConfirmation(entry: ConfirmationAudit): void {
+    const event: AuditLogEventSeed = {
+      id: randomUUID(), timestamp: this.clock().toISOString(), source: "device-control",
+      type: entry.outcome === "refused" ? "device-control.decision-refused" : "device-control.decision",
+      details: entry.outcome === "refused"
+        ? { outcome: entry.outcome, reason: entry.reason }
+        : { outcome: entry.outcome, requestId: entry.requestId, kind: entry.kind, decisionSource: entry.decisionSource },
+    };
+    this.recordAuditDurably([entry.outcome === "refused" ? event : gatewayAudit(event, entry.origin)]);
   }
 
   async recheckDeviceControlPermissions(id: string): Promise<void> {
