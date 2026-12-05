@@ -20,7 +20,7 @@ interface Pending<T> {
 
 class PendingDecisions<T extends { id: string; expiresAt: string }> {
   private readonly pending = new Map<string, Pending<T>>();
-  constructor(private readonly clock: SessionClock, private readonly changed: () => void, private readonly expired: string) {}
+  constructor(private readonly clock: SessionClock, private readonly changed: (id: string, pending: boolean) => void, private readonly expired: string) {}
 
   request(fields: DecisionFields<T>, sessionId: string): Promise<DeviceControlDecisionOutcome> {
     const id = randomUUID();
@@ -31,11 +31,11 @@ class PendingDecisions<T extends { id: string; expiresAt: string }> {
         if (!this.pending.delete(id)) return;
         cancel();
         resolve(outcome);
-        this.changed();
+        this.changed(id, false);
       };
       const cancel = this.clock.schedule(() => finish("timeout"), DEVICE_CONTROL_DECISION_MS);
       this.pending.set(id, { item, sessionId, finish });
-      this.changed();
+      this.changed(id, true);
     });
   }
 
@@ -43,7 +43,11 @@ class PendingDecisions<T extends { id: string; expiresAt: string }> {
     return [...this.pending.values()].map(({ item }) => structuredClone(item));
   }
 
-  decide(id: string, accepted: boolean, validate?: (item: T) => void): void {
+  get(id: string): T | undefined {
+    return this.pending.get(id)?.item;
+  }
+
+  decide(id: string, accepted: boolean, validate?: (item: T) => void, beforeDecision?: () => void): void {
     const pending = this.pending.get(id);
     if (!pending) throw new DeviceControlRefusal("decision-expired", this.expired);
     if (Date.parse(pending.item.expiresAt) <= this.clock.now()) {
@@ -51,6 +55,7 @@ class PendingDecisions<T extends { id: string; expiresAt: string }> {
       throw new DeviceControlRefusal("decision-expired", this.expired);
     }
     if (accepted) validate?.(pending.item);
+    beforeDecision?.();
     pending.finish(accepted ? "accept" : "reject");
   }
 
@@ -61,21 +66,45 @@ class PendingDecisions<T extends { id: string; expiresAt: string }> {
   }
 }
 
+type PendingKind = "approval" | "click" | "action" | "capture";
+
 export class DeviceControlInteraction {
   readonly approvals: PendingDecisions<DeviceControlApproval>;
   readonly clicks: PendingDecisions<DeviceControlClickConfirmation>;
   readonly actions: PendingDecisions<DeviceControlActionConfirmation>;
   readonly captures: PendingDecisions<DeviceControlCaptureConsent>;
+  private readonly decisionOrder = new Map<string, PendingKind>();
   private readonly permissions = new Map<string, { notice: DeviceControlPermissionNotice; required: Set<DeviceControlPermission> }>();
   private active?: ActiveDeviceControlSession;
   private stopActive?: (reason?: "app-quit") => Promise<void>;
   bounds?: Electron.Rectangle;
 
   constructor(private readonly changed: () => void, clock = systemClock) {
-    this.approvals = new PendingDecisions(clock, changed, "This Allow request has expired. Ask Chat to open the app or portal again.");
-    this.clicks = new PendingDecisions(clock, changed, "This portal request has expired. Ask Chat to open the portal again.");
-    this.actions = new PendingDecisions(clock, changed, "The confirmation expired. Ask Chat to prepare the action again.");
-    this.captures = new PendingDecisions(clock, changed, "The capture request expired. Ask Chat to try again.");
+    const track = (kind: PendingKind) => (id: string, pending: boolean) => {
+      if (pending) this.decisionOrder.set(id, kind);
+      else this.decisionOrder.delete(id);
+      changed();
+    };
+    this.approvals = new PendingDecisions(clock, track("approval"), "This Allow request has expired. Ask Chat to open the app or portal again.");
+    this.clicks = new PendingDecisions(clock, track("click"), "This portal request has expired. Ask Chat to open the portal again.");
+    this.actions = new PendingDecisions(clock, track("action"), "The confirmation expired. Ask Chat to prepare the action again.");
+    this.captures = new PendingDecisions(clock, track("capture"), "The capture request expired. Ask Chat to try again.");
+  }
+
+  get pendingDecisionCount(): number {
+    return this.decisionOrder.size;
+  }
+
+  nextDecision() {
+    const next = this.decisionOrder.entries().next().value;
+    if (!next) return;
+    const [id, kind] = next;
+    switch (kind) {
+      case "approval": return { kind, item: this.approvals.get(id)! };
+      case "click": return { kind, item: this.clicks.get(id)! };
+      case "action": return { kind, item: this.actions.get(id)! };
+      case "capture": return { kind, item: this.captures.get(id)! };
+    }
   }
 
   noticePermissions(origin: DeviceControlOrigin, permissions: DeviceControlPermissions, required: DeviceControlPermission): void {
@@ -170,12 +199,12 @@ export class DeviceControlInteraction {
     return result === "accept";
   }
 
-  decideAction(id: string, confirm: boolean, phrase?: string): void {
+  decideAction(id: string, confirm: boolean, phrase?: string, beforeDecision?: () => void): void {
     this.actions.decide(id, confirm, (item) => {
       if (item.requiresTypedPhrase && (!item.typedPhrase || phrase?.trim() !== item.typedPhrase)) {
         throw new DeviceControlRefusal("wrong-phrase", "Type the confirmation phrase exactly as shown, then confirm again.");
       }
-    });
+    }, beforeDecision);
   }
 
   async confirm(fields: DecisionFields<DeviceControlClickConfirmation>): Promise<boolean> {
@@ -214,7 +243,7 @@ export function deviceControlIpcDecision<T extends string>(value: unknown, accep
 export function deviceControlIpcPhrase(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value.trim())) {
-    throw new Error("The confirmation phrase is invalid. Type the phrase shown in Chat.");
+    throw new Error("The confirmation phrase is invalid. Type the phrase shown in the confirmation window.");
   }
   return value;
 }
