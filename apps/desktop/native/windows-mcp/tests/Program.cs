@@ -41,6 +41,31 @@ var tests = new (string Name, Action Run)[]
         var launches = ShellApps.SelectLiveCheckLaunches([(1u, "notepad.exe", 99L), (2u, "other.exe", 180L)], 100);
         True(!launches.Any());
     }),
+    ("a recorded direct child of the helper is allowed", () =>
+        Equal(false, BlockedByAncestry(3, _ => 100, [(3u, 100L)]))),
+    ("a window under a recorded launcher is allowed", () =>
+        Equal(false, BlockedByAncestry(4, pid => pid == 3 ? 100L : null, [(3u, 100L)]))),
+    ("an unrecorded direct child of the helper is refused", () =>
+        Equal(true, BlockedByAncestry(3, _ => 100, []))),
+    ("a recorded launch below an unrecorded direct child is refused", () =>
+        Equal(true, BlockedByAncestry(4, _ => 100, [(4u, 100L)]))),
+    ("a reused launcher PID is refused", () =>
+        Equal(true, BlockedByAncestry(4, _ => 101, [(3u, 100L)]))),
+    ("a launcher with an unreadable creation time is refused", () =>
+        Equal(true, BlockedByAncestry(4, _ => null, [(3u, 100L)]))),
+    ("an OpenAdminOS descendant outside the helper is refused", () =>
+        Equal(true, BlockedByAncestry(5, _ => 100, [(5u, 100L)]))),
+    ("the helper itself is refused", () =>
+        Equal(true, BlockedByAncestry(2, _ => 100, [(2u, 100L)]))),
+    ("an unrelated process is allowed", () =>
+        Equal(false, BlockedByAncestry(6, _ => null, []))),
+    ("launch history drops the oldest entry at its limit", () =>
+    {
+        var history = new LaunchHistory();
+        for (uint pid = 1; pid <= 65; pid++) history.Record(pid, 100);
+        Equal(64, history.Identities.Count);
+        True(history.Identities.SequenceEqual(Enumerable.Range(2, 64).Select(pid => ((uint)pid, 100L))));
+    }),
     ("live check handshake logs and reports the mode only with both opt-ins", () =>
     {
         const string variable = "OAOS_LIVE_CHECK";
@@ -282,6 +307,15 @@ var tests = new (string Name, Action Run)[]
         True(WindowCapture.Outline(new(100, 50, 120, 70), window, 100, 50) is null);
     }),
 };
+
+static bool BlockedByAncestry(uint pid, Func<uint, long?> creationTime,
+    IReadOnlyCollection<(uint Pid, long Created)> launches)
+{
+    const uint parent = 1;
+    const uint helper = 2;
+    var processes = new Dictionary<uint, uint> { [helper] = parent, [3] = helper, [4] = 3, [5] = parent };
+    return WindowPolicy.IsBlockedByAncestry(pid, processes, creationTime, helper, parent, launches);
+}
 
 int failures = 0;
 foreach (var (name, run) in tests)
