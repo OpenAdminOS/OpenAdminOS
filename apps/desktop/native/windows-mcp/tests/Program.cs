@@ -139,6 +139,31 @@ var tests = new (string Name, Action Run)[]
         DesktopFocus.AttachAndFocus(30, 10, 20, Attach, Focus);
         Equal("attach,focus,detach", string.Join(',', order));
     }),
+    ("typing by value reports the caret at the end when TextPattern selection succeeds", () =>
+    {
+        var range = new FakeTextRange();
+        var result = Desktop.ValueSetResult(() => range, () => { });
+        Equal(10, range.Start);
+        True(range.Selected);
+        Equal(true, result["ok"]?.GetValue<bool>());
+        Equal("end", result["caret"]?.GetValue<string>());
+    }),
+    ("typing by value reports an unchanged caret when TextPattern is absent", () =>
+    {
+        bool checkedInput = false;
+        var result = Desktop.ValueSetResult(() => null, () => checkedInput = true);
+        True(!checkedInput);
+        Equal(true, result["ok"]?.GetValue<bool>());
+        Equal("unchanged", result["caret"]?.GetValue<string>());
+    }),
+    ("typing by value still succeeds when TextPattern Select fails", () =>
+    {
+        var range = new FakeTextRange(failSelect: true);
+        var result = Desktop.ValueSetResult(() => range, () => { });
+        True(range.Selected);
+        Equal(true, result["ok"]?.GetValue<bool>());
+        Equal("unchanged", result["caret"]?.GetValue<string>());
+    }),
     ("allowed keys are exact", () =>
     {
         Equal(15, KeyRules.Keys.Count);
@@ -314,6 +339,37 @@ static void Equal<T>(T expected, T actual)
 {
     if (!EqualityComparer<T>.Default.Equals(expected, actual))
         throw new Exception($"Expected {expected}, received {actual}.");
+}
+
+internal sealed class FakeTextRange(bool failSelect = false) : ITextRange
+{
+    public int Start { get; private set; }
+    public bool Selected { get; private set; }
+
+    public void MoveEndpointByRange(TextRangeEndpoint endpoint, ITextRange range, TextRangeEndpoint targetEndpoint)
+    {
+        if (endpoint == TextRangeEndpoint.Start && ReferenceEquals(range, this) && targetEndpoint == TextRangeEndpoint.End)
+            Start = 10;
+    }
+
+    public void Select()
+    {
+        Selected = true;
+        if (failSelect) throw new System.Runtime.InteropServices.COMException();
+    }
+
+    public void UnusedClone() => throw new NotSupportedException();
+    public void UnusedCompare() => throw new NotSupportedException();
+    public void UnusedCompareEndpoints() => throw new NotSupportedException();
+    public void UnusedExpandToEnclosingUnit() => throw new NotSupportedException();
+    public void UnusedFindAttribute() => throw new NotSupportedException();
+    public void UnusedFindText() => throw new NotSupportedException();
+    public void UnusedGetAttributeValue() => throw new NotSupportedException();
+    public void UnusedGetBoundingRectangles() => throw new NotSupportedException();
+    public void UnusedGetEnclosingElement() => throw new NotSupportedException();
+    public void UnusedGetText() => throw new NotSupportedException();
+    public void UnusedMove() => throw new NotSupportedException();
+    public void UnusedMoveEndpointByUnit() => throw new NotSupportedException();
 }
 
 internal sealed class FakeDesktop : IDesktop

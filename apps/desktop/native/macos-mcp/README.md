@@ -88,7 +88,7 @@ The parent sends `notifications/oaos/overlay` with `params.windowId` to show the
 | `desktop_capture` | `windowId`, optional numeric `outline` | `{mimeType: "image/png", png, width, height}` with optional outline bounds and at most 1,600 pixels on the long edge. |
 | `desktop_focus` | `windowId` | `{ok: true}`. |
 | `desktop_invoke` | `windowId`, `elementId` | `{ok: true}`. |
-| `desktop_type` | `windowId`, `elementId`, `text` | `{ok: true}`. |
+| `desktop_type` | `windowId`, `elementId`, `text` | `{ok: true}`. A direct value set also returns `caret: "end"` if the caret moved to the end or `caret: "unchanged"` if the move was unsupported or failed. |
 | `desktop_key` | `windowId`, `key` | `{ok: true}`. Keys are Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete and Backspace. |
 | `desktop_scroll` | `windowId`, optional `elementId`, `direction` | `{ok: true}`. Directions are up, down, left and right. |
 | `desktop_list_apps` | None | `{apps}` with `appId`, `name` and `image`. |

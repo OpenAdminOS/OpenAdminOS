@@ -94,13 +94,14 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
         RequireSnapshot(target);
         var selected = elementId is int inputId ? RequireElement(target, inputId, true) : null;
+        JsonObject? result = null;
         switch (name)
         {
             case "desktop_invoke":
                 if (selected!.Element.ExplorerItem is { IsZip: true }) return BrowseArchive(target, selected, forKey: false);
                 Invoke(target, selected);
                 break;
-            case "desktop_type": Type(target, selected!, args.Text("text", Limits.TextLength)!); break;
+            case "desktop_type": result = Type(target, selected!, args.Text("text", Limits.TextLength)!); break;
             case "desktop_key":
                 var key = args.Text("key", 32)!;
                 var archive = Key(target, key, args.Number("confirmedElementId", true), liveCheckClose);
@@ -111,7 +112,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
 
         latest = null;
-        return Done();
+        return result ?? Done();
     }
 
     private static JsonObject Done() => new() { ["ok"] = true };
@@ -238,7 +239,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
     }
 
-    private void Type(Target target, SnapshotNode<IElement> selected, string text)
+    private JsonObject Type(Target target, SnapshotNode<IElement> selected, string text)
     {
         if (ExplorerView.IsExplorer(target))
             throw new Refusal("not-allowed", "Enter paths and text yourself in File Explorer.");
@@ -257,7 +258,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 value.SetValue(input);
             }
             finally { Marshal.FreeCoTaskMem(input); }
-            return;
+            return ValueSetResult(() => GetDocumentRange(node), () => BeforeElementInput(target, selected));
         }
 
         node.GetIsKeyboardFocusable(out int focusable);
@@ -269,6 +270,34 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Uia.RequireNonSecure(focused, target);
         BeforeElementInput(target, selected);
         DesktopInput.Type(target.Hwnd, text);
+        return Done();
+    }
+
+    private static ITextRange? GetDocumentRange(IElement node)
+    {
+        var pattern = Automation.Pattern<ITextPattern>(node, 10014);
+        if (pattern is null) return null;
+        pattern.GetDocumentRange(out nint documentRange);
+        return Com.Wrap<ITextRange>(documentRange);
+    }
+
+    internal static JsonObject ValueSetResult(Func<ITextRange?> getRange, Action beforeSelect)
+    {
+        var result = Done();
+        result["caret"] = "unchanged";
+        try
+        {
+            if (getRange() is not { } range) return result;
+            range.MoveEndpointByRange(TextRangeEndpoint.Start, range, TextRangeEndpoint.End);
+            beforeSelect();
+            range.Select();
+            result["caret"] = "end";
+        }
+        catch (Exception)
+        {
+            // The value was already set. Report the caret outcome without failing the tool.
+        }
+        return result;
     }
 
     private JsonObject? Key(Target target, string key, int? confirmedElementId, bool liveCheckClose)
