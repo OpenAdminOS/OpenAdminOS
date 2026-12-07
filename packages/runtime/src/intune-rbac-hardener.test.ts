@@ -20,6 +20,22 @@ const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune
 const agent = agentTemplateToRegistrySummary(manifest);
 const evidence = contosoHardenerEvidence();
 
+test("the bundled hardener defaults plan only the unassigned Server Operations role", () => {
+  const settings = Object.fromEntries(
+    (manifest.definition.settings ?? [])
+      .filter(setting => setting.default !== undefined)
+      .map(setting => [setting.id, setting.default]),
+  );
+  assert.equal(settings.steps, "server-operations-role");
+
+  const plan = buildPlan({ ...evidence, roleAssignments: [] }, settings);
+  assert.equal(plan.actions.length, 1);
+  const request = plan.actions[0]?.request;
+  assert.equal(request?.method, "POST");
+  assert.equal(request.path, "/deviceManagement/roleDefinitions");
+  assert.equal((request.body as { displayName: string }).displayName, "Server Operations (No Wipe)");
+});
+
 function context(writes: GraphRequestInput[], users = evidence.users): RunContext {
   const values = new Map([
     ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
