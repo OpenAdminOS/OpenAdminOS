@@ -6,6 +6,12 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added inline Windows MCP desktop approvals and action reviews in Chat, including capture previews and confirmation for Delete and Backspace in supported apps.
+
+- Added the Windows MCP desktop control core for Chat, with per-app Allow, action review, and a Stop control. Live desktop use remains gated on Windows verification.
+
+- Added the Windows MCP native desktop helper with window snapshots, capture, input safeguards, and a visible Stop control ahead of Chat integration. The helper resolves File Explorer items with hidden extensions and refuses scripts and shortcuts.
+
 - Added Marketplace install review, Chat portal approvals, active session controls, and IT policy details for Windows MCP and macOS MCP.
 - Added the dormant Windows and macOS portal control core with per-organization browser profiles, managed policy, and standard write review.
 - Added the desktop host for Windows MCP and macOS MCP installs, portal approvals, and Stop controls. Live portal use remains gated on platform verification.
@@ -16,6 +22,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Clarified Windows MCP desktop permissions in Marketplace and made active session status and typed confirmations easier to read in Chat.
+
 - Made the portal approval countdown shorter and the active-session Stop control more compact in Chat.
 - Intune RBAC Hardener now plans the Server Operations (No Wipe) role by default, so a first run shows a change to review instead of failing. Nothing is written until you confirm it.
 
@@ -24,6 +32,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ### Fixed
 
 - Fixed script agents ignoring their manifest setting defaults on normal runs.
+- Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
 - Fixed agent runs hanging until they were stopped when a Microsoft Graph response stalled mid-download. The request now times out and retries like other Graph timeouts.
 - Fixed Marketplace-installed script agents, such as the Intune RBAC auditor and hardener, failing with a missing entrypoint error.
 - Fixed Marketplace silently showing an outdated agent list when its registry source cannot be refreshed. It now names the source, shows the refresh error, and links to the setting that changes it.

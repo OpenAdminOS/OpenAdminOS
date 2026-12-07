@@ -1,3 +1,4 @@
+import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -999,5 +1000,57 @@ it("does not dispatch a Chat request if a previously local Ollama alias cannot b
     const result = await new IntuneChatService(host).streamIntuneChatMessage({ content: QUESTION }, () => undefined);
     assert.match(result.assistantMessage.error ?? "", /still runs on this device/);
     assert.equal(calls, 0);
+  });
+});
+
+it("offers device writes in no-organization Chat and requires hosted send approval", async () => {
+  await withStore(async store => {
+    store.setChatInvestigationMode("always-agentic", new Date().toISOString());
+    const host = chatHost(store, []);
+    host.read = async () => ({ activeProviderId: "anthropic", installedAgents: [], tenants: [] });
+    host.desktopChatMode = async () => "write";
+    const content = "Delete the selected item in this desktop app.";
+    const tool = "mcp__windows__desktop_invoke";
+    let executions = 0;
+    let completions = 0;
+    host.desktopChatContext = async () => ({
+      mode: "write", tools: desktopToolDefinitions("write"),
+      async call(_tool, _params, _signal, waiting) {
+        executions++;
+        waiting?.("Waiting for the admin to confirm this action in OpenAdminOS.");
+        throw new Error("The admin cancelled this action.");
+      },
+    });
+    host.buildLlm = async () => ({
+      available: true,
+      async complete({ prompt, system }) {
+        assert.match(system ?? "", /This question is about this device/);
+        if (completions++ === 0) return { text: JSON.stringify({ tool, params: { windowId: "fixture-window", elementId: 1 } }), model: claude.defaultModel! };
+        assert.match(prompt, /Waiting for the admin to confirm this action in OpenAdminOS/);
+        assert.match(prompt, /The admin cancelled this action/);
+        return { text: JSON.stringify({ final: true, answer: "The action was cancelled." }), model: claude.defaultModel! };
+      },
+      async *stream() {},
+    });
+    const service = new IntuneChatService(host);
+    assert.deepEqual(await service.previewIntuneChatSend({ content }), { reachesModel: true });
+    await assert.rejects(service.streamIntuneChatMessage({ content }, () => {}), /Hosted provider confirmation is required/);
+    const approved = {
+      content,
+      hostedProviderConsent: {
+        noTenant: true as const, providerId: "anthropic" as const, model: claude.defaultModel,
+        acknowledgedAt: new Date().toISOString(),
+      },
+    };
+    const result = await service.streamIntuneChatMessage(approved, () => {});
+    assert.equal(result.assistantMessage.content, "The action was cancelled.");
+    assert.equal(executions, 1);
+    assert.equal(completions, 2);
+    assert.equal(result.assistantMessage.toolTrace?.[0]?.tool, tool);
+
+    const scheduled = await service.streamIntuneChatMessage(approved, () => {}, { scheduledConsent: () => true });
+    assert.match(scheduled.assistantMessage.content, /cannot perform tenant changes/i);
+    assert.equal(executions, 1);
+    assert.equal(completions, 2);
   });
 });

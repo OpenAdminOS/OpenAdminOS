@@ -1,3 +1,6 @@
+import { DesktopControlSession } from "./device-control/desktop/session.js";
+import { desktopHelperPath, WindowsMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";
+import { desktopToolDefinitions } from "./device-control/desktop/tools.js";
 import { createDeviceControl } from "./device-control/index.js";
 import type { DeviceControlInteraction } from "./device-control/interaction.js";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
@@ -266,6 +269,7 @@ import {
   managedProviderAllowed,
   managedPublicReferenceAllowed,
   type ManagedPolicyStatus,
+  type ManagedPolicyValues,
   type EffectiveNovaProfile,
   type NovaProfile,
   type NovaProfileView,
@@ -350,7 +354,7 @@ import {
 import { IntuneChatService, chatToolUseStatus, type IntuneChatStreamOptions } from "./intune-chat/service.js";
 import { mcpChatServerOf, mcpChatToolName, mcpPrivateTermsForTenant, type McpChatContext, type McpChatServer, type McpChatTool } from "./intune-chat/tools.js";
 import { TenantValueIndex } from "./intune-chat/tenant-values.js";
-import { effectivePortalMode, effectivePortals, eligiblePortalMode, VERIFIED_DEVICE_CONTROL_PLATFORMS } from "./device-control/policy.js";
+import { effectiveDesktopMode, effectivePortalMode, effectivePortals, eligibleDesktopMode, eligiblePortalMode, VERIFIED_DESKTOP_CONTROL_PLATFORMS, VERIFIED_DEVICE_CONTROL_PLATFORMS } from "./device-control/policy.js";
 import { portalToolDefinitions } from "./device-control/tools.js";
 import { LOCAL_MCP_CATALOG, MCP_CATALOG, mcpHost, type LocalMcpCatalogEntry, type McpCatalogEntry } from "./mcp/catalog.js";
 import type { ConnectSophosInput, PrepareSophosChangeInput } from "@openadminos/agent-sdk";
@@ -364,7 +368,7 @@ import { runSplashtopRead } from "./splashtop/reads.js";
 import { SplashtopService } from "./splashtop/service.js";
 import { listSplashtopChangeTargets } from "./splashtop/targets.js";
 import { MemorySplashtopTokenStore, SafeStorageSplashtopTokenStore, type SplashtopTokenStore } from "./splashtop/token-store.js";
-import type { PortalChatContext, SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
+import type { DesktopChatContext, PortalChatContext, SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
 import { isAllowedTool, McpHost, type McpToolInfo } from "./mcp/host.js";
 import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
@@ -1754,6 +1758,10 @@ export interface AppStateStoreOptions {
   deviceControlPlatform?: NodeJS.Platform;
   deviceControlInteraction?: DeviceControlInteraction;
   deviceControlCapture?: boolean;
+  desktopControlEnvironment?: Pick<HelperOptions, "isPackaged" | "appPath"> & {
+    isAppFocused(): boolean;
+    readPolicy?(): Promise<ManagedPolicyValues | undefined>;
+  };
   /** The IT policy file read at launch (managed-policy.ts). Enforced here, whatever the renderer shows. */
   managedPolicy?: ManagedPolicyStatus;
   /** Test hook: fixture transport for the Sophos Central API. */
@@ -1944,6 +1952,9 @@ export class AppStateStore {
   private readonly mcpUninstalls = new Map<string, number>();
   private readonly deviceControlInteraction?: DeviceControlInteraction;
   private readonly deviceControlCapture: boolean;
+  private readonly desktopControlEnvironment: AppStateStoreOptions["desktopControlEnvironment"];
+  private desktopController?: { key: string; eligible(state: PersistedState): boolean; session: DesktopControlSession };
+  private deviceControlQuitting = false;
   private portalController?: {
     key: string;
     tenantId: string;
@@ -2101,6 +2112,7 @@ export class AppStateStore {
     }
     this.deviceControlInteraction = typeof options === "string" ? undefined : options.deviceControlInteraction;
     this.deviceControlCapture = typeof options !== "string" && options.deviceControlCapture === true;
+    this.desktopControlEnvironment = typeof options === "string" ? undefined : options.desktopControlEnvironment;
     this.deviceControlPlatform = (typeof options === "string" ? undefined : options.deviceControlPlatform) ?? process.platform;
     this.mcpCatalog = (typeof options === "string" ? undefined : options.mcpCatalog) ?? MCP_CATALOG;
     this.managedPolicy = typeof options === "string" ? undefined : options.managedPolicy;
@@ -2166,6 +2178,8 @@ export class AppStateStore {
       listMcpServers: () => host.listMcpServers(),
       sophosChatContext: (tenant) => host.sophosChatContext(tenant),
       portalChatContext: (tenant, conversationId, provider) => host.portalChatContext(tenant, conversationId, provider),
+      desktopChatContext: (conversationId, provider) => host.desktopChatContext(conversationId, provider),
+      desktopChatMode: async () => (await host.desktopChatConfiguration())?.mode,
       splashtopChatContext: (tenant) => host.splashtopChatContext(tenant),
       recordHostedProviderConsent: (consent) => host.recordHostedProviderConsent(consent),
       appVersion: this.appVersion,
@@ -2799,7 +2813,12 @@ export class AppStateStore {
         enabled: installed?.enabled === true,
         installedAt: installed?.installedAt,
         availableOnThisDevice: entry.platform === this.deviceControlPlatform,
-        blockedByIt: mode === "off",
+        blockedByIt: mode === "off" && (entry.id !== "windows" || effectiveDesktopMode(entry.id, this.managedPolicy?.values) === "off"),
+        ...(entry.id === "windows" ? {
+          desktopMode: effectiveDesktopMode(entry.id, this.managedPolicy?.values),
+          ...(!this.deviceControlCapture && !VERIFIED_DESKTOP_CONTROL_PLATFORMS.includes(entry.id)
+            ? { desktopUnavailableReason: "Chat desktop control is pending platform verification. Check for an OpenAdminOS update." } : {}),
+        } : {}),
         ...(!this.deviceControlCapture && !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(entry.id)
           ? { portalUnavailableReason: "Chat portal control is pending platform verification. Check for an OpenAdminOS update." } : {}),
         portals: entry.portals.filter((portal) => allowedPortals.some((allowed) => allowed === portal.id)),
@@ -2809,7 +2828,92 @@ export class AppStateStore {
     return [...remote, ...local];
   }
 
+  private permittedDesktop(persisted: PersistedState, policy = this.managedPolicy?.values) {
+    if (this.deviceControlQuitting) return undefined;
+    const install = persisted.mcpServers?.windows;
+    const environment = this.desktopControlEnvironment;
+    const activeTenant = persisted.tenants.find(tenant => tenant.id === persisted.activeTenantId);
+    return eligibleDesktopMode({
+      platform: this.deviceControlPlatform, installed: install !== undefined, enabled: install?.enabled === true,
+      helperExists: !!environment && existsSync(desktopHelperPath(environment)),
+      pilot: Boolean(activeTenant && isLegacySampleTenant(activeTenant)), policy,
+      capture: this.deviceControlCapture,
+    });
+  }
+
+  private async desktopChatConfiguration() {
+    const interaction = this.deviceControlInteraction;
+    const environment = this.desktopControlEnvironment;
+    const appDataDir = this.userDataPath;
+    if (!interaction || !environment || !appDataDir || this.deviceControlCapture) return;
+    const state = await this.read();
+    if (!this.permittedDesktop(state)) return;
+    const readPolicy = async () => environment.readPolicy ? await environment.readPolicy() : this.managedPolicy?.values;
+    const policy = await readPolicy().catch((): ManagedPolicyValues => ({ windowsMcp: { desktop: "off" } }));
+    const mode = this.permittedDesktop(state, policy ?? {});
+    if (mode) return { state, interaction, environment, appDataDir, readPolicy, policy, mode };
+  }
+
+  private async desktopChatContext(
+    conversationId: string, provider: DeviceControlApproval["provider"],
+  ): Promise<DesktopChatContext | undefined> {
+    const configuration = await this.desktopChatConfiguration();
+    if (!configuration) return;
+    const { state, interaction, environment, appDataDir, readPolicy, policy, mode } = configuration;
+    const blockedApps = policy?.windowsMcp?.blockedApps ?? [];
+    const policyKey = (values: ManagedPolicyValues | undefined) =>
+      JSON.stringify([effectiveDesktopMode("windows", values), values?.windowsMcp?.blockedApps ?? []]);
+    const expectedPolicy = policyKey(policy);
+    const tenantId = state.activeTenantId;
+    const key = JSON.stringify([tenantId, conversationId, provider, expectedPolicy]);
+    const tools = desktopToolDefinitions(mode);
+    const eligible = (latest = this.lastReadSnapshot) =>
+      latest?.activeTenantId === tenantId && latest !== undefined && this.permittedDesktop(latest, policy ?? {}) === mode;
+    return {
+      mode, tools,
+      call: async (tool, params, signal, waiting) => {
+        signal?.throwIfAborted();
+        if (!eligible(await this.read())) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
+        while (this.portalController || (this.desktopController && this.desktopController.key !== key)) {
+          if (this.portalController) await this.portalController.stop();
+          else await this.desktopController?.session.stop("replaced");
+          signal?.throwIfAborted();
+        }
+        if (!eligible()) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Start a new Chat turn.");
+        let session = this.desktopController?.session;
+        if (!session) {
+          const created = new DesktopControlSession({
+            mode, interaction, appDataDir, provider, conversationId, eligible,
+            isAppFocused: environment.isAppFocused,
+            verifyPolicy: async () => policyKey(await readPolicy()) === expectedPolicy,
+            startHelper: () => WindowsMcpHelperClient.start({
+              ...environment, blockedApps,
+            }),
+            audit: event => this.recordAuditDurably([event]),
+            onStopped: () => { if (this.desktopController?.session === created) this.desktopController = undefined; },
+          });
+          session = created;
+          this.desktopController = { key, eligible, session };
+        }
+        const ownedSession = session;
+        const abort = () => { void ownedSession.stop("chat-cancelled").catch(error => console.error("[device-control] Desktop stop failed", error)); };
+        signal?.addEventListener("abort", abort, { once: true });
+        try {
+          return await session.call(tool.slice("mcp__windows__".length), params, waiting);
+        } finally {
+          signal?.removeEventListener("abort", abort);
+        }
+      },
+    };
+  }
+
+  stopDeviceControlForQuit(): Promise<void> | undefined {
+    this.deviceControlQuitting = true;
+    return this.desktopController?.session.stop("app-quit") ?? this.portalController?.stop("app-quit");
+  }
+
   private permittedPortal(persisted: PersistedState, tenantId?: string) {
+    if (this.deviceControlQuitting) return;
     const entry = LOCAL_MCP_CATALOG.find((local) => local.platform === this.deviceControlPlatform);
     if (!entry || !tenantId || persisted.activeTenantId !== tenantId) return;
     const tenant = persisted.tenants.find((candidate) => candidate.id === tenantId);
@@ -2842,7 +2946,7 @@ export class AppStateStore {
     let core: ReturnType<typeof createDeviceControl> | undefined;
     let requestId: string | undefined;
     let stopping: Promise<void> | undefined;
-    let active: ActiveDeviceControlSession | undefined;
+    let active: Extract<ActiveDeviceControlSession, { surface: "portal" }> | undefined;
     const pendingRegistrations = new Set<Promise<unknown>>();
     const stillEligible = () => {
       const current = this.lastReadSnapshot && this.permittedPortal(this.lastReadSnapshot, tenant.id);
@@ -2876,7 +2980,9 @@ export class AppStateStore {
         requestId = request.sessionId;
         if (!stillEligible()) return false;
         return interaction.approve({
-          sessionId: request.sessionId, mcp, portal: { id: request.portal, name: PORTAL_NAMES[request.portal] },
+          sessionId: request.sessionId, mcp, surface: "portal",
+          target: { kind: "portal", id: request.portal, name: PORTAL_NAMES[request.portal] },
+          portal: { id: request.portal, name: PORTAL_NAMES[request.portal] },
           mode, organization: { id: organization.id, name: organization.name }, provider, conversationId,
         });
       },
@@ -2891,21 +2997,23 @@ export class AppStateStore {
           return;
         }
         active = {
-          id: session.id, mcp, mode, organization: { id: organization.id, name: organization.name }, conversationId,
+          id: session.id, mcp, mode, surface: "portal",
+          target: { kind: "portal", id: session.portal, name: PORTAL_NAMES[session.portal] }, organization: { id: organization.id, name: organization.name }, conversationId,
           portal: { id: session.portal, name: PORTAL_NAMES[session.portal] }, startedAt: session.startedAt,
         };
-        interaction.setSession(active, () => stop("stopped-by-admin"), session.windowBounds);
+        interaction.setSession(active, reason => stop(reason ?? "stopped-by-admin"), session.windowBounds);
       },
     });
     const run = async (tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]> => {
       signal?.throwIfAborted();
-      while (this.portalController && this.portalController !== owner) {
-        if (this.portalController.key === key) return this.portalController.run(tool, params, signal);
+      while (this.desktopController || (this.portalController && this.portalController !== owner)) {
+        if (this.portalController?.key === key) return this.portalController.run(tool, params, signal);
         if (tool !== "portal_open") throw new DeviceControlRefusal("no-session", "Open and allow a portal in this Chat first.");
-        await this.portalController.stop();
+        if (this.desktopController) await this.desktopController.session.stop("replaced");
+        else await this.portalController?.stop();
         signal?.throwIfAborted();
       }
-      if (stopping) {
+      if (stopping || this.deviceControlQuitting) {
         throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask Chat to open the portal again.");
       }
       if (!core || this.portalController !== owner) {
@@ -2950,7 +3058,8 @@ export class AppStateStore {
       const os = entry.platform === "win32" ? "Windows" : "macOS";
       throw new Error(`${entry.name} runs on ${os}. Install it from the Marketplace on a ${os} device.`);
     }
-    if (effectivePortalMode(entry.id, this.managedPolicy?.values) === "off") {
+    if (effectivePortalMode(entry.id, this.managedPolicy?.values) === "off" &&
+        (entry.id !== "windows" || effectiveDesktopMode(entry.id, this.managedPolicy?.values) === "off")) {
       throw new ManagedPolicyError(`${entry.name} portal control is blocked by IT. Ask IT to enable it.`);
     }
   }
@@ -4457,8 +4566,9 @@ export class AppStateStore {
       }),
     };
     const portal = this.permittedPortal(persisted, persisted.activeTenantId);
-    state.deviceControlToolsOffered = Boolean(portal && state.chatToolUse?.available &&
-      (this.deviceControlCapture || VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(portal.entry.id)));
+    state.deviceControlToolsOffered = Boolean(state.chatToolUse?.available &&
+      (this.permittedDesktop(persisted) ||
+        (portal && (this.deviceControlCapture || VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(portal.entry.id)))));
     if (persisted.activeModelByProviderId) {
       state.activeModelByProviderId = persisted.activeModelByProviderId;
     }
@@ -11069,6 +11179,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       const controller = this.portalController;
       if (controller && !this.permittedPortal(state, controller.tenantId)) {
         void controller.stop("organization-changed").catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
+      }
+      const desktop = this.desktopController;
+      if (desktop && !desktop.eligible(state)) {
+        void desktop.session.stop("policy-changed").catch(error => console.error("[device-control] Desktop stop failed", error));
       }
       this.recordAuditLogSafely(state);
       if (this.migrationAuditInFlight) {

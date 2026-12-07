@@ -1,0 +1,246 @@
+using System.Runtime.InteropServices;
+
+namespace Oaos.WindowsMcp;
+
+internal interface ITreeSource<T> where T : class
+{
+    Element Read(T node, int id, int? parentId);
+    T? Child(T node);
+    T? Sibling(T node);
+}
+
+internal sealed record SnapshotNode<T>(T Node, Element Element) where T : class;
+
+internal static class SnapshotCompactor
+{
+    internal static (SnapshotNode<T>[] Nodes, bool Truncated) Read<T>(
+        ITreeSource<T> source, T root, Func<int> nextId, int maxCount = Limits.ElementCount,
+        int maxDepth = Limits.ElementDepth) where T : class
+    {
+        var nodes = new List<SnapshotNode<T>>();
+        bool truncated = false;
+        int scanned = 0;
+        Visit(root, 0, null);
+        return (nodes.ToArray(), truncated);
+
+        void Visit(T node, int depth, int? parent)
+        {
+            if (++scanned > maxCount || depth > maxDepth)
+            {
+                truncated = true;
+                return;
+            }
+            Element element = source.Read(node, nextId(), parent);
+            nodes.Add(new(node, element));
+            if (element.Secure) return;
+            for (var child = source.Child(node); child is not null; child = source.Sibling(child))
+            {
+                Visit(child, depth + 1, element.Id);
+                if (truncated && (scanned > maxCount || depth >= maxDepth)) break;
+            }
+        }
+    }
+}
+
+internal sealed class Automation
+{
+    private readonly IAutomation api = Com.Create<IAutomation>(
+        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation).GUID);
+
+    internal IElement Root(nint hwnd)
+    {
+        api.ElementFromHandle(hwnd, out nint root);
+        return Com.Wrap<IElement>(root) ?? throw Refusal.Stale();
+    }
+
+    internal ITreeWalker Walker(bool raw)
+    {
+        nint walker;
+        if (raw) api.GetRawViewWalker(out walker);
+        else api.GetControlViewWalker(out walker);
+        return Com.Wrap<ITreeWalker>(walker) ?? throw Refusal.Unavailable();
+    }
+
+    internal IElement? Focused()
+    {
+        api.GetFocusedElement(out nint value);
+        return Com.Wrap<IElement>(value);
+    }
+
+    internal IElement? At(Point point)
+    {
+        api.ElementFromPoint(point, out nint value);
+        return Com.Wrap<IElement>(value);
+    }
+
+    internal bool Same(IElement a, IElement b)
+    {
+        api.CompareElements(a, b, out int same);
+        return same != 0;
+    }
+
+    internal void RequireOwned(IElement element, Target target)
+    {
+        element.GetProcessId(out int owner);
+        element.GetNativeWindowHandle(out nint hwnd);
+        if (owner != target.Pid || (hwnd != 0 && Win32.GetAncestor(hwnd, 2) != target.Hwnd))
+            throw Refusal.Stale();
+    }
+
+    internal bool Within(IElement element, nint hwnd)
+    {
+        var walker = Walker(true);
+        var root = Root(hwnd);
+        IElement? node = element;
+        for (int depth = 0; depth <= 64 && node is not null; depth++)
+        {
+            node.GetNativeWindowHandle(out nint owner);
+            if (owner == hwnd || Same(node, root)) return true;
+            walker.GetParentElement(node, out nint parent);
+            node = Com.Wrap<IElement>(parent);
+        }
+        return false;
+    }
+
+    internal void RequireNonSecure(IElement element, Target target)
+    {
+        var walker = Walker(true);
+        var root = Root(target.Hwnd);
+        IElement? node = element;
+        for (int depth = 0; depth <= 64 && node is not null; depth++)
+        {
+            RequireOwned(node, target);
+            node.GetIsPassword(out int password);
+            if (password != 0) throw Refusal.Secure();
+            if (Same(node, root)) return;
+            walker.GetParentElement(node, out nint parent);
+            node = Com.Wrap<IElement>(parent);
+        }
+        throw Refusal.Stale();
+    }
+
+    internal static T? Pattern<T>(IElement element, int pattern) where T : class
+    {
+        var iid = typeof(T).GUID;
+        int status = element.GetCurrentPatternAs(pattern, in iid, out nint value);
+        if (status == unchecked((int)0x80040201)) throw Refusal.Stale();
+        if (status < 0 || value == 0) return null;
+        return Com.Wrap<T>(value);
+    }
+
+    internal static bool? Toggle(IElement element)
+    {
+        var pattern = Pattern<ITogglePattern>(element, 10015);
+        if (pattern is null) return null;
+        pattern.GetState(out int state);
+        return state == 2 ? null : state == 1;
+    }
+
+    internal static bool? Selected(IElement element)
+    {
+        var pattern = Pattern<ISelectionPattern>(element, 10010);
+        if (pattern is null) return null;
+        pattern.GetIsSelected(out int state);
+        return state != 0;
+    }
+
+    internal static bool? Expanded(IElement element)
+    {
+        var pattern = Pattern<IExpandPattern>(element, 10005);
+        if (pattern is null) return null;
+        pattern.GetState(out int state);
+        return state == 3 ? null : state > 0;
+    }
+}
+
+internal sealed class AutomationTree(Automation automation, Target target) : ITreeSource<IElement>
+{
+    private readonly ITreeWalker walker = automation.Walker(false);
+    private readonly ExplorerView? explorer = ExplorerView.IsExplorer(target) ? ExplorerView.Read(target) : null;
+
+    internal static readonly string[] Roles =
+    [
+        "button", "calendar", "checkbox", "combobox", "edit", "hyperlink", "image", "list-item", "list",
+        "menu", "menu-bar", "menu-item", "progress-bar", "radio-button", "scroll-bar", "slider", "spinner",
+        "status-bar", "tab", "tab-item", "text", "toolbar", "tooltip", "tree", "tree-item", "custom", "group",
+        "thumb", "data-grid", "data-item", "document", "split-button", "window", "pane", "header", "header-item",
+        "table", "title-bar", "separator", "semantic-zoom", "app-bar"
+    ];
+
+    internal static string ReadRole(IElement node)
+    {
+        node.GetControlType(out int type);
+        return type >= 50000 && type < 50000 + Roles.Length ? Roles[type - 50000] : "custom";
+    }
+
+    public Element Read(IElement node, int id, int? parentId)
+    {
+        automation.RequireOwned(node, target);
+        node.GetIsPassword(out int password);
+        node.GetBoundingRectangle(out Rect bounds);
+        node.GetIsEnabled(out int enabled);
+        node.GetHasKeyboardFocus(out int focused);
+        string role = ReadRole(node);
+        string name = "";
+        string? value = null;
+        string? explorerName = null;
+        if (password == 0)
+        {
+            node.GetName(out nint nameBstr);
+            string rawName = Com.TakeBstr(nameBstr);
+            name = Limits.Cap(rawName);
+            if (name == rawName) explorerName = rawName;
+            var pattern = Automation.Pattern<IValuePattern>(node, 10002);
+            if (pattern is not null)
+            {
+                node.GetIsPassword(out password);
+                if (password == 0)
+                {
+                    pattern.GetCurrentValue(out nint valueBstr);
+                    value = Limits.Cap(Com.TakeBstr(valueBstr), 512);
+                }
+            }
+        }
+        bool secure = password != 0;
+        ExplorerItem? item = null;
+        string? itemType = null;
+        if (!secure && ExplorerView.IsExplorer(target) && ExplorerRules.IsItem(role))
+        {
+            node.GetItemType(out nint typeName);
+            string label = Limits.Cap(Com.TakeBstr(typeName));
+            if (label.Length > 0) itemType = label;
+            if (explorerName is not null && explorer is not null && automation.Within(node, explorer.Hwnd))
+                item = explorer.Resolve(explorerName);
+            itemType ??= item is null ? null : item.Folder ? "folder" : item.Extension ?? "file";
+        }
+        return new(id, parentId, role, secure ? "" : name, secure ? null : value,
+            new States(enabled != 0, focused != 0, secure ? null : Automation.Selected(node),
+                secure ? null : Automation.Expanded(node), secure ? null : Automation.Toggle(node)),
+            bounds, secure, item?.Name, item?.Extension) { ExplorerItem = item, ItemType = itemType };
+    }
+
+    public IElement? Child(IElement node)
+    {
+        walker.GetFirstChildElement(node, out nint child);
+        return OwnedSibling(child);
+    }
+
+    public IElement? Sibling(IElement node)
+    {
+        walker.GetNextSiblingElement(node, out nint sibling);
+        return OwnedSibling(sibling);
+    }
+
+    private IElement? OwnedSibling(nint pointer)
+    {
+        for (int skipped = 0; skipped < 32; skipped++)
+        {
+            if (Com.Wrap<IElement>(pointer) is not { } node) return null;
+            node.GetProcessId(out int owner);
+            if (owner == target.Pid) return node;
+            walker.GetNextSiblingElement(node, out pointer);
+        }
+        if (pointer != 0) Marshal.Release(pointer);
+        return null;
+    }
+}

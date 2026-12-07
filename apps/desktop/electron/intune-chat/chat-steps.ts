@@ -10,7 +10,7 @@ import type {
 
 import { asksAboutMicrosoftRoadmap, definitionForResource, planChatContext } from "./planner.js";
 import { normalizeSourceUrl } from "../../src/shared/chat-steps.js";
-import { isMcpChatToolName, isPortalChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
+import { isMcpChatToolName, isPortalChatToolName, isDesktopChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
 import { isSplashtopReadTool } from "../splashtop/reads.js";
 import { MCP_CATALOG } from "../mcp/catalog.js";
 
@@ -448,6 +448,7 @@ export function toolStepStart(
   mcp: McpChatTool | undefined,
   modelLabel: string,
 ): Omit<IntuneChatStep, "id" | "status" | "startedAt"> {
+  if (isDesktopChatToolName(tool)) return { kind: "tool", title: "Using Windows MCP", origin: "device", originLabel: ON_DEVICE };
   if (isPortalChatToolName(tool)) {
     return { kind: "tool", title: "Using the managed portal", origin: "device", originLabel: ON_DEVICE };
   }
@@ -527,6 +528,12 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
       ? { status: "failed", title: "Splashtop read failed", detail: `${what} · ${entry.error}`, durationMs }
       : { status: "completed", title: "Read Splashtop", detail: `${what} · ${entry.resultSummary}`, durationMs };
   }
+  if (isDesktopChatToolName(entry.tool)) return {
+    status: entry.error ? "failed" : "completed",
+    title: entry.error ? "Windows MCP stopped this action" : "Used Windows MCP",
+    detail: entry.error ?? entry.resultSummary,
+    durationMs,
+  };
   if (isPortalChatToolName(entry.tool)) {
     return {
       status: entry.error ? "failed" : "completed",
@@ -551,6 +558,9 @@ export function toolStepHooks(steps: ChatStepRecorder, mcp: McpChatContext | und
     },
     sending(tool: IntuneChatInvestigationToolName, params: Record<string, unknown>): void {
       if (current) steps.update(current, toolStepSending(tool, params, mcp?.tools.find((entry) => entry.name === tool)));
+    },
+    waiting(message: string): void {
+      if (current) steps.update(current, { title: "Waiting for desktop confirmation", detail: message });
     },
     finish(entry: IntuneChatToolTraceEntry): void {
       if (current) steps.finish(current, toolStepFinish(entry, Boolean(mcp?.tools.find((tool) => tool.name === entry.tool)?.itemIds?.params?.length)));
@@ -609,6 +619,7 @@ function midSentenceLabel(label: string): string {
 /** The plain decision of a tool call, such as "Chose to ask Microsoft Learn" or "Chose to query cached managed devices". */
 export function toolDecision(tool: IntuneChatInvestigationToolName, params: unknown, mcp: McpChatTool | undefined): string {
   if (isPortalChatToolName(tool)) return "Chose to use the managed portal";
+  if (isDesktopChatToolName(tool)) return "Chose to use Windows MCP";
   if (isMcpChatToolName(tool)) return `Chose to ask ${mcp?.serverName ?? "an MCP server"}`;
   if (isSophosReadTool(tool)) return "Chose to read Sophos Central";
   if (isSplashtopReadTool(tool)) return `Chose to read Splashtop ${splashtopToolLabel(tool)}`;

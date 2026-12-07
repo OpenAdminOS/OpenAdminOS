@@ -171,7 +171,7 @@ import {
   selfTrainingCandidateFromPrompt,
   type PlannedChatContext,
 } from "./planner.js";
-import { executeIntuneChatTool, isTenantTool, mcpPrivateTermsForTenant, type IntuneChatToolContext, type McpChatContext, type SplashtopChatContext, type SophosChatContext, type PortalChatContext } from "./tools.js";
+import { executeIntuneChatTool, isTenantTool, mcpPrivateTermsForTenant, type IntuneChatToolContext, type McpChatContext, type SplashtopChatContext, type SophosChatContext, type PortalChatContext, type DesktopChatContext } from "./tools.js";
 import {
   CitationRegistry,
   MICROSOFT_GRAPH,
@@ -233,6 +233,12 @@ const NO_TENANT_SCOPE: TenantRecord = Object.freeze({
 
 const NO_TENANT_GRAPH_REFUSAL =
   "No organization is active, so Chat reads no tenant data. Connect Microsoft 365 to answer this.";
+
+function asksAboutThisDesktop(content: string): boolean {
+  if (/\b(?:desktop app|file explorer|start menu|open windows)\b/i.test(content)) return true;
+  return /\b(?:windows mcp|(?:this|my|local) (?:windows (?:device|pc)|device|pc|computer|desktop))\b/i.test(content) &&
+    !/\b(?:tenant|intune|entra|defender for endpoint|managed devices)\b/i.test(content);
+}
 
 function asksForManagedPortal(content: string): boolean {
   return /\b(?:portal|(?:windows|macos) mcp)\b/i.test(content);
@@ -536,6 +542,8 @@ export interface ChatServiceHost {
    */
   splashtopChatContext?(tenant: TenantRecord): Promise<SplashtopChatContext | undefined>;
   /** Managed portal tools for this conversation and model destination. */
+  desktopChatMode?(): Promise<"read" | "write" | undefined>;
+  desktopChatContext?(conversationId: string, provider: DeviceControlApproval["provider"]): Promise<DesktopChatContext | undefined>;
   portalChatContext?(tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"]): Promise<PortalChatContext | undefined>;
   /** Appends a hosted-provider consent to the audit log. The Chat database keeps it either way. */
   recordHostedProviderConsent?(record: HostedProviderConsentAuditRecord): void;
@@ -2292,14 +2300,22 @@ export class IntuneChatService {
     // before any model call, so those questions keep the refresh before the answer.
     // With nothing connected, an explicit docs request is not left to the model's classification.
     const docsWithoutTenant = noTenant && !planned.hasWriteIntent && isExplicitDocsRequest(content);
+    const desktop = toolsOffered && provider
+      ? await this.host.desktopChatContext?.(conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const desktopQuestion = Boolean(desktop && asksAboutThisDesktop(content));
     const roadmapQuestion = asksAboutMicrosoftRoadmap(content);
     // A local model never writes the answer to a question code has computed: code renders it, with no model
     // call, so no prose can contradict or pad the counts. The cache refreshes first, as for direct answers.
     // Always investigative keeps the loop the admin chose.
     const localCodeAnswer = provider?.isLocal === true && !roadmapQuestion && structured !== undefined && store.getChatInvestigationSettings().mode !== "always-agentic";
-    const lazyRefresh = toolsOffered && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
+    const lazyRefresh = toolsOffered && !desktopQuestion && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
     const veto = docsWithoutTenant ? undefined : docsVeto(content, history);
-    const answerPlan = await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...(docsWithoutTenant ? { forceDocs: true } : {}), steps });
+    const answerPlan = await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...((docsWithoutTenant || desktopQuestion) ? { forceDocs: true } : {}), steps });
     const accessBlock = accessBlockTiming(restriction.blocked, answerPlan, lazyRefresh, noTenant);
     let accessBlockedMessage = accessBlock.now;
     const provenance = new PromptProvenance();
@@ -2423,7 +2439,7 @@ export class IntuneChatService {
         ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
       })
       : undefined;
-    const directDeviceAnswer = !(portal && asksForManagedPortal(content)) && !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
+    const directDeviceAnswer = !desktopQuestion && !(portal && asksForManagedPortal(content)) && !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
       ? codeAnswer() ?? await voiceDeviceEvidenceAnswer(content, cacheStatus, this.buildChatToolContext(tenant), answerGeneratedAt, () => {}, entry => { (toolTrace ??= []).push(entry); }, this.host.timestampLocale) ??
         voiceAppPlatformCountAnswer(
           content, cacheStatus,
@@ -2437,10 +2453,10 @@ export class IntuneChatService {
     if (namedAgent) {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
-    } else if (planned.hasWriteIntent && portal?.mode !== "write") {
+    } else if (planned.hasWriteIntent && portal?.mode !== "write" && desktop?.mode !== "write") {
       assistantContent = writeIntentBlockedMessage(agentSuggestions);
       responseModel = undefined;
-    } else if (accessBlockedMessage) {
+    } else if (accessBlockedMessage && !desktopQuestion) {
       assistantContent = accessBlockedMessage;
       responseModel = undefined;
     } else if (answerPlan?.roadmapUnavailable) {
@@ -2522,12 +2538,12 @@ export class IntuneChatService {
             providerId,
             model: selectedModel ?? llm.defaultModel,
           });
-          const mcp = { ...answerPlan.mcp, ...(portal ? { portal } : {}) };
+          const mcp = { ...answerPlan.mcp, ...(portal ? { portal } : {}), ...(desktop ? { desktop } : {}) };
           if (capability.enabled) {
             const tenantObservations = new TenantValueIndex();
             const toolSteps = toolStepHooks(steps, mcp.mcp, answerModel.providerName);
-            const indexLater = indexWaits(answerPlan.sources, lazyRefresh);
-            const documentation = indexLater || answerPlan.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
+            const indexLater = !desktopQuestion && indexWaits(answerPlan.sources, lazyRefresh);
+            const documentation = desktopQuestion || indexLater || answerPlan.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
             // In auto mode a local model in Chat gets the compact budget. Always investigative keeps the full loop.
             const localChat = provider?.isLocal === true && investigationSettings.mode === "auto";
             const agentic = await this.rememberingTenantValues(conversation.id, tenantObservations, async () => runAgenticChat({
@@ -2539,7 +2555,8 @@ export class IntuneChatService {
               documentation,
               ...(indexLater ? { documentationFallback: (reason?: string) => this.searchDocsIndex(modelQuestion, steps, reason) } : {}),
               questionKind: answerPlan.sources.kind,
-              requiredServerIds: answerPlan.sources.requiredServerIds,
+              requiredServerIds: desktopQuestion ? [] : answerPlan.sources.requiredServerIds,
+              desktopQuestion,
               ...(lazyRefresh ? modelClassification(veto, answerPlan.kind, loadTenantData) : noTenant ? noTenantUpgrade(answerPlan.kind, loadTenantData) : {}),
               tenant,
               ...(noTenant ? { noTenant: true } : {}),
@@ -2554,6 +2571,7 @@ export class IntuneChatService {
               generatedAt: answerGeneratedAt,
               maxTokens: chatBudget.maxTokens,
               onToolStart: (event) => toolSteps.start(event.tool, event.params),
+              onDesktopWaiting: toolSteps.waiting,
               onToolSending: (event) => toolSteps.sending(event.tool, event.params),
               onToolFinish: (event) => {
                 toolSteps.finish(event.traceEntry);
@@ -2932,17 +2950,25 @@ export class IntuneChatService {
     // before any model call, so those questions keep the refresh before the answer.
     // With nothing connected, an explicit docs request is not left to the model's classification.
     const docsWithoutTenant = noTenant && !planned.hasWriteIntent && isExplicitDocsRequest(content);
+    const desktop = toolsOffered && !options.voice && !options.scope && !options.scheduledConsent && provider
+      ? await this.host.desktopChatContext?.(conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const desktopQuestion = Boolean(desktop && asksAboutThisDesktop(content));
     const roadmapQuestion = !options.voice && asksAboutMicrosoftRoadmap(content);
     // A local model never writes the answer to a question code has computed: code renders it, with no model
     // call, so no prose can contradict or pad the counts. The cache refreshes first, as for direct answers.
     // Always investigative keeps the loop the admin chose.
     const localCodeAnswer = !options.voice && provider?.isLocal === true && !roadmapQuestion && structured !== undefined && store.getChatInvestigationSettings().mode !== "always-agentic";
-    const lazyRefresh = toolsOffered && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
+    const lazyRefresh = toolsOffered && !desktopQuestion && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
     const veto = docsWithoutTenant ? undefined : docsVeto(content, history);
     // Voice keeps its own bounded tool set and no source plan; MCP tools are Chat only.
     const answerPlan = options.voice
       ? undefined
-      : await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...(docsWithoutTenant ? { forceDocs: true } : {}), steps });
+      : await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...((docsWithoutTenant || desktopQuestion) ? { forceDocs: true } : {}), steps });
     const accessBlock = accessBlockTiming(restriction.blocked, answerPlan, lazyRefresh, noTenant);
     let accessBlockedMessage = accessBlock.now;
     const provenance = new PromptProvenance();
@@ -3257,7 +3283,7 @@ export class IntuneChatService {
         ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
       })
       : undefined;
-    const directVoiceAnswer = (portal && asksForManagedPortal(content)) || roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
+    const directVoiceAnswer = desktopQuestion || (portal && asksForManagedPortal(content)) || roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
       ? undefined
       : codeAnswer() ?? await voiceDeviceEvidenceAnswer(
           content, cacheStatus, this.buildChatToolContext(tenant, options.signal), answerGeneratedAt,
@@ -3281,11 +3307,11 @@ export class IntuneChatService {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
       emitDelta(assistantContent);
-    } else if (planned.hasWriteIntent && portal?.mode !== "write") {
+    } else if (planned.hasWriteIntent && portal?.mode !== "write" && desktop?.mode !== "write") {
       assistantContent = writeIntentBlockedMessage(agentSuggestions);
       responseModel = undefined;
       emitDelta(assistantContent);
-    } else if (accessBlockedMessage) {
+    } else if (accessBlockedMessage && !desktopQuestion) {
       assistantContent = accessBlockedMessage;
       responseModel = undefined;
       emitDelta(assistantContent);
@@ -3418,7 +3444,7 @@ export class IntuneChatService {
             providerId,
             model: selectedModel ?? llm.defaultModel,
           });
-          const mcp = { ...answerPlan?.mcp, ...(portal ? { portal } : {}) };
+          const mcp = { ...answerPlan?.mcp, ...(portal ? { portal } : {}), ...(desktop ? { desktop } : {}) };
           const tenantObservations = new TenantValueIndex();
           if (capability.enabled || options.webSearch) {
             sendProgress({
@@ -3433,10 +3459,10 @@ export class IntuneChatService {
               },
             });
             const toolSteps = toolStepHooks(steps, mcp.mcp, answerModel.providerName);
-            const indexLater = answerPlan ? indexWaits(answerPlan.sources, lazyRefresh) : false;
+            const indexLater = !desktopQuestion && !!answerPlan && indexWaits(answerPlan.sources, lazyRefresh);
             const documentation = options.voice
               ? options.webSearch ? [] : await this.retrieveDocumentationSafely(modelQuestion)
-              : indexLater || answerPlan?.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
+              : desktopQuestion || indexLater || answerPlan?.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
             // In auto mode a local model in Chat gets the compact budget. Always investigative keeps the full loop.
             const localChat = provider?.isLocal === true && !options.voice && investigationSettings.mode === "auto";
             const agentic = await this.rememberingTenantValues(conversation.id, tenantObservations, async () => runAgenticChat({
@@ -3447,7 +3473,8 @@ export class IntuneChatService {
               modelStep: modelStepHooks(steps, answerModel, mcp.mcp),
               documentation,
               ...(indexLater ? { documentationFallback: (reason?: string) => this.searchDocsIndex(modelQuestion, steps, reason) } : {}),
-              ...(answerPlan ? { questionKind: answerPlan.sources.kind, requiredServerIds: answerPlan.sources.requiredServerIds } : {}),
+              ...(answerPlan ? { questionKind: answerPlan.sources.kind, requiredServerIds: desktopQuestion ? [] : answerPlan.sources.requiredServerIds } : {}),
+              desktopQuestion,
               ...(answerPlan && lazyRefresh ? modelClassification(veto, answerPlan.kind, loadTenantData) : answerPlan && noTenant ? noTenantUpgrade(answerPlan.kind, loadTenantData) : {}),
               tenant,
               ...(noTenant ? { noTenant: true } : {}),
@@ -3466,6 +3493,12 @@ export class IntuneChatService {
               // The final answer streams as it arrives; the stored answer below replaces it.
               ...(options.voice ? {} : { onAnswerText: (text: string, learn: boolean) => emitLive(relabelUnverifiedLearn(text, learn)) }),
               onToolSending: (event) => toolSteps.sending(event.tool, event.params),
+              onDesktopWaiting: (message) => {
+                toolSteps.waiting(message);
+                progressToolSteps = progressToolSteps.map((step, index) =>
+                  index === progressToolSteps.length - 1 ? { ...step, label: message } : step);
+                sendProgress({ message, stage: "running-tools" });
+              },
               onToolStart: (event) => {
                 toolSteps.start(event.tool, event.params);
                 const stepId = `tool-${progressToolSteps.length + 1}-${event.tool}`;
@@ -4196,10 +4229,14 @@ export class IntuneChatService {
    */
   private async noTenantRoute(content: string, persisted: ChatPersistedState, provider: ProviderSummary, model: string | undefined): Promise<{ reachesModel: boolean }> {
     const planned = planChatContext(content);
-    if (planned.hasWriteIntent) return { reachesModel: false };
     if (persisted.installedAgents.some((agent) => [agent.name, agent.slug].some((name) => name.toLowerCase() === content.toLowerCase()))) return { reachesModel: false };
-    const docsWithoutTenant = isExplicitDocsRequest(content);
     const toolsOffered = resolveAgenticCapability({ mode: this.host.requireIntelligenceStore().getChatInvestigationSettings().mode, provider, providerId: provider.id, ...(model ? { model } : {}) }).enabled;
+    if (toolsOffered && asksAboutThisDesktop(content)) {
+      const mode = await this.host.desktopChatMode?.();
+      if (mode && (!planned.hasWriteIntent || mode === "write")) return { reachesModel: true };
+    }
+    if (planned.hasWriteIntent) return { reachesModel: false };
+    const docsWithoutTenant = isExplicitDocsRequest(content);
     const directResources = voiceDeviceEvidenceIntent(content) || Boolean(voiceResourcesForQuestion(content));
     if (toolsOffered && !directResources && !docsWithoutTenant) return { reachesModel: true };
     if (docsWithoutTenant) return { reachesModel: true };
