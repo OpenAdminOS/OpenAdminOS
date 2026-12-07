@@ -45,6 +45,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed the Intune RBAC Hardener failing when its saved steps setting was empty. A blank value now uses the Server Operations (No Wipe) default.
 - Fixed script agents ignoring their manifest setting defaults on normal runs.
 - Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
 - Fixed agent runs hanging until they were stopped when a Microsoft Graph response stalled mid-download. The request now times out and retries like other Graph timeouts.

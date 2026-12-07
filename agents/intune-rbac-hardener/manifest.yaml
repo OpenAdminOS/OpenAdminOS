@@ -5,7 +5,7 @@ descriptor:
   description: >-
     Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for
     typed review.
-  version: 0.1.1
+  version: 0.1.2
   minAppVersion: 0.8.0
   author:
     name: OpenAdminOS
@@ -203,7 +203,7 @@ definition:
       type: string
       default: server-operations-role
       description: >-
-        The default plans only the Server Operations (No Wipe) role. Enter comma-separated IDs:
+        A blank value uses the Server Operations (No Wipe) default. Enter comma-separated IDs:
         server-operations-role, workstation-helpdesk-role,
         servers-scope-tag, maa-deviceAction, maa-script, or maa-role.
     - id: memberGroupIds

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 18,
+  "revision": 19,
   "agents": [
     {
       "id": "compliance-overview",
@@ -181,7 +181,7 @@
       "slug": "intune-rbac-hardener",
       "name": "Intune RBAC Hardener",
       "description": "Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for typed review.",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "mode": "write",
       "category": "devices",
       "tier": "agent",
@@ -214,7 +214,7 @@
         "maxActions": 8
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
-      "manifestSha256": "b1ad81e41f699e0164e14c5e791c4791c2d1804033588cd0a64f07dccee1ae6d"
+      "manifestSha256": "38c1518852bdd17e8efb66eb8e793c3a88961d89fcbc7e09a529ff79353a3b70"
     },
     {
       "id": "offboarding-agent",
