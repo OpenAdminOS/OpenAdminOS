@@ -47,6 +47,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.
 - Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
+- Fixed agent runs hanging until they were stopped when a Microsoft Graph response stalled mid-download. The request now times out and retries like other Graph timeouts.
+- Fixed Marketplace-installed script agents, such as the Intune RBAC auditor and hardener, failing with a missing entrypoint error.
+- Fixed Marketplace silently showing an outdated agent list when its registry source cannot be refreshed. It now names the source, shows the refresh error, and links to the setting that changes it.
 - Fixed the Intune RBAC audit to include scope tag auto-assignment groups and report unread assignments as coverage gaps.
 - Fixed Intune RBAC role and device scope-tag reads, and reported when unread tags make device access results an upper bound.
 - The Intune RBAC Hardener recognizes delegated approval roles with Default scope tag access and uses the Intune device and app management role type when creating roles.
