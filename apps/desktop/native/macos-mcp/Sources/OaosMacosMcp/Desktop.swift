@@ -3,6 +3,10 @@ import CoreFoundation
 import AppKit
 import ApplicationServices
 
+func textEndRange(_ text: String) -> CFRange {
+    CFRange(location: text.utf16.count, length: 0)
+}
+
 @MainActor
 final class Desktop {
     private let windows: Windows
@@ -203,7 +207,7 @@ final class Desktop {
             try invoke(node, target: target)
         case "desktop_type":
             guard let node, let text = args["text"] as? String else { throw Refusal.invalid }
-            try type(text, into: node, target: target)
+            return try type(text, into: node, target: target)
         case "desktop_key":
             guard let key = args["key"] as? String else { throw Refusal.invalid }
             return try sendKey(key, target: target, state: state, confirmedElementID: integer(args["confirmedElementId"]))
@@ -233,7 +237,7 @@ final class Desktop {
         throw Refusal("not-allowed", "Choose an enabled element with an available action from a fresh snapshot.")
     }
 
-    private func type(_ text: String, into node: SnapshotNode, target: DesktopWindow) throws {
+    private func type(_ text: String, into node: SnapshotNode, target: DesktopWindow) throws -> JSON {
         guard ["edit", "document", "combobox"].contains(node.role),
               text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) == false else {
             throw Refusal("not-allowed", "Choose a text field and use plain text without control characters.")
@@ -245,7 +249,8 @@ final class Desktop {
             guard AXUIElementSetAttributeValue(node.node, kAXValueAttribute as CFString, text as CFString) == .success else {
                 throw Refusal.unavailable
             }
-            return
+            let caret = moveCaretToEnd(of: text, in: node, target: target)
+            return ["ok": true, "caret": caret ? "end" : "unchanged"]
         }
 
         _ = try requireSnapshot(target)
@@ -265,6 +270,20 @@ final class Desktop {
             if sent { latest = nil }
             throw error
         }
+        return ["ok": true]
+    }
+
+    private func moveCaretToEnd(of text: String, in node: SnapshotNode, target: DesktopWindow) -> Bool {
+        let attribute = kAXSelectedTextRangeAttribute as CFString
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(node.node, attribute, &settable) == .success, settable.boolValue else {
+            return false
+        }
+        var range = textEndRange(text)
+        guard let value = AXValueCreate(.cfRange, &range),
+              (try? requireSnapshot(target)) != nil,
+              (try? selected(target, id: node.id)) != nil else { return false }
+        return AXUIElementSetAttributeValue(node.node, attribute, value) == .success
     }
 
     private func sendKey(_ key: String, target: DesktopWindow, state: Snapshot, confirmedElementID: Int?) throws -> JSON {

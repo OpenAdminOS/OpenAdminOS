@@ -5,6 +5,14 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testTextEndRangeUsesUTF16Offsets() {
+        for (text, length) in [("abc", 3), ("😀", 2), ("", 0)] {
+            let range = textEndRange(text)
+            XCTAssertEqual(range.location, length)
+            XCTAssertEqual(range.length, 0)
+        }
+    }
+
     func testLiveCheckRequiresBothOptInsAndTheExactLaunchTargetAndKey() throws {
         let nonce = String(repeating: "A", count: 43)
         var fields: JSON = ["oaos": "hello", "nonce": nonce, "parentPid": 1234, "blockedApps": [String]()]

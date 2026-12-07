@@ -125,6 +125,37 @@ internal partial interface IValuePattern
     void GetIsReadOnly(out int value);
 }
 
+[GeneratedComInterface, Guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a")]
+internal partial interface ITextPattern
+{
+    void UnusedRangeFromPoint();
+    void UnusedRangeFromChild();
+    void UnusedGetSelection();
+    void UnusedGetVisibleRanges();
+    void GetDocumentRange(out nint value);
+}
+
+internal enum TextRangeEndpoint { Start, End }
+
+[GeneratedComInterface, Guid("a543cc6a-f4ae-494b-8239-c814481187a8")]
+internal partial interface ITextRange
+{
+    void UnusedClone();
+    void UnusedCompare();
+    void UnusedCompareEndpoints();
+    void UnusedExpandToEnclosingUnit();
+    void UnusedFindAttribute();
+    void UnusedFindText();
+    void UnusedGetAttributeValue();
+    void UnusedGetBoundingRectangles();
+    void UnusedGetEnclosingElement();
+    void UnusedGetText();
+    void UnusedMove();
+    void UnusedMoveEndpointByUnit();
+    void MoveEndpointByRange(TextRangeEndpoint endpoint, ITextRange range, TextRangeEndpoint targetEndpoint);
+    void Select();
+}
+
 [GeneratedComInterface, Guid("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70")]
 internal partial interface ITogglePattern
 {

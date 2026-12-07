@@ -46,6 +46,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.
 - Fixed the Intune RBAC Hardener failing when its saved steps setting was empty. A blank value now uses the Server Operations (No Wipe) default.
 - Fixed script agents ignoring their manifest setting defaults on normal runs.
 - Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
