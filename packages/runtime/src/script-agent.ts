@@ -152,6 +152,13 @@ export function scriptAgentTemplateToModule(
   }
 
   const summary = agentTemplateToRegistrySummary(manifest);
+  const defaultSettings = Object.fromEntries((manifest.definition.settings ?? [])
+    .filter((setting) => setting.default !== undefined)
+    .map((setting) => [setting.id, setting.default]));
+  const withSettings = (ctx: RunContext): RunContext => ({
+    ...ctx,
+    settings: { ...defaultSettings, ...ctx.settings },
+  });
   const metadata = {
     id: summary.id,
     slug: summary.slug,
@@ -174,11 +181,12 @@ export function scriptAgentTemplateToModule(
     const module: WriteAgentModule = {
       ...metadata,
       mode: "write",
-      plan: (ctx) => runScriptAgent(manifest, agentDir, ctx, options, writePolicy),
+      plan: (ctx) => runScriptAgent(manifest, agentDir, withSettings(ctx), options, writePolicy),
       apply: async (ctx, plan) => {
         validateBrokeredWritePlan(plan, { ...summary, mode: "write" });
-        await writePolicy.validate(plan, ctx);
-        return writePolicy.apply ? writePolicy.apply(ctx, plan) : runAgentTemplateApply(manifest, ctx, plan);
+        const runCtx = withSettings(ctx);
+        await writePolicy.validate(plan, runCtx);
+        return writePolicy.apply ? writePolicy.apply(runCtx, plan) : runAgentTemplateApply(manifest, runCtx, plan);
       },
     };
     return module;
@@ -186,7 +194,7 @@ export function scriptAgentTemplateToModule(
   return {
     ...metadata,
     mode: "read",
-    run: (ctx) => runScriptAgent(manifest, agentDir, ctx, options),
+    run: (ctx) => runScriptAgent(manifest, agentDir, withSettings(ctx), options),
   };
 }
 
@@ -294,7 +302,7 @@ async function runScriptAgent(
               ...process.env,
               ELECTRON_RUN_AS_NODE: "1",
               [BROKER_DIR_ENV]: brokerDir,
-              OPENADMINOS_AGENT_SETTINGS: JSON.stringify(ctx.settings ?? {}),
+              OPENADMINOS_AGENT_SETTINGS: JSON.stringify(ctx.settings),
               [EXIT_RECORD_ENV]: exitRecordPath,
             },
           });

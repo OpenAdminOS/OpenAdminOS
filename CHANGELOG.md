@@ -40,6 +40,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Clarified Windows MCP desktop permissions in Marketplace and made active session status and typed confirmations easier to read in Chat.
 
 - Made the portal approval countdown shorter and the active-session Stop control more compact in Chat.
+- Intune RBAC Hardener now plans the Server Operations (No Wipe) role by default, so a first run shows a change to review instead of failing. Nothing is written until you confirm it.
 
 ### Removed
 
@@ -48,6 +49,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.
+- Fixed the Intune RBAC Hardener failing when its saved steps setting was empty. A blank value now uses the Server Operations (No Wipe) default.
+- Fixed script agents ignoring their manifest setting defaults on normal runs.
 - Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
 - Fixed agent runs hanging until they were stopped when a Microsoft Graph response stalled mid-download. The request now times out and retries like other Graph timeouts.
 - Fixed Marketplace-installed script agents, such as the Intune RBAC auditor and hardener, failing with a missing entrypoint error.
