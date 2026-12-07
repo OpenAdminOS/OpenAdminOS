@@ -284,10 +284,22 @@ export async function runLiveCheck({
       await action(helper, "desktop_focus", { windowId: id });
       const editor = selectEditor(await snapshot(helper, id), editorId);
       requireCheck(editor && ["", MARKER].includes(documentValue(editor)));
+      try {
+        await action(helper, "desktop_type", { windowId: id, elementId: editor.id, text: "" });
+      } catch {
+        // Still attempt to close the test window if clearing the editor fails.
+      }
+      await snapshot(helper, id);
       await action(helper, "desktop_key", { windowId: id, key: target.closeKey });
-      await delay(250);
-      const remaining = (await list(helper, "windows")).filter((window) => isTarget(window, target));
-      if (remaining.length === 0) return;
+      let remaining;
+      const deadline = performance.now() + 2000;
+      do {
+        remaining = (await list(helper, "windows")).filter((window) => isTarget(window, target));
+        if (remaining.length === 0) return;
+        const timeLeft = deadline - performance.now();
+        if (timeLeft <= 0) break;
+        await delay(Math.min(250, timeLeft));
+      } while (true);
       requireCheck(remaining.length === 1 && remaining[0].id === id && remaining[0].available && !remaining[0].elevated);
       const discard = (await snapshot(helper, id)).filter((element) => element.role === "button" &&
         element.states?.enabled && element.name.replaceAll("’", "'") === target.discard);

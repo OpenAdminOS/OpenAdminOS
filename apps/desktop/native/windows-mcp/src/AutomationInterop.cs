@@ -117,6 +117,9 @@ internal partial interface IElement
 [GeneratedComInterface, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059")]
 internal partial interface IInvokePattern { void Invoke(); }
 
+[GeneratedComInterface, Guid("0faef453-9208-43ef-bbb2-3b485177864f")]
+internal partial interface IWindowPattern { void Close(); }
+
 [GeneratedComInterface, Guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9")]
 internal partial interface IValuePattern
 {

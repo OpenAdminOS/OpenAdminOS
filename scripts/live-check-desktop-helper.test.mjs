@@ -18,6 +18,7 @@ function fakeCheck(overrides = {}) {
   let time = 0;
   let document;
   let confirmingDiscard = false;
+  let windowsPollsAfterClose;
   let launchingSession;
   let elementId = 0;
   const png = Buffer.alloc(60);
@@ -64,6 +65,9 @@ function fakeCheck(overrides = {}) {
             case "desktop_list_apps":
               return { apps: [{ image, appId: image, name: privateText }] };
             case "desktop_list_windows": {
+              if (windowsPollsAfterClose !== undefined && ++windowsPollsAfterClose > overrides.closeAfterPolls) {
+                document = undefined;
+              }
               const windows = [{ id: blockedId, processImage: blocked, available: false, elevated: false, title: privateText }];
               if (document !== undefined) windows.push({ id: windowId, processImage: image, available: true, elevated: false, title: privateText });
               return { windows };
@@ -94,7 +98,11 @@ function fakeCheck(overrides = {}) {
             case "desktop_type":
               assert.equal(args.windowId, windowId);
               assert.equal(args.elementId, elementId);
-              assert.equal(args.text, MARKER);
+              if (args.text === "") {
+                if (overrides.failClear) throw new HelperRefusal("input-failed");
+              } else {
+                assert.equal(args.text, MARKER);
+              }
               document = args.text;
               break;
             case "desktop_key":
@@ -104,7 +112,8 @@ function fakeCheck(overrides = {}) {
               else if (overrides.acceptClose) {
                 assert.equal(session, launchingSession);
                 assert.equal(args.key, platform === "macos" ? "Command+W" : "Alt+F4");
-                confirmingDiscard = true;
+                if (overrides.closeAfterPolls === undefined) confirmingDiscard = true;
+                else windowsPollsAfterClose = 0;
               }
               else throw new HelperRefusal("invalid-arguments");
               break;
@@ -172,6 +181,26 @@ test("operator skips all manual steps and the close-key refusal asks for manual 
   });
   assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Alt+F4"));
   assert.match(fake.prompts.at(-1), /by hand/);
+});
+
+test("cleanup clears the editor, takes a fresh snapshot and waits for a later poll", async () => {
+  const fake = fakeCheck({ acceptClose: true, closeAfterPolls: 2, ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.at(-1)?.status, "pass");
+  const clear = fake.calls.findIndex(([name, args]) => name === "desktop_type" && args.text === "");
+  const close = fake.calls.findIndex(([name, args]) => name === "desktop_key" && args.key === "Alt+F4");
+  assert.ok(clear >= 0 && close > clear);
+  assert.deepEqual(fake.calls.slice(clear + 1, close), [["desktop_snapshot", { windowId: "target-1" }]]);
+  assert.deepEqual(fake.calls.slice(close + 1).map(([name]) => name), Array(3).fill("desktop_list_windows"));
+});
+
+test("cleanup still closes the window when clearing the editor fails", async () => {
+  const fake = fakeCheck({ acceptClose: true, closeAfterPolls: 0, failClear: true, ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.at(-1)?.status, "pass");
+  const clear = fake.calls.findIndex(([name, args]) => name === "desktop_type" && args.text === "");
+  const close = fake.calls.findIndex(([name, args]) => name === "desktop_key" && args.key === "Alt+F4");
+  assert.ok(clear >= 0 && close > clear);
 });
 
 for (const [platform, key] of [["windows", "Alt+F4"], ["macos", "Command+W"]]) {

@@ -18,8 +18,27 @@ internal static class DesktopInput
         else Send(hwnd, [down, up]);
     }
 
-    internal static void CloseLiveCheckWindow(nint hwnd) =>
-        Send(hwnd, [Keyboard(0x12, 0, 0), Keyboard(0x73, 0, 0), Keyboard(0x73, 0, KeyUp), Keyboard(0x12, 0, KeyUp)]);
+    internal static void CloseLiveCheckWindow(Automation automation, nint hwnd) =>
+        CloseLiveCheckWindow(() =>
+        {
+            var pattern = Automation.Pattern<IWindowPattern>(automation.Root(hwnd), 10009);
+            if (pattern is null) return false;
+            pattern.Close();
+            return true;
+        }, () => Send(hwnd, [Keyboard(0x12, 0, 0), Keyboard(0x73, 0, 0), Keyboard(0x73, 0, KeyUp), Keyboard(0x12, 0, KeyUp)]));
+
+    internal static void CloseLiveCheckWindow(Func<bool> closeWithPattern, Action sendCloseKey)
+    {
+        try
+        {
+            if (closeWithPattern()) return;
+        }
+        catch (Exception)
+        {
+            // A failed pattern lookup or close falls back to the close key.
+        }
+        sendCloseKey();
+    }
 
     internal static void Type(nint hwnd, string text)
     {

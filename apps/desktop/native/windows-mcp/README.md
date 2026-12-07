@@ -44,7 +44,7 @@ Leave the keyboard and mouse idle during the automated steps. At each manual pro
 
 The stop shortcut belongs to the app, not the helper, so it is checked in the app, not by this script.
 
-If the test window is still open at cleanup, the script tries Alt+F4. The current helper refuses that key combination. Close the test window by hand and discard the marker when asked.
+In live-check mode, the close key closes the launched window through UI Automation and falls back to the Alt+F4 keystroke if needed.
 
 The script writes `live-check-windows-<timestamp>.json` and a matching Markdown summary to the current directory. The reports contain versions, step timings, outcomes and refusal codes. Window text, capture bytes and user names are excluded. This check is run by hand and is never part of CI. Ugur reviews a full pass from both platforms before a platform is added to `VERIFIED_DESKTOP_CONTROL_PLATFORMS`.
 
