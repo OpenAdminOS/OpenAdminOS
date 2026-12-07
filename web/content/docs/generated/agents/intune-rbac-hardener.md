@@ -13,7 +13,7 @@ Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Appro
 | Field | Value |
 | --- | --- |
 | Agent ID | `intune-rbac-hardener` |
-| Version | `0.1.1` |
+| Version | `0.1.2` |
 | Mode | `write` |
 | Tier | `agent` |
 | Category | `devices` |
@@ -75,7 +75,7 @@ Write agents always pause for confirmation in OpenAdminOS. Destructive operation
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `steps` | string | `server-operations-role` | The default plans only the Server Operations (No Wipe) role. Enter comma-separated IDs: server-operations-role, workstation-helpdesk-role, servers-scope-tag, maa-deviceAction, maa-script, or maa-role. |
+| `steps` | string | `server-operations-role` | A blank value uses the Server Operations (No Wipe) default. Enter comma-separated IDs: server-operations-role, workstation-helpdesk-role, servers-scope-tag, maa-deviceAction, maa-script, or maa-role. |
 | `memberGroupIds` | string | None | Comma-separated Entra object IDs for the administrators. |
 | `workstationGroupId` | string | None | Entra object ID for the workstation device group. |
 | `workstationScopeTagId` | string | None | Intune ID for an existing workstation scope tag. |
