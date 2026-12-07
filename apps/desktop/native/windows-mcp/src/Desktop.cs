@@ -334,7 +334,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         BeforeElementInput(target, selected);
         if (explorer && key is ("Enter" or "Space") && selected.Element.ExplorerItem is { IsZip: true })
             return BrowseArchive(target, selected, forKey: true);
-        if (liveCheckClose) DesktopInput.CloseLiveCheckWindow(target.Hwnd);
+        if (liveCheckClose) DesktopInput.CloseLiveCheckWindow(Uia, target.Hwnd);
         else DesktopInput.Key(target.Hwnd, key);
         return null;
     }

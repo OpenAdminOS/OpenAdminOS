@@ -31,6 +31,36 @@ var tests = new (string Name, Action Run)[]
         using var extra = System.Text.Json.JsonDocument.Parse("""{"windowId":"window","key":"Control+Alt+F4"}""");
         ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate("desktop_key", extra.RootElement, liveCheck: true));
     }),
+    ("live check uses the window pattern when available", () =>
+    {
+        var calls = new List<string>();
+        DesktopInput.CloseLiveCheckWindow(() =>
+        {
+            calls.Add("pattern");
+            return true;
+        }, () => calls.Add("key"));
+        True(calls.SequenceEqual(["pattern"]));
+    }),
+    ("live check sends the close key when the window pattern is missing", () =>
+    {
+        var calls = new List<string>();
+        DesktopInput.CloseLiveCheckWindow(() =>
+        {
+            calls.Add("pattern");
+            return false;
+        }, () => calls.Add("key"));
+        True(calls.SequenceEqual(["pattern", "key"]));
+    }),
+    ("live check sends the close key when the window pattern throws", () =>
+    {
+        var calls = new List<string>();
+        DesktopInput.CloseLiveCheckWindow(() =>
+        {
+            calls.Add("pattern");
+            throw new InvalidOperationException();
+        }, () => calls.Add("key"));
+        True(calls.SequenceEqual(["pattern", "key"]));
+    }),
     ("live check records both the new Notepad launcher and the new window process", () =>
     {
         var launches = ShellApps.SelectLiveCheckLaunches([(1u, "notepad.exe", 100L), (2u, "NOTEPAD.EXE", 180L)], 100);

@@ -46,6 +46,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.
 - Fixed the Intune RBAC Hardener failing when its saved steps setting was empty. A blank value now uses the Server Operations (No Wipe) default.
