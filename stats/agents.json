@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T19:00:43.675Z",
+  "updatedAt": "2026-12-07T00:00:43.572Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 38,
@@ -59,7 +59,7 @@
     },
     "team-evidence-review": {
       "installs": 20,
-      "installs7d": 2
+      "installs7d": 1
     },
     "team-script-draft": {
       "installs": 16,
