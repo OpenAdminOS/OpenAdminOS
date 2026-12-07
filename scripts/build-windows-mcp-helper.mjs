@@ -24,7 +24,13 @@ if (process.platform !== "win32") skip("not Windows");
 const sdk = spawnSync("dotnet", ["--version"], { cwd: project, encoding: "utf8" });
 if (sdk.status !== 0 || !/^10\./.test(sdk.stdout.trim())) skip(".NET 10 SDK is unavailable on PATH");
 
-const build = spawnSync("dotnet", ["publish", "OaosWindowsMcp.csproj", "-c", "Release", "-r", "win-x64"], {
+const restore = spawnSync("dotnet", ["restore", "OaosWindowsMcp.csproj", "--locked-mode", "-r", "win-x64", "-p:Configuration=Release"], {
+  cwd: project,
+  stdio: "inherit",
+});
+if (restore.status !== 0) process.exit(restore.status ?? 1);
+
+const build = spawnSync("dotnet", ["publish", "OaosWindowsMcp.csproj", "-c", "Release", "-r", "win-x64", "--no-restore"], {
   cwd: project,
   stdio: "inherit",
 });

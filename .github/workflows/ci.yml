@@ -110,13 +110,16 @@ jobs:
           node-version: 22
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: apps/desktop/native/windows-mcp/global.json
+      - name: Restore helper dependencies
+        working-directory: apps/desktop/native/windows-mcp
+        run: dotnet restore OaosWindowsMcp.csproj --locked-mode
       - name: Build helper
         working-directory: apps/desktop/native/windows-mcp
-        run: dotnet build OaosWindowsMcp.csproj
+        run: dotnet build OaosWindowsMcp.csproj --no-restore
       - name: Run console tests
         working-directory: apps/desktop/native/windows-mcp
-        run: dotnet run --project tests/OaosWindowsMcp.Tests.csproj
+        run: dotnet run --project tests/OaosWindowsMcp.Tests.csproj -p:RestoreLockedMode=true
       - name: Publish Native AOT helper
         env:
           OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"

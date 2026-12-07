@@ -46,9 +46,11 @@ export interface DesktopElement {
   role: string;
   name: string;
   value?: string;
-  states: { enabled: boolean; focused: boolean; selected?: boolean; expanded?: boolean; toggled?: boolean };
+  states: { enabled: boolean; focused: boolean; selected?: boolean; expanded?: boolean; toggled?: boolean; default?: boolean; scrollHorizontal?: boolean; scrollVertical?: boolean };
   bounds: DesktopBounds;
   secure: boolean;
+  itemPath?: string;
+  explorerNavigation?: boolean;
   fileName?: string;
   extension?: string;
   itemType?: string;
@@ -57,7 +59,8 @@ export interface DesktopElement {
 
 export interface DesktopSnapshot { windowId: string; elements: DesktopElement[]; truncated: boolean }
 export interface DesktopCapture { mimeType: "image/png"; png: string; width: number; height: number; outline?: DesktopBounds | null }
-export interface DesktopApp { appId: string; name: string; image?: string }
+export interface DesktopApp { appId: string; name: string; image?: string; shortcutArguments?: boolean }
+type DesktopActionResult = { ok: true; archiveEntries?: string[]; truncated?: boolean };
 export interface DesktopToolDefinition { name: string; description: string; inputSchema: object }
 
 export type DesktopKey =
@@ -75,7 +78,7 @@ export interface DesktopToolArgs {
   desktop_focus: WindowArgs;
   desktop_invoke: ElementArgs;
   desktop_type: ElementArgs & { text: string };
-  desktop_key: WindowArgs & { key: DesktopKey };
+  desktop_key: WindowArgs & { key: DesktopKey; confirmedElementId?: number };
   desktop_scroll: WindowArgs & { elementId?: number; direction: "up" | "down" | "left" | "right" };
   desktop_list_apps: Record<string, never>;
   desktop_launch: { appId: string };
@@ -87,9 +90,9 @@ export interface DesktopToolResults {
   desktop_find: DesktopSnapshot;
   desktop_capture: DesktopCapture;
   desktop_focus: { ok: true };
-  desktop_invoke: { ok: true };
+  desktop_invoke: DesktopActionResult;
   desktop_type: { ok: true };
-  desktop_key: { ok: true };
+  desktop_key: DesktopActionResult;
   desktop_scroll: { ok: true };
   desktop_list_apps: DesktopApp[];
   desktop_launch: { ok: true };

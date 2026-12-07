@@ -21,7 +21,7 @@ internal static class ToolCatalog
         ["desktop_invoke"] = new("Activate the selected enabled element.", Window, Element),
         ["desktop_type"] = new("Enter text in a non-secure field.", Window, Element, new("text", "string", Max: Limits.TextLength)),
         ["desktop_key"] = new("Send one allowed key to the target window.", Window,
-            new("key", "string", Choices: KeyRules.Keys.Keys.ToArray())),
+            new("key", "string", Choices: KeyRules.Keys.Keys.ToArray()), new("confirmedElementId", "integer", true)),
         ["desktop_scroll"] = new("Scroll the target window or an element.", Window, Element with { Optional = true },
             new("direction", "string", Choices: ["up", "down", "left", "right"])),
         ["desktop_list_apps"] = new("List available Start-menu apps."),

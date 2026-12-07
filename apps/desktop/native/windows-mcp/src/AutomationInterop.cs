@@ -97,7 +97,7 @@ internal partial interface IElement
     void GetHasKeyboardFocus(out int value);
     void GetIsKeyboardFocusable(out int value);
     void GetIsEnabled(out int value);
-    void UnusedAutomationId();
+    void GetAutomationId(out nint bstr);
     void UnusedClassName();
     void UnusedHelpText();
     void UnusedCulture();
@@ -160,4 +160,18 @@ internal partial interface IScrollPattern
     void UnusedVerticalViewSize();
     void GetHorizontallyScrollable(out int value);
     void GetVerticallyScrollable(out int value);
+}
+
+[GeneratedComInterface, Guid("828055ad-355b-4435-86d5-3b51c14a9b1b")]
+internal partial interface ILegacyAccessiblePattern
+{
+    void UnusedSelect();
+    void UnusedDefaultAction();
+    void UnusedSetValue();
+    void UnusedChildId();
+    void UnusedName();
+    void UnusedValue();
+    void UnusedDescription();
+    void UnusedRole();
+    void GetState(out uint state);
 }

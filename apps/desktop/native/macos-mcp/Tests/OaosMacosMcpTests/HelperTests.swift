@@ -79,6 +79,70 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(FinderItem.resolve(folder)?.kind, "folder")
     }
 
+    func testFinderOpenAllowlist() throws {
+        func item(_ suffix: String, kind: String = "file") -> FinderItem {
+            FinderItem(url: URL(fileURLWithPath: "/sample/file" + suffix),
+                       fileName: "file" + suffix, fileExtension: suffix,
+                       kind: kind, itemType: kind, identity: NSObject())
+        }
+        for suffix in [".pdf", ".docx", ".heic", ".zip", ".app", ".appinstaller", ".msixbundle", ".appxbundle"] {
+            XCTAssertNoThrow(try FinderItem.requireOpenable(item(suffix)))
+        }
+        XCTAssertNoThrow(try FinderItem.requireOpenable(item("", kind: "folder")))
+        for suffix in ["", ".unknown"] {
+            XCTAssertThrowsError(try FinderItem.requireOpenable(item(suffix))) {
+                XCTAssertEqual(($0 as? Refusal)?.code, "file-type-blocked")
+            }
+        }
+        for suffix in [".terminal", ".webloc", ".prefpane"] {
+            XCTAssertThrowsError(try FinderItem.requireOpenable(item(suffix))) {
+                XCTAssertEqual(($0 as? Refusal)?.code, "script-blocked")
+            }
+        }
+    }
+
+    func testFinderBrowsesZIPWithoutExtracting() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let entry = folder.appendingPathComponent("hello.txt")
+        let archive = folder.appendingPathComponent("sample.zip")
+        try Data().write(to: entry)
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = folder
+        zip.arguments = ["-q", archive.path, entry.lastPathComponent]
+        try zip.run()
+        zip.waitUntilExit()
+        XCTAssertEqual(zip.terminationStatus, 0)
+        try fm.removeItem(at: entry)
+
+        let item = try XCTUnwrap(FinderItem.resolve(archive))
+        let result = try item.browseArchive()
+        XCTAssertEqual(result["archiveEntries"] as? [String], ["hello.txt"])
+        XCTAssertFalse(fm.fileExists(atPath: entry.path))
+    }
+
+    func testStatefulControlsAndCaptureRefusals() {
+        for role in ["radio-button", "slider", "combobox", "spinner", "tab"] {
+            XCTAssertThrowsError(try DesktopInputPolicy.requireKeyConfirmation("Right", role: role, confirmed: false)) {
+                XCTAssertEqual(($0 as? Refusal)?.code, "confirmation-required")
+            }
+            XCTAssertNoThrow(try DesktopInputPolicy.requireKeyConfirmation("Right", role: role, confirmed: true))
+            XCTAssertThrowsError(try DesktopInputPolicy.requireWheelAllowed(role)) {
+                XCTAssertEqual(($0 as? Refusal)?.code, "not-allowed")
+            }
+        }
+        XCTAssertNoThrow(try DesktopInputPolicy.requireKeyConfirmation("Right", role: "edit", confirmed: false))
+        XCTAssertThrowsError(try DesktopInputPolicy.requireCaptureSafe(secure: true, truncated: false)) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "secure-capture")
+        }
+        XCTAssertThrowsError(try DesktopInputPolicy.requireCaptureSafe(secure: false, truncated: true)) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "capture-truncated")
+        }
+    }
+
     func testCaptureDimensionsAndClippedOutline() {
         let size = Capture.dimensions(width: 2000, height: 1000, pointScale: 2)
         XCTAssertEqual(size.0, 1600)

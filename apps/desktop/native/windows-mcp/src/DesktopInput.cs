@@ -70,3 +70,26 @@ internal static class DesktopInput
             throw new Refusal("input-failed", "Windows did not deliver all input. Check the target window before trying again.");
     }
 }
+
+internal static class DesktopInputPolicy
+{
+    internal static bool IsStateful(string role) =>
+        role is "radio-button" or "slider" or "combobox" or "spinner" or "spin-button" or "tab" or "tab-item";
+
+    internal static void RequireKeyConfirmation(string key, string role, bool confirmed)
+    {
+        if (!confirmed && IsStateful(role) && key is ("Left" or "Right" or "Up" or "Down" or "Home" or "End" or "PageUp" or "PageDown"))
+            throw new Refusal("confirmation-required", "Ask Chat to prepare a confirmation for this key, or press it yourself.");
+    }
+
+    internal static void RequireWheelAllowed(string role)
+    {
+        if (IsStateful(role)) throw new Refusal("not-allowed", "Scroll this control yourself, or choose a scrollable container.");
+    }
+
+    internal static void RequireCaptureSafe(bool secure, bool truncated)
+    {
+        if (secure) throw new Refusal("secure-capture", "The window contains a secure field. Close it before asking Chat for a capture.");
+        if (truncated) throw new Refusal("capture-truncated", "The window snapshot is incomplete. Close extra panels or choose a smaller window, then try again.");
+    }
+}
