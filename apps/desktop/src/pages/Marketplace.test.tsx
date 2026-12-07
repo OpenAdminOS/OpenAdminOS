@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { McpServerSummary, RegistryAgentSummary } from "../shared/openAdminOS";
+import { OFFICIAL_REGISTRY_SOURCE } from "../shared/registry-source";
 import {
   createMockAgent,
   createMockAppState,
@@ -114,6 +115,48 @@ describe("Marketplace", () => {
     expect(within(kinds).getByRole("button", { name: /Agents/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("region", { name: "MCP tools" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Spotlight" })).not.toBeInTheDocument();
+  });
+
+  it("finds both Intune RBAC agents when searching for rbac", async () => {
+    const user = userEvent.setup();
+    const rbacAgents = [
+      registryAgent({ id: "intune-rbac-auditor", slug: "intune-rbac-auditor", registryId: "intune-rbac-auditor", name: "Intune RBAC & Blast-Radius Auditor" }),
+      registryAgent({ id: "intune-rbac-hardener", slug: "intune-rbac-hardener", registryId: "intune-rbac-hardener", name: "Intune RBAC Hardener", mode: "write" }),
+    ];
+    render("/marketplace", { registryAgents: [...agents, ...rbacAgents] });
+    await user.type(await screen.findByRole("searchbox", { name: "Search the Marketplace" }), "rbac");
+
+    const catalog = within(screen.getByLabelText("Agent catalog"));
+    for (const agent of rbacAgents) expect(catalog.getByText(agent.name)).toBeInTheDocument();
+    expect(catalog.queryByText("Find inactive devices")).not.toBeInTheDocument();
+  });
+
+  it("shows a refresh warning with the formatted source, error and privacy link", async () => {
+    render("/marketplace?kind=agents", {
+      registrySource: "https://registry.example/demo/agents/",
+      registryRefreshError: "HTTP 404",
+    });
+
+    const shelf = await screen.findByRole("region", { name: "Agents" });
+    const note = within(shelf).getByRole("note");
+    expect(note).toHaveTextContent("The agent catalog could not be refreshed from registry.example/demo/agents. This list may be out of date. HTTP 404");
+    expect(within(note).getByRole("link", { name: "Change source" })).toHaveAttribute("href", "/settings/privacy");
+  });
+
+  it("shows a custom registry note with a privacy link when refresh succeeds", async () => {
+    render("/marketplace?kind=agents", { registrySource: "https://registry.example/demo/agents/" });
+
+    const shelf = await screen.findByRole("region", { name: "Agents" });
+    const note = within(shelf).getByRole("note");
+    expect(note).toHaveTextContent("Agents come from a custom registry: registry.example/demo/agents.");
+    expect(within(note).getByRole("link", { name: "Change source" })).toHaveAttribute("href", "/settings/privacy");
+  });
+
+  it("shows no registry note for the official source when refresh succeeds", async () => {
+    render("/marketplace?kind=agents", { registrySource: OFFICIAL_REGISTRY_SOURCE });
+
+    const shelf = await screen.findByRole("region", { name: "Agents" });
+    expect(within(shelf).queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("installs an MCP server after an authentication step that names the host", async () => {
