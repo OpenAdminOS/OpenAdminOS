@@ -14,6 +14,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Intune RBAC Hardener now plans the Server Operations (No Wipe) role by default, so a first run shows a change to review instead of failing. Nothing is written until you confirm it.
+
 ### Removed
 
 ### Fixed
