@@ -1,6 +1,6 @@
 # Intune RBAC Hardener
 
-Plan create-only changes to Intune roles, assignments, scope tags and Multi Admin Approval. Open a step from the Intune RBAC audit or enter its ID in the hardener settings.
+Plan create-only changes to Intune roles, assignments, scope tags and Multi Admin Approval. A blank `steps` value uses the Server Operations (No Wipe) default. To choose another step, open it from the Intune RBAC audit or enter its ID in the hardener settings.
 
 | Step ID | Proposed change | Additional settings |
 | --- | --- | --- |
