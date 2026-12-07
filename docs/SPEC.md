@@ -4968,6 +4968,8 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 - The helper reports Accessibility and Screen Recording status without prompting. Chat shows a permission notice when a tool needs a missing permission. The notice stays until its required permissions pass a recheck, even when the session ends. The Accessibility button may prompt once per app run. A confirmation can proceed without an image if Screen Recording is off. ScreenCaptureKit captures a single window at up to 1,600 pixels on the long edge. Native Accessibility snapshots and input are restricted to available windows, and secure field values are omitted.
 - Finder items are checked through Accessibility and local metadata. Scripts, aliases and symlinks require manual opening. Executables and installers remain subject to typed approval in the host. A native frame and Stop control track the target window, and the helper uses HID idle polling to detect physical input without an Input Monitoring prompt.
 
+- The contributor live check opts in through both the helper environment and hello. Only the helper instance that started the test process can send Alt+F4 to Notepad or Command+W to TextEdit. Electron strips the opt-in environment variable and omits the hello flag. If the helper cannot discard the test document from a fresh snapshot, the script asks the operator to close it by hand.
+
 ### Marketplace MCP servers, second wave (2026-11-05)
 
 Three more public servers that need no sign-in, probed live on 2026-11-05 (handshake, tools/list and one read call per tool family).

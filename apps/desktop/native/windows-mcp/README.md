@@ -22,6 +22,32 @@ dotnet run --project tests/OaosWindowsMcp.Tests.csproj -p:RestoreLockedMode=true
 
 On Linux, add `-p:EnableWindowsTargeting=true` to both commands. For an interactive smoke test on Windows, launch Notepad and a command console independently of the helper's parent. List windows, snapshot Notepad, decode and inspect its capture PNG, and confirm the command console has a masked title. Run this from an interactive Windows logon session so the fixtures and helper share the same desktop.
 
+## Live check
+
+Use an unlocked Windows test machine. Close all Notepad windows and turn off session restore for the test. Open a non-elevated Command Prompt in Windows Console Host and leave it open. The script checks that its window cannot be read. Leave Notepad closed so the helper can launch a new blank document.
+
+Build the helper locally using the prerequisites above. From an interactive terminal at the repository root, run:
+
+```sh
+npm run build:windows-mcp-helper -w @openadminos/desktop
+node scripts/live-check-desktop-helper.mjs apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
+```
+
+Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 60 seconds to respond to each prompt and 60 seconds for the expected event.
+
+| Prompt | Expected result |
+| --- | --- |
+| Move the mouse now | A physical mouse movement of more than a few pixels sends `real-input`. |
+| Click Stop on the overlay pill | The visible native Stop button sends `overlay-stop`. |
+| Lock the screen, then unlock it | Locking sends `session-locked`. Unlock to continue. |
+| Close the target window | Close the Notepad test window and discard the marker when prompted. The helper sends `target-closed`. |
+
+The stop shortcut belongs to the app, not the helper, so it is checked in the app, not by this script.
+
+If the test window is still open at cleanup, the script tries Alt+F4. The current helper refuses that key combination. Close the test window by hand and discard the marker when asked.
+
+The script writes `live-check-windows-<timestamp>.json` and a matching Markdown summary to the current directory. The reports contain versions, step timings, outcomes and refusal codes. Window text, capture bytes and user names are excluded. This check is run by hand and is never part of CI. Ugur reviews a full pass from both platforms before a platform is added to `VERIFIED_DESKTOP_CONTROL_PLATFORMS`.
+
 ## Stdio protocol
 
 Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello, before JSON-RPC requests:

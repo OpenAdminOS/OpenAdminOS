@@ -5,6 +5,36 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testLiveCheckRequiresBothOptInsAndTheExactLaunchTargetAndKey() throws {
+        let nonce = String(repeating: "A", count: 43)
+        var fields: JSON = ["oaos": "hello", "nonce": nonce, "parentPid": 1234, "blockedApps": [String]()]
+        let key = "Command+W"
+        let bundle = "com.apple.TextEdit"
+        let noFlag = try Hello(fields, liveCheckEnvironment: "1")
+        fields["liveCheck"] = true
+        let noEnvironment = try Hello(fields, liveCheckEnvironment: nil)
+        let enabled = try Hello(fields, liveCheckEnvironment: "1")
+        fields["liveCheck"] = 1
+        XCTAssertFalse(try Hello(fields, liveCheckEnvironment: "1").liveCheck)
+
+        XCTAssertTrue(Catalog.allowsLiveCheckClose(key, liveCheck: enabled.liveCheck, bundle: bundle, launchedHere: true))
+        XCTAssertFalse(Catalog.allowsLiveCheckClose(key, liveCheck: noEnvironment.liveCheck, bundle: bundle, launchedHere: true))
+        XCTAssertFalse(Catalog.allowsLiveCheckClose(key, liveCheck: noFlag.liveCheck, bundle: bundle, launchedHere: true))
+        XCTAssertFalse(Catalog.allowsLiveCheckClose(key, liveCheck: true, bundle: "com.example.TextEdit", launchedHere: true))
+        XCTAssertFalse(Catalog.allowsLiveCheckClose(key, liveCheck: true, bundle: bundle, launchedHere: false))
+        XCTAssertFalse(Catalog.allowsLiveCheckClose("Shift+Command+W", liveCheck: true, bundle: bundle, launchedHere: true))
+        XCTAssertNil(Catalog.keys[key])
+
+        let args: JSON = ["windowId": "window", "key": key]
+        XCTAssertThrowsError(try Catalog.validate("desktop_key", args)) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "invalid-arguments")
+        }
+        XCTAssertNoThrow(try Catalog.validate("desktop_key", args, liveCheck: true))
+        XCTAssertThrowsError(try Catalog.validate("desktop_key", ["windowId": "window", "key": "Shift+Command+W"], liveCheck: true)) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "invalid-arguments")
+        }
+    }
+
     func testHelloAndNonce() throws {
         let nonce = String(repeating: "A", count: 43)
         let fields: JSON = ["oaos": "hello", "nonce": nonce, "parentPid": 1234, "blockedApps": ["Example"]]

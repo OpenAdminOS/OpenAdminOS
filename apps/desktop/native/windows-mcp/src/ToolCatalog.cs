@@ -61,7 +61,7 @@ internal static class ToolCatalog
         return new JsonObject { ["tools"] = tools };
     }
 
-    internal static void Validate(string name, JsonElement args)
+    internal static void Validate(string name, JsonElement args, bool liveCheck = false)
     {
         var fields = Tools[name].Fields;
         if (fields.Length == 0 && args.ValueKind == JsonValueKind.Undefined) return;
@@ -75,7 +75,9 @@ internal static class ToolCatalog
             else
             {
                 string? value = args.Text(field.Name, field.Max > 0 ? field.Max : 32, field.Optional);
-                if (field.Choices is { } choices && !choices.Contains(value)) throw Refusal.Invalid();
+                if (field.Choices is { } choices && !choices.Contains(value) &&
+                    !(liveCheck && name == "desktop_key" && field.Name == "key" && value == KeyRules.LiveCheckClose))
+                    throw Refusal.Invalid();
             }
         }
     }
@@ -83,6 +85,14 @@ internal static class ToolCatalog
 
 internal static class KeyRules
 {
+    internal const string LiveCheckClose = "Alt+F4";
+
+    internal static bool AllowsLiveCheckClose(bool liveCheck, string key, string image, bool launchedHere) =>
+        liveCheck && key == LiveCheckClose && IsLiveCheckImage(image) && launchedHere;
+
+    internal static bool IsLiveCheckImage(string? image) =>
+        string.Equals(image, "notepad.exe", StringComparison.OrdinalIgnoreCase);
+
     internal static readonly IReadOnlyDictionary<string, ushort> Keys = new Dictionary<string, ushort>(StringComparer.Ordinal)
     {
         ["Enter"] = 0x0d, ["Tab"] = 0x09, ["Shift+Tab"] = 0x09, ["Escape"] = 0x1b,
