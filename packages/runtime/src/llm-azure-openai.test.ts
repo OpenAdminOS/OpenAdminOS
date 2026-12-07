@@ -10,10 +10,12 @@ describe("createAzureOpenAiLlm", () => {
   it("posts chat completions to the Azure deployment URL with api-key auth", async () => {
     let capturedUrl = "";
     let capturedBody: Record<string, unknown> | undefined;
+    const bodies: string[] = [];
     let capturedApiKey: string | null = null;
 
     await withFetch(async (input, init) => {
       capturedUrl = String(input);
+      bodies.push(String(init?.body));
       capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       capturedApiKey = new Headers(init?.headers).get("api-key");
       return jsonResponse({
@@ -28,12 +30,16 @@ describe("createAzureOpenAiLlm", () => {
         apiKey: "secret-key",
       });
 
-      const completion = await llm.complete({
+      const options = {
         system: "System text",
         prompt: "User text",
         temperature: 0.2,
         maxTokens: 12,
-      });
+      };
+      const completion = await llm.complete(options);
+      await llm.complete({ ...options, images: [] });
+      assert.equal(await llm.acceptsImages?.(), false);
+      assert.equal(bodies[0], bodies[1]);
 
       assert.equal(
         capturedUrl,

@@ -497,6 +497,7 @@ export function withHostedRedaction(base: RunLlmApi, session: HostedRedactionSes
     get streamsIncrementally() { return base.streamsIncrementally; },
     get systemSuffix() { return base.systemSuffix; },
     ...(base.contextWindow ? { contextWindow: (model?: string) => base.contextWindow!(model) } : {}),
+    ...(base.acceptsImages ? { acceptsImages: (model?: string) => base.acceptsImages!(model) } : {}),
     async complete(options) {
       const result = await base.complete(session.prepare(options));
       return options.preserveRedactionTokens ? result : { ...result, text: session.restore(result.text) };

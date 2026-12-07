@@ -1,13 +1,15 @@
+import { directFetch } from "./retrieval/direct-fetch.js";
 import { DesktopControlSession } from "./device-control/desktop/session.js";
 import { desktopHelperPath, WindowsMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";
-import { desktopToolDefinitions } from "./device-control/desktop/tools.js";
+import { permitsDesktopCapture } from "./device-control/desktop-policy.js";
+import { DESKTOP_CAPTURE_TOOL, desktopToolDefinitions } from "./device-control/desktop/tools.js";
 import { createDeviceControl } from "./device-control/index.js";
 import type { DeviceControlInteraction } from "./device-control/interaction.js";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
 import { PORTAL_NAMES } from "./device-control/portals.js";
 import { z } from "zod";
 import type { ActiveDeviceControlSession, DeviceControlApproval } from "@openadminos/agent-sdk";
-import { isOllamaCloudModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
+import { isOllamaCloudModel, isRemoteBackedModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
 import { collectRedactionValues, HostedRedactionSession, withHostedRedaction, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { readRedactionPreferences, resolveRedactionSettings, type RedactionPreferences, type RedactionScope } from "./hosted-redaction.js";
 import { redactSupportSecrets } from "./support-issue-format.js";
@@ -2862,16 +2864,18 @@ export class AppStateStore {
     const { state, interaction, environment, appDataDir, readPolicy, policy, mode } = configuration;
     const blockedApps = policy?.windowsMcp?.blockedApps ?? [];
     const policyKey = (values: ManagedPolicyValues | undefined) =>
-      JSON.stringify([effectiveDesktopMode("windows", values), values?.windowsMcp?.blockedApps ?? []]);
+      JSON.stringify([effectiveDesktopMode("windows", values), values?.windowsMcp?.blockedApps ?? [], permitsDesktopCapture(provider, values)]);
     const expectedPolicy = policyKey(policy);
     const tenantId = state.activeTenantId;
     const key = JSON.stringify([tenantId, conversationId, provider, expectedPolicy]);
-    const tools = desktopToolDefinitions(mode);
+    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy));
+    const tools = definitions.filter(tool => tool.name !== DESKTOP_CAPTURE_TOOL);
+    const captureTool = definitions.find(tool => tool.name === DESKTOP_CAPTURE_TOOL);
     const eligible = (latest = this.lastReadSnapshot) =>
       latest?.activeTenantId === tenantId && latest !== undefined && this.permittedDesktop(latest, policy ?? {}) === mode;
     return {
-      mode, tools,
-      call: async (tool, params, signal, waiting) => {
+      mode, tools, captureTool,
+      call: async (tool, params, signal, waiting, attach) => {
         signal?.throwIfAborted();
         if (!eligible(await this.read())) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
         while (this.portalController || (this.desktopController && this.desktopController.key !== key)) {
@@ -2883,7 +2887,7 @@ export class AppStateStore {
         let session = this.desktopController?.session;
         if (!session) {
           const created = new DesktopControlSession({
-            mode, interaction, appDataDir, provider, conversationId, eligible,
+            mode, interaction, appDataDir, provider, conversationId, eligible, captureAllowed: Boolean(captureTool),
             isAppFocused: environment.isAppFocused,
             verifyPolicy: async () => policyKey(await readPolicy()) === expectedPolicy,
             startHelper: () => WindowsMcpHelperClient.start({
@@ -2899,7 +2903,7 @@ export class AppStateStore {
         const abort = () => { void ownedSession.stop("chat-cancelled").catch(error => console.error("[device-control] Desktop stop failed", error)); };
         signal?.addEventListener("abort", abort, { once: true });
         try {
-          return await session.call(tool.slice("mcp__windows__".length), params, waiting);
+          return await session.call(tool.slice("mcp__windows__".length), params, waiting, attach);
         } finally {
           signal?.removeEventListener("abort", abort);
         }
@@ -9924,7 +9928,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const persisted = await this.read();
     const tenantIds = redaction?.tenantIds ?? (persisted.activeTenantId ? [persisted.activeTenantId] : []);
     const settings = this.redactionSettings(persisted, tenantIds);
-    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string) => {
+    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
       if (local && !settings.localModels && !localOllamaEndpoint) return base;
       const intelligence = this.intelligenceStore;
       const conversationId = redaction?.conversationId;
@@ -9975,9 +9979,11 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (!localOllamaEndpoint) return local ? onDevice : hosted;
       const select = async (options: LlmOptions) => {
         const actual = options.model ?? base.defaultModel;
-        if (!actual || await readLocalOllamaModelCloud(actual, localOllamaEndpoint) !== false) {
-          return { llm: hosted, options };
+        const cloud = actual ? await readLocalOllamaModelCloud(actual, localOllamaEndpoint) : undefined;
+        if (options.images?.length && (cloud === undefined || cloud !== (actual === ollamaCloudModel))) {
+          throw new Error("OpenAdminOS could not confirm where this Ollama model runs. Review the selected model and try again.");
         }
+        if (!actual || cloud !== false) return { llm: hosted, options };
         return {
           llm: onDevice,
           options: {
@@ -10030,10 +10036,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       requireBound(endpoint.replace(/\/$/, ""));
       // The adapter reads the model's current family from /api/tags before
       // each request, so a model replaced under its name gets its own think value.
+      const isLocal = classifyOllamaEndpoint(endpoint).isLocal;
       return protect(createOllamaLlm({
         endpoint,
         ...(defaultModel ? { defaultModel } : {}),
-      }), false, classifyOllamaEndpoint(endpoint).isLocal ? endpoint : undefined);
+        ...(isLocal ? { imageFetch: directFetch } : {}),
+      }), false, isLocal ? endpoint : undefined,
+        isRemoteBackedModel(provider, defaultModel) ? defaultModel : undefined);
     }
     if (providerId === "apple-foundation") {
       return protect(createAppleFoundationLlm({ defaultModel }), true);
@@ -10041,11 +10050,12 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (providerId === "lm-studio") {
       const endpoint = resolveLmStudioEndpoint();
       requireBound(endpoint.replace(/\/$/, ""));
-      const options: { defaultModel?: string; endpoint?: string } = binding ? { endpoint } : {};
-      if (defaultModel) {
-        options.defaultModel = defaultModel;
-      }
-      return protect(createLmStudioLlm(options), classifyLmStudioEndpoint(endpoint).isLocal);
+      const isLocal = classifyLmStudioEndpoint(endpoint).isLocal;
+      return protect(createLmStudioLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(isLocal ? { imageFetch: directFetch } : {}),
+      }), isLocal);
     }
     if (providerId === "lemonade") {
       const endpoint = resolveLemonadeEndpoint();

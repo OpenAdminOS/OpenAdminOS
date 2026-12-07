@@ -11,6 +11,8 @@ import { keepOllamaSize, keptOllamaRevision, ollamaRequestNumCtx, parseOllamaSho
 import { checkPromptFit, DEFAULT_ANSWER_RESERVE_TOKENS } from "./prompt-fit.js";
 
 export interface OllamaProviderOptions {
+  /** Optional direct transport for image-bearing requests to the on-device server. */
+  imageFetch?: typeof fetch;
   endpoint?: string;
   defaultModel?: string;
   timeoutMs?: number;
@@ -79,6 +81,7 @@ export interface OllamaEndpointTrust {
 
 export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi {
   // The /api/show reading each model's size check got, per adapter (one run).
+  const imageCapabilities = new Map<string, Promise<boolean>>();
   const checkedShows = new Map<string, OllamaShowContext>();
   const endpoint = resolveOllamaEndpoint(options.endpoint);
   const defaultModel = options.defaultModel;
@@ -94,6 +97,30 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
     available: true,
     defaultModel,
     streamsIncrementally: true,
+    async acceptsImages(model = defaultModel) {
+      if (!model) return false;
+      const name = ollamaLookupName(endpoint, model);
+      let capability = imageCapabilities.get(name);
+      if (!capability) {
+        const url = `${endpoint.replace(/\/$/, "")}/api/show`;
+        capability = fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: name }),
+          signal: AbortSignal.timeout(lookupTimeoutMs),
+          redirect: "error",
+        }).then(async response => {
+          if (!response.ok) throw new Error("Ollama capability check failed");
+          const show = await response.json() as { capabilities?: unknown };
+          return Array.isArray(show?.capabilities) && show.capabilities.includes("vision");
+        }).catch(() => {
+          imageCapabilities.delete(name);
+          return false;
+        });
+        imageCapabilities.set(name, capability);
+      }
+      return capability;
+    },
     // The retry below raises num_ctx for a model without a pinned one, so
     // that model's maximum is its limit; a pinned num_ctx is the limit.
     contextWindow: (model) => {
@@ -162,11 +189,14 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
       opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       const url = `${endpoint.replace(/\/$/, "")}/api/chat`;
 
-      const messages: { role: string; content: string }[] = [];
+      const messages: { role: string; content: string; images?: string[] }[] = [];
       if (opts.system) {
         messages.push({ role: "system", content: opts.system });
       }
-      messages.push({ role: "user", content: opts.prompt });
+      messages.push({
+        role: "user", content: opts.prompt,
+        ...(opts.images?.length ? { images: opts.images.map(image => image.base64) } : {}),
+      });
 
       const body: Record<string, unknown> = {
         model,
@@ -239,12 +269,13 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
         const payload = numCtx === undefined ? body : { ...body, options: { ...optionsPayload, num_ctx: numCtx } };
         let response: Response;
         try {
-          response = await fetch(url, {
+          const sendImage = opts.images?.length ? options.imageFetch : undefined;
+          response = await (sendImage ?? fetch)(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(payload),
             signal: controller.signal,
-            redirect: modelServerRedirect(url),
+            redirect: opts.images?.length ? "error" : modelServerRedirect(url),
           });
         } catch (error) {
           throw abortError() ?? new Error(`Ollama not reachable at ${url}: ${describe(error)}`);

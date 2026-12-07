@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { readdir, mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { setTimeout } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import type { DeviceControlApproval, LlmImage } from "@openadminos/agent-sdk";
+import { permitsDesktopCapture } from "../desktop-policy.js";
 import type { AuditLogEventSeed } from "../../audit-log.js";
 import {
   DEVICE_CONTROL_DECISION_MS, DeviceControlInteraction, deviceControlIpcDecision, deviceControlIpcId, deviceControlIpcPhrase,
@@ -48,7 +51,11 @@ async function until<T>(read: () => T | undefined): Promise<T> {
   }
 }
 
-async function fixture(t: TestContext, mode: "read" | "write" = "write") {
+const hostedProvider = { kind: "hosted", name: "Fixture model", destination: "Hosted destination" } as const;
+
+async function fixture(
+  t: TestContext, mode: "read" | "write" = "write", provider: DeviceControlApproval["provider"] = hostedProvider,
+) {
   const appDataDir = await mkdtemp(join(tmpdir(), "oaos-desktop-session-"));
   const { helper, child } = await startFakeDesktopHelper("session");
   const clock = new FakeClock();
@@ -64,7 +71,7 @@ async function fixture(t: TestContext, mode: "read" | "write" = "write") {
   let stopped = false;
   const session = new DesktopControlSession({
     clock, appDataDir, interaction, conversationId: "fixture-chat", mode,
-    provider: { kind: "hosted", name: "Fixture model", destination: "Hosted destination" },
+    provider, captureAllowed: permitsDesktopCapture(provider, undefined),
     startHelper: async () => helper, eligible: () => eligible, isAppFocused: () => focused,
     verifyPolicy: async () => policyAllows,
     audit: event => { audit.push(event); }, onStopped: () => { stopped = true; },
@@ -406,4 +413,81 @@ test("action confirmation IPC rejects malformed ids, decisions and phrases", () 
   }
   assert.equal(deviceControlIpcPhrase(undefined), undefined);
   assert.equal(deviceControlIpcPhrase("OPEN SETUP.MSI"), "OPEN SETUP.MSI");
+});
+
+test("hosted capture policy preserves local reads and rejects undisclosed destinations", () => {
+  const policy = { windowsMcp: { hostedCaptures: "off" as const } };
+  assert.equal(permitsDesktopCapture(hostedProvider, policy), false);
+  assert.equal(permitsDesktopCapture(hostedProvider, undefined), true);
+  assert.equal(permitsDesktopCapture({ ...hostedProvider, destination: undefined }, undefined), false);
+  assert.equal(permitsDesktopCapture({ kind: "local", name: "Local model" }, policy), true);
+  const tool = desktopToolDefinitions("read", true).find(tool => tool.name === "mcp__windows__desktop_capture");
+  assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), ["windowId"]);
+});
+
+for (const decision of ["send", "skip", "expiry"] as const) {
+  test(`desktop capture consent handles ${decision}, stale decisions and private audit`, async t => {
+    const f = await fixture(t, "read");
+    const images: LlmImage[] = [];
+    const result = f.session.call("desktop_capture", { windowId: "company" }, undefined, image => images.push(image));
+    const guarded = result.catch(() => undefined);
+    const approval = await until(() => f.interaction.approvals.list()[0]);
+    f.interaction.approvals.decide(approval.id, true);
+    const consent = await until(() => f.interaction.captures.list()[0]);
+    assert.deepEqual(consent.provider, hostedProvider);
+    assert.deepEqual(images, []);
+    assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company" });
+    assert.throws(() => f.interaction.captures.decide(approval.id, true), /capture request expired/);
+    await f.message({ event: { type: "real-input", device: "mouse" } });
+    assert.equal(f.stopped(), undefined);
+    if (decision === "expiry") f.clock.advance(DEVICE_CONTROL_DECISION_MS);
+    else f.interaction.captures.decide(consent.id, deviceControlIpcDecision(decision, "send", "skip"));
+    await guarded;
+    assert.deepEqual(await result, { content: {
+      send: "Capture of Company Portal attached.",
+      skip: "The admin did not share this capture. Continue without it or ask the admin.",
+      expiry: "The capture request expired. Ask the admin before trying again.",
+    }[decision] });
+    const base64 = consent.screenshot.slice("data:image/png;base64,".length);
+    assert.deepEqual(images, decision === "send" ? [{ mimeType: "image/png", base64 }] : []);
+    assert.throws(() => f.interaction.captures.decide(consent.id, true), /capture request expired/);
+    const audit = f.audit.filter(entry => entry.type === "device-control.capture-consent");
+    assert.deepEqual(audit.map(entry => entry.details?.outcome), ["requested", { send: "send", skip: "skip", expiry: "timeout" }[decision]]);
+    const folder = join(f.appDataDir, "device-control", "screenshots", "1970-01-01");
+    const files = await readdir(folder);
+    assert.equal(files.length, 1);
+    const saved = await readFile(join(folder, files[0]!));
+    assert.deepEqual(saved, Buffer.from(base64, "base64"));
+    for (const entry of audit) {
+      assert.equal(entry.details?.screenshotSha256, createHash("sha256").update(saved).digest("hex"));
+      assert.equal(entry.details?.provider, hostedProvider.name);
+      assert.equal(entry.details?.destination, hostedProvider.destination);
+    }
+    assert.equal(JSON.stringify(f.audit).includes(base64), false);
+  });
+}
+
+test("local captures need only Allow and respect both capture limits", async t => {
+  const f = await fixture(t, "read", { kind: "local", name: "Fixture local model" });
+  await f.snapshot();
+  const images: LlmImage[] = [];
+  const capture = () => f.session.call("desktop_capture", { windowId: "company" }, undefined, image => images.push(image));
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_capture", { windowId: "company", outline: 2 }, undefined, () => undefined), /tool parameters/);
+  await capture();
+  f.clock.advance(1000);
+  await assert.rejects(capture(), /every 10 seconds/);
+  for (let index = 1; index < 20; index++) {
+    f.clock.advance(10_000);
+    await capture();
+  }
+  f.clock.advance(10_000);
+  await assert.rejects(capture(), /reached 20 window captures/);
+  assert.equal(images.length, 20);
+  assert.deepEqual(f.interaction.captures.list(), []);
+});
+
+test("capture decision IPC rejects invalid IDs and decisions", () => {
+  assert.throws(() => deviceControlIpcId("other"), /request is invalid/);
+  assert.throws(() => deviceControlIpcDecision("allow", "send", "skip"), /Choose one of the actions/);
 });

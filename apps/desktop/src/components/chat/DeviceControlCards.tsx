@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { ipcErrorMessage } from "../../shared/ipc-error";
-import type { DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation } from "../../shared/openAdminOS";
+import type { DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlCaptureConsent } from "../../shared/openAdminOS";
 import { useDeviceControlList } from "../use-device-control-list";
 import { Button } from "../Button";
 import { Modal, ModalHeader } from "../Modal";
@@ -13,6 +13,7 @@ const RETRY_DESKTOP = "Ask Chat to try again.";
 const ALLOW_EXPIRED = "The Allow request expired after two minutes.";
 const DESKTOP_ALLOW_EXPIRED = "This Allow request has expired.";
 const ACTION_EXPIRED = "The confirmation expired.";
+const CAPTURE_EXPIRED = "The capture request expired.";
 
 export function deviceControlMode(mode: "read" | "write") {
   return mode === "read" ? "Read only" : "Read and write";
@@ -81,24 +82,27 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
   const approvals = useDeviceControlList(api?.listDeviceControlApprovals);
   const clicks = useDeviceControlList(api?.listDeviceControlClickConfirmations);
   const actions = useDeviceControlList(api?.listDeviceControlActionConfirmations);
+  const captures = useDeviceControlList(api?.listDeviceControlCaptureConsents);
   const [failed, setFailed] = useState<{ id: string; message: string; recovery?: string } | null>(null);
   const [expired, setExpired] = useState<{ message: string; recovery?: string } | null>(null);
   const region = useRef<HTMLDivElement>(null);
   const pendingApprovals = approvals.items.filter((item) => item.conversationId === conversationId);
   const pendingClicks = clicks.items.filter((item) => item.session.conversationId === conversationId);
   const pendingActions = actions.items.filter((item) => item.conversationId === conversationId);
-  const lastReview = useRef<{ expiresAt: string; kind: "portal" | "desktop" | "action" } | undefined>(undefined);
-  const latestReview = pendingActions.at(-1) ?? pendingApprovals.at(-1);
+  const pendingCaptures = captures.items.filter((item) => item.conversationId === conversationId);
+  const lastReview = useRef<{ expiresAt: string; kind: "portal" | "desktop" | "action" | "capture" } | undefined>(undefined);
+  const latestReview = pendingCaptures.at(-1) ?? pendingActions.at(-1) ?? pendingApprovals.at(-1);
   const latestId = latestReview?.id;
   const latestExpiry = latestReview?.expiresAt;
-  const latestKind = latestReview && ("verb" in latestReview ? "action" : latestReview.surface);
-  const lastId = pendingActions.at(-1)?.id ?? pendingClicks.at(-1)?.id ?? latestReview?.id;
+  const latestKind = latestReview && ("verb" in latestReview ? "action" : "mcp" in latestReview ? latestReview.surface : "capture");
+  const lastId = pendingCaptures.at(-1)?.id ?? pendingActions.at(-1)?.id ?? pendingClicks.at(-1)?.id ?? latestReview?.id;
 
   useEffect(() => {
     const previous = lastReview.current;
     if (latestId) setExpired(null);
     else if (previous && Date.parse(previous.expiresAt) <= Date.now()) {
-      setExpired(previous.kind === "action" ? { message: ACTION_EXPIRED, recovery: RETRY_DESKTOP }
+      setExpired(previous.kind === "capture" ? { message: CAPTURE_EXPIRED, recovery: RETRY_DESKTOP }
+        : previous.kind === "action" ? { message: ACTION_EXPIRED, recovery: RETRY_DESKTOP }
         : previous.kind === "desktop" ? { message: DESKTOP_ALLOW_EXPIRED, recovery: RETRY_DESKTOP }
         : { message: ALLOW_EXPIRED });
     }
@@ -114,17 +118,18 @@ export function DeviceControlReviews({ conversationId }: { conversationId: strin
     setFailed(message === null ? null : { id, message, recovery });
   }
 
-  if (!lastId && !failed && !expired && !approvals.error && !clicks.error && !actions.error) return null;
-  const activeFailure = failed && ![...pendingApprovals, ...pendingClicks, ...pendingActions].some(({ id }) => id === failed.id)
+  if (!lastId && !failed && !expired && !approvals.error && !clicks.error && !actions.error && !captures.error) return null;
+  const activeFailure = failed && ![...pendingApprovals, ...pendingClicks, ...pendingActions, ...pendingCaptures].some(({ id }) => id === failed.id)
     ? failed : null;
   const notice = activeFailure ?? expired;
   return (
-    <div ref={region} className={pendingActions.length ? "mt-4 grid scroll-mb-8 gap-2" : "mt-4 grid gap-2"}>
+    <div ref={region} className={pendingActions.length || pendingCaptures.length ? "mt-4 grid scroll-mb-8 gap-2" : "mt-4 grid gap-2"}>
       {pendingApprovals.map((approval) => <ApprovalCard key={approval.id} approval={approval} onError={failedDecision} />)}
       {pendingClicks.map((click) => <ClickCard key={click.id} click={click} onError={failedDecision} />)}
       {pendingActions.map((action) => <ActionCard key={action.id} action={action} onError={failedDecision} />)}
+      {pendingCaptures.map((capture) => <CaptureConsentCard key={capture.id} capture={capture} onError={failedDecision} />)}
       {notice ? <ReviewError {...notice} onDismiss={() => { setExpired(null); setFailed(null); }} /> : null}
-      {[approvals, clicks, actions].map((list, index) => list.error ? (
+      {[approvals, clicks, actions, captures].map((list, index) => list.error ? (
         <div key={index} role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]">
           <span className="text-pretty">{list.error}</span>
           <Button size="sm" variant="secondary" className="text-xs!" onClick={list.reload}>Retry</Button>
@@ -204,15 +209,17 @@ function centerCapture(image: HTMLImageElement, focus: { x: number; y: number })
   image.style.objectPosition = `${position(clientWidth, naturalWidth * scale, focus.x)}px ${position(clientHeight, naturalHeight * scale, focus.y)}px`;
 }
 
-function CapturePreview({ screenshot, focus, app }: {
+function CapturePreview({ screenshot, focus, app, inlineReview, onReady }: {
   screenshot: string;
-  focus: DeviceControlActionConfirmation["screenshotFocus"];
+  focus?: DeviceControlActionConfirmation["screenshotFocus"];
+  inlineReview?: boolean;
+  onReady?: (ready: boolean) => void;
   app: string;
 }) {
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   const preview = useRef<HTMLImageElement>(null);
-  const alt = `Outlined capture of ${app}`;
+  const alt = `${inlineReview ? "Window" : "Outlined"} capture of ${app}`;
   useEffect(() => {
     const image = preview.current;
     if (!image || !focus || !Number.isFinite(focus.x) || !Number.isFinite(focus.y)) return;
@@ -230,7 +237,7 @@ function CapturePreview({ screenshot, focus, app }: {
   return (
     <>
       <button type="button" aria-label={`Open full capture of ${app}`} onClick={() => setOpen(true)} className="w-full cursor-zoom-in overflow-hidden rounded-md border border-[var(--color-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)]">
-        <img ref={preview} src={screenshot} alt={alt} onError={() => setFailed(true)} className="block h-[220px] w-full object-cover object-top max-sm:h-[160px]" />
+        <img ref={preview} src={screenshot} alt={alt} onLoad={() => onReady?.(true)} onError={() => { setFailed(true); onReady?.(false); }} className={`block h-[220px] w-full max-sm:h-[160px] ${inlineReview ? "bg-[var(--color-bg-raised)] object-contain" : "object-cover object-top"}`} />
       </button>
       <Modal open={open} onClose={() => setOpen(false)} size="lg">
         <ModalHeader title={alt} onClose={() => setOpen(false)} />
@@ -292,6 +299,35 @@ function ActionCard({ action, onError }: { action: DeviceControlActionConfirmati
   );
 }
 
+function CaptureConsentCard({ capture, onError }: { capture: DeviceControlCaptureConsent; onError: ReportError }) {
+  const countdown = useReviewCountdown(capture.expiresAt);
+  const [previewReady, setPreviewReady] = useState(false);
+  return (
+    <ReviewCard
+      desktopKind="capture"
+      title={`Send this capture to ${capture.provider.name}?`}
+      meta="Windows MCP · Window capture"
+      accept="Send"
+      reject="Skip"
+      disabled={countdown.expired}
+      acceptDisabled={!previewReady}
+      recovery={RETRY_DESKTOP}
+      onDecide={(send) => window.openAdminOS?.decideDeviceControlCaptureConsent?.(capture.id, send ? "send" : "skip")}
+      onError={(message) => onError(capture.id, message, RETRY_DESKTOP)}
+    >
+      <CapturePreview screenshot={capture.screenshot} app={capture.target.name} inlineReview onReady={setPreviewReady} />
+      <PropertyPanel rows={[
+        ["App", appProperty(capture.target)],
+        ["Destination", capture.provider.destination],
+        ["Redaction", "Not applied to images"],
+        ["Expires", <span className="tabular-nums">{countdown.label}</span>],
+      ]} />
+      <p className="text-pretty text-xs text-[var(--color-text-muted)]">Check the preview for names, IDs and other data before you send it.</p>
+      {countdown.expired ? <ReviewError message={CAPTURE_EXPIRED} recovery={RETRY_DESKTOP} /> : null}
+    </ReviewCard>
+  );
+}
+
 const actionLabel = { portal_click: "Click", portal_submit: "Submit", portal_navigate: "Navigate" };
 
 function ClickCard({ click, onError }: { click: DeviceControlClickConfirmation; onError: ReportError }) {
@@ -324,7 +360,7 @@ function ReviewCard({ title, meta, description, accept, reject, disabled, accept
   reject: string;
   disabled?: boolean;
   acceptDisabled?: boolean;
-  desktopKind?: "allow" | "action";
+  desktopKind?: "allow" | "action" | "capture";
   recovery?: string;
   onDecide: (accepted: boolean) => Promise<void> | undefined;
   onError: (message: string | null) => void;
@@ -351,7 +387,7 @@ function ReviewCard({ title, meta, description, accept, reject, disabled, accept
   }
 
   return (
-    <section aria-label={title} data-device-control-desktop-allow={desktopKind === "allow" ? "" : undefined} data-device-control-desktop-action={desktopKind === "action" ? "" : undefined} className="grid min-w-0 gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+    <section aria-label={title} data-device-control-desktop-allow={desktopKind === "allow" ? "" : undefined} data-device-control-desktop-action={desktopKind === "action" ? "" : undefined} data-device-control-capture-consent={desktopKind === "capture" ? "" : undefined} className="grid min-w-0 gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
       <div className="flex flex-wrap-reverse items-start justify-between gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1">
           <h2 className="text-balance break-words text-xs font-medium">{title}</h2>

@@ -256,6 +256,7 @@ const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
+const captureConsentModel = "claude-sonnet-5";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
 const redactionCaptureModel = "contoso-hosted-fixture";
@@ -1159,7 +1160,9 @@ function createIntuneChatSmokeProviders(): ProviderSummary[] {
           models: [isRedactionCapture ? redactionCaptureModel : smokeModelName],
           defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
         }
-      : { ...provider },
+      : isDeviceControlCapture && provider.id === "anthropic"
+        ? { ...provider, status: "connected", models: [captureConsentModel], defaultModel: captureConsentModel }
+        : { ...provider },
   );
 }
 
@@ -1455,13 +1458,13 @@ async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Pr
 
 const deviceControlCapturePolicy: ManagedPolicyStatus = {
   files: [{ scope: "machine", path: "policy.json", found: true }],
-  values: { windowsMcp: { portal: "write", desktop: "write", portals: ["intune"] } },
+  values: { windowsMcp: { portal: "write", desktop: "write", portals: ["intune"], hostedCaptures: "ask" } },
   sources: { windowsMcp: "machine" },
   locked: ["windowsMcp"],
   issues: [],
 };
 
-function syntheticDesktopConfirmationPng(): string {
+function syntheticDesktopConfirmationPng(outline = true): string {
   const width = 400;
   const height = 220;
   const bitmap = Buffer.alloc(width * height * 4);
@@ -1474,7 +1477,7 @@ function syntheticDesktopConfirmationPng(): string {
   fill(0, 0, width, 34, 0xff253043);
   fill(24, 58, 376, 86, 0xffd5dae0);
   fill(24, 100, 232, 124, 0xffd5dae0);
-  fill(260, 155, 376, 195, 0xffef6a24);
+  if (outline) fill(260, 155, 376, 195, 0xffef6a24);
   fill(263, 158, 373, 192, 0xffe6ebf0);
   return nativeImage.createFromBitmap(bitmap, { width, height, scaleFactor: 1 }).toDataURL();
 }
@@ -1500,9 +1503,9 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
         block: ${JSON.stringify(block)},
         container: "nearest",
       })`);
-      if (slug === "chat-desktop-confirm" || slug === "chat-desktop-typed-phrase") {
+      if (slug === "chat-desktop-confirm" || slug === "chat-desktop-typed-phrase" || slug === "chat-capture-consent") {
         await window.webContents.executeJavaScript(`(async () => {
-          const card = document.querySelector("[data-device-control-desktop-action]");
+          const card = document.querySelector(${JSON.stringify(selector)});
           const preview = card?.querySelector("img");
           if (!preview) throw new Error("Missing desktop capture preview.");
           await preview.decode();
@@ -1517,7 +1520,9 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
           for (let attempt = 0; attempt < 30; attempt++) {
             const viewport = transcript.getBoundingClientRect();
             const review = card.getBoundingClientRect();
-            if (review.top >= viewport.top && review.bottom <= viewport.bottom - 28) {
+            const captureSend = [...card.querySelectorAll("button")].find(button => button.textContent.trim() === "Send");
+            const ready = ${slug !== "chat-capture-consent"} || (captureSend instanceof HTMLButtonElement && !captureSend.disabled);
+            if (ready && review.top >= viewport.top && review.bottom <= viewport.bottom - 28) {
               visibleSince ??= performance.now();
               if (performance.now() - visibleSince >= 200) return;
             } else {
@@ -1536,7 +1541,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
 
   await store.setChatInvestigationMode("always-agentic");
   await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "Runs on macOS"], '[data-mcp-server="windows"]');
-  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Available", "Desktop mode", "Write"], '[role="dialog"][aria-label="Windows MCP details"]');
+  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Available", "Desktop mode", "Write", "Approve each window capture"], '[role="dialog"][aria-label="Windows MCP details"]');
   await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["Install Windows MCP?", "each desktop action waits for my confirmation"], '[role="dialog"] input[type="checkbox"]');
 
   await store.installMcpServer("windows", true);
@@ -1583,7 +1588,7 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     await approval;
   }
 
-  await shot("settings-policy", "/settings/providers#it-policy", ["Windows MCP portal", "Windows MCP desktop", "Windows MCP portals"], "#it-policy");
+  await shot("settings-policy", "/settings/providers#it-policy", ["Windows MCP portal", "Windows MCP desktop", "Windows MCP portals", "Windows MCP hosted captures", "Ask each time"], "#it-policy");
 
   const desktop = {
     ...active, id: randomUUID(), surface: "desktop", portal: undefined, organization: null,
@@ -1659,6 +1664,21 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
     await confirmShot("chat-desktop-typed-phrase", {
       ...desktop, id: randomUUID(), target: { kind: "app", name: "File Explorer", image: "explorer.exe" },
     }, { name: "setup.msi", fileName: "setup.msi", fileType: "Windows Installer Package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.MSI" });
+    await store.setActiveProviderAndModel("anthropic", captureConsentModel);
+    const hostedLoaded = new Promise<void>(resolve => window.webContents.once("did-finish-load", () => resolve()));
+    window.webContents.reload();
+    await hostedLoaded;
+    setSession({ ...desktop, mode: "read" });
+    const consent = deviceControlInteraction.captures.request({
+      sessionId: desktop.id, conversationId, surface: "desktop", target: desktop.target, screenshot: syntheticDesktopConfirmationPng(false),
+      provider: { name: "Claude Code", kind: "hosted", destination: "Claude Code · location set by your account" },
+    }, desktop.id);
+    try {
+      await shot("chat-capture-consent", route, ["Send this capture to Claude Code?", "Not applied to images", captureConsentModel], "[data-device-control-capture-consent]");
+    } finally {
+      deviceControlInteraction.captures.cancel(desktop.id);
+      await consent;
+    }
   } finally {
     deviceControlInteraction.clearSession(current);
   }
@@ -7622,6 +7642,9 @@ function registerIpcHandlers() {
   handleDeviceControl("list-device-control-click-confirmations", 0, () => deviceControlInteraction.clicks.list());
   handleDeviceControl("decide-device-control-click-confirmation", 2, (id, decision) =>
     deviceControlInteraction.clicks.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel")));
+  handleDeviceControl("list-device-control-capture-consents", 0, () => deviceControlInteraction.captures.list());
+  handleDeviceControl("decide-device-control-capture-consent", 2, (id, decision) =>
+    deviceControlInteraction.captures.decide(deviceControlIpcId(id), deviceControlIpcDecision(decision, "send", "skip")));
   handleDeviceControl("list-device-control-action-confirmations", 0, () => deviceControlInteraction.actions.list());
   handleDeviceControl("decide-device-control-action-confirmation", [2, 3], (id, decision, phrase) =>
     deviceControlInteraction.decideAction(deviceControlIpcId(id), deviceControlIpcDecision(decision, "confirm", "cancel"), deviceControlIpcPhrase(phrase)));
