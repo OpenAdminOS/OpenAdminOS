@@ -21,7 +21,9 @@ export interface PortalProposal {
   mcpId: "windows" | "macos";
   dryRun?: boolean;
   portal: PortalId;
-  initiator: "device-control";
+  initiator: "device-control" | "gateway";
+  clientId?: string;
+  clientName?: string;
   plan: WritePlan;
   riskAssessment: WritePlanRiskAssessment;
   requiredScopes: string[];

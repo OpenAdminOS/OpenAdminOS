@@ -1068,7 +1068,7 @@ export interface RunRecord {
    * through the MCP gateway and can never self-apply.
    */
   origin?: "baseline-rollback" | "external-proposal" | "splashtop-change" | "sophos-change" | "device-control";
-  deviceControl?: { sessionId: string; mcpId: "windows" | "macos"; portal: string };
+  deviceControl?: { sessionId: string; mcpId: "windows" | "macos"; portal: string; clientId?: string; clientName?: string };
   rollback?: {
     baselineId: string;
     requiredScopes: string[];
@@ -2345,6 +2345,7 @@ export interface GatewayPublicStatus {
  * pairing; the app keeps only its SHA-256 hash.
  */
 export interface GatewayClientSummary {
+  deviceControl: boolean;
   id: string;
   /** Given or accepted by the admin at pairing. */
   name: string;
@@ -3824,6 +3825,7 @@ export interface OpenAdminOSApi {
   pairGatewayClient?(input: {
     name: string;
   }): Promise<{ status: GatewayPublicStatus; client: GatewayClientSummary; token: string }>;
+  setGatewayClientDeviceControl?(clientId: string, enabled: boolean): Promise<GatewayPublicStatus>;
   revokeGatewayClient?(clientId: string): Promise<GatewayPublicStatus>;
   /** Connect to a catalog MCP server, list its tools and record the install. */
   installMcpServer?(serverId: string, acknowledged?: boolean): Promise<McpServerSummary[]>;

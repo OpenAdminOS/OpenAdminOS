@@ -72,7 +72,10 @@ export class DeviceControlIndicator {
     if (active) window.webContents.send("openadminos:portal-indicator-state", {
       surface: active.surface,
       mcpId: active.mcp.id,
-      title: active.surface === "desktop"
+      gateway: active.origin.kind === "gateway",
+      title: active.origin.kind === "gateway"
+        ? `${active.origin.clientName} via gateway is controlling ${active.target?.name ?? "the window list"}`
+        : active.surface === "desktop"
         ? active.target ? `${active.mcp.name} is controlling ${active.target.name}` : `${active.mcp.name} is reading the window list`
         : `${active.mcp.name} is using ${active.portal.name}`,
       mode: active.mode,

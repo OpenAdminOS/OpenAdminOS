@@ -7,6 +7,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ### Added
 
 - Added PNG capture input for supported Azure OpenAI, Lemonade, and GitHub Copilot CLI models.
+- Added per-client gateway device control settings and a review drawer for portal and desktop requests, including window capture consent. Live use remains gated on platform verification.
 
 - Integrated macOS MCP desktop control with Chat approvals, Finder confirmation rules, and permission notices. Live desktop use remains gated on macOS verification.
 

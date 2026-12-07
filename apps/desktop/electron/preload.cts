@@ -329,6 +329,7 @@ const api: OpenAdminOSApi = {
   disableGateway: () => ipcRenderer.invoke("openadminos:disable-gateway"),
   pairGatewayClient: (input) =>
     ipcRenderer.invoke("openadminos:pair-gateway-client", input),
+  setGatewayClientDeviceControl: (clientId, enabled) => ipcRenderer.invoke("openadminos:set-gateway-client-device-control", clientId, enabled),
   revokeGatewayClient: (clientId: string) =>
     ipcRenderer.invoke("openadminos:revoke-gateway-client", clientId),
   installMcpServer: (serverId, acknowledged) =>

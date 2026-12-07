@@ -1,3 +1,4 @@
+import type { DeviceControlClickConfirmation } from "@openadminos/agent-sdk";
 import { randomUUID } from "node:crypto";
 import type { AuditLogEventSeed } from "../audit-log.js";
 import {
@@ -41,7 +42,7 @@ export interface SessionApproval {
 export interface ClickPreview {
   sessionId: string;
   portal: PortalId;
-  verb: "portal_navigate" | "portal_click" | "portal_submit";
+  verb: DeviceControlClickConfirmation["verb"];
   role: string;
   name: string;
   url: string;
@@ -60,6 +61,7 @@ export interface SessionOptions {
   firstPortal: PortalId;
   mode: "read" | "write";
   approveSession?: (request: SessionApproval) => boolean | Promise<boolean>;
+  confirmAllInput?: boolean;
   confirmClick?: (preview: ClickPreview) => boolean | Promise<boolean>;
   audit: (event: AuditLogEventSeed) => void | Promise<void>;
   runs?: PortalRuns;
@@ -454,6 +456,11 @@ export class DeviceControlSession {
     const url = PORTALS[portal].startUrl(this.organization.tenantId);
     assertPortalPath(path);
     if (path !== undefined) url.pathname = path;
+    if (this.options.confirmAllInput) {
+      // The first portal already has Allow. Show the requested destination before sending navigation.
+      await this.confirmInput({ verb: "portal_open", url: url.hostname + safeText(url.pathname, 500), role: "page", name: url.hostname });
+      await this.requireNotSigningIn();
+    }
     if (portal !== this.currentPortal) {
       await this.allowPortal(portal);
       await this.requireNotSigningIn();
@@ -532,21 +539,37 @@ export class DeviceControlSession {
   }
 
   async confirmDestructive(element: PortalElement, snapshot: SnapshotState, node: AxNode, verb: ClickPreview["verb"]): Promise<void> {
-    if (!destructiveControlName(String(node.name?.value ?? ""))) return;
-    await this.audit("click-confirmation", "requested", { element, tool: verb });
+    if (!this.options.confirmAllInput && !destructiveControlName(String(node.name?.value ?? ""))) return;
+    await this.confirmElementInput(verb, snapshot, element);
+  }
+
+  async confirmGatewayInput(verb: ClickPreview["verb"], snapshot: SnapshotState | undefined, element?: PortalElement, name?: string): Promise<void> {
+    if (!this.options.confirmAllInput) return;
+    await this.confirmElementInput(verb, snapshot ?? await this.snapshot(), element, name);
+  }
+
+  private async confirmElementInput(verb: ClickPreview["verb"], snapshot: SnapshotState, element?: PortalElement, name?: string): Promise<void> {
     const url = secureUrl(snapshot.page.url);
+    await this.confirmInput({
+      verb, url: url ? url.hostname + safeText(url.pathname, 500) : "",
+      role: element?.role ?? "page", name: name ?? element?.name ?? "Portal page",
+    }, element);
+    await this.validateInput(snapshot);
+  }
+
+  private async confirmInput(preview: Omit<ClickPreview, "sessionId" | "portal">, element?: PortalElement): Promise<void> {
+    const details = { element, tool: preview.verb };
+    await this.audit("click-confirmation", "requested", details);
     const approved = await Promise.resolve().then(() => this.options.confirmClick?.({
-      sessionId: this.id, portal: this.currentPortal, url: url ? url.hostname + safeText(url.pathname, 500) : "",
-      role: element.role, name: element.name, verb,
+      ...preview, sessionId: this.id, portal: this.currentPortal,
     })).catch(async (error: unknown) => {
-      await this.audit("click-confirmation", error instanceof DeviceControlRefusal ? error.code : "failed", { element, tool: verb });
+      await this.audit("click-confirmation", error instanceof DeviceControlRefusal ? error.code : "failed", details);
       throw error;
     });
-    await this.audit("click-confirmation", approved ? "confirmed" : "cancelled", { element, tool: verb });
+    await this.audit("click-confirmation", approved ? "confirmed" : "cancelled", details);
     if (approved !== true) {
       throw new DeviceControlRefusal("click-confirmation", "This action needs a click confirmation. Review and approve it in OpenAdminOS before trying again.");
     }
-    await this.validateInput(snapshot);
   }
 
   async screenshot(phase: "before" | "after", snapshot: SnapshotState): Promise<void> {

@@ -1124,7 +1124,7 @@ function ConfirmationPage({
             {tenant ? <TenantTile tenantId={tenant.id} displayName={tenant.displayName} size="row" /> : <span className="calm-row-icon"><IconWarning size={15} /></span>}
             <div className="min-w-0 flex-1">
               <div className="font-medium text-[var(--color-text)]">{tenantName}</div>
-              <div className="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">Proposed by {run.external?.clientName ?? displayName}</div>
+              <div className="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">Proposed by {run.external?.clientName ?? run.deviceControl?.clientName ?? displayName}</div>
               <div className="mt-1 text-sm text-[var(--color-text-soft)]">
                 {dryRun ? "Planning is complete. This run cannot apply changes." : "Write operation paused for confirmation. OpenAdminOS will not proceed until the exact phrase is typed."}
               </div>

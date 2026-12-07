@@ -310,6 +310,7 @@ describe("Settings provider section", () => {
     };
     const legacyClient = {
       id: "client-old",
+      deviceControl: false,
       name: "Codex",
       createdAt: "2026-08-20T10:00:00.000Z",
       needsPairing: true as const,
@@ -324,6 +325,7 @@ describe("Settings provider section", () => {
     };
     const claude = {
       id: "client-1",
+      deviceControl: false,
       name: "Claude Code",
       createdAt: "2026-08-28T10:00:00.000Z",
     };
@@ -1092,3 +1094,39 @@ function ConnectionsLocation() {
   const location = useLocation();
   return <div data-testid="location">{location.pathname + location.search}</div>;
 }
+
+it("requires inline confirmation before enabling a paired client's device control", async () => {
+  const state = createMockAppState();
+  const client = {
+    id: "client_sample", name: "Sample Client", deviceControl: false, createdAt: "2026-08-20T10:00:00.000Z",
+  };
+  const status = {
+    enabled: true, running: true, port: 47_891, listeningPort: 47_891, clients: [client],
+  };
+  const setGatewayClientDeviceControl = vi.fn(async (_id: string, enabled: boolean) => ({
+    ...status, clients: [{ ...client, deviceControl: enabled }],
+  }));
+  const bridge = makeMockBridge({
+    getGatewayStatus: async () => status,
+    enableGateway: vi.fn(),
+    disableGateway: vi.fn(),
+    pairGatewayClient: vi.fn(),
+    revokeGatewayClient: vi.fn(),
+    setGatewayClientDeviceControl,
+  }, state);
+  renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/gateway", bridge });
+  const toggle = await screen.findByRole("switch", { name: "Device control for Sample Client" });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(toggle);
+  expect(screen.getByText("Sample Client can ask to control portals and apps on this device. Each session needs your Allow in OpenAdminOS, and every action waits for your confirmation.")).toBeInTheDocument();
+  expect(setGatewayClientDeviceControl).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: /^Cancel$/ }));
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(toggle);
+  await userEvent.click(screen.getByRole("button", { name: "Enable device control" }));
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+  expect(setGatewayClientDeviceControl).toHaveBeenLastCalledWith(client.id, true);
+  await userEvent.click(toggle);
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+  expect(setGatewayClientDeviceControl).toHaveBeenLastCalledWith(client.id, false);
+});

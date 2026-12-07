@@ -2104,6 +2104,7 @@ function GatewaySection({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deviceControlConfirmation, setDeviceControlConfirmation] = useState<string | null>(null);
   const [endpointCopied, setEndpointCopied] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<
     | { kind: "revoke"; clientId: string; clientName: string }
@@ -2232,6 +2233,21 @@ function GatewaySection({
           "No token was issued. Check the name, then try again.",
         ),
       );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const setDeviceControl = async (clientId: string, enabled: boolean) => {
+    const api = window.openAdminOS;
+    if (!api?.setGatewayClientDeviceControl || busyAction) return;
+    setBusyAction(`device-control:${clientId}`);
+    setError(null);
+    try {
+      setGatewayStatus(await api.setGatewayClientDeviceControl(clientId, enabled));
+      setDeviceControlConfirmation(null);
+    } catch (caught) {
+      setError(gatewayActionError("Device control access could not be changed", caught, "Check the pairing and try again."));
     } finally {
       setBusyAction(null);
     }
@@ -2394,9 +2410,7 @@ function GatewaySection({
               </div>
 
               <p className="mt-4 text-sm leading-5 text-[var(--color-text-muted)]">
-                Reads are scoped to the selected tenant. Every write is only a
-                proposal that requires typed confirmation in this app. Nothing an
-                external client sends can apply a change.
+                Reads use the selected tenant. Write proposals require typed confirmation in this app.
               </p>
 
               <div className="mt-5 flex justify-end">
@@ -2482,8 +2496,7 @@ function GatewaySection({
 
                 <p className="mt-4 text-sm leading-5 text-[var(--color-text-muted)]">
                   Reads are scoped to {boundTenant?.displayName ?? "the bound tenant"}.
-                  Every write is only a proposal that requires typed confirmation
-                  in this app. Nothing an external client sends can apply a change.
+                  Write proposals require typed confirmation in this app.
                 </p>
               </div>
 
@@ -2582,6 +2595,18 @@ function GatewaySection({
                             : `Paired ${formatDateTime(client.createdAt)}`}
                         </div>
                       </div>
+                      <Switch
+                        data-gateway-device-control
+                        className="w-auto! gap-2 py-1 [&>span>span]:text-xs"
+                        checked={client.deviceControl === true}
+                        label={`Device control: ${client.deviceControl ? "On" : "Off"}`}
+                        aria-label={`Device control for ${client.name}`}
+                        disabled={busyAction !== null || client.needsPairing || !window.openAdminOS?.setGatewayClientDeviceControl}
+                        onCheckedChange={enabled => {
+                          if (enabled) setDeviceControlConfirmation(client.id);
+                          else void setDeviceControl(client.id, false);
+                        }}
+                      />
                       <Button
                         type="button"
                         size="sm"
@@ -2598,6 +2623,15 @@ function GatewaySection({
                       >
                         {busyAction === `revoke:${client.id}` ? "Revoking…" : "Revoke"}
                       </Button>
+                      {deviceControlConfirmation === client.id ? (
+                        <div className="w-full space-y-3 rounded-lg bg-[var(--color-bg-raised)] p-3 text-sm text-[var(--color-text-soft)]">
+                          <p>{client.name} can ask to control portals and apps on this device. Each session needs your Allow in OpenAdminOS, and every action waits for your confirmation.</p>
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <Button size="sm" variant="ghost" disabled={busyAction !== null} onClick={() => setDeviceControlConfirmation(null)}>Cancel</Button>
+                            <Button size="sm" variant="primary" disabled={busyAction !== null} onClick={() => void setDeviceControl(client.id, true)}>Enable device control</Button>
+                          </div>
+                        </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
