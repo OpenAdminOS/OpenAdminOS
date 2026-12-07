@@ -42,7 +42,8 @@ export const POLICY_COPY = {
       windowsMcp: "Windows MCP",
       macosMcp: "macOS MCP",
     })[key],
-  deviceControlSetting: { portal: "portal", desktop: "desktop", portals: "portals", blockedApps: "blocked apps" },
+  deviceControlSetting: { portal: "portal", desktop: "desktop", portals: "portals", blockedApps: "blocked apps", hostedCaptures: "hosted captures" },
+  hostedCaptures: { ask: "Ask each time", off: "Off" },
   deviceControlMode: { off: "Off", read: "Read", write: "Write" },
   deviceControlPortal: (id: string) => ({
     intune: "Intune",

@@ -4,6 +4,7 @@ import { isSophosReadTool, SOPHOS_READ_TOOLS, type SophosReadTool } from "../sop
 import { formatCacheRefreshTime, type ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import type { WebSearch, WebSearchResult } from "./web-search.js";
 import { randomUUID } from "node:crypto";
+import { DESKTOP_CAPTURE_TOOL } from "../device-control/desktop/tools.js";
 
 import type {
   DriftTimelineInput,
@@ -13,6 +14,7 @@ import type {
   GraphRequestInput,
   IntuneChatInvestigationToolName,
   IntuneChatToolTraceEntry,
+  LlmImage,
   McpChatToolName,
   RunGraphApi,
   SplashtopReadToolName,
@@ -704,7 +706,11 @@ export function isPortalChatToolName(value: string): value is `mcp__${"windows" 
 export interface DesktopChatContext {
   mode: "read" | "write";
   tools: PortalChatContext["tools"];
-  call(tool: McpChatToolName, params: unknown, signal?: AbortSignal, waiting?: (message: string) => void): Promise<unknown>;
+  captureTool?: PortalChatContext["tools"][number];
+  call(
+    tool: McpChatToolName, params: unknown, signal?: AbortSignal,
+    waiting?: (message: string) => void, attach?: (image: LlmImage) => void,
+  ): Promise<unknown>;
 }
 
 export function isDesktopChatToolName(value: string): value is `mcp__windows__desktop_${string}` {
@@ -719,6 +725,7 @@ export interface IntuneChatToolContext {
   portal?: PortalChatContext;
   desktop?: DesktopChatContext;
   onDesktopWaiting?: (message: string) => void;
+  onDesktopImage?: (image: LlmImage) => void;
   timestampLocale?: ChatDateTimeLocale;
   /** The active organization's Splashtop connection, when it has one. */
   splashtop?: SplashtopChatContext;
@@ -965,6 +972,7 @@ export async function executeIntuneChatTool(
   // An MCP call is traced with the params it wrote and checked, never the model's.
   const written: { args?: Record<string, unknown> } = {};
   const traceParams = () => {
+    if (tool === DESKTOP_CAPTURE_TOOL) return {};
     if (isDesktopChatToolName(tool)) {
       if (!params || typeof params !== "object") return {};
       const { text: _text, ...fields } = params as Record<string, unknown>;
@@ -1128,7 +1136,7 @@ function executeToolUnchecked(
     if (!ctx.desktop?.tools.some((entry) => entry.name === tool)) {
       throw new Error("Windows desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.");
     }
-    return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting);
+    return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting, tool === DESKTOP_CAPTURE_TOOL ? ctx.onDesktopImage : undefined);
   }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
   if (isSophosReadTool(tool)) {
@@ -2124,6 +2132,9 @@ function summarizeToolResult(
   result: unknown,
 ): string {
   const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
+  if (tool === DESKTOP_CAPTURE_TOOL && result && typeof result === "object" && "content" in result && typeof result.content === "string") {
+    return result.content;
+  }
   if (isDesktopChatToolName(tool)) return "Windows MCP responded.";
   if (isPortalChatToolName(tool)) return Array.isArray(record.awaitingRunIds) && record.awaitingRunIds.length
     ? "Portal request is waiting for the admin to review it in Runs."

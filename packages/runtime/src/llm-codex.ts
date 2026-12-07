@@ -105,6 +105,7 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
   return {
     available: true,
     defaultModel,
+    acceptsImages: async () => true,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(opts)) {
@@ -119,9 +120,14 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
       const model = opts.model ?? defaultModel;
       const tempDir = await mkdtemp(join(tmpdir(), "openadminos-codex-"));
       const outputPath = join(tempDir, "last-message.txt");
-      await writeFile(outputPath, "", "utf8");
-
       try {
+        await writeFile(outputPath, "", "utf8");
+        const imagePaths = [];
+        for (const [index, image] of (opts.images ?? []).entries()) {
+          const path = join(tempDir, `capture-${index}.png`);
+          await writeFile(path, Buffer.from(image.base64, "base64"), { mode: 0o600, flag: "wx" });
+          imagePaths.push(path);
+        }
         const binaryPath = await (binaryPathPromise ??= resolveCodexBinary(options.binaryPath).catch((error) => {
           binaryPathPromise = undefined;
           throw error;
@@ -133,11 +139,13 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
           outputPath,
           model,
           prompt: formatPrompt(opts),
+          imagePaths,
           limits,
           signal: opts.signal,
         });
       } finally {
-        await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+        if (opts.images?.length) await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
+        else await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
       }
     },
   };
@@ -349,6 +357,7 @@ async function* runCodexExecStream(input: {
   outputPath: string;
   model?: string;
   prompt: string;
+  imagePaths: string[];
   limits: CliWatchdogLimits;
   signal?: AbortSignal;
 }): AsyncIterable<LlmStreamChunk> {
@@ -384,7 +393,7 @@ async function* runCodexExecStream(input: {
       'features.in_app_browser=false',
       'features.computer_use=false',
       'features.image_generation=false',
-      'features.view_image=false',
+      `features.view_image=${input.imagePaths.length > 0}`,
       'features.memories=false',
       'features.skill_search=false',
       'features.tool_suggest=false',
@@ -394,6 +403,7 @@ async function* runCodexExecStream(input: {
       'web_search="disabled"',
       'approval_policy="never"',
     ].flatMap(value => ['--config', value]),
+    ...input.imagePaths.flatMap(path => ["-i", path]),
     "--output-last-message",
     input.outputPath,
     "-",
@@ -539,7 +549,10 @@ async function* runCodexExecStream(input: {
     watchdog.clear();
     input.signal?.removeEventListener("abort", abortFromCaller);
     // A consumer that stops reading early leaves no CLI behind.
-    if (!closed) child.kill("SIGKILL");
+    if (!closed) {
+      child.kill("SIGKILL");
+      if (input.imagePaths.length) await closePromise;
+    }
   }
 }
 

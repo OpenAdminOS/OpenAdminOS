@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { win32 } from "node:path";
-import type { DeviceControlActionConfirmation, DeviceControlApp, DeviceControlApproval } from "@openadminos/agent-sdk";
+import type { DeviceControlActionConfirmation, DeviceControlApp, DeviceControlApproval, LlmImage } from "@openadminos/agent-sdk";
 import type { AuditLogEventSeed } from "../../audit-log.js";
 import { DESKTOP_OPEN_EXTENSIONS } from "../desktop-policy.js";
 import type { DeviceControlInteraction } from "../interaction.js";
@@ -23,6 +23,7 @@ interface SessionOptions {
   conversationId: string;
   mode: "read" | "write";
   provider: DeviceControlApproval["provider"];
+  captureAllowed?: boolean;
   startHelper(): Promise<DesktopHelper>;
   eligible(): boolean;
   verifyPolicy?(): Promise<boolean>;
@@ -79,6 +80,8 @@ export class DesktopControlSession {
   private readonly started: number;
   private lastAction: number;
   private count = 0;
+  private captureCount = 0;
+  private lastCapture?: number;
   private busy = false;
   private stopped = false;
   private stopping?: Promise<void>;
@@ -178,12 +181,17 @@ export class DesktopControlSession {
     }, 1000);
   }
 
-  async call(tool: string, input: unknown, waiting?: (message: string) => void): Promise<unknown> {
+  async call(
+    tool: string, input: unknown, waiting?: (message: string) => void, attach?: (image: LlmImage) => void,
+  ): Promise<unknown> {
     this.ensureActive();
     if (!Object.hasOwn(desktopTools, tool)) {
       throw new DeviceControlRefusal("unknown-tool", "Choose a desktop tool listed in Chat.");
     }
     const name = tool as DesktopTool;
+    if (name === "desktop_capture" && (!this.options.captureAllowed || !attach)) {
+      throw new DeviceControlRefusal("capture-unavailable", "Window capture is unavailable. Check the model and IT policy, or take an accessibility snapshot.");
+    }
     if (this.options.mode === "read" && !DESKTOP_READ_TOOLS.has(name)) {
       throw new DeviceControlRefusal("read-only", "IT policy allows desktop reads only. Make this change yourself if permitted.");
     }
@@ -212,9 +220,14 @@ export class DesktopControlSession {
       this.ensureActive();
       await this.audit("tool", "requested", { tool: name });
       await this.verifyPolicy();
-      const result = await this.dispatch(helper, name, parsed.data, waiting);
+      let image: LlmImage | undefined;
+      const result = await this.dispatch(helper, name, parsed.data, waiting, value => { image = value; });
       this.ensureActive();
       await this.audit("tool", "completed", { tool: name });
+      if (image) {
+        await this.verifyPolicy();
+        attach?.(image);
+      }
       return result;
     } catch (error) {
       const outcome = error instanceof DeviceControlRefusal ? error.code : "failed";
@@ -336,8 +349,65 @@ export class DesktopControlSession {
     await this.verifyPolicy();
   }
 
+  private async capture(
+    helper: DesktopHelper, windowId: string, target: DeviceControlApp,
+    waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
+  ): Promise<{ content: string }> {
+    if (this.captureCount >= 20) {
+      throw new DeviceControlRefusal("capture-limit", "This session reached 20 window captures. Ask Chat to start a new session.");
+    }
+    if (this.lastCapture !== undefined && this.clock.now() - this.lastCapture < 10_000) {
+      throw new DeviceControlRefusal("capture-rate", "Windows MCP can capture one window every 10 seconds. Wait before trying again.");
+    }
+    const snapshot = await helper.call("desktop_snapshot", { windowId });
+    if (snapshot.elements.some(element => element.secure)) {
+      throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat for a capture.");
+    }
+    await this.verifyPolicy();
+    this.lastCapture = this.clock.now();
+    this.captureCount++;
+    this.snapshot = undefined;
+    const capture = await helper.call("desktop_capture", { windowId });
+    this.ensureActive();
+    let screenshotSha256: string;
+    try {
+      if (capture.mimeType !== "image/png" || typeof capture.png !== "string") throw new Error("Invalid capture");
+      screenshotSha256 = await saveDeviceControlPng(capture.png, this.options.appDataDir, this.clock.now(), 1600);
+    } catch {
+      throw new DeviceControlRefusal("screenshot", "The desktop screenshot could not be saved. Check free disk space and app data folder permissions, then try again.");
+    }
+    const { provider } = this.options;
+    const details = { app: target, screenshotSha256, provider: provider.name, destination: provider.destination };
+    if (provider.kind === "hosted") {
+      if (!provider.destination) {
+        throw new DeviceControlRefusal("capture-destination", "Windows MCP could not identify the capture destination. Check the selected provider in Settings and try again.");
+      }
+      const destination = provider.destination;
+      await this.audit("capture-consent", "requested", details);
+      const outcome = await this.review(helper, async () => {
+        const pending = this.options.interaction.captures.request({
+          sessionId: this.id, conversationId: this.options.conversationId, surface: "desktop", target,
+          screenshot: `data:image/png;base64,${capture.png}`,
+          provider: { name: provider.name, kind: "hosted", destination },
+        }, this.id);
+        waiting?.("Waiting for the admin to review this window capture in OpenAdminOS.");
+        const decision = await pending;
+        await this.audit("capture-consent", decision === "accept" ? "send" : decision === "reject" ? "skip" : decision, details);
+        return decision;
+      });
+      if (outcome === "reject") return { content: "The admin did not share this capture. Continue without it or ask the admin." };
+      if (outcome === "timeout") return { content: "The capture request expired. Ask the admin before trying again." };
+      if (outcome === "session-ended") throw ended();
+    } else {
+      await this.audit("capture", "attached", details);
+    }
+    attach({ mimeType: capture.mimeType, base64: capture.png });
+    return { content: `Capture of ${target.name} attached.` };
+  }
+
   private async dispatch(
-    helper: DesktopHelper, tool: DesktopTool, args: DesktopToolArgs[DesktopTool], waiting?: (message: string) => void,
+    helper: DesktopHelper, tool: DesktopTool, args: DesktopToolArgs[DesktopTool],
+    waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
   ): Promise<unknown> {
     if (tool === "desktop_list_windows") return { windows: await helper.call(tool, {}) };
     if (tool === "desktop_list_apps") return { apps: await helper.call(tool, {}) };
@@ -376,6 +446,7 @@ export class DesktopControlSession {
     }
     await this.allow(helper, target, window);
     this.ensureActive();
+    if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
     if (tool === "desktop_snapshot" || tool === "desktop_find") {
       this.snapshot = undefined;
       const query = tool === "desktop_find" ? {

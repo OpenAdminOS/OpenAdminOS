@@ -1,3 +1,5 @@
+import { DEFAULT_HOSTED_CAPTURES, type DeviceControlApproval, type ManagedPolicyValues } from "@openadminos/agent-sdk";
+
 // The per-OS desktop helper slices use these lists before opening a file.
 export const DESKTOP_OPEN_EXTENSIONS = {
   windows: {
@@ -10,3 +12,11 @@ export const DESKTOP_OPEN_EXTENSIONS = {
     executables: [".app", ".pkg", ".mpkg", ".dmg"],
   },
 } as const;
+
+export function hostedCapturePolicy(platform: "windows" | "macos", policy: ManagedPolicyValues | undefined): "ask" | "off" {
+  return (platform === "windows" ? policy?.windowsMcp : policy?.macosMcp)?.hostedCaptures ?? DEFAULT_HOSTED_CAPTURES;
+}
+
+export function permitsDesktopCapture(provider: DeviceControlApproval["provider"], policy: ManagedPolicyValues | undefined): boolean {
+  return provider.kind === "local" || (Boolean(provider.destination) && hostedCapturePolicy("windows", policy) === "ask");
+}
