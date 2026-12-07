@@ -23,7 +23,7 @@ export const POLICY_COPY = {
   noticeBody: "Settings with a problem are not applied. The rest of the policy is in force.",
   noticeView: "View in Settings",
   noticeDismiss: "Dismiss",
-  keyLabel: (key: ManagedPolicySettingKey): string =>
+  keyLabel: (key: Exclude<ManagedPolicySettingKey, "windowsMcp" | "macosMcp">): string =>
     ({
       allowedProviders: "Allowed providers",
       defaultProvider: "Provider",
