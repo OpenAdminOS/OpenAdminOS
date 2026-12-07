@@ -1,6 +1,5 @@
 import { DEFAULT_HOSTED_CAPTURES, type DeviceControlApproval, type ManagedPolicyValues } from "@openadminos/agent-sdk";
 
-// TODO(ugur): confirm the openable document allowlist
 export const DESKTOP_OPEN_EXTENSIONS = {
   windows: {
     scripts: [".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msc", ".reg", ".scr", ".cpl", ".application", ".appref-ms", ".msp", ".jar", ".py", ".pyw", ".chm", ".inf", ".wsc", ".sct", ".scf", ".settingcontent-ms", ".diagcab"],

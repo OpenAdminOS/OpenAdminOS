@@ -415,6 +415,7 @@ describe("paired client reviews", () => {
     const drawer = screen.getByRole("dialog", { name: "Requests from paired clients" });
     expect(within(drawer).getByText("From Sample Client via gateway")).toBeInTheDocument();
     expect(within(drawer).getByText("Windows MCP wants to use Sample Notes")).toBeInTheDocument();
+    expect(within(drawer).getByText("Window text goes to Sample Client (paired client) under the organization’s redaction settings.")).toBeInTheDocument();
     expect(within(drawer).queryByText("Chat model")).not.toBeInTheDocument();
     expect(within(drawer).queryByText("Save note")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-2");

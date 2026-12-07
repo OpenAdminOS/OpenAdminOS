@@ -270,6 +270,8 @@ export interface RedactionSessionOptions {
   save?: (entries: RedactionEntry[]) => void;
   redactSecrets: (text: string) => string;
   disclosure?: RedactionDisclosure;
+  tokenNamespace?: string;
+  onReplacements?: (count: number) => void;
 }
 
 const EMPTY_VALUES: readonly RedactionValue[] = [];
@@ -278,6 +280,7 @@ export class HostedRedactionSession {
   private entries = new Map<string, RedactionEntry>();
   private counts = new Map<Kind, number>();
   private changed = false;
+  private loaded = false;
   private scripts = new Set<string>();
   private withheld = 0;
   private matcherCache?: {
@@ -310,7 +313,7 @@ export class HostedRedactionSession {
     if (existing) return existing.token;
     const number = (this.counts.get(kind) ?? 0) + 1;
     this.counts.set(kind, number);
-    const token = `${kind}_${number}`;
+    const token = `${kind}_${this.config.tokenNamespace ?? ""}${number}`;
     this.entries.set(key, { kind, value, token });
     const cached = this.matcherCache;
     if (cached?.entryCount === this.entries.size - 1 &&
@@ -349,25 +352,43 @@ export class HostedRedactionSession {
     return this.matcherCache = { values, entryCount: this.entries.size, scriptCount: this.scripts.size, known, matchers };
   }
 
-  prepare(options: LlmOptions): LlmOptions {
-    const secrets = (text: string) => {
-      const redacted = this.config.redactSecrets(text);
-      if (redacted !== text) this.withheld++;
-      return redacted;
-    };
+  private loadEntries(): void {
+    this.loaded = true;
     for (const entry of this.config.load?.() ?? []) {
       const key = this.key(entry.kind, entry.value);
       const existing = this.entries.get(key);
       if (existing && existing.value !== entry.value) this.matcherCache = undefined;
       this.entries.set(key, entry);
-      this.counts.set(entry.kind, Math.max(this.counts.get(entry.kind) ?? 0, Number(entry.token.split("_").at(-1))));
+      const number = Number(entry.token.split("_").at(-1)?.slice(this.config.tokenNamespace?.length ?? 0));
+      this.counts.set(entry.kind, Math.max(this.counts.get(entry.kind) ?? 0, number));
     }
+  }
+
+  prepare(options: LlmOptions, defaultSource = ""): LlmOptions {
+    const withheldBefore = this.withheld;
+    let replaced = 0;
+    const secrets = (text: string) => {
+      const redacted = this.config.redactSecrets(text);
+      if (redacted !== text) {
+        this.withheld++;
+        if (this.config.onReplacements) {
+          const markers = redacted.split("[redacted-secret]").length - text.split("[redacted-secret]").length;
+          replaced += Math.max(0, markers - 1);
+        }
+      }
+      return redacted;
+    };
+    this.loadEntries();
     // Learn structured and patterned values from both inputs before replacing either.
     const normalized = [options.prompt, options.system].map(text => text === undefined ? undefined : mapJson(text, (data, offset, original) => {
       const preceding = text.slice(Math.max(0, offset - 512), offset);
       const source = /<tenant_data source="([^"]*)"[^>]*>\s*$/.exec(preceding)?.[1] ?? "";
-      const context = source || /(?:\b(?:users|groups|managedDevices|applications|servicePrincipals|deviceConfigurations|deviceCompliancePolicies|deviceHealthScripts|deviceManagementScripts|organization|namedLocations|conditionalAccess)\b)[^\n]*$/i.exec(preceding)?.[0] || "";
-      const edited = JSON.stringify(structured(data, context, (value, kind) => this.add(value, kind), this.config.categories, () => { this.withheld++; }));
+      const context = source || defaultSource || /(?:\b(?:users|groups|managedDevices|applications|servicePrincipals|deviceConfigurations|deviceCompliancePolicies|deviceHealthScripts|deviceManagementScripts|organization|namedLocations|conditionalAccess)\b)[^\n]*$/i.exec(preceding)?.[0] || "";
+      const edited = JSON.stringify(structured(data, context, (value, kind) => {
+        const replacement = this.add(value, kind);
+        if (replacement !== value && replacement !== "[redacted-secret]") replaced++;
+        return replacement;
+      }, this.config.categories, () => { this.withheld++; }));
       return edited === JSON.stringify(data) ? original : edited.replace(/[<>]/g, character => character === "<" ? "\\u003c" : "\\u003e");
     }));
     if (this.config.categories.scripts) {
@@ -408,7 +429,10 @@ export class HostedRedactionSession {
         if (entry.kind === "SCRIPT_BODY") {
           this.withheld++;
           replacement = "[withheld: script body]";
-        } else replacement = this.add(entry.value, entry.kind);
+        } else {
+          replacement = this.add(entry.value, entry.kind);
+          if (replacement !== "[redacted-secret]") replaced++;
+        }
         redacted += text.slice(cursor, match.index) + replacement;
         cursor = match.index + match[0].length;
       }
@@ -431,7 +455,7 @@ export class HostedRedactionSession {
         if (this.config.redactSecrets(candidate) !== candidate) throw new HostedRedactionResidueError(this.config.providerName);
         mapJson(candidate, (data, offset, original) => {
           const preceding = candidate.slice(Math.max(0, offset - 512), offset);
-          const source = /<tenant_data source="([^"]*)"[^>]*>\s*$/.exec(preceding)?.[1] ?? "";
+          const source = /<tenant_data source="([^"]*)"[^>]*>\s*$/.exec(preceding)?.[1] || defaultSource;
           structured(data, source, value => value, this.config.categories, () => {
             throw new HostedRedactionResidueError(this.config.providerName);
           });
@@ -442,6 +466,7 @@ export class HostedRedactionSession {
     const redact = (text: string) => mapJson(text, (_data, _offset, original) => mapJsonStrings(original, replace), replace);
     const prompt = redact(normalized[0]!);
     const system = normalized[1] === undefined ? undefined : redact(normalized[1]);
+    this.config.onReplacements?.(replaced + this.withheld - withheldBefore);
     check(prompt);
     if (system !== undefined) check(system);
     if (this.changed) {
@@ -465,6 +490,7 @@ export class HostedRedactionSession {
   }
 
   restore(text: string, streaming = false): string {
+    if (!this.loaded) this.loadEntries();
     if (streaming) {
       const trailing = /\b[A-Z][A-Z_]*\d*$/.exec(text);
       if (trailing && [...this.entries.values()].some(entry => entry.token.startsWith(trailing[0]))) text = text.slice(0, trailing.index);

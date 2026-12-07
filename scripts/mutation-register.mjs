@@ -218,8 +218,8 @@ export const REGISTER = [
   {
     id: "gateway-tool-skips-reauthorization",
     path: "apps/desktop/electron/gateway/server.ts",
-    find: "if (refusal) return refusal;",
-    replace: "if (false) return refusal;",
+    find: "const auth = await host.authorize(client);",
+    replace: 'const auth = { kind: "client", client };',
     tests: ["apps/desktop/electron/gateway/service.test.ts"],
     why: "A request authenticates from its headers before its body arrives; a client revoked meanwhile must not read or propose.",
   },

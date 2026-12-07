@@ -200,7 +200,7 @@ export function ApprovalCard({ approval, onError }: { approval: DeviceControlApp
         gateway ? ["Destination", destination] : ["Model", <><PropertyChip>{approval.provider.name}</PropertyChip><span>{hosted ? destination : "On this device"}</span></>],
         ["Expires", <span className="tabular-nums">{countdown.label}</span>],
       ]} />
-      {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text goes to {destination}{gateway ? "." : " after redaction."}</p> : null}
+      {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text goes to {destination}{gateway ? " under the organization’s redaction settings." : " after redaction."}</p> : null}
       {countdown.expired ? <ReviewError message={desktop ? DESKTOP_ALLOW_EXPIRED : ALLOW_EXPIRED} recovery={recovery} /> : null}
     </ReviewCard>
   );

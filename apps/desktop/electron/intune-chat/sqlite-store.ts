@@ -2400,6 +2400,24 @@ export class IntelligenceSqliteStore {
       .run(conversationId, JSON.stringify(entries));
   }
 
+  readGatewayRedactionMap(tenantId: string, clientId: string): RedactionEntry[] {
+    const row = this.db.prepare("SELECT entries_json FROM gateway_redaction_maps WHERE tenant_id = ? AND client_id = ?")
+      .get(tenantId, clientId) as { entries_json: string } | undefined;
+    return row ? JSON.parse(row.entries_json) as RedactionEntry[] : [];
+  }
+
+  saveGatewayRedactionMap(tenantId: string, clientId: string, entries: RedactionEntry[]): void {
+    this.db.prepare(`INSERT INTO gateway_redaction_maps (tenant_id, client_id, entries_json) VALUES (?, ?, ?)
+      ON CONFLICT(tenant_id, client_id) DO UPDATE SET entries_json = excluded.entries_json`)
+      .run(tenantId, clientId, JSON.stringify(entries));
+  }
+
+  pruneGatewayRedactionMaps(tenantId?: string, clientIds: readonly string[] = []): void {
+    this.db.prepare(`DELETE FROM gateway_redaction_maps
+      WHERE tenant_id != ? OR client_id NOT IN (SELECT value FROM json_each(?))`)
+      .run(tenantId ?? "", JSON.stringify(clientIds));
+  }
+
   redactionValues(tenantId: string): RedactionValue[] {
     const cached = this.tenantRedactionValues.get(tenantId);
     if (cached) return cached;
@@ -3737,6 +3755,13 @@ export class IntelligenceSqliteStore {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS gateway_redaction_maps (
+        tenant_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        entries_json TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, client_id)
       );
 
       CREATE TABLE IF NOT EXISTS chat_redaction_maps (
