@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { PageBody, PageHeader } from "../components/AppShell";
 import { IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarning } from "../components/icons";
@@ -10,6 +10,7 @@ import { ListingTags, localMcpRestriction, McpServerDialog } from "../components
 import { useToast } from "../components/Toast";
 import { Button, IconButton } from "../components/ui";
 import type { McpServerSummary } from "../shared/openAdminOS";
+import { formatRegistrySource, isOfficialRegistrySource } from "../shared/registry-source";
 import { useAppState } from "../state";
 
 type Kind = "discover" | "agents" | "mcp";
@@ -42,6 +43,7 @@ export default function Marketplace() {
   const showSophos = matchesListing(["sophos central", "sophos fusion", "endpoint security", "connection"], query);
   const showSplashtopApi = matchesListing(SPLASHTOP_API_LISTING.terms, query);
   const toolUse = state.chatToolUse;
+  const { registrySource, registryRefreshError } = state;
 
   const setParams = (update: (next: URLSearchParams) => void) => {
     setSearchParams((current) => {
@@ -181,6 +183,24 @@ export default function Marketplace() {
               note="From the community registry. Reviewed in pull requests on GitHub."
               hidden={searching && agentMatches === 0}
             >
+              {registryRefreshError || !isOfficialRegistrySource(registrySource) ? (
+                <div
+                  role="note"
+                  className={`mb-4 flex gap-2.5 rounded-xl px-4 py-3 text-sm ring-1 ${registryRefreshError
+                    ? "bg-[var(--color-warning-soft)] text-[var(--color-warning)] ring-[var(--color-warning)]/25"
+                    : "bg-[var(--color-surface)] text-[var(--color-text-muted)] ring-[var(--color-border-soft)]"
+                  }`}
+                >
+                  {registryRefreshError ? <IconWarning size={16} className="mt-0.5 shrink-0" /> : null}
+                  <span>
+                    {registryRefreshError
+                      ? `The agent catalog could not be refreshed from ${formatRegistrySource(registrySource)}. This list may be out of date. ${registryRefreshError}`
+                      : `Agents come from a custom registry: ${formatRegistrySource(registrySource)}.`}
+                    {" "}
+                    <Link to="/settings/privacy" className="whitespace-nowrap underline underline-offset-2">Change source</Link>
+                  </span>
+                </div>
+              ) : null}
               <AgentHubList query={query} />
             </Shelf>
           ) : null}
