@@ -470,6 +470,15 @@ status becomes available after endpoint, deployment, API version, and key are
 present; the Settings test action runs a minimal chat completion before admins
 send tenant context.
 
+Azure OpenAI, Lemonade and GitHub Copilot CLI accept PNG captures when the
+selected model supports image input. Azure OpenAI uses known vision model names
+or a model name returned by the configured deployment. Lemonade requires a
+downloaded local chat model with the `vision` label and rechecks the label
+before sending each image. Copilot requires an explicit model that advertises
+vision in its catalog. Gemini CLI's private working folder is untrusted in
+headless mode, and the Apple Foundation helper builds with the macOS 26 SDK,
+so both remain text-only.
+
 Local-provider trust is endpoint-sensitive. Ollama is local only when the
 configured endpoint is loopback (`localhost`, `127.0.0.0/8`, IPv6 loopback, or
 IPv4-mapped loopback) or a Unix socket. The endpoint is `OPENAGENTS_OLLAMA_URL`

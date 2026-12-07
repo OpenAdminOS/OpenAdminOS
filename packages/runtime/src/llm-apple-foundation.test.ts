@@ -67,6 +67,15 @@ describe("listAppleFoundationHelperCandidates", () => {
 });
 
 describe("createAppleFoundationLlm", () => {
+  it("refuses images before starting the text-only helper", async () => {
+    const llm = createAppleFoundationLlm({ helperPath: "/does/not/need/to/exist" });
+    assert.equal(await llm.acceptsImages?.(APPLE_FOUNDATION_MODEL_ID), false);
+    await assert.rejects(llm.complete({
+      prompt: "Describe the image.",
+      images: [{ mimeType: "image/png", base64: "c2FtcGxl" }],
+    }), /image input is unavailable/i);
+  });
+
   it("rejects model overrides because Apple exposes only the system model", async () => {
     const llm = createAppleFoundationLlm({
       helperPath: "/does/not/need/to/exist",
