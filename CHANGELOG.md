@@ -20,6 +20,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed script agents ignoring their manifest setting defaults on normal runs.
 - Fixed agent runs hanging until they were stopped when a Microsoft Graph response stalled mid-download. The request now times out and retries like other Graph timeouts.
 - Fixed Marketplace-installed script agents, such as the Intune RBAC auditor and hardener, failing with a missing entrypoint error.
 - Fixed Marketplace silently showing an outdated agent list when its registry source cannot be refreshed. It now names the source, shows the refresh error, and links to the setting that changes it.
