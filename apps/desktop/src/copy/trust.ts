@@ -1,5 +1,4 @@
-import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME } from "@openadminos/agent-sdk";
-import type { ProviderSummary } from "../shared/openAdminOS";
+import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
 
 export interface TrustScope {
   tenantNames: string[];

@@ -174,13 +174,13 @@ export const PORTAL_TOOLS = {
     if (target.element.role !== "link") {
       throw new DeviceControlRefusal("not-link", "Choose a link from the current snapshot to navigate.");
     }
-    await session.confirmDestructive(target.element, target.snapshot, target.node);
+    await session.confirmDestructive(target.element, target.snapshot, target.node, "portal_navigate");
     await click(session, target.snapshot, target.node);
     return fencePortalOutput({ outcome: "Link activated. Take a new snapshot." });
   }),
   portal_click: tool("Click an accessible element in the managed portal.", element, async (session, { elementId }) => {
     const target = await currentElement(session, elementId);
-    await session.confirmDestructive(target.element, target.snapshot, target.node);
+    await session.confirmDestructive(target.element, target.snapshot, target.node, "portal_click");
     return writeAction(session, target.snapshot, () => click(session, target.snapshot, target.node));
   }),
   portal_scroll: tool("Scroll the portal page or bring an accessible element into view.", z.object({
@@ -302,7 +302,23 @@ export const PORTAL_TOOLS = {
     requireWrite(session);
     const target = await currentElement(session, elementId);
     requireEditable(target, ["button"]);
-    await session.confirmDestructive(target.element, target.snapshot, target.node);
+    await session.confirmDestructive(target.element, target.snapshot, target.node, "portal_submit");
     return writeAction(session, target.snapshot, () => click(session, target.snapshot, target.node));
   }),
 } satisfies Record<string, Tool>;
+
+const WRITE_PORTAL_TOOLS = new Set(["portal_navigate", "portal_click", "portal_fill", "portal_choose", "portal_submit"]);
+
+export function portalToolAllowed(name: string, mode: "off" | "read" | "write"): boolean {
+  return mode !== "off" && (mode === "write" || !WRITE_PORTAL_TOOLS.has(name));
+}
+
+export function portalToolDefinitions(mode: "off" | "read" | "write") {
+  return Object.entries(PORTAL_TOOLS).flatMap(([name, { description, inputSchema }]) =>
+    !portalToolAllowed(name, mode) ? [] : [{
+      name,
+      description: `${description} Use the portal only when the admin requests it or no Graph route exists.`,
+      inputSchema,
+    }],
+  );
+}

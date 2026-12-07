@@ -30,12 +30,14 @@ export interface SessionApproval {
   organization: PortalOrganization;
   platform: DeviceControlPlatform;
   portals: readonly PortalId[];
+  portal: PortalId;
   mode: "read" | "write";
 }
 
 export interface ClickPreview {
   sessionId: string;
   portal: PortalId;
+  verb: "portal_navigate" | "portal_click" | "portal_submit";
   role: string;
   name: string;
   url: string;
@@ -43,7 +45,7 @@ export interface ClickPreview {
 
 export type SessionStopReason =
   | "idle" | "absolute" | "action-limit" | "tenant-unconfirmed" | "organization-changed"
-  | "browser-closed" | "browser-boundary" | "write-gate" | "start-failed" | "user-input" | "requested";
+  | "browser-closed" | "browser-boundary" | "write-gate" | "start-failed" | "user-input" | "requested" | "stopped-by-admin";
 
 export interface SessionOptions {
   platform: DeviceControlPlatform;
@@ -57,6 +59,7 @@ export interface SessionOptions {
   confirmClick?: (preview: ClickPreview) => boolean | Promise<boolean>;
   audit: (event: AuditLogEventSeed) => void | Promise<void>;
   runs?: PortalRuns;
+  onSessionChanged?: (session: DeviceControlSession) => void;
   dryRun?: boolean;
   clock?: SessionClock;
   openBrowser?: (organization: PortalOrganization) => Promise<CdpTransport>;
@@ -93,6 +96,7 @@ export class DeviceControlSession {
   private count = 0;
   private cancelTimer?: () => void;
   private unsubscribe?: () => void;
+  private unsubscribeBounds?: () => void;
   private stopping?: Promise<void>;
   private stopped = false;
   private busy = false;
@@ -134,19 +138,8 @@ export class DeviceControlSession {
 
   static async start(options: SessionOptions): Promise<DeviceControlSession> {
     const session = new DeviceControlSession(options);
-    if (!options.approveSession) {
-      await session.audit("session-start", "allow-unavailable");
-      throw new DeviceControlRefusal("allow-unavailable", "Allow card not available. Re-open the portal when session approval is available.");
-    }
     profileKey(session.organization.id);
-    const approved = await Promise.resolve().then(() => options.approveSession!({
-      sessionId: session.id, platform: options.platform, organization: structuredClone(session.organization),
-      portals: [...session.portals], mode: session.mode,
-    })).catch(() => false);
-    if (approved !== true) {
-      await session.audit("session-start", "allow-denied");
-      throw new DeviceControlRefusal("allow-denied", "Portal control was declined. Re-open the portal if you want to allow a new session.");
-    }
+    await session.allowPortal(options.firstPortal);
     session.startAt = session.idleAt = session.clock.now();
     session.scheduleDeadline();
     try {
@@ -154,11 +147,38 @@ export class DeviceControlSession {
       await pruneScreenshots(options.appDataDir, session.clock.now());
       await session.open();
       await session.audit("session-start", "started");
+      session.ensureActive();
+      options.onSessionChanged?.(session);
+      session.unsubscribeBounds = session.page.transport.onWindowBoundsChanged?.(() => {
+        if (!session.hasStopped) options.onSessionChanged?.(session);
+      });
       return session;
     } catch (error) {
       await session.stop("start-failed");
       if (error instanceof DeviceControlRefusal) throw error;
       throw new DeviceControlRefusal("session-start", "The managed portal session could not start. Check the browser installation and app data folder, then re-open the portal.");
+    }
+  }
+
+  get startedAt(): string { return new Date(this.startAt).toISOString(); }
+  get windowBounds(): Electron.Rectangle | undefined { return this.activePage?.transport.windowBounds?.(); }
+
+  private async allowPortal(portal: PortalId): Promise<void> {
+    await this.audit("session-approval", "requested", { portal });
+    if (!this.options.approveSession) {
+      await this.audit("session-approval", "unavailable", { portal });
+      throw new DeviceControlRefusal("allow-unavailable", "Allow card not available. Re-open the portal when session approval is available.");
+    }
+    const approved = await Promise.resolve().then(() => this.options.approveSession!({
+      sessionId: this.id, platform: this.platform, organization: structuredClone(this.organization),
+      portals: [...this.portals], portal, mode: this.mode,
+    })).catch(async (error: unknown) => {
+      await this.audit("session-approval", error instanceof DeviceControlRefusal ? error.code : "failed", { portal });
+      throw error;
+    });
+    await this.audit("session-approval", approved ? "allowed" : "denied", { portal });
+    if (!approved) {
+      throw new DeviceControlRefusal("allow-denied", "The admin did not allow control of this portal.");
     }
   }
 
@@ -426,7 +446,17 @@ export class DeviceControlSession {
     const url = PORTALS[portal].startUrl(this.organization.tenantId);
     assertPortalPath(path);
     if (path !== undefined) url.pathname = path;
+    if (portal !== this.currentPortal) {
+      await this.allowPortal(portal);
+      await this.requireNotSigningIn();
+      // Retire old requests and review state when moving to a different portal.
+      this.openingPortal = true;
+      this.invalidatePage();
+      await this.gate?.cancelHeldRequests();
+      this.ensureActive();
+    }
     this.currentPortal = portal;
+    this.options.onSessionChanged?.(this);
     this.seededUrl = url.href;
     this.invalidatePage();
     this.navigationPending = true;
@@ -493,12 +523,19 @@ export class DeviceControlSession {
     }
   }
 
-  async confirmDestructive(element: PortalElement, snapshot: SnapshotState, node: AxNode): Promise<void> {
+  async confirmDestructive(element: PortalElement, snapshot: SnapshotState, node: AxNode, verb: ClickPreview["verb"]): Promise<void> {
     const name = String(node.name?.value ?? "").normalize("NFKC").replace(/\p{Cf}/gu, "").trim();
     if (!DESTRUCTIVE.test(name)) return;
-    const approved = await this.options.confirmClick?.({
-      sessionId: this.id, portal: this.currentPortal, url: snapshot.page.url, role: element.role, name: element.name,
+    await this.audit("click-confirmation", "requested", { element, tool: verb });
+    const url = secureUrl(snapshot.page.url);
+    const approved = await Promise.resolve().then(() => this.options.confirmClick?.({
+      sessionId: this.id, portal: this.currentPortal, url: url ? url.hostname + safeText(url.pathname, 500) : "",
+      role: element.role, name: element.name, verb,
+    })).catch(async (error: unknown) => {
+      await this.audit("click-confirmation", error instanceof DeviceControlRefusal ? error.code : "failed", { element, tool: verb });
+      throw error;
     });
+    await this.audit("click-confirmation", approved ? "confirmed" : "cancelled", { element, tool: verb });
     if (approved !== true) {
       throw new DeviceControlRefusal("click-confirmation", "This action needs a click confirmation. Review and approve it in OpenAdminOS before trying again.");
     }
@@ -549,11 +586,13 @@ export class DeviceControlSession {
     if (this.stopping) return this.stopping;
     this.stopped = true;
     this.cancelTimer?.();
+    this.options.onSessionChanged?.(this);
     this.stopping = (async () => {
       try {
         await this.gate?.stop();
       } finally {
         this.unsubscribe?.();
+        this.unsubscribeBounds?.();
         try { await this.activePage?.transport.close(); }
         finally { await this.audit("session-stop", reason); }
       }

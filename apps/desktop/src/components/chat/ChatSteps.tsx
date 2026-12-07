@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router";
 
 import type { IntuneChatDocumentationSource, IntuneChatMessage, IntuneChatSource, IntuneChatStep, IntuneChatStepOrigin } from "../../shared/openAdminOS";
 import {
@@ -61,6 +62,15 @@ export function StepTimeline({ steps, id }: { steps: readonly IntuneChatStep[]; 
                 ) : null}
               </div>
               {step.detail ? <div className="break-words text-sm text-[var(--color-text-muted)]">{step.detail}</div> : null}
+              {step.awaitingRunIds?.map((runId) => (
+                <Link
+                  key={runId}
+                  to={`/runs/${encodeURIComponent(runId)}`}
+                  className="mt-1 mr-3 inline-block rounded-sm text-sm font-medium text-[var(--color-warning)] underline underline-offset-2 focus-visible:outline focus-visible:outline-[var(--color-focus)]"
+                >
+                  Review in Runs
+                </Link>
+              ))}
               {step.kind === "mcp" && step.sent && step.status !== "blocked" ? (
                 <div className="mt-1 flex flex-wrap items-baseline gap-1.5 text-sm text-[var(--color-text-muted)]">
                   <span className="font-medium text-[var(--color-warning)]">Sent</span>

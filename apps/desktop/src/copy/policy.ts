@@ -23,7 +23,7 @@ export const POLICY_COPY = {
   noticeBody: "Settings with a problem are not applied. The rest of the policy is in force.",
   noticeView: "View in Settings",
   noticeDismiss: "Dismiss",
-  keyLabel: (key: Exclude<ManagedPolicySettingKey, "windowsMcp" | "macosMcp">): string =>
+  keyLabel: (key: ManagedPolicySettingKey): string =>
     ({
       allowedProviders: "Allowed providers",
       defaultProvider: "Provider",
@@ -39,7 +39,21 @@ export const POLICY_COPY = {
       novaScreen: "Nova screen questions",
       novaMemory: "Nova notes",
       redaction: "Redaction",
+      windowsMcp: "Windows MCP",
+      macosMcp: "macOS MCP",
     })[key],
+  deviceControlSetting: { portal: "portal", desktop: "desktop", portals: "portals", blockedApps: "blocked apps" },
+  deviceControlMode: { off: "Off", read: "Read", write: "Write" },
+  deviceControlPortal: (id: string) => ({
+    intune: "Intune",
+    entra: "Entra",
+    defender: "Defender",
+    "m365-admin": "Microsoft 365 admin center",
+    purview: "Purview",
+    azure: "Azure",
+    "exchange-admin": "Exchange admin center",
+    "teams-admin": "Teams admin center",
+  } as Record<string, string>)[id] ?? id,
   novaVoiceMode: (mode: "local" | "openai") => (mode === "openai" ? "OpenAI voice" : "Local voice"),
   novaCapability: (name: "webSearch" | "connectorSends" | "startAgents" | "navigation" | "screenQuestions") =>
     ({ webSearch: "Web search", connectorSends: "Sending through connectors", startAgents: "Starting agents", navigation: "Opening pages", screenQuestions: "Screen questions" })[name],

@@ -6,6 +6,7 @@ import {
   providerCatalog,
   type ManagedPolicyIssue,
   type ManagedPolicyStatus,
+  type ManagedPolicySettingKey,
 } from "../shared/openAdminOS";
 import { useAppState } from "../state";
 import { Button } from "./Button";
@@ -78,7 +79,7 @@ function providerName(id: string): string {
   return providerCatalog.find((provider) => provider.id === id)?.name ?? id;
 }
 
-function valueText(policy: ManagedPolicyStatus, key: Parameters<typeof POLICY_COPY.keyLabel>[0], referenceName: (id: string) => string): string {
+function valueText(policy: ManagedPolicyStatus, key: Exclude<ManagedPolicySettingKey, "windowsMcp" | "macosMcp">, referenceName: (id: string) => string): string {
   const { values } = policy;
   switch (key) {
     case "allowedProviders":
@@ -133,9 +134,22 @@ function valueText(policy: ManagedPolicyStatus, key: Parameters<typeof POLICY_CO
 export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) {
   const { state } = useAppState();
   const referenceName = (id: string) => state.mcpServers?.find((server) => server.id === id)?.name ?? id;
-  const keys = MANAGED_POLICY_SETTING_KEYS
-    .filter((key) => key !== "windowsMcp" && key !== "macosMcp")
-    .filter((key) => policy.values[key] !== undefined);
+  const rows = MANAGED_POLICY_SETTING_KEYS.flatMap<{ key: ManagedPolicySettingKey; label: string; text: string }>((key) => {
+    const label = POLICY_COPY.keyLabel(key);
+    if (key === "windowsMcp" || key === "macosMcp") {
+      const devicePolicy = policy.values[key];
+      if (!devicePolicy) return [];
+      return (["portal", "desktop", "portals", "blockedApps"] as const).flatMap((setting) => {
+        const value = devicePolicy[setting];
+        if (value === undefined) return [];
+        const text = Array.isArray(value)
+          ? (setting === "portals" ? value.map(POLICY_COPY.deviceControlPortal) : value).join(", ") || POLICY_COPY.none
+          : POLICY_COPY.deviceControlMode[value];
+        return [{ key, label: `${label} ${POLICY_COPY.deviceControlSetting[setting]}`, text }];
+      });
+    }
+    return policy.values[key] === undefined ? [] : [{ key, label, text: valueText(policy, key, referenceName) }];
+  });
   return (
     <section
       id="it-policy"
@@ -143,7 +157,7 @@ export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) 
       className="rounded-[10px] bg-[var(--color-surface)] px-5 py-4 ring-1 ring-[var(--color-border)]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="it-policy-heading" className="text-base font-medium text-[var(--color-text)]">
+        <h2 id="it-policy-heading" tabIndex={-1} className="text-base font-medium text-[var(--color-text)]">
           {POLICY_COPY.panelTitle}
         </h2>
         <SetByItBadge />
@@ -162,15 +176,15 @@ export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) 
       ) : null}
 
       <h3 className="mt-4 text-xs font-medium text-[var(--color-text-muted)]">{POLICY_COPY.settingsHeading}</h3>
-      {keys.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="mt-1 text-sm text-[var(--color-text-muted)]">{POLICY_COPY.noSettings}</p>
       ) : (
         <dl className="mt-1 divide-y divide-[var(--color-border-soft)]">
-          {keys.map((key) => (
-            <div key={key} className="grid grid-cols-[minmax(140px,180px)_minmax(0,1fr)] gap-3 py-2 text-sm">
-              <dt className="text-[var(--color-text-soft)]">{POLICY_COPY.keyLabel(key)}</dt>
+          {rows.map(({ key, label, text }) => (
+            <div key={label} className="grid grid-cols-[minmax(140px,180px)_minmax(0,1fr)] gap-3 py-2 text-sm">
+              <dt className="text-[var(--color-text-soft)]">{label}</dt>
               <dd className="min-w-0">
-                <span className="break-words text-[var(--color-text)]">{valueText(policy, key, referenceName)}</span>
+                <span className="break-words text-[var(--color-text)]">{text}</span>
                 <span className="block text-xs text-[var(--color-text-muted)]">
                   {policy.locked.includes(key) ? POLICY_COPY.locked : POLICY_COPY.unlocked}
                   {policy.sources[key] ? ` · ${POLICY_COPY.scope(policy.sources[key]!)}` : ""}

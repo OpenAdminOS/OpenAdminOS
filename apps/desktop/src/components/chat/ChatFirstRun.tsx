@@ -231,7 +231,7 @@ export function NoTenantChatHome({
   const navigate = useNavigate();
   const [dismissed, setDismissed] = useState(readReferencesDismissed);
   const [installing, setInstalling] = useState<string | null>(null);
-  const servers = state.mcpServers ?? [];
+  const servers = (state.mcpServers ?? []).filter((server) => server.kind !== "local");
   const suggestions = servers.filter((server) => !server.installed);
   // The list hides after the admin adds one reference or dismisses it.
   const showReferences = !dismissed && suggestions.length > 0 && !servers.some((server) => server.installed);

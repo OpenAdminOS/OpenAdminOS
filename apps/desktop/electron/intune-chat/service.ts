@@ -1,3 +1,5 @@
+import { providerDataLocation } from "../../src/copy/trust.js";
+import type { DeviceControlApproval } from "@openadminos/agent-sdk";
 import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
 import type { RedactionScope } from "../hosted-redaction.js";
 import type { RedactionDisclosure } from "@openadminos/agent-sdk";
@@ -169,7 +171,7 @@ import {
   selfTrainingCandidateFromPrompt,
   type PlannedChatContext,
 } from "./planner.js";
-import { executeIntuneChatTool, isTenantTool, mcpPrivateTermsForTenant, type IntuneChatToolContext, type McpChatContext, type SplashtopChatContext, type SophosChatContext } from "./tools.js";
+import { executeIntuneChatTool, isTenantTool, mcpPrivateTermsForTenant, type IntuneChatToolContext, type McpChatContext, type SplashtopChatContext, type SophosChatContext, type PortalChatContext } from "./tools.js";
 import {
   CitationRegistry,
   MICROSOFT_GRAPH,
@@ -231,6 +233,10 @@ const NO_TENANT_SCOPE: TenantRecord = Object.freeze({
 
 const NO_TENANT_GRAPH_REFUSAL =
   "No organization is active, so Chat reads no tenant data. Connect Microsoft 365 to answer this.";
+
+function asksForManagedPortal(content: string): boolean {
+  return /\b(?:portal|(?:windows|macos) mcp)\b/i.test(content);
+}
 
 /**
  * Plans a question with the previous one as context when it reads as a
@@ -523,12 +529,14 @@ export interface ChatServiceHost {
    */
   mcpChatContext?(tenant: TenantRecord): Promise<McpChatContext | undefined>;
   listMcpServers?(): Promise<McpServerSummary[]>;
+  sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   /**
    * The Splashtop connection of the organization that holds this tenant,
    * for a Chat answer. Undefined when it has none.
    */
-  sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   splashtopChatContext?(tenant: TenantRecord): Promise<SplashtopChatContext | undefined>;
+  /** Managed portal tools for this conversation and model destination. */
+  portalChatContext?(tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"]): Promise<PortalChatContext | undefined>;
   /** Appends a hosted-provider consent to the audit log. The Chat database keeps it either way. */
   recordHostedProviderConsent?(record: HostedProviderConsentAuditRecord): void;
   readonly appVersion: string;
@@ -2408,7 +2416,14 @@ export class IntuneChatService {
     };
     // Attached workspace context is read by the model; no direct answer from the cache stands in for it.
     // Neither does one after a model answer, whose memory may hold a standing instruction code cannot apply.
-    const directDeviceAnswer = !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
+    const portal = toolsOffered && !noTenant && provider
+      ? await this.host.portalChatContext?.(tenant, conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const directDeviceAnswer = !(portal && asksForManagedPortal(content)) && !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
       ? codeAnswer() ?? await voiceDeviceEvidenceAnswer(content, cacheStatus, this.buildChatToolContext(tenant), answerGeneratedAt, () => {}, entry => { (toolTrace ??= []).push(entry); }, this.host.timestampLocale) ??
         voiceAppPlatformCountAnswer(
           content, cacheStatus,
@@ -2422,7 +2437,7 @@ export class IntuneChatService {
     if (namedAgent) {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
-    } else if (planned.hasWriteIntent) {
+    } else if (planned.hasWriteIntent && portal?.mode !== "write") {
       assistantContent = writeIntentBlockedMessage(agentSuggestions);
       responseModel = undefined;
     } else if (accessBlockedMessage) {
@@ -2507,7 +2522,7 @@ export class IntuneChatService {
             providerId,
             model: selectedModel ?? llm.defaultModel,
           });
-          const mcp = answerPlan.mcp;
+          const mcp = { ...answerPlan.mcp, ...(portal ? { portal } : {}) };
           if (capability.enabled) {
             const tenantObservations = new TenantValueIndex();
             const toolSteps = toolStepHooks(steps, mcp.mcp, answerModel.providerName);
@@ -3235,7 +3250,14 @@ export class IntuneChatService {
     };
     // Attached workspace context is read by the model; no direct answer from the cache stands in for it.
     // Neither does one after a model answer, whose memory may hold a standing instruction code cannot apply.
-    const directVoiceAnswer = roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
+    const portal = toolsOffered && !options.scope && !options.scheduledConsent && !noTenant && provider
+      ? await this.host.portalChatContext?.(tenant, conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const directVoiceAnswer = (portal && asksForManagedPortal(content)) || roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
       ? undefined
       : codeAnswer() ?? await voiceDeviceEvidenceAnswer(
           content, cacheStatus, this.buildChatToolContext(tenant, options.signal), answerGeneratedAt,
@@ -3259,7 +3281,7 @@ export class IntuneChatService {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
       emitDelta(assistantContent);
-    } else if (planned.hasWriteIntent) {
+    } else if (planned.hasWriteIntent && portal?.mode !== "write") {
       assistantContent = writeIntentBlockedMessage(agentSuggestions);
       responseModel = undefined;
       emitDelta(assistantContent);
@@ -3396,7 +3418,7 @@ export class IntuneChatService {
             providerId,
             model: selectedModel ?? llm.defaultModel,
           });
-          const mcp = answerPlan?.mcp ?? {};
+          const mcp = { ...answerPlan?.mcp, ...(portal ? { portal } : {}) };
           const tenantObservations = new TenantValueIndex();
           if (capability.enabled || options.webSearch) {
             sendProgress({
