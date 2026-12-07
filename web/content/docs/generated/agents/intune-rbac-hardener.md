@@ -21,7 +21,7 @@ Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Appro
 | Preferred model | `not pinned` |
 | Minimum app version | `0.8.0` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-04 · `498ef5d6` |
+| Last changed | 2026-12-07 · `afe5d7cb` |
 
 ## Execution
 
