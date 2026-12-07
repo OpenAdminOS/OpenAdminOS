@@ -11,6 +11,7 @@ import {
   readCachedRegistry,
   validateRegistrySource,
 } from "./registry-client.js";
+import { entryToRegistrySummary } from "./state-helpers.js";
 
 describe("registry source validation", () => {
   it("accepts and normalizes the official HTTPS source", () => {
@@ -132,6 +133,54 @@ describe("registry source validation", () => {
       const offline = await refreshRegistry(dir, source);
       assert.equal(offline.fromCache, false);
       assert.deepEqual(offline.entries, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns cached entries and an error when the custom source returns HTTP 404", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-custom-registry-"));
+    const originalFetch = globalThis.fetch;
+    const source = "https://registry.example/agents";
+    const entries = [registryEntry("custom-agent")];
+    try {
+      globalThis.fetch = async () => Response.json({ schemaVersion: 1, agents: entries });
+      const live = await refreshRegistry(dir, source);
+      assert.equal(live.error, null);
+      assert.equal(live.fromCache, false);
+      assert.deepEqual(live.entries, entries);
+
+      globalThis.fetch = async () => new Response(null, { status: 404 });
+      const cached = await refreshRegistry(dir, source);
+      assert.equal(cached.fromCache, true);
+      assert.deepEqual(cached.entries, entries);
+      assert.match(cached.error ?? "", /HTTP 404/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("includes both RBAC agents in the official catalog and supports them on the 0.8.2 nightly", async () => {
+    const indexText = readFileSync(findRepoFile("agents/index.json"), "utf8");
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-official-registry-"));
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input) => {
+        assert.equal(String(input), `${DEFAULT_REGISTRY_SOURCE}/index.json`);
+        return new Response(indexText, { status: 200 });
+      };
+
+      const result = await refreshRegistry(dir, DEFAULT_REGISTRY_SOURCE);
+      assert.equal(result.error, null);
+      assert.ok(result.entries.some((entry) => entry.id === "intune-device-posture-auditor"));
+      for (const id of ["intune-rbac-auditor", "intune-rbac-hardener"]) {
+        const entry = result.entries.find((candidate) => candidate.id === id);
+        assert.ok(entry, `Missing ${id} from the official catalog`);
+        const summary = entryToRegistrySummary(entry, "0.8.2-nightly.20261204181020");
+        assert.equal(summary.compatibility?.supported, true, id);
+      }
     } finally {
       globalThis.fetch = originalFetch;
       await rm(dir, { recursive: true, force: true });

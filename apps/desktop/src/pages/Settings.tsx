@@ -73,6 +73,12 @@ import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../shared/gateway-copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { isProviderImplemented } from "../shared/providers";
 import { detectedHostedProviders } from "../shared/provider-detection";
+import {
+  OFFICIAL_REGISTRY_SOURCE,
+  formatRegistrySource,
+  isOfficialRegistrySource,
+  normalizeRegistrySourceForComparison,
+} from "../shared/registry-source";
 import { DetectedHostedProviders } from "../components/provider-setup/DetectedHostedProviders";
 import { ManagedPolicyPanel, SetByItBadge } from "../components/ManagedPolicy";
 import { ScanAgainButton } from "../setup/FirstRunScan";
@@ -117,9 +123,6 @@ interface DriftRetentionDraft {
   neverPrune: boolean;
   keepDays: number;
 }
-
-const OFFICIAL_REGISTRY_SOURCE =
-  "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents";
 
 function settingsSectionIcon(section: SettingsSectionId) {
   switch (section) {
@@ -5172,34 +5175,6 @@ function formatBytes(bytes: number): string {
   }
   const maximumFractionDigits = unitIndex === 0 ? 0 : 1;
   return `${value.toLocaleString(undefined, { maximumFractionDigits })} ${units[unitIndex]}`;
-}
-
-function isOfficialRegistrySource(source: string): boolean {
-  return (
-    normalizeRegistrySourceForComparison(source) ===
-    normalizeRegistrySourceForComparison(OFFICIAL_REGISTRY_SOURCE)
-  );
-}
-
-function normalizeRegistrySourceForComparison(source: string): string {
-  const trimmed = source.trim();
-  if (!trimmed) return "";
-  try {
-    const url = new URL(trimmed);
-    const path = url.pathname.replace(/\/+$/, "");
-    return `${url.protocol}//${url.host}${path}`;
-  } catch {
-    return trimmed.replace(/\/+$/, "");
-  }
-}
-
-function formatRegistrySource(source: string): string {
-  try {
-    const url = new URL(source);
-    return `${url.host}${url.pathname.replace(/\/$/, "")}`;
-  } catch {
-    return source;
-  }
 }
 
 function formatFuture(iso: string): string {
