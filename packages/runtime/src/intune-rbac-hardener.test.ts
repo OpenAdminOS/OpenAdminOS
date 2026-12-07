@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import type { GraphRequestInput, RunContext, RunGraphApi, WritePlan } from "@openadminos/agent-sdk";
-import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
+import { buildPlan, DEFAULT_STEPS } from "../../../agents/intune-rbac-hardener/plan.mjs";
 import {
   approverGroup, contosoHardenerEvidence, contosoHardenerSettings, contosoScopeTagSettings, serverDeviceGroup,
 } from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
@@ -19,6 +19,43 @@ const auditorDir = fileURLToPath(new URL("../../../agents/intune-rbac-auditor", 
 const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune-rbac-hardener/manifest.yaml", import.meta.url), "utf8"));
 const agent = agentTemplateToRegistrySummary(manifest);
 const evidence = contosoHardenerEvidence();
+
+function assertServerOperationsPlan(settings: Record<string, unknown>) {
+  const plan = buildPlan({ ...evidence, roleAssignments: [] }, settings);
+  assert.equal(plan.actions.length, 1);
+  const request = plan.actions[0]?.request;
+  assert.equal(request?.method, "POST");
+  assert.equal(request.path, "/deviceManagement/roleDefinitions");
+  assert.equal((request.body as { displayName: string }).displayName, "Server Operations (No Wipe)");
+}
+
+test("the bundled hardener defaults plan only the unassigned Server Operations role", () => {
+  const settings = Object.fromEntries(
+    (manifest.definition.settings ?? [])
+      .filter(setting => setting.default !== undefined)
+      .map(setting => [setting.id, setting.default]),
+  );
+  assert.equal(DEFAULT_STEPS, settings.steps);
+  assertServerOperationsPlan(settings);
+});
+
+for (const [label, settings] of Object.entries({
+  empty: { steps: "" },
+  whitespace: { steps: "   " },
+  commas: { steps: " , , " },
+  missing: {},
+})) {
+  test(`the hardener uses the default step when steps are ${label}`, () => {
+    assertServerOperationsPlan(settings);
+  });
+}
+
+test("the hardener preserves a saved non-empty step selection", () => {
+  assert.throws(
+    () => buildPlan(evidence, { steps: "not-a-step" }),
+    /Step "not-a-step" is unavailable for automation/,
+  );
+});
 
 function context(writes: GraphRequestInput[], users = evidence.users): RunContext {
   const values = new Map([

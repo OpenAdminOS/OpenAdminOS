@@ -1,6 +1,8 @@
 import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
 import { collectEvidence } from "../intune-rbac-auditor/collect.mjs";
 
+export const DEFAULT_STEPS = "server-operations-role";
+
 const ROOT = "/deviceManagement";
 const PATHS = {
   role: ROOT + "/roleDefinitions",
@@ -24,9 +26,14 @@ const ids = (settings, field, label, single = false) => {
 };
 const groupFields = ["approverGroupIds", "memberGroupIds", "workstationGroupId", "serverDeviceGroupId"];
 
+function stepIds(settings) {
+  const steps = list(settings.steps);
+  return steps.length ? steps : list(DEFAULT_STEPS);
+}
+
 export async function planFromTenant(request, settings) {
   const extraGroupIds = groupFields.flatMap(field => list(settings[field]).filter(id => uuid.test(id)).map(id => id.toLowerCase()));
-  const directMemberGroupIds = list(settings.steps).includes("maa-role")
+  const directMemberGroupIds = stepIds(settings).includes("maa-role")
     ? list(settings.approverGroupIds).filter(id => uuid.test(id)).map(id => id.toLowerCase()) : [];
   const evidence = await collectEvidence(request, settings, { rbacOnly: true, extraGroupIds, directMemberGroupIds });
   return buildPlan(evidence, settings);
@@ -34,8 +41,7 @@ export async function planFromTenant(request, settings) {
 
 export function buildPlan(evidence, settings) {
   const normalized = normalizeSettings(settings);
-  const choices = new Set(list(settings.steps));
-  if (!choices.size) refuse("Select at least one hardening step in the agent settings, then run again.");
+  const choices = new Set(stepIds(settings));
   const steps = hardeningPlan(normalized, []);
   for (const id of choices) {
     if (!steps.some(step => step.id === id && step.automatable)) {

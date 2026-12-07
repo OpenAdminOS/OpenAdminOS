@@ -5,6 +5,7 @@ import {
   readFile,
   realpath,
   rename,
+  rm,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -45,6 +46,95 @@ const uncaught = (input: SandboxRunInput, text: string, brokerRequestId?: string
 };
 
 describe("script-backed MXC agents", () => {
+  it("passes manifest setting defaults to scripts and preserves saved overrides", async (t) => {
+    const tempRoot = await mkdtemp(path.join(tmpdir(), "openadminos-script-settings-"));
+    t.after(() => rm(tempRoot, { recursive: true, force: true }));
+    const agentDir = path.join(tempRoot, "agent");
+    await mkdir(agentDir);
+    await writeFile(path.join(agentDir, "agent.mjs"), "process.exit(0);\n");
+
+    const capturedSettings: unknown[] = [];
+    const validatedSettings: unknown[] = [];
+    const plan = {
+      summary: "Review changes.",
+      confirmationPhrase: "CREATE 1 ROLE",
+      actions: [{ id: "role", kind: "graph-write", label: "Create role" }],
+    };
+    const runner: SandboxRunner = {
+      id: "mxc",
+      probe: async () => ({ backend: "mxc", status: "available", experimentalEnabled: true, supported: true, detail: "test" }),
+      run: async (input) => {
+        capturedSettings.push(JSON.parse(input.env!.OPENADMINOS_AGENT_SETTINGS!));
+        const response = await requestViaBrokerDir(input.env!.OPENADMINOS_BROKER_DIR!, {
+          id: "plan",
+          method: "write.plan",
+          params: plan,
+        });
+        assert.equal(response.ok, true, JSON.stringify(response));
+        return { exitCode: 0, signal: null, stdout: "", stderr: "" };
+      },
+    };
+    const manifest = parseAgentTemplate(`
+descriptor:
+  id: script-auditor
+  name: Script Auditor
+  description: Test script auditor.
+  version: 0.1.0
+  author:
+    name: OpenAdminOS
+    verified: true
+  category: devices
+  mode: write
+execution:
+  kind: script
+  sandbox: mxc
+  entrypoint: agent.mjs
+skills:
+  - id: create_role
+    format: write
+    label: Create role
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Review changes.
+      confirmationPhrase: CREATE 1 ROLE
+      actionTemplate:
+        label: Create role
+        request:
+          method: POST
+          path: /deviceManagement/roleDefinitions
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+definition:
+  settings:
+    - id: selection
+      label: Selection
+      type: string
+      default: first
+    - id: optional
+      label: Optional
+      type: string
+`);
+
+    const module = scriptAgentTemplateToModule(manifest, agentDir, { sandboxRunner: runner, tempRoot }, {
+      async validate(_plan, ctx) { validatedSettings.push(ctx.settings); },
+      async apply() { return { summary: "Done" }; },
+    });
+    assert.equal(module.mode, "write");
+    const ctx = { ...fakeRunContext(), settings: {} };
+    const defaultPlan = await module.plan(ctx);
+    await module.apply(ctx, defaultPlan);
+    await module.plan({ ...ctx, settings: { selection: "second", legacy: true } });
+    await module.plan({ ...ctx, settings: { selection: "" } });
+
+    assert.deepEqual(capturedSettings, [
+      { selection: "first" },
+      { selection: "second", legacy: true },
+      { selection: "" },
+    ]);
+    assert.deepEqual(validatedSettings, [capturedSettings[0], ...capturedSettings]);
+  });
+
   it("runs a read agent through the sandbox runner and host broker", async () => {
     const tempRoot = await mkdtemp(path.join(tmpdir(), "openadminos-script-test-"));
     const realTempRoot = await realpath(tempRoot);
