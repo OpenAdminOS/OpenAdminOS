@@ -31,6 +31,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Blocked trailing-dot portal request hosts and added offline write-gate replay coverage for every supported portal.
 - Moved device control approvals, action confirmations, and capture consent to a separate confirmation window. Chat and the gateway drawer show pending requests and can reopen the window.
 
 - Applied hosted text redaction to paired gateway clients using the bound organization's privacy settings and per-client pseudonyms.
