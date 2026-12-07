@@ -533,15 +533,6 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
     const token = typeof acquired === "string" ? acquired : acquired.accessToken;
     const grantedScopes = typeof acquired === "string" ? scopesFromAccessToken(token) : acquired.scopes ?? scopesFromAccessToken(token);
     if (input.signal?.aborted) throw new Error(GRAPH_REQUEST_CANCELLED);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), input.timeoutMs);
-    // Caller cancellation aborts the same controller the timeout uses;
-    // the two are told apart afterwards by inspecting input.signal.
-    const onCallerAbort = () => controller.abort();
-    input.signal?.addEventListener("abort", onCallerAbort, { once: true });
-    const releaseSignal = () =>
-      input.signal?.removeEventListener("abort", onCallerAbort);
-
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`,
     };
@@ -558,26 +549,55 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
       headers["content-type"] = "application/json";
     }
 
-    let response: Response;
+    let response: Response | undefined;
+    let body = "";
+    let retryable = false;
+    const idempotent = input.idempotent ?? true;
     // Only the last request decides what the audit result reports.
     exchange.attempts = attempt;
     delete exchange.status;
     delete exchange.requestId;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), input.timeoutMs);
+    // Caller cancellation aborts the same controller the timeout uses;
+    // the two are told apart afterwards by inspecting input.signal.
+    const onCallerAbort = () => controller.abort();
+    input.signal?.addEventListener("abort", onCallerAbort, { once: true });
     try {
-      response = await input.fetchImpl(input.url, {
-        method: input.method,
-        headers,
-        signal: controller.signal,
-        body: input.body,
-      });
+      try {
+        response = await input.fetchImpl(input.url, {
+          method: input.method,
+          headers,
+          signal: controller.signal,
+          body: input.body,
+        });
+        exchange.status = response.status;
+        const requestId = response.headers?.get("request-id") ?? response.headers?.get("client-request-id");
+        if (requestId) exchange.requestId = requestId;
+
+        retryable = response.status === 429 || (response.status >= 500 && idempotent);
+        if (response.status !== 401 && !(retryable && attempt < input.maxRetries)) {
+          const requireBody = response.ok && expectJson;
+          body = await response.text().catch((error: unknown) => {
+            if (controller.signal.aborted || requireBody) throw error;
+            return "";
+          });
+        }
+      } finally {
+        clearTimeout(timer);
+        input.signal?.removeEventListener("abort", onCallerAbort);
+      }
     } catch (error) {
-      clearTimeout(timer);
-      releaseSignal();
       const durationMs = Date.now() - startMs;
       if (input.signal?.aborted) {
         throw new Error(GRAPH_REQUEST_CANCELLED);
       }
-      const isTimeout = error instanceof Error && error.name === "AbortError";
+      if (response && !controller.signal.aborted) throw error;
+      const isTimeout = controller.signal.aborted || (error instanceof Error && error.name === "AbortError");
+      if (isTimeout) {
+        delete exchange.status;
+        delete exchange.requestId;
+      }
       const message = isTimeout
         ? `Graph request timed out after ${input.timeoutMs}ms: ${input.url}`
         : `Graph request failed (${input.url}): ${describe(error)}`;
@@ -588,8 +608,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
       // same budget as 5xx, but only when the method is idempotent: a
       // POST that timed out may already have been applied upstream, and
       // repeating it could duplicate a write.
-      const idempotentRequest = input.idempotent ?? true;
-      if (idempotentRequest && attempt <= input.maxRetries) {
+      if (idempotent && attempt <= input.maxRetries) {
         if (input.log) {
           input.log(
             "warn",
@@ -633,30 +652,15 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
       }
       throw new Error(message);
     }
-    clearTimeout(timer);
-    releaseSignal();
-    exchange.status = response.status;
-    const requestId = response.headers?.get("request-id") ?? response.headers?.get("client-request-id");
-    if (requestId) exchange.requestId = requestId;
-
     if (response.ok) {
       const status = response.status;
       let parsed: unknown = undefined;
-      let bytes = 0;
-      if (!expectJson) {
-        const text = await response.text().catch(() => "");
-        bytes = text.length;
-      } else {
-        const text = await response.text();
-        bytes = text.length;
-        if (text.length > 0) {
-          try {
-            parsed = JSON.parse(text) as unknown;
-          } catch {
-            // Body advertised JSON but didn't parse — surface the raw text
-            // in the preview so the user sees what came back.
-            parsed = text;
-          }
+      if (expectJson && body.length > 0) {
+        try {
+          parsed = JSON.parse(body) as unknown;
+        } catch {
+          // Show the raw text in the preview if it was not valid JSON.
+          parsed = body;
         }
       }
       const durationMs = Date.now() - startMs;
@@ -682,7 +686,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
               status,
               durationMs,
               attempts: attempt,
-              bytes,
+              bytes: body.length,
               ...(preview.itemCount !== undefined ? { itemCount: preview.itemCount } : {}),
               ...(preview.shape ? { shape: preview.shape } : {}),
               ...(preview.sample !== undefined ? { sample: preview.sample } : {}),
@@ -719,17 +723,12 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
       );
     }
 
-    const idempotent = input.idempotent ?? true;
-    const retryable =
-      response.status === 429 ||
-      (response.status >= 500 && idempotent);
     if (retryable && attempt < input.maxRetries) {
       const retryAfter = parseRetryAfter(response.headers.get("retry-after")) ?? 2;
       await sleep(retryAfter * 1000);
       continue;
     }
 
-    const body = await response.text().catch(() => "");
     const durationMs = Date.now() - startMs;
     if (input.log) {
       input.log(
