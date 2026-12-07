@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
 using System.Text;
@@ -57,7 +58,7 @@ internal sealed class ShellApps(BlockList blocked)
         .Select(group => group.FirstOrDefault(entry => entry.App.ShortcutArguments == true, group.First()).App)
         .Take(Limits.AppCount).ToArray();
 
-    internal (uint Pid, long Created)? Launch(string appId, Action validate, string? expectedImage, bool liveCheck)
+    internal (uint Pid, long Created)[] Launch(string appId, Action validate, string? expectedImage, bool liveCheck)
     {
         var entries = Entries().Where(entry => entry.App.AppId.Equals(appId, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (entries.Length == 0)
@@ -77,14 +78,56 @@ internal sealed class ShellApps(BlockList blocked)
             throw new Refusal("launch-failed", "Windows could not activate that app. Open it from Start, then list windows.");
         }
 
-        if (!liveCheck || !KeyRules.IsLiveCheckImage(entries[0].App.Image)) return null;
-        // Activation can return an existing process. Remember only a newly started process.
+        if (!liveCheck || !KeyRules.IsLiveCheckImage(entries[0].App.Image)) return [];
+
+        // Packaged Notepad can start its window in a different process after activation returns.
+        var timer = Stopwatch.StartNew();
+        var launches = new HashSet<(uint Pid, long Created)>();
+        if (ReadProcessIdentity(pid) is { } activated)
+            launches.UnionWith(SelectLiveCheckLaunches([activated], beforeLaunch));
+        while (true)
+        {
+            launches.UnionWith(SelectLiveCheckLaunches(RunningNotepadProcesses(), beforeLaunch));
+            long remaining = 3000 - timer.ElapsedMilliseconds;
+            if (remaining <= 0) return launches.ToArray();
+            Thread.Sleep((int)Math.Min(100, remaining));
+        }
+    }
+
+    internal static IEnumerable<(uint Pid, long Created)> SelectLiveCheckLaunches(
+        IEnumerable<(uint Pid, string Image, long Created)> processes, long beforeLaunch) =>
+        processes.Where(process => process.Created >= beforeLaunch && KeyRules.IsLiveCheckImage(process.Image))
+            .Select(process => (process.Pid, process.Created));
+
+    private static IEnumerable<(uint Pid, string Image, long Created)> RunningNotepadProcesses()
+    {
+        nint snapshot = Win32.CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == -1) yield break;
+        try
+        {
+            var entry = new Win32.ProcessEntry { Size = (uint)Marshal.SizeOf<Win32.ProcessEntry>() };
+            if (!Win32.Process32First(snapshot, ref entry)) yield break;
+            do
+            {
+                if (KeyRules.IsLiveCheckImage(entry.Image) && ReadProcessIdentity(entry.Pid) is { } process)
+                    yield return process;
+            }
+            while (Win32.Process32Next(snapshot, ref entry));
+        }
+        finally { Win32.CloseHandle(snapshot); }
+    }
+
+    private static (uint Pid, string Image, long Created)? ReadProcessIdentity(uint pid)
+    {
         nint process = Win32.OpenProcess(0x1000, false, pid);
         if (process == 0) return null;
         try
         {
-            return Win32.GetProcessTimes(process, out long created, out _, out _, out _) && created >= beforeLaunch
-                ? (pid, created) : null;
+            var path = new StringBuilder(32768);
+            int length = path.Capacity;
+            return Win32.QueryFullProcessImageName(process, 0, path, ref length) &&
+                Win32.GetProcessTimes(process, out long created, out _, out _, out _)
+                ? (pid, Path.GetFileName(path.ToString()), created) : null;
         }
         finally { Win32.CloseHandle(process); }
     }

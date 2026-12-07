@@ -31,6 +31,16 @@ var tests = new (string Name, Action Run)[]
         using var extra = System.Text.Json.JsonDocument.Parse("""{"windowId":"window","key":"Control+Alt+F4"}""");
         ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate("desktop_key", extra.RootElement, liveCheck: true));
     }),
+    ("live check records both the new Notepad launcher and the new window process", () =>
+    {
+        var launches = ShellApps.SelectLiveCheckLaunches([(1u, "notepad.exe", 100L), (2u, "NOTEPAD.EXE", 180L)], 100);
+        True(launches.SequenceEqual([(1u, 100L), (2u, 180L)]));
+    }),
+    ("live check excludes pre-existing Notepad and new processes with other images", () =>
+    {
+        var launches = ShellApps.SelectLiveCheckLaunches([(1u, "notepad.exe", 99L), (2u, "other.exe", 180L)], 100);
+        True(!launches.Any());
+    }),
     ("live check handshake logs and reports the mode only with both opt-ins", () =>
     {
         const string variable = "OAOS_LIVE_CHECK";

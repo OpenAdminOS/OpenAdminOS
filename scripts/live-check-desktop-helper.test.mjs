@@ -73,15 +73,24 @@ function fakeCheck(overrides = {}) {
               launchingSession = session;
               document = "";
               break;
-            case "desktop_snapshot":
+            case "desktop_snapshot": {
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
                 return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Don't Save" : "Don't save",
                   states: { enabled: true }, secure: false }] };
               }
-              return { windowId, truncated: false, elements: [{ id: ++elementId, role: "edit", name: privateText,
-                value: document, states: { focused: true, enabled: true }, secure: false }] };
+              const elements = [];
+              if (overrides.notepadTitleBarFocused) {
+                for (const role of ["button", "pane", "pane"]) {
+                  elements.push({ id: ++elementId, role, states: { focused: true, enabled: true }, secure: false });
+                }
+              }
+              elements.push({ id: ++elementId, role: overrides.notepadTitleBarFocused ? "document" : "edit",
+                name: privateText, value: document,
+                states: { focused: !overrides.notepadTitleBarFocused, enabled: true }, secure: false });
+              return { windowId, truncated: false, elements };
+            }
             case "desktop_type":
               assert.equal(args.windowId, windowId);
               assert.equal(args.elementId, elementId);
@@ -89,7 +98,9 @@ function fakeCheck(overrides = {}) {
               document = args.text;
               break;
             case "desktop_key":
-              if (args.key === "Enter") document += "\r\n";
+              if (args.key === "Enter") {
+                document = overrides.notepadCaretAtStart ? "\r" + document : document + "\r\n";
+              }
               else if (overrides.acceptClose) {
                 assert.equal(session, launchingSession);
                 assert.equal(args.key, platform === "macos" ? "Command+W" : "Alt+F4");
@@ -134,6 +145,22 @@ test("live check records helper results and a manual skip", async () => {
     assert.ok(!output.includes(fake.pngText));
     assert.ok(!output.includes(MARKER));
   }
+});
+
+test("live check types, reads back and cleans up when Notepad focuses its title bar", async () => {
+  const fake = fakeCheck({ notepadTitleBarFocused: true, acceptClose: true, ask: async () => "skip" });
+  const report = await fake.run();
+  const byId = Object.fromEntries(report.steps.map((step) => [step.id, step]));
+  for (const id of ["type-marker", "read-marker", "enter", "scroll", "cleanup"]) {
+    assert.equal(byId[id].status, "pass", id);
+  }
+});
+
+test("live check cleans up when Enter inserts a carriage return before the Notepad marker", async () => {
+  const fake = fakeCheck({ notepadCaretAtStart: true, acceptClose: true, ask: async () => "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "enter")?.status, "pass");
+  assert.equal(report.steps.find(({ id }) => id === "cleanup")?.status, "pass");
 });
 
 test("operator skips all manual steps and the close-key refusal asks for manual cleanup", async () => {

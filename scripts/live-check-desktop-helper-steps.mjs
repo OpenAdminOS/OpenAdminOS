@@ -24,9 +24,19 @@ const REFUSALS = new Set([
 ]);
 const safeVersion = (value) => typeof value === "string" && /^\d{1,10}(?:\.\d{1,10}){0,3}$/.test(value) ? value : "unknown";
 const isTarget = (window, target) => window.processImage?.toLowerCase() === target.image;
-const isEditor = (element) => element.role === "edit" || element.role === "document";
-const isFocusedEditor = (element) => isEditor(element) && element.states?.focused && element.states.enabled;
-const documentValue = (element) => typeof element.value === "string" ? element.value.replace(/[\r\n]+$/, "") : undefined;
+const isEnabledEditor = (element) => (element.role === "edit" || element.role === "document") && element.states?.enabled;
+const documentValue = (element) => typeof element.value === "string" ? element.value.replace(/^[\r\n]+|[\r\n]+$/g, "") : undefined;
+
+function selectEditor(elements, preferredId) {
+  const editors = elements.filter(isEnabledEditor);
+  if (editors.length === 1) return editors[0];
+  if (preferredId !== undefined) {
+    const previous = editors.find((element) => element.id === preferredId);
+    if (previous) return previous;
+  }
+  const focused = editors.filter((element) => element.states.focused);
+  return focused.length === 1 ? focused[0] : undefined;
+}
 
 export class HelperRefusal extends Error {
   constructor(code) {
@@ -153,6 +163,7 @@ export async function runLiveCheck({
   let apps;
   let windows;
   let windowId;
+  let editorId;
   let launched = false;
   let blankConfirmed = false;
   let elements;
@@ -191,7 +202,7 @@ export async function runLiveCheck({
     await step("focus-and-snapshot", passed("launch") && (async () => {
       await action(helper, "desktop_focus", { windowId });
       elements = await snapshot(helper, windowId);
-      if (platform === "macos" && !elements.some(isFocusedEditor)) {
+      if (platform === "macos" && !elements.some((element) => isEnabledEditor(element) && element.states.focused)) {
         const newDocument = elements.filter((element) => element.role === "button" &&
           element.states?.enabled && element.name === "New Document");
         if (newDocument.length === 1) {
@@ -204,15 +215,16 @@ export async function runLiveCheck({
       }
     }));
     await step("type-marker", passed("focus-and-snapshot") && (async () => {
-      const focused = elements.filter(isFocusedEditor);
-      requireCheck(focused.length === 1 && documentValue(focused[0]) === "");
+      const editor = selectEditor(elements.filter((element) => element.value === ""));
+      requireCheck(editor);
+      editorId = editor.id;
       blankConfirmed = true;
-      await action(helper, "desktop_type", { windowId, elementId: focused[0].id, text: MARKER });
+      await action(helper, "desktop_type", { windowId, elementId: editorId, text: MARKER });
     }));
     await step("read-marker", passed("type-marker") && (async () => {
       for (let attempt = 0; attempt < 5; attempt++) {
-        const fresh = await snapshot(helper, windowId);
-        if (fresh.some((element) => isFocusedEditor(element) && documentValue(element) === MARKER)) return;
+        const editor = selectEditor(await snapshot(helper, windowId), editorId);
+        if (editor && documentValue(editor) === MARKER) return;
         await delay(100);
       }
       requireCheck(false);
@@ -270,8 +282,8 @@ export async function runLiveCheck({
       const id = await findTarget(helper, target);
       requireCheck(id === windowId);
       await action(helper, "desktop_focus", { windowId: id });
-      const editors = (await snapshot(helper, id)).filter(isFocusedEditor);
-      requireCheck(editors.length === 1 && ["", MARKER].includes(documentValue(editors[0])));
+      const editor = selectEditor(await snapshot(helper, id), editorId);
+      requireCheck(editor && ["", MARKER].includes(documentValue(editor)));
       await action(helper, "desktop_key", { windowId: id, key: target.closeKey });
       await delay(250);
       const remaining = (await list(helper, "windows")).filter((window) => isTarget(window, target));

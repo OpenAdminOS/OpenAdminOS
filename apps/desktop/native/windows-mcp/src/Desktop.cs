@@ -55,8 +55,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_list_apps": return new JsonObject { ["apps"] = JsonSerializer.SerializeToNode(Apps.List(), WireJson.Default.AppArray) };
             case "desktop_launch":
                 _ = Windows;
-                if (Apps.Launch(args.Text("appId", 512)!, events!.RequireInput, expectedImage, hello.LiveCheck) is { } launched)
-                    liveCheckLaunches.Add(launched);
+                liveCheckLaunches.UnionWith(Apps.Launch(args.Text("appId", 512)!, events!.RequireInput, expectedImage, hello.LiveCheck));
                 latest = null;
                 return Done();
         }
