@@ -7,6 +7,7 @@ namespace Oaos.WindowsMcp;
 internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesktop
 {
     private readonly BlockList blocked = new(hello.BlockedApps);
+    private readonly LaunchHistory launchHistory = new();
     private readonly HashSet<(uint Pid, long Created)> liveCheckLaunches = [];
     private WindowPolicy? windows;
     private WindowEvents? events;
@@ -23,7 +24,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         get
         {
             if (windows is not null) return windows;
-            var policy = new WindowPolicy(blocked, hello.ParentPid);
+            var policy = new WindowPolicy(blocked, hello.ParentPid, launchHistory);
             events = new WindowEvents(emit, policy.TrackDestroyed, hello.ParentPid);
             events.WaitUntilStarted();
             windows = policy;
@@ -32,7 +33,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
     }
 
     private Automation Uia => automation ??= new Automation();
-    private ShellApps Apps => apps ??= new ShellApps(blocked);
+    private ShellApps Apps => apps ??= new ShellApps(blocked, launchHistory);
 
     public JsonNode? Call(string name, JsonElement args, string? expectedImage = null)
     {

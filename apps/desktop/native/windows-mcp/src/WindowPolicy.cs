@@ -47,7 +47,7 @@ internal sealed class BlockList(IEnumerable<string> additions)
 
 internal sealed record Target(string Id, nint Hwnd, uint Pid, string Image, long ProcessCreated);
 
-internal sealed class WindowPolicy(BlockList blocked, int parentPid)
+internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHistory launchHistory)
 {
     private readonly Dictionary<string, Target> targets = new(StringComparer.Ordinal);
     private readonly Dictionary<nint, Target> byHandle = new();
@@ -116,7 +116,8 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
         bool explorer = BlockList.IsExplorer(image);
         string? location = explorer && windowClass == "CabinetWClass" ? ExplorerView.ReadLocation(hwnd) : null;
         bool available = !elevated && image.Length > 0 && !blocked.Window(image, windowClass, location) &&
-            !IsDescendant(pid, processes);
+            !IsBlockedByAncestry(pid, processes, static pid => ShellApps.ReadProcessIdentity(pid)?.Created,
+                (uint)Environment.ProcessId, (uint)parentPid, launchHistory.Identities);
 
         if (!byHandle.TryGetValue(hwnd, out var target) || target.Pid != pid || target.Image != image || target.ProcessCreated != created)
         {
@@ -194,11 +195,17 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid)
         finally { Win32.CloseHandle(token); }
     }
 
-    private bool IsDescendant(uint pid, Dictionary<uint, uint> processes)
+    internal static bool IsBlockedByAncestry(uint pid, IReadOnlyDictionary<uint, uint> processes,
+        Func<uint, long?> creationTime, uint helperPid, uint parentPid,
+        IReadOnlyCollection<(uint Pid, long Created)> launches)
     {
+        uint previous = 0;
         for (int step = 0; pid != 0 && step < 128; step++)
         {
-            if (pid == (uint)parentPid || pid == (uint)Environment.ProcessId) return true;
+            if (pid == parentPid) return true;
+            if (pid == helperPid)
+                return previous == 0 || creationTime(previous) is not long created || !launches.Contains((previous, created));
+            previous = pid;
             if (!processes.TryGetValue(pid, out pid)) return false;
         }
         return pid != 0;

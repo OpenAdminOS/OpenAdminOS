@@ -46,7 +46,21 @@ internal partial interface IActivationManager
     void ActivateApplication(string appId, string? arguments, uint options, out uint processId);
 }
 
-internal sealed class ShellApps(BlockList blocked)
+internal sealed class LaunchHistory
+{
+    private const int Limit = 64;
+    private readonly Queue<(uint Pid, long Created)> identities = new(Limit);
+
+    internal IReadOnlyCollection<(uint Pid, long Created)> Identities => identities;
+
+    internal void Record(uint pid, long created)
+    {
+        if (identities.Count == Limit) identities.Dequeue();
+        identities.Enqueue((pid, created));
+    }
+}
+
+internal sealed class ShellApps(BlockList blocked, LaunchHistory launchHistory)
 {
     private static readonly PropertyKey AppId = new(new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 5);
     private static readonly PropertyKey LinkTarget = new(new Guid("b9b4b3fc-2b51-4a42-b5d8-324146afcf25"), 2);
@@ -77,6 +91,9 @@ internal sealed class ShellApps(BlockList blocked)
         {
             throw new Refusal("launch-failed", "Windows could not activate that app. Open it from Start, then list windows.");
         }
+
+        if (pid != 0 && ReadProcessIdentity(pid) is { } identity)
+            launchHistory.Record(identity.Pid, identity.Created);
 
         if (!liveCheck || !KeyRules.IsLiveCheckImage(entries[0].App.Image)) return [];
 
@@ -117,7 +134,7 @@ internal sealed class ShellApps(BlockList blocked)
         finally { Win32.CloseHandle(snapshot); }
     }
 
-    private static (uint Pid, string Image, long Created)? ReadProcessIdentity(uint pid)
+    internal static (uint Pid, string Image, long Created)? ReadProcessIdentity(uint pid)
     {
         nint process = Win32.OpenProcess(0x1000, false, pid);
         if (process == 0) return null;
