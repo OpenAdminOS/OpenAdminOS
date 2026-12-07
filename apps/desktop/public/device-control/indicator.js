@@ -3,14 +3,13 @@ const status = document.querySelector("#status");
 const stop = document.querySelector("#stop");
 let desktop = false;
 
-window.portalIndicator.onState(({ title, mode, shortcutAvailable }) => {
-  desktop = title.startsWith("Windows MCP is controlling ");
+window.portalIndicator.onState(({ surface, mcpId, title, mode, shortcutAvailable }) => {
+  desktop = surface === "desktop";
   document.body.classList.toggle("desktop", desktop);
   const modeLabel = mode === "read" ? "Read only" : "Read and write";
-  const label = title === "Windows MCP is controlling this device" ? "Windows MCP is reading the window list" : title;
-  activity.textContent = desktop ? `${label} · ${modeLabel}` : title;
+  activity.textContent = desktop ? `${title} · ${modeLabel}` : title;
   activity.title = activity.textContent;
-  const shortcut = navigator.platform.startsWith("Mac") ? "Cmd+Option+Shift+X" : "Ctrl+Alt+Shift+X";
+  const shortcut = mcpId === "macos" ? "Cmd+Option+Shift+X" : "Ctrl+Alt+Shift+X";
   status.textContent = shortcutAvailable
     ? desktop ? shortcut : `${modeLabel} · ${shortcut}`
     : "Shortcut unavailable. Use Stop.";

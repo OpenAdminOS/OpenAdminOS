@@ -123,3 +123,22 @@ jobs:
         run: node scripts/build-windows-mcp-helper.mjs
       - name: Smoke test the published helper
         run: node scripts/smoke-windows-mcp-helper.mjs apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
+
+  macos-mcp-helper:
+    name: macOS MCP helper
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Swift tests
+        working-directory: apps/desktop/native/macos-mcp
+        run: swift test
+      - name: Build release helper
+        env:
+          OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
+        run: node scripts/build-macos-mcp-helper.mjs
+      - name: Smoke test the release helper
+        run: node scripts/smoke-macos-mcp-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp

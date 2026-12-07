@@ -1,3 +1,4 @@
+import { desktopMcpName } from "../device-control/policy.js";
 import { DESKTOP_ROUTING } from "../device-control/desktop/tools.js";
 import { isSophosReadTool, SOPHOS_READ_TOOLS } from "../sophos/reads.js";
 import { assertVoicePromptBudget, clipVoiceText, VOICE_ANSWER_INSTRUCTIONS, VOICE_PROMPT_BYTE_LIMIT } from "./voice-context.js";
@@ -1109,7 +1110,7 @@ function buildAgenticSystemPrompt(input: RunAgenticChatInput, questionKind: Intu
     input.voice ? VOICE_ANSWER_INSTRUCTIONS : "",
     "",
     input.desktopQuestion
-      ? "This question is about this device. Use Windows desktop evidence for the answer."
+      ? `This question is about this device. Use ${desktopMcpName(input.tools.desktop?.platform ?? "windows")} desktop evidence for the answer.`
       : input.noTenant
       ? "No organization is active, so there is no tenant data to read. A request to explain a product, or to write a query or script the admin runs themselves, is docs. Choose tenant or mixed only when the answer needs facts about the admin's own tenant."
       : docsOnly

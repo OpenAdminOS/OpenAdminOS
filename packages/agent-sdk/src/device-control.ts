@@ -9,8 +9,13 @@ export interface DeviceControlApp {
   image: string;
 }
 
+export interface DeviceControlMcp {
+  id: "windows" | "macos";
+  name: string;
+}
+
 interface DeviceControlSessionBase {
-  mcp: { id: "windows" | "macos"; name: string };
+  mcp: DeviceControlMcp;
   mode: "read" | "write";
   conversationId: string;
 }
@@ -61,6 +66,7 @@ export interface DeviceControlActionConfirmation {
   sessionId: string;
   conversationId: string;
   surface: "desktop";
+  mcp?: DeviceControlMcp;
   target: DeviceControlApp;
   verb: "desktop_invoke" | "desktop_type" | "desktop_key" | "desktop_launch";
   role?: string;
@@ -70,6 +76,7 @@ export interface DeviceControlActionConfirmation {
   text?: string;
   key?: string;
   screenshot?: string;
+  noCaptureReason?: "screen-recording-denied";
   screenshotFocus?: { x: number; y: number };
   requiresTypedPhrase: boolean;
   typedPhrase?: string;
@@ -84,6 +91,7 @@ export interface DeviceControlCaptureConsent {
   sessionId: string;
   conversationId: string;
   surface: "desktop";
+  mcp?: DeviceControlMcp;
   target: DeviceControlApp;
   screenshot: string;
   provider: { name: string; kind: "hosted"; destination: string };
@@ -91,3 +99,18 @@ export interface DeviceControlCaptureConsent {
 }
 
 export type DeviceControlCaptureDecision = "send" | "skip";
+
+
+export type DeviceControlPermission = "accessibility" | "screen-recording";
+
+export interface DeviceControlPermissions {
+  accessibility: "granted" | "denied";
+  screenRecording: "granted" | "denied" | "unknown";
+}
+
+export interface DeviceControlPermissionNotice {
+  kind: "permissions";
+  id: string;
+  conversationId: string;
+  permissions: DeviceControlPermissions;
+}

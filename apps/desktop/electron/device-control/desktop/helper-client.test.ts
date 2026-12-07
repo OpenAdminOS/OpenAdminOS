@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WindowsMcpHelperClient } from "./helper-client.js";
+import { DesktopMcpHelperClient } from "./helper-client.js";
 import { DESKTOP_TOOLS } from "./protocol.js";
 import { fakeDesktopOptions as options, startFakeDesktopHelper as start } from "./helper.fixture.js";
 
@@ -46,8 +46,8 @@ test("rejects a pending call when the helper crashes", async () => {
 });
 
 test("reports unsupported platforms and a missing helper", async () => {
-  await assert.rejects(WindowsMcpHelperClient.start(options, { platform: "linux" }), { code: "unsupported-platform" });
-  await assert.rejects(WindowsMcpHelperClient.start(options, {
+  await assert.rejects(DesktopMcpHelperClient.start(options, { platform: "linux" }), { code: "unsupported-platform" });
+  await assert.rejects(DesktopMcpHelperClient.start(options, {
     platform: "win32", spawn: () => spawn(join(options.appPath, "absent.exe")),
   }), {
     code: "helper-missing",

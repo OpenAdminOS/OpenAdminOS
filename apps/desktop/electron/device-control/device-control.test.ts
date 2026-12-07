@@ -922,6 +922,27 @@ test("local MCP installs are platform gated, acknowledged and persisted", async 
   await assert.rejects(blocked.installMcpServer("windows", true), /blocked by IT/);
 });
 
+test("macOS Marketplace lists desktop control and explains the minimum OS version", async t => {
+  const appDataDir = await folder(t);
+  const store = new AppStateStore({
+    filePath: join(appDataDir, "state.json"), deviceControlPlatform: "darwin", macosVersion: "13.6",
+    tokenStore: { read: async () => "", write: async () => undefined },
+    managedPolicy: { files: [], values: { macosMcp: { desktop: "read" } }, sources: {}, issues: [], locked: ["macosMcp"] },
+  });
+  t.after(() => store.close());
+  const local = (await store.listMcpServers()).filter(item => item.kind === "local");
+  const macos = local.find(item => item.id === "macos");
+  const windows = local.find(item => item.id === "windows");
+  assert.equal(macos?.availableOnThisDevice, true);
+  assert.equal(macos?.surfaces.desktop, "available");
+  assert.equal(macos?.desktopMode, "read");
+  assert.equal(macos?.desktopUnavailableReason, "macOS MCP desktop control needs macOS 14 or later.");
+  assert.equal(windows?.availableOnThisDevice, false);
+  assert.equal(windows?.surfaces.desktop, "not in this build");
+  const installed = await store.installMcpServer("macos", true);
+  assert.equal(installed.find(item => item.id === "macos")?.installed, true);
+});
+
 test("the indicator and stop shortcut exist only while a portal session is active", async () => {
   let opened = 0;
   let closed = 0;

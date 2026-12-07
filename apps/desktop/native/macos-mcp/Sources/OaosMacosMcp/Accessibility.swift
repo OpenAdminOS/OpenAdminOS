@@ -1,0 +1,253 @@
+import CoreFoundation
+import ApplicationServices
+import Foundation
+
+enum AX {
+    static func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, key as CFString, &result) == .success else { return nil }
+        return result
+    }
+
+    static func element(_ node: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let raw = attribute(node, key), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        return unsafeDowncast(raw, to: AXUIElement.self)
+    }
+
+    static func elements(_ node: AXUIElement, _ key: String) -> [AXUIElement] {
+        attribute(node, key) as? [AXUIElement] ?? []
+    }
+
+    static func owned(_ node: AXUIElement, by pid: pid_t) -> Bool {
+        var owner: pid_t = 0
+        return AXUIElementGetPid(node, &owner) == .success && owner == pid
+    }
+
+    static func string(_ node: AXUIElement, _ key: String) -> String? { attribute(node, key) as? String }
+
+    static func flag(_ node: AXUIElement, _ key: String) -> Bool? { boolean(attribute(node, key)) }
+
+    static func bounds(_ node: AXUIElement) -> CGRect? {
+        guard let position = attribute(node, kAXPositionAttribute), let size = attribute(node, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var dimensions = CGSize.zero
+        guard AXValueGetValue(unsafeDowncast(position, to: AXValue.self), .cgPoint, &point),
+              AXValueGetValue(unsafeDowncast(size, to: AXValue.self), .cgSize, &dimensions) else { return nil }
+        return validRect(CGRect(origin: point, size: dimensions))
+    }
+
+    static func app(_ pid: pid_t) -> AXUIElement {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return app
+    }
+
+    static func matchingWindow(_ app: AXUIElement, target: DesktopWindow) throws -> AXUIElement {
+        let candidates = elements(app, kAXWindowsAttribute).prefix(256).filter { node in
+            guard owned(node, by: target.pid), let bounds = bounds(node), sameGeometry(bounds, target.bounds) else { return false }
+            return flag(node, kAXMinimizedAttribute) != true
+        }
+        let matching = target.title.isEmpty ? Array(candidates) : candidates.filter { string($0, kAXTitleAttribute) == target.title }
+        guard matching.count == 1, let window = matching.first else { throw Refusal.stale }
+        return window
+    }
+
+    static func sameGeometry(_ a: CGRect, _ b: CGRect) -> Bool {
+        [(a.minX, b.minX), (a.minY, b.minY), (a.width, b.width), (a.height, b.height)]
+            .allSatisfy { abs($0 - $1) <= 2 }
+    }
+
+    static func secure(_ node: AXUIElement) -> Bool {
+        string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole ||
+            string(node, kAXRoleAttribute) == kAXSecureTextFieldSubrole
+    }
+
+    // Follow live containment and refuse cross-app, detached and secure descendants.
+    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t) throws {
+        var current = node
+        for _ in 0...24 {
+            guard owned(current, by: pid) else { break }
+            if secure(current) { throw Refusal.secure }
+            if CFEqual(current, root) { return }
+            if let parent = element(current, kAXParentAttribute), CFEqual(parent, current) == false {
+                current = parent
+            } else {
+                break
+            }
+        }
+        throw Refusal.stale
+    }
+
+    static func role(_ node: AXUIElement) -> String {
+        switch string(node, kAXRoleAttribute) ?? "" {
+        case "AXWindow": return "window"
+        case "AXButton", "AXDisclosureTriangle": return "button"
+        case "AXCheckBox": return "checkbox"
+        case "AXRadioButton": return "radio-button"
+        case "AXTextField", "AXTextArea", "AXSecureTextField": return "edit"
+        case "AXStaticText": return "text"
+        case "AXComboBox", "AXPopUpButton": return "combobox"
+        case "AXRow", "AXCell": return "data-item"
+        case "AXList": return "list"
+        case "AXOutline": return "tree"
+        case "AXLink": return "hyperlink"
+        case "AXImage": return "image"
+        case "AXMenu": return "menu"
+        case "AXGroup": return "group"
+        case "AXTable": return "table"
+        case "AXProgressIndicator": return "progress-bar"
+        case "AXScrollBar": return "scroll-bar"
+        case "AXSlider": return "slider"
+        case "AXIncrementor": return "spinner"
+        case "AXTabGroup": return "tab"
+        case "AXToolbar": return "toolbar"
+        case "AXSplitter": return "separator"
+        case "AXListItem": return "list-item"
+        case "AXScrollArea": return "pane"
+        case "AXWebArea": return "document"
+        case "AXMenuBar": return "menu-bar"
+        case "AXMenuItem": return "menu-item"
+        case "": return "unknown"
+        case let role: return role.lowercased()
+        }
+    }
+
+    static func name(_ node: AXUIElement) -> String {
+        if let title = string(node, kAXTitleAttribute), title.isEmpty == false { return cap(title) }
+        return cap(string(node, kAXDescriptionAttribute))
+    }
+
+    static func finderItem(_ node: AXUIElement) -> FinderItem? {
+        let rawURL = attribute(node, kAXURLAttribute)
+        if let url = rawURL as? URL { return FinderItem.resolve(url) }
+        if let text = rawURL as? String, let url = URL(string: text), url.isFileURL {
+            return FinderItem.resolve(url)
+        }
+        if let filename = string(node, kAXFilenameAttribute), filename.hasPrefix("/") {
+            return FinderItem.resolve(URL(fileURLWithPath: filename))
+        }
+        return nil
+    }
+}
+
+func validRect(_ rect: CGRect) -> CGRect? {
+    guard [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }),
+          rect.width > 0, rect.height > 0 else { return nil }
+    return rect
+}
+
+func wireBounds(_ rect: CGRect) -> JSON {
+    ["left": Int(floor(rect.minX)), "top": Int(floor(rect.minY)),
+     "right": Int(ceil(rect.maxX)), "bottom": Int(ceil(rect.maxY))]
+}
+
+struct SnapshotNode {
+    let node: AXUIElement
+    let id: Int
+    let parent: Int?
+    let role: String
+    let name: String
+    let value: String?
+    let states: JSON
+    let bounds: CGRect?
+    let secure: Bool
+    let item: FinderItem?
+
+    var wire: JSON {
+        var result: JSON = [
+            "id": id, "role": role, "name": name, "states": states,
+            "bounds": wireBounds(bounds ?? .zero), "secure": secure
+        ]
+        result["parentId"] = parent
+        result["value"] = value
+        result["fileName"] = item.map { cap($0.fileName) }
+        result["extension"] = item?.fileExtension
+        result["itemType"] = item?.itemType
+        result["fileKind"] = item?.kind
+        return result
+    }
+}
+
+// Only the snapshot task reads AX nodes while assembling a tree. The main actor
+// takes ownership of the result before processing the next protocol request.
+struct Snapshot: @unchecked Sendable {
+    static let maxElements = 160
+    static let maxDepth = 12
+
+    let target: DesktopWindow
+    let root: AXUIElement
+    let foregroundGeneration: Int?
+    private(set) var nodes: [SnapshotNode] = []
+    private(set) var truncated = false
+
+    init(target: DesktopWindow, root: AXUIElement, foregroundGeneration: Int?) {
+        self.target = target
+        self.root = root
+        self.foregroundGeneration = foregroundGeneration
+    }
+
+    mutating func read(nextID: () -> Int) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        visit(root, parent: nil, depth: 0, deadline: deadline, nextID: nextID)
+    }
+
+    private mutating func visit(_ node: AXUIElement, parent: Int?, depth: Int, deadline: TimeInterval, nextID: () -> Int) {
+        guard depth <= Self.maxDepth, nodes.count < Self.maxElements,
+              ProcessInfo.processInfo.systemUptime < deadline else {
+            truncated = true
+            return
+        }
+        guard AX.owned(node, by: target.pid), nodes.contains(where: { CFEqual($0.node, node) }) == false else { return }
+        let secure = AX.secure(node)
+        let role = AX.role(node)
+        let rawValue = secure ? nil : AX.attribute(node, kAXValueAttribute)
+        let value = rawValue as? String ?? (rawValue as? NSNumber)?.stringValue
+        var states: JSON = [
+            "enabled": AX.flag(node, kAXEnabledAttribute) ?? true,
+            "focused": AX.flag(node, kAXFocusedAttribute) ?? false
+        ]
+        if secure == false {
+            states["selected"] = AX.flag(node, kAXSelectedAttribute)
+            states["expanded"] = AX.flag(node, kAXExpandedAttribute)
+            if role == "checkbox" || role == "radio-button" {
+                states["toggled"] = (rawValue as? NSNumber).map { $0.intValue == 1 }
+            }
+        }
+
+        let id = nextID()
+        let item = target.isFinder && secure == false && depth > 0 ? AX.finderItem(node) : nil
+        let wireRole = item == nil || role == "data-item" ? role : "list-item"
+        nodes.append(SnapshotNode(node: node, id: id, parent: parent, role: wireRole, name: secure ? "" : AX.name(node),
+                                  value: value.map { cap($0) }, states: states, bounds: AX.bounds(node), secure: secure, item: item))
+        guard secure == false else { return }
+
+        var count: CFIndex = 0
+        let key = kAXChildrenAttribute as CFString
+        guard AXUIElementGetAttributeValueCount(node, key, &count) == .success, count > 0 else { return }
+        if depth == Self.maxDepth || nodes.count == Self.maxElements {
+            truncated = true
+            return
+        }
+        let limit = min(count, Self.maxElements)
+        if limit < count { truncated = true }
+        var children: CFArray?
+        guard AXUIElementCopyAttributeValues(node, key, 0, limit, &children) == .success,
+              let children = children as? [AXUIElement] else { return }
+        for child in children {
+            if nodes.count == Self.maxElements { truncated = true; break }
+            visit(child, parent: id, depth: depth + 1, deadline: deadline, nextID: nextID)
+        }
+    }
+
+    func filtered(text: String?, role: String?) -> [JSON] {
+        nodes.filter { node in
+            let roleMatches = role.map { $0.caseInsensitiveCompare(node.role) == .orderedSame } ?? true
+            let textMatches = text.map { query in
+                query.isEmpty || node.name.range(of: query, options: .caseInsensitive) != nil ||
+                    node.value?.range(of: query, options: .caseInsensitive) != nil
+            } ?? true
+            return roleMatches && textMatches
+        }.map(\.wire)
+    }
+}

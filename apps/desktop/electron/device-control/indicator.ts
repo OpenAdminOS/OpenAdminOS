@@ -70,9 +70,13 @@ export class DeviceControlIndicator {
   private sendState(window: BrowserWindow): void {
     const active = this.interaction.sessions()[0];
     if (active) window.webContents.send("openadminos:portal-indicator-state", {
+      surface: active.surface,
+      mcpId: active.mcp.id,
       title: active.surface === "desktop"
-        ? `${active.mcp.name} is controlling ${active.target?.name ?? "this device"}`
-        : `${active.mcp.name} is using ${active.portal.name}`, mode: active.mode, shortcutAvailable: this.registered,
+        ? active.target ? `${active.mcp.name} is controlling ${active.target.name}` : `${active.mcp.name} is reading the window list`
+        : `${active.mcp.name} is using ${active.portal.name}`,
+      mode: active.mode,
+      shortcutAvailable: this.registered,
     });
   }
 

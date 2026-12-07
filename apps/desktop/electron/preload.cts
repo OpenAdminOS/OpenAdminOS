@@ -26,6 +26,7 @@ const activeMultiTenantChatStreamIds = new Set<string>();
 
 function detectPlatform(): HostPlatform {
   if (process.argv.includes("--openadminos-device-control-capture")) return "windows";
+  if (process.argv.includes("--openadminos-mac-device-control-capture")) return "macos";
   const userAgent = navigator.userAgent.toLowerCase();
   if (userAgent.includes("mac os")) return "macos";
   if (userAgent.includes("windows")) return "windows";
@@ -336,6 +337,9 @@ const api: OpenAdminOSApi = {
   decideDeviceControlApproval: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-approval", id, decision),
   listDeviceControlClickConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-click-confirmations"),
   decideDeviceControlClickConfirmation: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-click-confirmation", id, decision),
+  listDeviceControlPermissionNotices: () => ipcRenderer.invoke("openadminos:list-device-control-permission-notices"),
+  openDeviceControlPermissionSettings: (permission) => ipcRenderer.invoke("openadminos:open-device-control-permission-settings", permission),
+  recheckDeviceControlPermissions: (id) => ipcRenderer.invoke("openadminos:recheck-device-control-permissions", id),
   listDeviceControlCaptureConsents: () => ipcRenderer.invoke("openadminos:list-device-control-capture-consents"),
   decideDeviceControlCaptureConsent: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-capture-consent", id, decision),
   listDeviceControlActionConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-action-confirmations"),

@@ -17,7 +17,7 @@ import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import { executeIntuneChatTool } from "./tools.js";
 import { resolveRedactionSettings } from "../hosted-redaction.js";
-import { DESKTOP_CAPTURE_TOOL, desktopToolDefinitions } from "../device-control/desktop/tools.js";
+import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
 import { fencePortalOutput } from "../device-control/snapshot.js";
 import { HostedRedactionSession, TENANT_DATA_INSTRUCTIONS, withHostedRedaction } from "@openadminos/runtime";
 import { VOICE_ANSWER_INSTRUCTIONS } from "./voice-context.js";
@@ -1471,62 +1471,64 @@ it("keeps local portal text on device and redacts it at the hosted dispatch boun
   }
 });
 
-it("fences desktop observations and applies the hosted redaction for the active organization or device default", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-observation-"));
-  const store = seededStore(dir);
-  const email = "fixture-user@example.test";
-  const device = "FIXTURE-LAPTOP-1";
-  try {
-    for (const [local, noTenant] of [[false, false], [false, true], [true, false]] as const) {
-      const prompts: string[] = [];
-      const tool = "mcp__windows__desktop_list_windows";
-      const base: RunLlmApi = {
-        available: true,
-        async complete({ prompt, system }) {
-          prompts.push(prompt);
-          assert.match(system ?? "", /Use desktop tools only for questions about this device/);
-          assert.doesNotMatch(system ?? "", /mcp__windows__desktop_capture/);
-          return {
-            text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the desktop." }),
-            model: "fixture",
-          };
-        },
-        async *stream() {},
-      };
-      const settings = resolveRedactionSettings(undefined, noTenant ? [] : ["fixture-org"], undefined);
-      const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
-        categories: settings.categories,
-        values: noTenant ? [] : [{ value: device, kind: "DEVICE" }],
-        redactSecrets: text => text,
-      }));
-      let executed = 0;
-      const result = await runAgenticChat({
-        ...baseInput(store, llm),
-        providerIsLocal: local, noTenant,
-        question: "List open windows on this device.",
-        tools: {
-          ...toolContext(store),
-          desktop: {
-            mode: "read", tools: desktopToolDefinitions("read"),
-            async call() {
-              executed++;
-              return { windows: [{ title: `${device} ${email}` }] };
+for (const platform of ["windows", "macos"] as const) {
+  it(`fences ${platform} desktop observations and applies hosted redaction`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-observation-"));
+    const store = seededStore(dir);
+    const email = "fixture-user@example.test";
+    const device = "FIXTURE-LAPTOP-1";
+    try {
+      for (const [local, noTenant] of [[false, false], [false, true], [true, false]] as const) {
+        const prompts: string[] = [];
+        const tool = `mcp__${platform}__desktop_list_windows` as const;
+        const base: RunLlmApi = {
+          available: true,
+          async complete({ prompt, system }) {
+            prompts.push(prompt);
+            assert.match(system ?? "", /Use desktop tools only for questions about this device/);
+            assert.ok(!system?.includes(`mcp__${platform}__desktop_capture`));
+            return {
+              text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the desktop." }),
+              model: "fixture",
+            };
+          },
+          async *stream() {},
+        };
+        const settings = resolveRedactionSettings(undefined, noTenant ? [] : ["fixture-org"], undefined);
+        const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+          categories: settings.categories,
+          values: noTenant ? [] : [{ value: device, kind: "DEVICE" }],
+          redactSecrets: text => text,
+        }));
+        let executed = 0;
+        const result = await runAgenticChat({
+          ...baseInput(store, llm),
+          providerIsLocal: local, noTenant,
+          question: "List open windows on this device.",
+          tools: {
+            ...toolContext(store),
+            desktop: {
+              mode: "read", platform, tools: desktopToolDefinitions("read", false, platform),
+              async call() {
+                executed++;
+                return { windows: [{ title: `${device} ${email}` }] };
+              },
             },
           },
-        },
-      });
-      assert.equal(result.ok, true);
-      assert.equal(executed, 1);
-      assert.equal(result.toolTrace[0]?.mcpSource, undefined);
-      assert.equal(prompts[1]?.includes(email), local);
-      assert.equal(prompts[1]?.includes(device), local || noTenant);
-      assert.match(prompts[1]!, /<tenant_data source="third-party:windows-desktop"/);
+        });
+        assert.equal(result.ok, true);
+        assert.equal(executed, 1);
+        assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+        assert.equal(prompts[1]?.includes(email), local);
+        assert.equal(prompts[1]?.includes(device), local || noTenant);
+        assert.ok(prompts[1]?.includes(`<tenant_data source="third-party:${platform}-desktop"`));
+      }
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
     }
-  } finally {
-    store.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  });
+}
 
 it("reports a held portal write as waiting and keeps its run link in the local trace", async () => {
   const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-review-"));
@@ -1570,8 +1572,8 @@ it("offers captures for vision models and attaches each image to one call withou
   const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-images-"));
   const store = seededStore(dir);
   const responses = [
-    { tool: DESKTOP_CAPTURE_TOOL, params: { windowId: "sample" } },
-    { tool: DESKTOP_CAPTURE_TOOL, params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_capture", params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_capture", params: { windowId: "sample" } },
     { tool: "mcp__windows__desktop_list_windows", params: {} },
     { final: true, answer: "Reviewed the sample window." },
   ];
@@ -1584,7 +1586,7 @@ it("offers captures for vision models and attaches each image to one call withou
         available: true, acceptsImages: async () => vision,
         async complete(options) {
           calls.push(options);
-          assert.equal(options.system?.includes(DESKTOP_CAPTURE_TOOL), offered);
+          assert.equal(options.system?.includes("mcp__windows__desktop_capture"), offered);
           return { text: JSON.stringify(offered ? responses[calls.length - 1] : responses.at(-1)), model: "fixture" };
         },
         async *stream() {},
@@ -1597,9 +1599,9 @@ it("offers captures for vision models and attaches each image to one call withou
           ...toolContext(store),
           desktop: {
             mode: "read", tools: desktopToolDefinitions("read"),
-            captureTool: permitted ? desktopToolDefinitions("read", true).find(tool => tool.name === DESKTOP_CAPTURE_TOOL) : undefined,
+            captureTool: permitted ? desktopToolDefinitions("read", true).find(tool => tool.name === "mcp__windows__desktop_capture") : undefined,
             async call(tool, _params, _signal, _waiting, attach) {
-              if (tool !== DESKTOP_CAPTURE_TOOL) return { windows: [] };
+              if (tool !== "mcp__windows__desktop_capture") return { windows: [] };
               const base64 = Buffer.from(`synthetic-window-image-${captures.length}`).toString("base64");
               captures.push(base64);
               attach?.({ mimeType: "image/png", base64 });

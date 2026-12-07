@@ -614,6 +614,7 @@ jobs:
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       APPLE_TEAM_ID: "D259ULY2B4"
       OPENADMINOS_REQUIRE_APPLE_FOUNDATION_HELPER: "1"
+      OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -749,6 +750,22 @@ jobs:
           if [ -n "${CSC_LINK:-}" ]; then
             codesign --verify --strict --verbose=2 "$helper"
           fi
+
+      - name: Verify macOS MCP helper was packaged
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper="$(find apps/desktop/release -path '*/OpenAdminOS.app/Contents/Resources/native/macos-mcp/oaos-macos-mcp' -type f -print -quit)"
+          if [ -z "$helper" ] || [ ! -x "$helper" ]; then
+            echo "::error::The packaged macOS MCP helper is missing or is not executable."
+            exit 1
+          fi
+          if [ -n "${CSC_LINK:-}" ]; then
+            codesign --verify --strict --verbose=2 "$helper"
+            signature="$(codesign -dv --verbose=4 "$helper" 2>&1)"
+            grep -Eq 'flags=0x[[:xdigit:]]+\([^)]*runtime' <<< "$signature"
+          fi
+          node scripts/smoke-macos-mcp-helper.mjs "$helper"
 
       - name: Verify MXC macOS executor was packaged
         shell: bash

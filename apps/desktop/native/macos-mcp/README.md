@@ -1,0 +1,69 @@
+# macOS MCP desktop helper
+
+OpenAdminOS starts `oaos-macos-mcp` over private stdio. The helper adds native refusals and an on-screen Stop control. Electron owns approvals, policy, audit and session limits. This package prepares the native helper for host integration.
+
+macOS 14 or later is required for single-window capture with ScreenCaptureKit. A hello on an older OS returns `macos-too-old`.
+
+```text
+// TODO(ugur): confirm macOS 14 minimum for macOS MCP
+```
+
+## Build and test
+
+Use the Swift 6 toolchain and a macOS SDK. From the repository root:
+
+```sh
+swift test --package-path apps/desktop/native/macos-mcp
+npm run build:macos-mcp-helper -w @openadminos/desktop
+node scripts/smoke-macos-mcp-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
+```
+
+The build uses the runner's architecture and copies the binary to the app's native resources. It skips non-macOS hosts and missing Swift toolchains. Set `OPENADMINOS_REQUIRE_MACOS_MCP_HELPER=1` to fail on a skip. The macOS release package includes the binary in `Contents/Resources/native/macos-mcp/`, signs it with hardened runtime and includes it in app notarization.
+
+Run the smoke from SSH with `OPENADMINOS_EXPECT_MACOS_TCC_DENIED=1` to require both permission refusals. The Swift tests run without Accessibility or Screen Recording. In an unlocked graphical session where the test process already has permission to post input, set `OPENADMINOS_TEST_MACOS_HID=1` for the private-source HID idle probe. Keep physical input idle during the probe.
+
+## macOS permissions and behavior
+
+TCC attributes the packaged helper to OpenAdminOS as its responsible process because the app bundle spawns it. The helper checks Accessibility and Screen Recording without prompting. Enable the required permission for OpenAdminOS in System Settings under Privacy and Security, then start a new session. Standalone builds launched for testing use the test process's permission context.
+
+Window IDs are decimal `CGWindowID` strings. The helper describes layer-zero windows of regular apps. Blocked, minimized and off-screen windows have masked titles and are unavailable. App IDs and the `image` and `processImage` fields use bundle IDs. The catalog searches `/Applications`, `/System/Applications` and `~/Applications`. Launch opens a listed app bundle and revalidates its identity. Window and element bounds use Quartz desktop coordinates, which are logical points on Retina displays. Capture dimensions and capture outlines are in image pixels.
+
+The helper uses window position, size and the published title when available to match a Quartz window to a unique Accessibility window. It omits secure field names and values. Input requires a current foreground snapshot, except for bringing a window forward and launching a listed app. Finder file items use live Accessibility URLs or absolute filenames and local metadata. Unresolved items require manual input. Scripts, aliases and symlinks are refused. Folders and regular files are available for the host to review. The host owns typed approval for installers and executables. Finder typing, Delete and Backspace require manual input.
+
+The frame follows the target and the Stop pill accepts clicks. The helper checks HID idle counters every 100 ms and uses private event sources for its own input. It has no Input Monitoring permission requirement. A lock, target closure, physical input during an active target, or Stop pauses native input for the rest of the session. Review mode suppresses input and physical input reports during a local approval.
+
+## Stdio protocol
+
+Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello:
+
+```json
+{"oaos":"hello","nonce":"<32 random bytes, unpadded base64url>","blockedApps":["com.example.app"],"parentPid":1234}
+```
+
+The parent sends JSON-RPC 2.0 `initialize` with MCP version `2025-06-18`, then `notifications/initialized`, then `tools/list`. The initialize result includes `_meta.oaosPermissions` with `accessibility` of `granted` or `denied` and `screenRecording` of `granted`, `denied` or `unknown`. The nonce-protected `oaos/permissions` request returns the current status in the same `_meta.oaosPermissions` shape. Each tool call sends `params.name`, `params.arguments` and `params._meta.oaosNonce`. Launch can also include `params._meta.expectedImage` with the expected bundle ID.
+
+Results return ordinary MCP text and `result.structuredContent`. Captures have a short text status and place the base64 PNG only in structured content. Replies carry the request ID. Errors have a JSON-RPC `error.code`, recovery text in `error.message` and a stable refusal name in `error.data.code`. Stderr is reserved for startup and transport diagnostics.
+
+The parent sends `notifications/oaos/overlay` with `params.windowId` to show the frame and pill and `notifications/oaos/overlay-clear` to hide them. The nonce-protected `oaos/review-pending` request takes a Boolean `params.pending` and returns `{ok: true}`. The helper exits on `notifications/oaos/stop`, stdin close or parent exit. The helper sends `notifications/oaos/event`:
+
+| `params.type` | Other fields |
+| --- | --- |
+| `real-input` | `device` is `keyboard` or `mouse`. |
+| `session-locked` | None. |
+| `target-closed` | `windowId` is the overlay target. |
+| `overlay-stop` | None. |
+| `log` | `level: "error"`, stable `code` and recovery `message`. |
+
+| Tool | Arguments | Structured content |
+| --- | --- | --- |
+| `desktop_list_windows` | None | `{windows}` with ID, title, optional app name, process image, elevation, bounds and availability. |
+| `desktop_snapshot` | `windowId` | `{windowId, elements, truncated}` with up to 160 elements. IDs become stale after the next snapshot or successful action. |
+| `desktop_find` | `windowId`, optional `text`, `role` | Fresh snapshot filtered by name or value substring and exact role, case-insensitive. |
+| `desktop_capture` | `windowId`, optional numeric `outline` | `{mimeType: "image/png", png, width, height}` with optional outline bounds and at most 1,600 pixels on the long edge. |
+| `desktop_focus` | `windowId` | `{ok: true}`. |
+| `desktop_invoke` | `windowId`, `elementId` | `{ok: true}`. |
+| `desktop_type` | `windowId`, `elementId`, `text` | `{ok: true}`. |
+| `desktop_key` | `windowId`, `key` | `{ok: true}`. Keys are Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete and Backspace. |
+| `desktop_scroll` | `windowId`, optional `elementId`, `direction` | `{ok: true}`. Directions are up, down, left and right. |
+| `desktop_list_apps` | None | `{apps}` with `appId`, `name` and `image`. |
+| `desktop_launch` | `appId` | `{ok: true}`. |
