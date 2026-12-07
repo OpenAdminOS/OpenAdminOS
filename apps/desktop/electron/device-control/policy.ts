@@ -15,3 +15,20 @@ export function effectivePortals(platform: DeviceControlPlatform, policy?: Manag
   const allowed = (platform === "windows" ? policy?.windowsMcp : policy?.macosMcp)?.portals;
   return PORTAL_IDS.filter((portal) => !allowed || allowed.includes(portal));
 }
+
+// Enable each OS after live portal boundary checks described in SPEC.md.
+export const VERIFIED_DEVICE_CONTROL_PLATFORMS: readonly DeviceControlPlatform[] = [];
+
+export function eligiblePortalMode(input: {
+  installed: boolean;
+  enabled: boolean;
+  organizationConnected: boolean;
+  pilot: boolean;
+  platform: DeviceControlPlatform;
+  policy?: ManagedPolicyValues;
+}): "read" | "write" | undefined {
+  if (!input.installed || !input.enabled || !input.organizationConnected || input.pilot ||
+      effectivePortals(input.platform, input.policy).length === 0) return undefined;
+  const mode = effectivePortalMode(input.platform, input.policy);
+  return mode === "off" ? undefined : mode;
+}

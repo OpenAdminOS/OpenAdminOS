@@ -16,7 +16,9 @@ import { addCacheTable, cacheMobileAppAssignments, cacheTableAnswer, chatCacheTa
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import { executeIntuneChatTool } from "./tools.js";
-import { TENANT_DATA_INSTRUCTIONS } from "@openadminos/runtime";
+import { resolveRedactionSettings } from "../hosted-redaction.js";
+import { fencePortalOutput } from "../device-control/snapshot.js";
+import { HostedRedactionSession, TENANT_DATA_INSTRUCTIONS, withHostedRedaction } from "@openadminos/runtime";
 import { VOICE_ANSWER_INSTRUCTIONS } from "./voice-context.js";
 import { NOVA_PROFILE_BLOCK_END } from "../nova-profile.js";
 
@@ -1414,4 +1416,94 @@ it("deduplicates cached tables by snapshot freshness and coverage", () => {
   assert.equal(addCacheTable(tables, { ...table, refreshedAt: "2026-11-24T11:00:00Z" }), true);
   assert.equal(addCacheTable(tables, { ...table, refreshedAt: "2026-11-24T12:00:00Z" }), false);
   assert.equal(tables.length, 3);
+});
+
+it("keeps local portal text on device and redacts it at the hosted dispatch boundary", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-observation-"));
+  const store = seededStore(dir);
+  const email = "fixture-user@example.test";
+  try {
+    for (const local of [false, true]) {
+      const prompts: string[] = [];
+      const tool = "mcp__windows__portal_snapshot";
+      const base: RunLlmApi = {
+        available: true,
+        async complete({ prompt }) {
+          prompts.push(prompt);
+          return {
+            text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the portal." }),
+            model: "fixture",
+          };
+        },
+        async *stream() {},
+      };
+      const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+        categories: resolveRedactionSettings(undefined, [], undefined).categories,
+        redactSecrets: (text) => text,
+      }));
+      let executed = 0;
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        providerIsLocal: local,
+        question: "Read the visible portal.",
+        tools: {
+          ...toolContext(store),
+          portal: {
+            mode: "read",
+            tools: [{ name: tool, description: "Read the current portal.", inputSchema: { type: "object" } }],
+            async call() {
+              executed++;
+              return { content: fencePortalOutput({ account: email }) };
+            },
+          },
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(executed, 1);
+      assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+      assert.equal(prompts[1]?.includes(email), local);
+      assert.match(prompts[1]!, /<tenant_data source="third-party:managed-portal"/);
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("reports a held portal write as waiting and keeps its run link in the local trace", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-review-"));
+  const store = seededStore(dir);
+  const tool = "mcp__macos__portal_submit";
+  const run = "run_fixture_portal";
+  try {
+    let calls = 0;
+    const llm: RunLlmApi = {
+      available: true,
+      async complete({ prompt }) {
+        if (calls++ === 0) return { text: JSON.stringify({ tool, params: { elementId: 7 } }), model: "fixture" };
+        assert.match(prompt, /waiting for the admin to review it in Runs/);
+        assert.doesNotMatch(prompt, new RegExp(run));
+        return { text: JSON.stringify({ final: true, answer: "The request is waiting for your review." }), model: "fixture" };
+      },
+      async *stream() {},
+    };
+    const result = await runAgenticChat({
+      ...baseInput(store, llm),
+      tools: {
+        ...toolContext(store),
+        portal: {
+          mode: "write",
+          tools: [{ name: tool, description: "Submit the selected button.", inputSchema: {} }],
+          async call() {
+            return { content: fencePortalOutput({ outcome: "Input delivered." }), awaitingRunIds: [run] };
+          },
+        },
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.toolTrace[0]?.awaitingRunIds, [run]);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

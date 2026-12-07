@@ -6,9 +6,9 @@ import { IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarni
 import { AgentHubList, matchesAgentQuery } from "../components/marketplace/AgentHubList";
 import { CoverArt, inkFor } from "../components/marketplace/CoverArt";
 import { ServiceMark } from "../components/ServiceMark";
-import { ListingTags, McpServerDialog } from "../components/marketplace/McpServerDialog";
+import { ListingTags, localMcpRestriction, McpServerDialog } from "../components/marketplace/McpServerDialog";
 import { useToast } from "../components/Toast";
-import { IconButton } from "../components/ui";
+import { Button, IconButton } from "../components/ui";
 import type { McpServerSummary } from "../shared/openAdminOS";
 import { formatRegistrySource, isOfficialRegistrySource } from "../shared/registry-source";
 import { useAppState } from "../state";
@@ -35,6 +35,7 @@ export default function Marketplace() {
   const kindParam = searchParams.get("kind");
   const kind: Kind = kindParam === "agents" || kindParam === "mcp" ? kindParam : "discover";
   const servers = state.mcpServers ?? [];
+  const publicServers = servers.filter((server) => server.kind !== "local");
   const openServerId = searchParams.get("server");
   const openServer = servers.find((server) => server.id === openServerId);
   const filtering = kind !== "discover" || query.trim() !== "";
@@ -76,7 +77,7 @@ export default function Marketplace() {
     { id: "agents", label: "Agents", count: registryAgents.length },
     { id: "mcp", label: "MCP tools", count: servers.length },
   ];
-  const featured = servers[Math.min(spot, Math.max(0, servers.length - 1))];
+  const featured = publicServers[Math.min(spot, Math.max(0, publicServers.length - 1))];
   const searching = query.trim() !== "";
   const agentMatches = registryAgents.filter((agent) => matchesAgentQuery(agent, query)).length;
 
@@ -114,7 +115,7 @@ export default function Marketplace() {
         <div className="calm-page-column-wide pb-14">
           {!filtering && featured ? (
             <Spotlight
-              servers={servers}
+              servers={publicServers}
               featured={featured}
               onSelect={setSpot}
               onOpen={(id) => openListing(id)}
@@ -148,7 +149,7 @@ export default function Marketplace() {
           {kind !== "agents" ? (
             <Shelf
               title="MCP tools"
-              note="Public, read-only servers. Chat calls their tools with any provider."
+              note="Public references and managed portal tools for Chat."
               hidden={searching && shownServers.length === 0 && !showSplashtopApi && !showSophos}
             >
               {toolUse?.available === false && toolUse.notice ? (
@@ -164,6 +165,7 @@ export default function Marketplace() {
                     server={server}
                     toolUseNotice={toolUse?.available === false ? toolUse.notice : undefined}
                     onOpen={() => openListing(server.id)}
+                    onInstall={() => openListing(server.id, true)}
                   />
                 ))}
                 {showSplashtopApi ? <ConnectionListingCard /> : null}
@@ -331,36 +333,59 @@ function Ledger({ server, onDark = false }: { server: McpServerSummary; onDark?:
   );
 }
 
-function McpCard({ server, toolUseNotice, onOpen }: { server: McpServerSummary; toolUseNotice?: string; onOpen: () => void }) {
+function McpCard({ server, toolUseNotice, onOpen, onInstall }: {
+  server: McpServerSummary;
+  toolUseNotice?: string;
+  onOpen: () => void;
+  onInstall: () => void;
+}) {
+  const local = server.kind === "local";
   const status = serverState(server);
+  const restriction = local ? localMcpRestriction(server) : undefined;
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={`${server.name}, MCP tool by ${server.publisher}`}
-      className="flex flex-col overflow-hidden rounded-2xl bg-[var(--color-surface)] text-left ring-1 ring-[var(--color-border-soft)] transition-shadow hover:ring-[var(--color-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
-    >
-      <span className="relative block aspect-[16/10]">
-        <CoverArt id={server.id} className="absolute inset-0 h-full w-full" />
-        <span className="absolute left-3 top-3"><ListingTags tags={["MCP tool", "Read only"]} /></span>
-      </span>
-      <span className="flex flex-1 flex-col gap-2.5 px-4 pb-4 pt-3.5">
-        <span className="flex items-center gap-2.5">
-          {server.logo ? <ServiceMark serviceId={server.logo} size="lg" /> : null}
-          <span>
-            <span className="block text-[15px] font-semibold leading-tight text-[var(--color-text)]">{server.name}</span>
-            <span className="text-sm text-[var(--color-text-muted)]">{server.publisher}</span>
+    <article data-mcp-server={server.id} className="relative flex flex-col overflow-hidden rounded-2xl bg-[var(--color-surface)] ring-1 ring-[var(--color-border-soft)] transition-shadow hover:ring-[var(--color-border)] focus-within:ring-2 focus-within:ring-[var(--color-focus)]">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={`${server.name}, MCP tool by ${server.publisher}`}
+        className="flex flex-1 flex-col text-left focus-visible:outline-none"
+      >
+        <span className={`relative block aspect-[16/10] w-full ${local ? "max-sm:aspect-auto max-sm:h-20" : ""}`}>
+          <CoverArt id={server.id} className="absolute inset-0 h-full w-full" />
+          <span className="absolute left-3 top-3"><ListingTags tags={["MCP tool", local ? "Portal control" : "Read only"]} /></span>
+        </span>
+        <span className="flex w-full flex-1 flex-col gap-2.5 px-4 pb-4 pt-3.5">
+          <span className="flex items-center gap-2.5">
+            {server.logo ? <ServiceMark serviceId={server.logo} size="lg" /> : null}
+            <span>
+              <span className="block text-[15px] font-semibold leading-tight text-[var(--color-text)]">{server.name}</span>
+              <span className="text-sm text-[var(--color-text-muted)]">{server.publisher}</span>
+            </span>
           </span>
+          <span className="text-sm text-[var(--color-text-soft)]">{server.pitch}</span>
+          {local ? (
+            <span className="text-sm text-[var(--color-text-muted)]">{server.portals.map((portal) => portal.name).join(" · ")}</span>
+          ) : <Ledger server={server} />}
+          {toolUseNotice ? <span className="text-xs leading-5 text-[var(--color-warning)]">{toolUseNotice}</span> : null}
+          {local && server.installed && server.portalUnavailableReason ? (
+            <span className="text-xs leading-5 text-[var(--color-text-muted)]">{server.portalUnavailableReason}</span>
+          ) : null}
+          {local ? null : (
+            <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-sm">
+              <span className="text-[var(--color-text-soft)]">No sign-in needed</span>
+              {status ? <span className={`whitespace-nowrap text-xs ${status.tone}`}>{status.label}</span> : null}
+            </span>
+          )}
         </span>
-        <span className="text-sm text-[var(--color-text-soft)]">{server.pitch}</span>
-        <Ledger server={server} />
-        {toolUseNotice ? <span className="text-xs leading-5 text-[var(--color-warning)]">{toolUseNotice}</span> : null}
-        <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-sm">
-          <span className="text-[var(--color-text-soft)]">No sign-in needed</span>
-          {status ? <span className={`whitespace-nowrap text-xs ${status.tone}`}>{status.label}</span> : null}
-        </span>
-      </span>
-    </button>
+      </button>
+      {local ? (
+        <div className="flex min-h-10 items-center justify-between gap-2 px-4 pb-3.5 text-sm">
+          {restriction ? <span className={server.blockedByIt ? "text-[var(--color-warning)]" : "text-[var(--color-text-muted)]"}>{restriction}</span> : null}
+          {status ? <span className={`text-xs ${status.tone}`}>{status.label}</span> : null}
+          {restriction || server.installed ? null : <Button size="sm" variant="secondary" aria-label={`Install ${server.name}`} onClick={onInstall}>Install</Button>}
+        </div>
+      ) : null}
+    </article>
   );
 }
 

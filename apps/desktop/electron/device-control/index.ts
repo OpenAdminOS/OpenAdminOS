@@ -3,7 +3,7 @@ import type { ManagedPolicyValues } from "@openadminos/agent-sdk";
 import { effectivePortalMode, effectivePortals } from "./policy.js";
 import { DeviceControlRefusal } from "./refusal.js";
 import { assertPortalPath, DeviceControlSession, type SessionOptions, type SessionStopReason } from "./session.js";
-import { invalidInput, openInput, PORTAL_TOOLS } from "./tools.js";
+import { invalidInput, openInput, PORTAL_TOOLS, portalToolAllowed, portalToolDefinitions } from "./tools.js";
 import type { PortalOrganization } from "./tenant-check.js";
 
 export type DeviceControlOptions = Omit<SessionOptions, "organization" | "portals" | "firstPortal" | "mode" | "organizationIsActive"> & {
@@ -26,9 +26,7 @@ export function createDeviceControl(options: DeviceControlOptions) {
   }
 
   return {
-    tools: Object.entries(PORTAL_TOOLS).map(([name, { description, inputSchema }]) => ({
-      name, description, inputSchema,
-    })),
+    tools: portalToolDefinitions(mode),
     stop,
     onRealUserInput: () => stop("user-input"),
     async callTool(name: string, input: unknown = {}): Promise<string> {
@@ -42,6 +40,9 @@ export function createDeviceControl(options: DeviceControlOptions) {
         if (!tool) throw new DeviceControlRefusal("tool", "This portal tool is unavailable. Use a tool from the portal tool list.");
         if (mode === "off") {
           throw new DeviceControlRefusal("portal-policy", "Portal control is off on this device. Ask IT to enable it.");
+        }
+        if (!portalToolAllowed(name, mode)) {
+          throw new DeviceControlRefusal("read-only", "Portal policy allows reads only. Ask IT to enable portal writes to use this tool.");
         }
         if (!session || session.hasStopped) {
           session = undefined;

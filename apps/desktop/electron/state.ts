@@ -1,3 +1,9 @@
+import { createDeviceControl } from "./device-control/index.js";
+import type { DeviceControlInteraction } from "./device-control/interaction.js";
+import { DeviceControlRefusal } from "./device-control/refusal.js";
+import { PORTAL_NAMES } from "./device-control/portals.js";
+import { z } from "zod";
+import type { ActiveDeviceControlSession, DeviceControlApproval } from "@openadminos/agent-sdk";
 import { isOllamaCloudModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
 import { collectRedactionValues, HostedRedactionSession, withHostedRedaction, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { readRedactionPreferences, resolveRedactionSettings, type RedactionPreferences, type RedactionScope } from "./hosted-redaction.js";
@@ -344,7 +350,9 @@ import {
 import { IntuneChatService, chatToolUseStatus, type IntuneChatStreamOptions } from "./intune-chat/service.js";
 import { mcpChatServerOf, mcpChatToolName, mcpPrivateTermsForTenant, type McpChatContext, type McpChatServer, type McpChatTool } from "./intune-chat/tools.js";
 import { TenantValueIndex } from "./intune-chat/tenant-values.js";
-import { MCP_CATALOG, mcpHost, type McpCatalogEntry } from "./mcp/catalog.js";
+import { effectivePortalMode, effectivePortals, eligiblePortalMode, VERIFIED_DEVICE_CONTROL_PLATFORMS } from "./device-control/policy.js";
+import { portalToolDefinitions } from "./device-control/tools.js";
+import { LOCAL_MCP_CATALOG, MCP_CATALOG, mcpHost, type LocalMcpCatalogEntry, type McpCatalogEntry } from "./mcp/catalog.js";
 import type { ConnectSophosInput, PrepareSophosChangeInput } from "@openadminos/agent-sdk";
 import { listSophosTargets, prepareSophosPlan, recheckSophosTarget, verifySophosAcceptance } from "./sophos/plans.js";
 import { isSophosId, isSophosRegionHost } from "@openadminos/agent-sdk";
@@ -356,7 +364,7 @@ import { runSplashtopRead } from "./splashtop/reads.js";
 import { SplashtopService } from "./splashtop/service.js";
 import { listSplashtopChangeTargets } from "./splashtop/targets.js";
 import { MemorySplashtopTokenStore, SafeStorageSplashtopTokenStore, type SplashtopTokenStore } from "./splashtop/token-store.js";
-import type { SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
+import type { PortalChatContext, SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
 import { isAllowedTool, McpHost, type McpToolInfo } from "./mcp/host.js";
 import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
@@ -529,6 +537,7 @@ interface PersistedState {
    * and stored nowhere. Off by default.
    */
   gateway?: GatewayConfig;
+  deviceControlIntroSeen?: boolean;
   /**
    * Enables experimental MXC-backed code execution for preview script
    * agents. Undefined means "no saved preference yet" so the host may
@@ -649,7 +658,7 @@ function missingMcpTools(entry: McpCatalogEntry, tools: readonly McpToolInfo[]):
 /** Keeps only catalog servers with a well-formed tool list. */
 function sanitizeMcpServers(
   value: unknown,
-  catalog: readonly McpCatalogEntry[],
+  catalog: readonly { id: string }[],
 ): Record<string, PersistedMcpServer> | undefined {
   if (!isPlainRecordValue(value)) return undefined;
   const sanitized: Record<string, PersistedMcpServer> = {};
@@ -1742,6 +1751,9 @@ export interface AppStateStoreOptions {
   tenantDrainMs?: number;
   /** Test hook: MCP servers to offer instead of the built-in catalog. */
   mcpCatalog?: readonly McpCatalogEntry[];
+  deviceControlPlatform?: NodeJS.Platform;
+  deviceControlInteraction?: DeviceControlInteraction;
+  deviceControlCapture?: boolean;
   /** The IT policy file read at launch (managed-policy.ts). Enforced here, whatever the renderer shows. */
   managedPolicy?: ManagedPolicyStatus;
   /** Test hook: fixture transport for the Sophos Central API. */
@@ -1930,6 +1942,15 @@ export class AppStateStore {
   private readonly mcpHost: McpHost;
   /** Counts uninstalls per server, so an install that was connecting meanwhile is not written back. */
   private readonly mcpUninstalls = new Map<string, number>();
+  private readonly deviceControlInteraction?: DeviceControlInteraction;
+  private readonly deviceControlCapture: boolean;
+  private portalController?: {
+    key: string;
+    tenantId: string;
+    stop: ReturnType<typeof createDeviceControl>["stop"];
+    run(tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]>;
+  };
+  private readonly deviceControlPlatform: NodeJS.Platform;
   private readonly mcpCatalog: readonly McpCatalogEntry[];
   private readonly managedPolicy: ManagedPolicyStatus | undefined;
   /** The Splashtop connection of each organization; see splashtop/service.ts. */
@@ -2078,6 +2099,9 @@ export class AppStateStore {
     } catch {
       // Logged by novaStores; Settings, Nova and Nova's answers say notes and follow-ups are unavailable.
     }
+    this.deviceControlInteraction = typeof options === "string" ? undefined : options.deviceControlInteraction;
+    this.deviceControlCapture = typeof options !== "string" && options.deviceControlCapture === true;
+    this.deviceControlPlatform = (typeof options === "string" ? undefined : options.deviceControlPlatform) ?? process.platform;
     this.mcpCatalog = (typeof options === "string" ? undefined : options.mcpCatalog) ?? MCP_CATALOG;
     this.managedPolicy = typeof options === "string" ? undefined : options.managedPolicy;
     const splashtopOptions: Partial<AppStateStoreOptions> = typeof options === "string" ? {} : options;
@@ -2141,6 +2165,7 @@ export class AppStateStore {
       mcpChatContext: (tenant) => host.mcpChatContext(tenant),
       listMcpServers: () => host.listMcpServers(),
       sophosChatContext: (tenant) => host.sophosChatContext(tenant),
+      portalChatContext: (tenant, conversationId, provider) => host.portalChatContext(tenant, conversationId, provider),
       splashtopChatContext: (tenant) => host.splashtopChatContext(tenant),
       recordHostedProviderConsent: (consent) => host.recordHostedProviderConsent(consent),
       appVersion: this.appVersion,
@@ -2732,7 +2757,7 @@ export class AppStateStore {
 
   /** The catalog, without public references the IT policy file does not allow. */
   private mcpServerSummaries(persisted: PersistedState): McpServerSummary[] {
-    return this.mcpCatalog.filter((entry) => managedPublicReferenceAllowed(this.managedPolicy, entry.id)).map((entry) => {
+    const remote: McpServerSummary[] = this.mcpCatalog.filter((entry) => managedPublicReferenceAllowed(this.managedPolicy, entry.id)).map((entry) => {
       const installed = persisted.mcpServers?.[entry.id];
       const missingTools = installed ? missingMcpTools(entry, installed.tools) : [];
       return {
@@ -2764,6 +2789,189 @@ export class AppStateStore {
         ...(missingTools.length > 0 ? { missingTools } : {}),
       };
     });
+    const local = LOCAL_MCP_CATALOG.map((entry): McpServerSummary => {
+      const mode = effectivePortalMode(entry.id, this.managedPolicy?.values);
+      const allowedPortals = effectivePortals(entry.id, this.managedPolicy?.values);
+      const installed = persisted.mcpServers?.[entry.id];
+      return {
+        ...entry,
+        installed: installed !== undefined,
+        enabled: installed?.enabled === true,
+        installedAt: installed?.installedAt,
+        availableOnThisDevice: entry.platform === this.deviceControlPlatform,
+        blockedByIt: mode === "off",
+        ...(!this.deviceControlCapture && !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(entry.id)
+          ? { portalUnavailableReason: "Chat portal control is pending platform verification. Check for an OpenAdminOS update." } : {}),
+        portals: entry.portals.filter((portal) => allowedPortals.some((allowed) => allowed === portal.id)),
+        tools: installed && mode !== "off" ? portalToolDefinitions(mode).map(({ name, description }) => ({ name, description })) : [],
+      };
+    });
+    return [...remote, ...local];
+  }
+
+  private permittedPortal(persisted: PersistedState, tenantId?: string) {
+    const entry = LOCAL_MCP_CATALOG.find((local) => local.platform === this.deviceControlPlatform);
+    if (!entry || !tenantId || persisted.activeTenantId !== tenantId) return;
+    const tenant = persisted.tenants.find((candidate) => candidate.id === tenantId);
+    const organization = organizationForTenant(persisted.organizations ?? [], tenantId);
+    if (!tenant || organization?.connections.microsoft365?.tenantId !== tenantId) return;
+    const install = persisted.mcpServers?.[entry.id];
+    const mode = eligiblePortalMode({
+      installed: install !== undefined, enabled: install?.enabled === true,
+      organizationConnected: this.tenantLifecycle.isWritable(tenantId), pilot: isLegacySampleTenant(tenant),
+      platform: entry.id, policy: this.managedPolicy?.values,
+    });
+    if (mode) return { entry, organization, mode };
+  }
+
+  private async portalChatContext(
+    tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"],
+  ): Promise<PortalChatContext | undefined> {
+    const interaction = this.deviceControlInteraction;
+    if (!interaction || !this.userDataPath || this.deviceControlCapture) return;
+    const appDataDir = this.userDataPath;
+    const eligibility = this.permittedPortal(await this.read(), tenant.id);
+    if (!eligibility || !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(eligibility.entry.id)) return;
+    const { entry, organization, mode } = eligibility;
+    const mcp = { id: entry.id, name: entry.name };
+    const tools = portalToolDefinitions(mode).map(({ name, description, inputSchema }) => ({
+      name: mcpChatToolName(entry.id, name), description, inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
+    }));
+    const key = JSON.stringify([organization.id, conversationId, provider]);
+    let owner: typeof this.portalController;
+    let core: ReturnType<typeof createDeviceControl> | undefined;
+    let requestId: string | undefined;
+    let stopping: Promise<void> | undefined;
+    let active: ActiveDeviceControlSession | undefined;
+    const pendingRegistrations = new Set<Promise<unknown>>();
+    const stillEligible = () => {
+      const current = this.lastReadSnapshot && this.permittedPortal(this.lastReadSnapshot, tenant.id);
+      return !stopping && current?.organization.id === organization.id && this.portalController === owner;
+    };
+    const stop: NonNullable<typeof owner>["stop"] = (reason) => {
+      stopping ??= Promise.resolve().then(async () => {
+        if (requestId) interaction.clearSession(requestId);
+        await core?.stop(reason);
+      }).finally(() => {
+        if (this.portalController === owner) this.portalController = undefined;
+      });
+      return stopping;
+    };
+    const controller = () => createDeviceControl({
+      platform: entry.id, appDataDir, policy: this.managedPolicy?.values,
+      activeOrganization: () => stillEligible() ? { id: organization.id, tenantId: tenant.id, verifiedDomains: [] } : undefined,
+      audit: (event) => this.recordAuditDurably([event]),
+      runs: {
+        park: async (proposal, signal) => {
+          const registration = this.runService.portalRuns.park(proposal, signal);
+          pendingRegistrations.add(registration);
+          try {
+            return await registration;
+          } finally {
+            pendingRegistrations.delete(registration);
+          }
+        },
+      },
+      approveSession: async (request) => {
+        requestId = request.sessionId;
+        if (!stillEligible()) return false;
+        return interaction.approve({
+          sessionId: request.sessionId, mcp, portal: { id: request.portal, name: PORTAL_NAMES[request.portal] },
+          mode, organization: { id: organization.id, name: organization.name }, provider, conversationId,
+        });
+      },
+      confirmClick: ({ sessionId: _sessionId, portal, ...preview }) => {
+        if (!active || !stillEligible()) return false;
+        return interaction.confirm({ ...preview, session: active, portal: { id: portal, name: PORTAL_NAMES[portal] } });
+      },
+      onSessionChanged: (session) => {
+        if (session.hasStopped) {
+          interaction.clearSession(session.id);
+          active = undefined;
+          return;
+        }
+        active = {
+          id: session.id, mcp, mode, organization: { id: organization.id, name: organization.name }, conversationId,
+          portal: { id: session.portal, name: PORTAL_NAMES[session.portal] }, startedAt: session.startedAt,
+        };
+        interaction.setSession(active, () => stop("stopped-by-admin"), session.windowBounds);
+      },
+    });
+    const run = async (tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]> => {
+      signal?.throwIfAborted();
+      while (this.portalController && this.portalController !== owner) {
+        if (this.portalController.key === key) return this.portalController.run(tool, params, signal);
+        if (tool !== "portal_open") throw new DeviceControlRefusal("no-session", "Open and allow a portal in this Chat first.");
+        await this.portalController.stop();
+        signal?.throwIfAborted();
+      }
+      if (stopping) {
+        throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask Chat to open the portal again.");
+      }
+      if (!core || this.portalController !== owner) {
+        core = controller();
+        owner = { key, tenantId: tenant.id, stop, run };
+        this.portalController = owner;
+      }
+      signal?.throwIfAborted();
+      const abort = () => { void stop().catch((error: unknown) => console.error("[device-control] Portal stop failed", error)); };
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        const content = await core.callTool(tool, params);
+        await Promise.allSettled([...pendingRegistrations]);
+        const snapshot = await this.read();
+        if (!stillEligible()) throw new DeviceControlRefusal("organization", "Portal access changed. Re-open the portal from the active organization.");
+        const awaitingRunIds = active ? snapshot.runs.filter((candidate) =>
+          candidate.deviceControl?.sessionId === active?.id && candidate.status === "awaiting-confirmation").map(({ id }) => id) : [];
+        return { content, ...(awaitingRunIds.length ? { awaitingRunIds } : {}) };
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
+    };
+    return {
+      mode, tools,
+      call: (tool, params, signal) => run(tool.slice(`mcp__${entry.id}__`.length), params, signal),
+    };
+  }
+
+  async getDeviceControlIntroSeen(): Promise<boolean> {
+    return (await this.read()).deviceControlIntroSeen === true;
+  }
+
+  async setDeviceControlIntroSeen(): Promise<void> {
+    await this.serialize(async () => {
+      const current = await this.read();
+      if (!current.deviceControlIntroSeen) await this.write({ ...current, deviceControlIntroSeen: true });
+    });
+  }
+
+  private requireLocalMcpAllowed(entry: LocalMcpCatalogEntry): void {
+    if (entry.platform !== this.deviceControlPlatform) {
+      const os = entry.platform === "win32" ? "Windows" : "macOS";
+      throw new Error(`${entry.name} runs on ${os}. Install it from the Marketplace on a ${os} device.`);
+    }
+    if (effectivePortalMode(entry.id, this.managedPolicy?.values) === "off") {
+      throw new ManagedPolicyError(`${entry.name} portal control is blocked by IT. Ask IT to enable it.`);
+    }
+  }
+
+  private async connectLocalMcp(entry: LocalMcpCatalogEntry, requireInstalled: boolean, acknowledged: boolean): Promise<McpServerSummary[]> {
+    this.requireLocalMcpAllowed(entry);
+    await this.serialize(async () => {
+      const current = await this.read();
+      if (current.mcpServers?.[entry.id]) return;
+      if (requireInstalled) throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
+      if (!acknowledged) throw new Error("Review and acknowledge portal control in the Marketplace, then install again.");
+      await this.write({
+        ...current,
+        mcpServers: {
+          ...current.mcpServers,
+          [entry.id]: { enabled: true, installedAt: this.clock().toISOString(), tools: [] },
+        },
+      });
+    });
+    this.emitStateChanged("mcp-servers-changed");
+    return this.listMcpServers();
   }
 
   async listMcpServers(): Promise<McpServerSummary[]> {
@@ -2774,8 +2982,9 @@ export class AppStateStore {
    * Connects, lists tools live and records the install. A failed connect
    * throws the host's designed message and records nothing.
    */
-  async installMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    return this.connectMcpServer(serverId, false);
+  async installMcpServer(serverId: string, acknowledged = false): Promise<McpServerSummary[]> {
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    return local ? this.connectLocalMcp(local, false, acknowledged) : this.connectMcpServer(serverId, false);
   }
 
   /** Reconnects an installed server and refreshes its tool list. */
@@ -2795,7 +3004,8 @@ export class AppStateStore {
   }
 
   async checkMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    return this.connectMcpServer(serverId, true);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    return local ? this.connectLocalMcp(local, true, false) : this.connectMcpServer(serverId, true);
   }
 
   private async connectMcpServer(serverId: string, requireInstalled: boolean): Promise<McpServerSummary[]> {
@@ -2840,7 +3050,8 @@ export class AppStateStore {
   }
 
   async uninstallMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    this.requireMcpCatalogEntry(serverId);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    if (!local) this.requireMcpCatalogEntry(serverId);
     await this.serialize(async () => {
       this.mcpUninstalls.set(serverId, (this.mcpUninstalls.get(serverId) ?? 0) + 1);
       const current = await this.read();
@@ -2851,21 +3062,24 @@ export class AppStateStore {
         await this.write(next);
       }
       // Answers already running lose the server's tools before anything else can call them.
-      await this.mcpHost.revoke(serverId, "uninstalled");
+      if (!local) await this.mcpHost.revoke(serverId, "uninstalled");
     });
     this.emitStateChanged("mcp-servers-changed");
     return this.listMcpServers();
   }
 
   async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<McpServerSummary[]> {
-    const entry = this.requireMcpCatalogEntry(serverId);
-    if (enabled) this.requireMcpServerAllowed(entry);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    const remote = local ? undefined : this.requireMcpCatalogEntry(serverId);
+    if (enabled && local) this.requireLocalMcpAllowed(local);
+    if (enabled && remote) this.requireMcpServerAllowed(remote);
+    const name = local?.name ?? remote?.name;
     await this.serialize(async () => {
       const current = await this.read();
       const existing = current.mcpServers?.[serverId];
-      if (!existing) throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
+      if (!existing) throw new Error(`${name} is not installed. Install it from the Marketplace first.`);
       await this.write({ ...current, mcpServers: { ...current.mcpServers, [serverId]: { ...existing, enabled } } });
-      if (!enabled) await this.mcpHost.revoke(serverId, "disabled");
+      if (!enabled && !local) await this.mcpHost.revoke(serverId, "disabled");
     });
     this.emitStateChanged("mcp-servers-changed");
     return this.listMcpServers();
@@ -4242,6 +4456,9 @@ export class AppStateStore {
         ...(activeModel ? { model: activeModel } : {}),
       }),
     };
+    const portal = this.permittedPortal(persisted, persisted.activeTenantId);
+    state.deviceControlToolsOffered = Boolean(portal && state.chatToolUse?.available &&
+      (this.deviceControlCapture || VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(portal.entry.id)));
     if (persisted.activeModelByProviderId) {
       state.activeModelByProviderId = persisted.activeModelByProviderId;
     }
@@ -10320,7 +10537,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (Array.isArray(parsed.novaConnectorAudit)) {
         state.novaConnectorAudit = parsed.novaConnectorAudit.filter(item => typeof item?.tenantId === "string" && typeof item.timestamp === "string" && readConnectorAuditEntry(item.entry)).slice(-200);
       }
-      const mcpServers = sanitizeMcpServers((parsed as { mcpServers?: unknown }).mcpServers, this.mcpCatalog);
+      const mcpServers = sanitizeMcpServers((parsed as { mcpServers?: unknown }).mcpServers, [...this.mcpCatalog, ...LOCAL_MCP_CATALOG]);
+      if ((parsed as { deviceControlIntroSeen?: unknown }).deviceControlIntroSeen === true) state.deviceControlIntroSeen = true;
       if (mcpServers) state.mcpServers = mcpServers;
       if ((parsed as { firstRunScan?: unknown }).firstRunScan === "pending") state.firstRunScan = "pending";
       if ((parsed as { firstRunMicrosoftStep?: unknown }).firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStep = "pending";
@@ -10848,6 +11066,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       });
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
+      const controller = this.portalController;
+      if (controller && !this.permittedPortal(state, controller.tenantId)) {
+        void controller.stop("organization-changed").catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
+      }
       this.recordAuditLogSafely(state);
       if (this.migrationAuditInFlight) {
         this.migrationAuditInFlight = undefined;

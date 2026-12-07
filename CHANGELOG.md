@@ -6,13 +6,17 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added Marketplace install review, Chat portal approvals, active session controls, and IT policy details for Windows MCP and macOS MCP.
 - Added the dormant Windows and macOS portal control core with per-organization browser profiles, managed policy, and standard write review.
+- Added the desktop host for Windows MCP and macOS MCP installs, portal approvals, and Stop controls. Live portal use remains gated on platform verification.
 
 - Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
 
 - Added the Intune RBAC Hardener to review and confirm custom roles, scope tags, assignments, and approval policies.
 
 ### Changed
+
+- Made the portal approval countdown shorter and the active-session Stop control more compact in Chat.
 
 ### Removed
 

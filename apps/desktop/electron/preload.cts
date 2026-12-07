@@ -25,6 +25,7 @@ const activeIntuneChatStreamIds = new Set<string>();
 const activeMultiTenantChatStreamIds = new Set<string>();
 
 function detectPlatform(): HostPlatform {
+  if (process.argv.includes("--openadminos-device-control-capture")) return "windows";
   const userAgent = navigator.userAgent.toLowerCase();
   if (userAgent.includes("mac os")) return "macos";
   if (userAgent.includes("windows")) return "windows";
@@ -329,8 +330,21 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:pair-gateway-client", input),
   revokeGatewayClient: (clientId: string) =>
     ipcRenderer.invoke("openadminos:revoke-gateway-client", clientId),
-  installMcpServer: (serverId: string) =>
-    ipcRenderer.invoke("openadminos:install-mcp-server", serverId),
+  installMcpServer: (serverId, acknowledged) =>
+    ipcRenderer.invoke("openadminos:install-mcp-server", serverId, acknowledged),
+  listDeviceControlApprovals: () => ipcRenderer.invoke("openadminos:list-device-control-approvals"),
+  decideDeviceControlApproval: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-approval", id, decision),
+  listDeviceControlClickConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-click-confirmations"),
+  decideDeviceControlClickConfirmation: (id, decision) => ipcRenderer.invoke("openadminos:decide-device-control-click-confirmation", id, decision),
+  listDeviceControlSessions: () => ipcRenderer.invoke("openadminos:list-device-control-sessions"),
+  stopDeviceControlSession: (id) => ipcRenderer.invoke("openadminos:stop-device-control-session", id),
+  getDeviceControlIntroSeen: () => ipcRenderer.invoke("openadminos:get-device-control-intro-seen"),
+  setDeviceControlIntroSeen: () => ipcRenderer.invoke("openadminos:set-device-control-intro-seen"),
+  onDeviceControlStateChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("openadminos:device-control-state-changed", handler);
+    return () => { ipcRenderer.removeListener("openadminos:device-control-state-changed", handler); };
+  },
   checkMcpServer: (serverId: string) =>
     ipcRenderer.invoke("openadminos:check-mcp-server", serverId),
   uninstallMcpServer: (serverId: string) =>
