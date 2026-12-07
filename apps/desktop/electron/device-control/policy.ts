@@ -32,3 +32,26 @@ export function eligiblePortalMode(input: {
   const mode = effectivePortalMode(input.platform, input.policy);
   return mode === "off" ? undefined : mode;
 }
+
+// Enable Windows after live desktop boundary checks.
+export const VERIFIED_DESKTOP_CONTROL_PLATFORMS: readonly DeviceControlPlatform[] = [];
+
+export function eligibleDesktopMode(input: {
+  platform: NodeJS.Platform;
+  installed: boolean;
+  enabled: boolean;
+  helperExists: boolean;
+  pilot: boolean;
+  scheduled?: boolean;
+  voice?: boolean;
+  scoped?: boolean;
+  policy?: ManagedPolicyValues;
+  verified?: readonly DeviceControlPlatform[];
+  capture?: boolean;
+}): "read" | "write" | undefined {
+  if (input.platform !== "win32" || !input.installed || !input.enabled || !input.helperExists ||
+      input.pilot || input.scheduled || input.voice || input.scoped) return undefined;
+  if (!input.capture && !(input.verified ?? VERIFIED_DESKTOP_CONTROL_PLATFORMS).includes("windows")) return undefined;
+  const mode = effectiveDesktopMode("windows", input.policy);
+  return mode === "off" ? undefined : mode;
+}

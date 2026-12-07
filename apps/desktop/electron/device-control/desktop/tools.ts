@@ -1,0 +1,42 @@
+import { z } from "zod";
+import type { DesktopToolArgs } from "./protocol.js";
+
+export const DESKTOP_ROUTING = "Use desktop tools only for questions about this device or when the admin asks to work in a desktop app. Prefer Graph and the cache for tenant questions.";
+export const DESKTOP_WAITING = "Waiting for the admin to confirm this action in OpenAdminOS.";
+
+const windowId = z.string().max(80);
+const elementId = z.number().int().min(1).max(2147483647);
+const window = { windowId };
+const element = { windowId, elementId };
+
+// Mirrors the native ToolCatalog. Chat needs the schemas before the first call starts the helper.
+export const desktopTools = {
+  desktop_list_windows: z.strictObject({}).describe("List visible top-level windows."),
+  desktop_snapshot: z.strictObject(window).describe("Read the accessibility tree of one window."),
+  desktop_find: z.strictObject({ ...window, text: z.string().max(256).optional(), role: z.string().max(80).optional() }).describe("Find elements in a fresh snapshot."),
+  desktop_list_apps: z.strictObject({}).describe("List available Start-menu apps."),
+  desktop_focus: z.strictObject(window).describe("Bring an available window forward."),
+  desktop_scroll: z.strictObject({ ...window, elementId: elementId.optional(), direction: z.enum(["up", "down", "left", "right"]) }).describe("Scroll the target window or an element."),
+  desktop_invoke: z.strictObject(element).describe("Activate the selected enabled element."),
+  desktop_type: z.strictObject({ ...element, text: z.string().max(2000) }).describe("Enter text in a non-secure field."),
+  desktop_key: z.strictObject({
+    ...window, key: z.enum(["Enter", "Tab", "Shift+Tab", "Escape", "Left", "Right", "Up", "Down",
+      "Home", "End", "PageUp", "PageDown", "Space", "Delete", "Backspace"]),
+  }).describe("Send one allowed key to the target window."),
+  desktop_launch: z.strictObject({ appId: z.string().max(512) }).describe("Launch an available Start-menu app."),
+} satisfies { [K in Exclude<keyof DesktopToolArgs, "desktop_capture">]: z.ZodType<DesktopToolArgs[K]> };
+
+export type DesktopTool = keyof typeof desktopTools;
+export const DESKTOP_READ_TOOLS: ReadonlySet<DesktopTool> = new Set([
+  "desktop_list_windows", "desktop_snapshot", "desktop_find", "desktop_list_apps",
+]);
+
+export function desktopToolDefinitions(mode: "read" | "write") {
+  // Hosted vision consent per capture lands when the model interface can carry images.
+  return (Object.keys(desktopTools) as DesktopTool[]).filter(tool => mode === "write" || DESKTOP_READ_TOOLS.has(tool))
+    .map(tool => ({
+      name: `mcp__windows__${tool}` as const,
+      description: `${desktopTools[tool].description} ${DESKTOP_ROUTING}`,
+      inputSchema: z.toJSONSchema(desktopTools[tool], { io: "input" }),
+    }));
+}

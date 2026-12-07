@@ -2,6 +2,7 @@
 export const DESKTOP_OPEN_EXTENSIONS = {
   windows: {
     scripts: [".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msc", ".reg", ".scr"],
+    shortcuts: [".lnk", ".url", ".pif"],
     executables: [".exe", ".msi", ".msix", ".appx", ".com"],
   },
   macos: {

@@ -32,6 +32,23 @@ const agents = [
   registryAgent({ id: "ca-gap", slug: "ca-gap", registryId: "ca-gap", name: "Conditional Access gaps", description: "Finds users outside MFA policies.", requiresEntraTier: "p2" }),
 ];
 
+const windows: Extract<McpServerSummary, { kind: "local" }> = {
+  id: "windows", name: "Windows MCP", kind: "local", platform: "win32",
+  publisher: "OpenAdminOS", pitch: "Portal control from this device", description: "Use managed portals.", useFor: "Use approved portals.",
+  availableOnThisDevice: true, blockedByIt: false, installed: false, enabled: false, tools: [],
+  readOnly: false, auth: "portal-sign-in", surfaces: { portal: "available", desktop: "available" }, desktopMode: "write",
+  portals: [{ id: "intune", name: "Intune" }], confirmationRules: ["Allow each session."],
+  dataDestination: "Page text follows the selected model.",
+};
+
+function expectDesktopDisclosure(dialog: ReturnType<typeof within>) {
+  expect(dialog.getByText("Portal and desktop control")).toBeInTheDocument();
+  expect(dialog.getByText("Use a managed browser in approved Microsoft admin portals, and apps on this device after you allow each one.")).toBeInTheDocument();
+  expect(dialog.getByText(`${windows.dataDestination} Window text from allowed apps stays on this device with a local model. With a hosted model it goes to that provider after redaction.`)).toBeInTheDocument();
+  expect(dialog.getByText("Allow each app before Chat controls it.")).toBeInTheDocument();
+  expect(dialog.getByText("Confirm every click, typed text, key press and app launch on this device. Installers and destructive names need a typed phrase.")).toBeInTheDocument();
+}
+
 function render(route = "/marketplace", overrides: Parameters<typeof createMockAppState>[0] = {}, bridgeOverrides = {}) {
   const bridge = makeMockBridge(bridgeOverrides, createMockAppState({
     registryAgents: agents,
@@ -46,15 +63,8 @@ function render(route = "/marketplace", overrides: Parameters<typeof createMockA
 
 describe("Marketplace", () => {
   it("lists both platform tools and requires acknowledgement to install the matching one", async () => {
-    const windows: Extract<McpServerSummary, { kind: "local" }> = {
-      id: "windows", name: "Windows MCP", kind: "local", platform: "win32",
-      publisher: "OpenAdminOS", pitch: "Portal control from this device", description: "Use managed portals.", useFor: "Use approved portals.",
-      availableOnThisDevice: true, blockedByIt: false, installed: false, enabled: false, tools: [],
-      readOnly: false, auth: "portal-sign-in", surfaces: { portal: "available", desktop: "not in this build" },
-      portals: [{ id: "intune", name: "Intune" }], confirmationRules: ["Allow each session."],
-      dataDestination: "Page text follows the selected model.",
-    };
-    const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false };
+    const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false,
+      surfaces: { portal: "available", desktop: "not in this build" }, desktopMode: undefined };
     const installMcpServer = vi.fn(async () => [windows, macos]);
     const user = userEvent.setup();
     render("/marketplace?kind=mcp", { mcpServers: [windows, macos] }, { installMcpServer });
@@ -63,16 +73,44 @@ describe("Marketplace", () => {
     expect(screen.getByText("Runs on macOS")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Install macOS MCP" })).toBeNull();
 
+    await user.click(screen.getByRole("button", { name: "Windows MCP, MCP tool by OpenAdminOS" }));
+    const details = within(screen.getByRole("dialog", { name: "Windows MCP details" }));
+    expect(within(details.getByText("Desktop").closest("div")!).getByRole("definition")).toHaveTextContent("Available");
+    expectDesktopDisclosure(details);
+    await user.click(details.getByRole("button", { name: "Close" }));
     await user.click(screen.getByRole("button", { name: "Install Windows MCP" }));
     const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText("Not in this build")).toBeInTheDocument();
+    expectDesktopDisclosure(dialog);
+    expect(dialog.getAllByText("Available")).toHaveLength(2);
+    expect(dialog.getByText("Desktop mode")).toBeInTheDocument();
+    expect(dialog.getByText("Write")).toBeInTheDocument();
     expect(dialog.getByText("Intune")).toBeInTheDocument();
     const install = dialog.getByRole("button", { name: "Install" });
     expect(install).toBeDisabled();
     expect(installMcpServer).not.toHaveBeenCalled();
-    await user.click(dialog.getByRole("checkbox", { name: /I understand Chat can operate these portals/ }));
+    await user.click(dialog.getByRole("checkbox", { name: /apps on this device after I allow each session, and that each desktop action waits for my confirmation/ }));
     await user.click(install);
     expect(installMcpServer).toHaveBeenCalledExactlyOnceWith("windows", true);
+  });
+
+  it.each([
+    { ...windows, desktopUnavailableReason: "Desktop control is pending verification. Check for an update." },
+    { ...windows, desktopMode: "off" as const },
+    { ...windows, availableOnThisDevice: false },
+    { ...windows, id: "macos", name: "macOS MCP", platform: "darwin" as const,
+      surfaces: { portal: "available", desktop: "not in this build" } as const, desktopMode: undefined },
+  ])("shows portal-only details for $name when desktop control is unavailable", async (server) => {
+    const user = userEvent.setup();
+    render("/marketplace?kind=mcp", { mcpServers: [server] });
+    await user.click(await screen.findByRole("button", { name: `${server.name}, MCP tool by OpenAdminOS` }));
+    const dialog = within(screen.getByRole("dialog", { name: `${server.name} details` }));
+    expect(dialog.getByText("Portal control")).toBeInTheDocument();
+    expect(dialog.getByText(server.description)).toBeInTheDocument();
+    expect(dialog.getByText(server.dataDestination)).toBeInTheDocument();
+    expect(dialog.queryByText("Allow each app before Chat controls it.")).toBeNull();
+    if ("desktopUnavailableReason" in server && server.desktopUnavailableReason) {
+      expect(dialog.getByText(server.desktopUnavailableReason)).toBeInTheDocument();
+    }
   });
 
   it("lists the MCP servers and registry agents without prices or commerce", async () => {

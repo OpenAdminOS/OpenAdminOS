@@ -39,11 +39,14 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
 }) {
   const { refresh } = useAppState();
   const restriction = localMcpRestriction(server);
+  const desktopAvailable = server.platform === "win32" && server.availableOnThisDevice
+    && server.surfaces.desktop === "available" && server.desktopMode !== "off" && !server.desktopUnavailableReason;
   const [review, setReview] = useState(startWithInstall && !server.installed && restriction === undefined);
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const ink = inkFor(server.id);
+  const compactReview = desktopAvailable && review;
 
   async function install() {
     if (busy || !acknowledged) return;
@@ -64,37 +67,51 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
 
   return (
     <Modal open onClose={onClose} size="lg" ariaLabel={`${server.name} details`}>
-      <div className="relative h-[144px] shrink-0 overflow-hidden" style={{ background: ink.ground, color: ink.highlight }}>
+      <div className={`relative shrink-0 overflow-hidden ${compactReview ? "h-24 sm:h-[144px]" : "h-[144px]"}`} style={{ background: ink.ground, color: ink.highlight }}>
         <CoverArt id={server.id} className="absolute inset-0 h-full w-full" />
         <div className="absolute inset-0" style={{ background: `linear-gradient(0deg, ${ink.ground} 0%, transparent 90%)` }} />
         <button type="button" aria-label="Close" onClick={onClose} className="absolute right-3 top-3 grid h-8 w-8 place-items-center rounded-full bg-black/40 text-white hover:bg-black/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
           <IconClose size={15} />
         </button>
         <div className="absolute inset-x-6 bottom-5 grid gap-2">
-          <ListingTags tags={["MCP tool", "Portal control"]} compact />
+          <ListingTags tags={["MCP tool", desktopAvailable ? "Portal and desktop control" : "Portal control"]} compact />
           <h2 className="text-balance font-serif text-[33px] leading-none font-medium">{server.name}</h2>
         </div>
       </div>
-      <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto px-6 py-5 text-xs text-[var(--color-text-soft)]">
+      <div className={`grid min-h-0 flex-1 overflow-y-auto text-xs text-[var(--color-text-soft)] ${compactReview ? "gap-2 px-4 py-3 sm:gap-4 sm:px-6 sm:py-5" : "gap-4 px-6 py-5"}`}>
         {review ? <h3 className="text-balance font-serif text-[23px] leading-8 font-medium text-[var(--color-text)]">Install {server.name}?</h3> : null}
-        <p className="text-pretty">{server.description}</p>
+        <p className="text-pretty">{desktopAvailable
+          ? "Use a managed browser in approved Microsoft admin portals, and apps on this device after you allow each one."
+          : server.description}</p>
         <PropertyPanel rows={[
           ["Portal", <PropertyChip>Available</PropertyChip>],
-          ["Desktop", <PropertyChip>Not in this build</PropertyChip>],
+          ["Desktop", <PropertyChip>{server.surfaces.desktop === "available" ? "Available" : "Not in this build"}</PropertyChip>],
+          ...(server.desktopMode ? [["Desktop mode", <PropertyChip>{({ write: "Write", read: "Read only", off: "Off" })[server.desktopMode]}</PropertyChip>] as const] : []),
           ["Portals", server.portals.map((portal) => <PropertyChip key={portal.id}>{portal.name}</PropertyChip>)],
-          ["Data destination", server.dataDestination],
+          ["Data destination", desktopAvailable
+            ? `${server.dataDestination} Window text from allowed apps stays on this device with a local model. With a hosted model it goes to that provider after redaction.`
+            : server.dataDestination],
         ]} />
         <section>
           <h3 className="text-balance font-medium text-[var(--color-text)]">Confirmation rules</h3>
           <ul className="mt-1 list-disc space-y-1 pl-4 text-pretty">
             {server.confirmationRules.map((rule) => <li key={rule}>{rule}</li>)}
+            {desktopAvailable ? (
+              <>
+                <li>Allow each app before Chat controls it.</li>
+                <li>Confirm every click, typed text, key press and app launch on this device. Installers and destructive names need a typed phrase.</li>
+              </>
+            ) : null}
           </ul>
         </section>
         {server.installed && server.portalUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.portalUnavailableReason}</p> : null}
+        {server.desktopUnavailableReason ? <p className="text-pretty text-[var(--color-text-muted)]">{server.desktopUnavailableReason}</p> : null}
         {review ? (
           <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3">
             <input type="checkbox" className="mt-0.5" checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)} />
-            <span className="text-pretty">I understand Chat can operate these portals in a managed browser after I allow each session.</span>
+            <span className="text-pretty">{server.platform === "win32"
+              ? "I understand Chat can operate these portals in a managed browser and apps on this device after I allow each session, and that each desktop action waits for my confirmation."
+              : "I understand Chat can operate these portals in a managed browser after I allow each session."}</span>
           </label>
         ) : null}
         {failure ? <ErrorBox title={`${server.name} could not be installed`} message={failure} compact /> : null}

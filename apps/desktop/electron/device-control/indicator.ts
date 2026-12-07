@@ -2,7 +2,6 @@ import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { pathToFileURL } from "node:url";
 import type { DeviceControlInteraction } from "./interaction.js";
 
-// TODO(ugur): confirm the stop shortcut
 export const PORTAL_STOP_SHORTCUT = "CommandOrControl+Alt+Shift+X";
 const WIDTH = 420;
 const HEIGHT = 62;
@@ -29,7 +28,7 @@ export class DeviceControlIndicator {
     if (!this.window || this.window.isDestroyed()) {
       try {
         this.registered = this.electron.globalShortcut.register(PORTAL_STOP_SHORTCUT, () => {
-          void this.interaction.stopCurrent().catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
+          void this.interaction.stopCurrent().catch((error: unknown) => console.error("[device-control] Device control stop failed", error));
         });
       } catch {
         this.registered = false;
@@ -55,9 +54,9 @@ export class DeviceControlIndicator {
       });
       void window.loadFile(this.page).catch((error: unknown) => {
         if (this.window !== window) return;
-        console.error("[device-control] Could not load the portal indicator", error);
+        console.error("[device-control] Could not load the device control indicator", error);
         // Keep the session from running without a Stop control.
-        void this.interaction.stopCurrent().catch((stopError: unknown) => console.error("[device-control] Portal stop failed", stopError));
+        void this.interaction.stopCurrent().catch((stopError: unknown) => console.error("[device-control] Device control stop failed", stopError));
       });
     }
     const { screen } = this.electron;
@@ -71,14 +70,16 @@ export class DeviceControlIndicator {
   private sendState(window: BrowserWindow): void {
     const active = this.interaction.sessions()[0];
     if (active) window.webContents.send("openadminos:portal-indicator-state", {
-      title: `${active.mcp.name} is using ${active.portal.name}`, mode: active.mode, shortcutAvailable: this.registered,
+      title: active.surface === "desktop"
+        ? `${active.mcp.name} is controlling ${active.target?.name ?? "this device"}`
+        : `${active.mcp.name} is using ${active.portal.name}`, mode: active.mode, shortcutAvailable: this.registered,
     });
   }
 
   stopFromRenderer(event: IpcMainInvokeEvent): Promise<void> {
     if (!this.window || event.sender !== this.window.webContents ||
         event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== pathToFileURL(this.page).href) {
-      throw new Error("Open the portal indicator to stop portal control.");
+      throw new Error("Use Stop in the device control indicator to end the session.");
     }
     return this.interaction.stopCurrent();
   }

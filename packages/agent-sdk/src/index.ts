@@ -1,4 +1,4 @@
-import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
+import type { DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlApprovalDecision, DeviceControlClickConfirmation, DeviceControlClickDecision } from "./device-control.js";
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
@@ -1795,7 +1795,9 @@ export type McpServerSummary = McpServerSummaryBase & (
       availableOnThisDevice: boolean;
       blockedByIt: boolean;
       portalUnavailableReason?: string;
-      surfaces: { portal: "available"; desktop: "not in this build" };
+      desktopUnavailableReason?: string;
+      desktopMode?: "off" | "read" | "write";
+      surfaces: { portal: "available"; desktop: "available" | "not in this build" };
       portals: { id: string; name: string }[];
       confirmationRules: string[];
       dataDestination: string;
@@ -3829,6 +3831,8 @@ export interface OpenAdminOSApi {
   decideDeviceControlApproval?(id: string, decision: DeviceControlApprovalDecision): Promise<void>;
   listDeviceControlClickConfirmations?(): Promise<DeviceControlClickConfirmation[]>;
   decideDeviceControlClickConfirmation?(id: string, decision: DeviceControlClickDecision): Promise<void>;
+  listDeviceControlActionConfirmations?(): Promise<DeviceControlActionConfirmation[]>;
+  decideDeviceControlActionConfirmation?(id: string, decision: DeviceControlClickDecision, typedPhrase?: string): Promise<void>;
   listDeviceControlSessions?(): Promise<ActiveDeviceControlSession[]>;
   stopDeviceControlSession?(id: string): Promise<void>;
   getDeviceControlIntroSeen?(): Promise<boolean>;

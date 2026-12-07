@@ -15,6 +15,10 @@ export const SESSION_IDLE_MS = 10 * 60_000;
 export const SESSION_ABSOLUTE_MS = 60 * 60_000;
 export const ACTIONS_PER_SECOND = 2;
 export const SESSION_ACTION_LIMIT = 300;
+export const DESKTOP_SESSION_IDLE_MS = 5 * 60_000;
+export const DESKTOP_SESSION_ABSOLUTE_MS = 30 * 60_000;
+export const DESKTOP_ACTIONS_PER_SECOND = 1;
+export const DESKTOP_SESSION_ACTION_LIMIT = 150;
 export { HELD_WRITE_LIMIT } from "./write-gate.js";
 
 export const SIGN_IN_MESSAGE = "Sign in yourself. AI control resumes after sign-in.";
@@ -45,7 +49,7 @@ export interface ClickPreview {
 
 export type SessionStopReason =
   | "idle" | "absolute" | "action-limit" | "tenant-unconfirmed" | "organization-changed"
-  | "browser-closed" | "browser-boundary" | "write-gate" | "start-failed" | "user-input" | "requested" | "stopped-by-admin";
+  | "app-quit" | "browser-closed" | "browser-boundary" | "write-gate" | "start-failed" | "user-input" | "requested" | "stopped-by-admin";
 
 export interface SessionOptions {
   platform: DeviceControlPlatform;
@@ -75,7 +79,11 @@ const DENIED_PERMISSIONS = [
   "clipboard-read", "clipboard-write", "background-sync", "payment-handler", "idle-detection",
   "window-management", "local-fonts", "speaker-selection",
 ];
-const DESTRUCTIVE = /^(?:delete|remove|wipe|retire|reset|disable|revoke|sign\s+out|uninstall)\b/i;
+export function destructiveControlName(value: string) {
+  const name = value.normalize("NFKC").replace(/\p{Cf}/gu, "").trim();
+  const verb = /^(?:delete|remove|wipe|retire|reset|disable|revoke|sign\s+out|uninstall)\b/i.exec(name)?.[0];
+  return verb ? { verb, name } : undefined;
+}
 
 function sessionEnded(): DeviceControlRefusal {
   return new DeviceControlRefusal("session-ended", "The portal session ended. Re-open the portal to start another session.");
@@ -524,8 +532,7 @@ export class DeviceControlSession {
   }
 
   async confirmDestructive(element: PortalElement, snapshot: SnapshotState, node: AxNode, verb: ClickPreview["verb"]): Promise<void> {
-    const name = String(node.name?.value ?? "").normalize("NFKC").replace(/\p{Cf}/gu, "").trim();
-    if (!DESTRUCTIVE.test(name)) return;
+    if (!destructiveControlName(String(node.name?.value ?? ""))) return;
     await this.audit("click-confirmation", "requested", { element, tool: verb });
     const url = secureUrl(snapshot.page.url);
     const approved = await Promise.resolve().then(() => this.options.confirmClick?.({

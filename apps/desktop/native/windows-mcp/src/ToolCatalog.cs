@@ -1,0 +1,93 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Oaos.WindowsMcp;
+
+internal static class ToolCatalog
+{
+    private sealed record Field(string Name, string Type, bool Optional = false, int Max = 0, string[]? Choices = null);
+    private sealed record Tool(string Description, params Field[] Fields);
+
+    private static readonly Field Window = new("windowId", "string", Max: 80);
+    private static readonly Field Element = new("elementId", "integer");
+    private static readonly Dictionary<string, Tool> Tools = new()
+    {
+        ["desktop_list_windows"] = new("List visible top-level windows."),
+        ["desktop_snapshot"] = new("Read the accessibility tree of one window.", Window),
+        ["desktop_find"] = new("Find elements in a fresh snapshot.", Window,
+            new("text", "string", true, 256), new("role", "string", true, 80)),
+        ["desktop_capture"] = new("Capture a PNG of one window.", Window, new("outline", "integer", true)),
+        ["desktop_focus"] = new("Bring an available window forward.", Window),
+        ["desktop_invoke"] = new("Activate the selected enabled element.", Window, Element),
+        ["desktop_type"] = new("Enter text in a non-secure field.", Window, Element, new("text", "string", Max: Limits.TextLength)),
+        ["desktop_key"] = new("Send one allowed key to the target window.", Window,
+            new("key", "string", Choices: KeyRules.Keys.Keys.ToArray())),
+        ["desktop_scroll"] = new("Scroll the target window or an element.", Window, Element with { Optional = true },
+            new("direction", "string", Choices: ["up", "down", "left", "right"])),
+        ["desktop_list_apps"] = new("List available Start-menu apps."),
+        ["desktop_launch"] = new("Launch an available Start-menu app.", new Field("appId", "string", Max: 512)),
+    };
+
+    internal static IEnumerable<string> Names => Tools.Keys;
+
+    internal static JsonObject List()
+    {
+        var tools = new JsonArray();
+        foreach (var (name, tool) in Tools)
+        {
+            var properties = new JsonObject();
+            var required = new JsonArray();
+            foreach (var field in tool.Fields)
+            {
+                var property = new JsonObject { ["type"] = field.Type };
+                if (field.Max > 0) property["maxLength"] = field.Max;
+                if (field.Type == "integer") property["minimum"] = 1;
+                if (field.Choices is { } choices)
+                    property["enum"] = new JsonArray(choices.Select(choice => (JsonNode?)JsonValue.Create(choice)).ToArray());
+                properties[field.Name] = property;
+                if (!field.Optional) required.Add((JsonNode?)JsonValue.Create(field.Name));
+            }
+            tools.Add((JsonNode)new JsonObject
+            {
+                ["name"] = name,
+                ["description"] = tool.Description,
+                ["inputSchema"] = new JsonObject
+                {
+                    ["type"] = "object", ["properties"] = properties,
+                    ["required"] = required, ["additionalProperties"] = false
+                }
+            });
+        }
+        return new JsonObject { ["tools"] = tools };
+    }
+
+    internal static void Validate(string name, JsonElement args)
+    {
+        var fields = Tools[name].Fields;
+        if (fields.Length == 0 && args.ValueKind == JsonValueKind.Undefined) return;
+        if (args.ValueKind != JsonValueKind.Object) throw Refusal.Invalid();
+        var seen = new HashSet<string>();
+        foreach (var property in args.EnumerateObject())
+            if (!seen.Add(property.Name) || !fields.Any(field => field.Name == property.Name)) throw Refusal.Invalid();
+        foreach (var field in fields)
+        {
+            if (field.Type == "integer") args.Number(field.Name, field.Optional);
+            else
+            {
+                string? value = args.Text(field.Name, field.Max > 0 ? field.Max : 32, field.Optional);
+                if (field.Choices is { } choices && !choices.Contains(value)) throw Refusal.Invalid();
+            }
+        }
+    }
+}
+
+internal static class KeyRules
+{
+    internal static readonly IReadOnlyDictionary<string, ushort> Keys = new Dictionary<string, ushort>(StringComparer.Ordinal)
+    {
+        ["Enter"] = 0x0d, ["Tab"] = 0x09, ["Shift+Tab"] = 0x09, ["Escape"] = 0x1b,
+        ["Left"] = 0x25, ["Up"] = 0x26, ["Right"] = 0x27, ["Down"] = 0x28,
+        ["Home"] = 0x24, ["End"] = 0x23, ["PageUp"] = 0x21, ["PageDown"] = 0x22,
+        ["Space"] = 0x20, ["Delete"] = 0x2e, ["Backspace"] = 0x08,
+    };
+}

@@ -41,6 +41,20 @@ button {
   text-overflow: ellipsis;
 }
 
+body.desktop {
+  padding-block: 5px;
+}
+
+body.desktop #activity {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 15px;
+}
+
 body > div {
   min-width: 0;
 }

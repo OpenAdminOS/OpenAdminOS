@@ -17,6 +17,7 @@ import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import { executeIntuneChatTool } from "./tools.js";
 import { resolveRedactionSettings } from "../hosted-redaction.js";
+import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
 import { fencePortalOutput } from "../device-control/snapshot.js";
 import { HostedRedactionSession, TENANT_DATA_INSTRUCTIONS, withHostedRedaction } from "@openadminos/runtime";
 import { VOICE_ANSWER_INSTRUCTIONS } from "./voice-context.js";
@@ -1463,6 +1464,63 @@ it("keeps local portal text on device and redacts it at the hosted dispatch boun
       assert.equal(result.toolTrace[0]?.mcpSource, undefined);
       assert.equal(prompts[1]?.includes(email), local);
       assert.match(prompts[1]!, /<tenant_data source="third-party:managed-portal"/);
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("fences desktop observations and applies the hosted redaction for the active organization or device default", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-observation-"));
+  const store = seededStore(dir);
+  const email = "fixture-user@example.test";
+  const device = "FIXTURE-LAPTOP-1";
+  try {
+    for (const [local, noTenant] of [[false, false], [false, true], [true, false]] as const) {
+      const prompts: string[] = [];
+      const tool = "mcp__windows__desktop_list_windows";
+      const base: RunLlmApi = {
+        available: true,
+        async complete({ prompt, system }) {
+          prompts.push(prompt);
+          assert.match(system ?? "", /Use desktop tools only for questions about this device/);
+          assert.doesNotMatch(system ?? "", /mcp__windows__desktop_capture/);
+          return {
+            text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the desktop." }),
+            model: "fixture",
+          };
+        },
+        async *stream() {},
+      };
+      const settings = resolveRedactionSettings(undefined, noTenant ? [] : ["fixture-org"], undefined);
+      const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+        categories: settings.categories,
+        values: noTenant ? [] : [{ value: device, kind: "DEVICE" }],
+        redactSecrets: text => text,
+      }));
+      let executed = 0;
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        providerIsLocal: local, noTenant,
+        question: "List open windows on this device.",
+        tools: {
+          ...toolContext(store),
+          desktop: {
+            mode: "read", tools: desktopToolDefinitions("read"),
+            async call() {
+              executed++;
+              return { windows: [{ title: `${device} ${email}` }] };
+            },
+          },
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(executed, 1);
+      assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+      assert.equal(prompts[1]?.includes(email), local);
+      assert.equal(prompts[1]?.includes(device), local || noTenant);
+      assert.match(prompts[1]!, /<tenant_data source="third-party:windows-desktop"/);
     }
   } finally {
     store.close();
