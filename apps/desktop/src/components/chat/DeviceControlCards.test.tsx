@@ -1,11 +1,12 @@
 import type { DeviceControlPermissionNotice } from "@openadminos/agent-sdk";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApproval, DeviceControlClickConfirmation, DeviceControlCaptureConsent } from "../../shared/openAdminOS";
 import { makeMockBridge, renderWithAppState } from "../../test/test-utils";
 import { DeviceControlReviewBanner, DeviceControlStatus } from "../DeviceControlStatus";
+import { ActionCard, CaptureConsentCard, WAITING_FOR_CONFIRMATION } from "../DeviceControlDecisionCards";
 import { DeviceControlIntro, DeviceControlReviews } from "./DeviceControlCards";
 
 const chatOrigin = (conversationId: string) => ({ origin: { kind: "chat" as const, conversationId }, conversationId });
@@ -47,12 +48,12 @@ function desktopAction(fields: Partial<Extract<DeviceControlActionConfirmation, 
 
 describe("desktop reviews in Chat", () => {
   it.each([
-    { provider: { name: "Local model", kind: "local" } as const, label: "On this device", decision: "Deny", expected: "deny" },
-    { provider: { name: "Hosted model", kind: "hosted", destination: "Hosted account" } as const, label: "Hosted account", decision: "Allow", expected: "allow" },
-  ])("shows desktop Allow details and sends $decision", async ({ provider, label, decision, expected }) => {
+    { provider: { name: "Local model", kind: "local" } as const, label: "On this device" },
+    { provider: { name: "Hosted model", kind: "hosted", destination: "Hosted account" } as const, label: "Hosted account" },
+  ])("shows desktop Allow details and offers to show the confirmation window", async ({ provider, label }) => {
     const request = { ...desktopSession, sessionId: desktopSession.id, id: "desktop-allow", provider, expiresAt: desktopAction().expiresAt };
-    const decideDeviceControlApproval = vi.fn(async () => {});
-    const bridge = makeMockBridge({ listDeviceControlApprovals: async () => [request], decideDeviceControlApproval });
+    const showDeviceControlConfirmation = vi.fn(async () => {});
+    const bridge = makeMockBridge({ listDeviceControlApprovals: async () => [request], showDeviceControlConfirmation });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
     const region = await screen.findByRole("region", { name: "Windows MCP wants to use Sample Notes" });
     expect(region).toHaveAttribute("data-device-control-desktop-allow");
@@ -66,8 +67,10 @@ describe("desktop reviews in Chat", () => {
     const disclosure = card.queryByText("Window text goes to Hosted account after redaction.");
     if (provider.kind === "hosted") expect(disclosure).toBeInTheDocument();
     else expect(disclosure).toBeNull();
-    await userEvent.click(card.getByRole("button", { name: decision }));
-    expect(decideDeviceControlApproval).toHaveBeenCalledExactlyOnceWith(request.id, expected);
+    expect(card.getByText(WAITING_FOR_CONFIRMATION)).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: /^(Allow|Deny)$/ })).toBeNull();
+    await userEvent.click(card.getByRole("button", { name: "Show confirmation window" }));
+    expect(showDeviceControlConfirmation).toHaveBeenCalledExactlyOnceWith();
   });
 
   it.each([
@@ -75,12 +78,10 @@ describe("desktop reviews in Chat", () => {
     { verb: "desktop_type", title: "Confirm typing in Sample Notes", text: "The first line.  Two spaces.\nThe full second line contains another sentence. ".repeat(9) },
     { verb: "desktop_key", title: "Confirm key Delete", key: "Delete", name: "Note", role: "edit" },
     { verb: "desktop_launch", title: "Confirm: open Sample Notes" },
-  ] as const)("shows the relevant $verb details and sends Cancel", async ({ title, ...fields }) => {
+  ] as const)("shows the relevant $verb details without Cancel", async ({ title, ...fields }) => {
     const action = desktopAction({ name: undefined, role: undefined, ...fields });
-    const decideDeviceControlActionConfirmation = vi.fn(async () => {});
     const bridge = makeMockBridge({
       listDeviceControlActionConfirmations: async () => [action, { ...action, id: "other", name: "Other", ...chatOrigin("chat-2") }],
-      decideDeviceControlActionConfirmation,
     });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
     const region = await screen.findByRole("region", { name: title });
@@ -97,8 +98,9 @@ describe("desktop reviews in Chat", () => {
     }
     expect(card.queryByText("File")).toBeNull();
     expect(screen.queryByText("Other")).toBeNull();
-    await userEvent.click(card.getByRole("button", { name: "Cancel" }));
-    expect(decideDeviceControlActionConfirmation).toHaveBeenCalledExactlyOnceWith(action.id, "cancel");
+    expect(card.queryByRole("button", { name: /^(Confirm|Cancel)$/ })).toBeNull();
+    expect(card.queryByRole("textbox")).toBeNull();
+    expect(card.getByText(WAITING_FOR_CONFIRMATION)).toBeInTheDocument();
   });
 
   it("opens the full capture and handles typed confirmation and a host refusal", async () => {
@@ -110,17 +112,8 @@ describe("desktop reviews in Chat", () => {
     const decideDeviceControlActionConfirmation = vi.fn(async () => {
       throw new Error("Type the confirmation phrase exactly as shown, then confirm again.");
     });
-    const listeners = new Set<() => void>();
-    let actions: DeviceControlActionConfirmation[] = [];
-    const bridge = makeMockBridge({
-      listDeviceControlActionConfirmations: async () => actions,
-      onDeviceControlStateChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-      decideDeviceControlActionConfirmation,
-    });
     const user = userEvent.setup();
-    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
-    actions = [action];
-    act(() => listeners.forEach((listener) => listener()));
+    render(<ActionCard action={action} decide={decideDeviceControlActionConfirmation} />);
     const card = within(await screen.findByRole("region", { name: "Confirm: sample.msi" }));
     expect(card.getByText("File")).toBeInTheDocument();
     expect(card.getByText("Windows Installer Package")).toBeInTheDocument();
@@ -140,7 +133,7 @@ describe("desktop reviews in Chat", () => {
     await user.type(input, " OPEN SAMPLE.MSI ");
     expect(confirm).toBeEnabled();
     await user.click(confirm);
-    expect(decideDeviceControlActionConfirmation).toHaveBeenCalledExactlyOnceWith(action.id, "confirm", "OPEN SAMPLE.MSI");
+    expect(decideDeviceControlActionConfirmation).toHaveBeenCalledExactlyOnceWith(true, "OPEN SAMPLE.MSI");
     expect(await card.findByRole("alert")).toHaveTextContent("Type the confirmation phrase exactly as shown, then confirm again. Ask Chat to try again.");
     expect(card.getByRole("textbox", { name: "Confirmation phrase" })).toHaveValue(" OPEN SAMPLE.MSI ");
   });
@@ -148,14 +141,14 @@ describe("desktop reviews in Chat", () => {
 
 describe("device control in Chat", () => {
   it.each([
-    { provider: { name: "Ollama", kind: "local" } as const, label: "On this device", decision: "Deny", expected: "deny" },
-    { provider: { name: "Hosted model", kind: "hosted", destination: "Hosted account" } as const, label: "Hosted account", decision: "Allow", expected: "allow" },
-  ])("shows the approval facts and sends $decision", async ({ provider, label, decision, expected }) => {
+    { provider: { name: "Ollama", kind: "local" } as const, label: "On this device" },
+    { provider: { name: "Hosted model", kind: "hosted", destination: "Hosted account" } as const, label: "Hosted account" },
+  ])("shows the approval facts and offers to show the confirmation window", async ({ provider, label }) => {
     const request = approval(provider);
-    const decideDeviceControlApproval = vi.fn(async () => {});
+    const showDeviceControlConfirmation = vi.fn(async () => {});
     const bridge = makeMockBridge({
       listDeviceControlApprovals: async () => [request, { ...request, id: "other", ...chatOrigin("chat-2") }],
-      decideDeviceControlApproval,
+      showDeviceControlConfirmation,
     });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
     const card = within(await screen.findByRole("region", { name: "Windows MCP wants to use Intune" }));
@@ -165,8 +158,10 @@ describe("device control in Chat", () => {
     expect(card.getByText(/^1:[0-5]\d left$/)).toBeInTheDocument();
     if (provider.kind === "hosted") expect(card.getByText("Page text goes to Hosted account after redaction.")).toBeInTheDocument();
     else expect(card.queryByText(/Page text goes to/)).toBeNull();
-    await userEvent.click(card.getByRole("button", { name: decision }));
-    expect(decideDeviceControlApproval).toHaveBeenCalledExactlyOnceWith(request.id, expected);
+    expect(card.getByText(WAITING_FOR_CONFIRMATION)).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: /^(Allow|Deny)$/ })).toBeNull();
+    await userEvent.click(card.getByRole("button", { name: "Show confirmation window" }));
+    expect(showDeviceControlConfirmation).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("counts down in the Expires row without repeating its label", async () => {
@@ -191,7 +186,7 @@ describe("device control in Chat", () => {
     }
   });
 
-  it("refreshes on host changes and keeps a failed decision visible after the request disappears", async () => {
+  it("refreshes on host changes and keeps a failed attempt to reopen visible after the request disappears", async () => {
     const request = approval({ name: "Ollama", kind: "local" });
     let requests: DeviceControlApproval[] = [];
     let stateChanged: () => void = () => {};
@@ -199,7 +194,7 @@ describe("device control in Chat", () => {
     const bridge = makeMockBridge({
       onDeviceControlStateChanged: (listener) => { stateChanged = listener; return unsubscribe; },
       listDeviceControlApprovals: async () => requests,
-      decideDeviceControlApproval: async () => {
+      showDeviceControlConfirmation: async () => {
         requests = [];
         stateChanged();
         throw new Error("Error invoking remote method 'device-control': Error: This portal request has expired.");
@@ -208,22 +203,21 @@ describe("device control in Chat", () => {
     const view = renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
     requests = [request];
     act(() => stateChanged());
-    await userEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show confirmation window" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This portal request has expired. Ask Chat to open the portal again.");
     view.unmount();
     expect(unsubscribe).toHaveBeenCalled();
   });
 
-  it.each([["Confirm", "confirm"], ["Cancel", "cancel"]])("sends %s for the local click confirmation", async (label, decision) => {
-    const decideDeviceControlClickConfirmation = vi.fn(async () => {});
-    const bridge = makeMockBridge({ listDeviceControlClickConfirmations: async () => [click()], decideDeviceControlClickConfirmation });
+  it("shows a click confirmation without decision controls", async () => {
+    const bridge = makeMockBridge({ listDeviceControlClickConfirmations: async () => [click()] });
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
     const card = within(await screen.findByRole("region", { name: "Confirm: Retire" }));
     expect(card.getByText("intune.microsoft.com/devices").tagName).toBe("CODE");
     expect(card.getByText("Click")).toBeInTheDocument();
     expect(card.getByText("button")).toBeInTheDocument();
-    await userEvent.click(card.getByRole("button", { name: label }));
-    expect(decideDeviceControlClickConfirmation).toHaveBeenCalledExactlyOnceWith("click-1", decision);
+    expect(card.getByText(WAITING_FOR_CONFIRMATION)).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: /^(Confirm|Cancel)$/ })).toBeNull();
   });
 
   it("shows the introduction once and persists Got it", async () => {
@@ -244,22 +238,19 @@ describe("device control in Chat", () => {
 });
 
 describe("device control in the shell", () => {
-  it("offers a route back to the conversation when another view is open", async () => {
-    const bridge = makeMockBridge({ listDeviceControlClickConfirmations: async () => [click()] });
+  it("opens the confirmation window when another view is open", async () => {
+    const showDeviceControlConfirmation = vi.fn(async () => {});
+    const bridge = makeMockBridge({ listDeviceControlClickConfirmations: async () => [click()], showDeviceControlConfirmation });
     renderWithAppState(<DeviceControlReviewBanner />, { bridge, route: "/settings/providers" });
-    expect(await screen.findByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-1");
-    await userEvent.click(screen.getByRole("link", { name: "Review" }));
-    expect(screen.queryByRole("link", { name: "Review" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(showDeviceControlConfirmation).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("counts pending desktop actions outside the current conversation", async () => {
     const bridge = makeMockBridge({ listDeviceControlActionConfirmations: async () => [desktopAction(), desktopAction({ id: "action-2" })] });
     renderWithAppState(<DeviceControlReviewBanner />, { bridge, route: "/settings/providers" });
     expect(await screen.findByRole("status")).toHaveTextContent("Windows MCP is waiting for 2 desktop action confirmations.");
-    const link = screen.getByRole("link", { name: "Review" });
-    expect(link).toHaveAttribute("href", "/chat/chat-1");
-    await userEvent.click(link);
-    expect(screen.queryByRole("link", { name: "Review" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Review" })).toBeInTheDocument();
   });
 
   it.each([
@@ -300,11 +291,7 @@ describe("desktop capture consent", () => {
   it.each(["Send", "Skip"] as const)("shows the exact preview and sends %s", async (decision) => {
     const capture = captureConsent();
     const decideDeviceControlCaptureConsent = vi.fn(async () => {});
-    const bridge = makeMockBridge({
-      listDeviceControlCaptureConsents: async () => [capture, captureConsent({ ...chatOrigin("chat-2") })],
-      decideDeviceControlCaptureConsent,
-    });
-    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    render(<CaptureConsentCard capture={capture} decide={decideDeviceControlCaptureConsent} />);
     const region = await screen.findByRole("region", { name: "Send this capture to Claude Code?" });
     expect(region).toHaveAttribute("data-device-control-capture-consent");
     const card = within(region);
@@ -316,7 +303,7 @@ describe("desktop capture consent", () => {
     expect(card.getByRole("button", { name: "Send" })).toBeDisabled();
     fireEvent.load(preview);
     await userEvent.click(card.getByRole("button", { name: decision }));
-    expect(decideDeviceControlCaptureConsent).toHaveBeenCalledExactlyOnceWith(capture.id, decision.toLowerCase());
+    expect(decideDeviceControlCaptureConsent).toHaveBeenCalledExactlyOnceWith(decision === "Send");
   });
 
   it("shows a capture expiry with recovery", async () => {
@@ -326,8 +313,8 @@ describe("desktop capture consent", () => {
     renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
     const card = within(await screen.findByRole("region", { name: "Send this capture to Claude Code?" }));
     expect(card.getByRole("alert")).toHaveTextContent("The capture request expired. Ask Chat to try again.");
-    expect(card.getByRole("button", { name: "Send" })).toBeDisabled();
-    expect(card.getByRole("button", { name: "Skip" })).toBeDisabled();
+    expect(card.queryByRole("button", { name: /^(Send|Skip)$/ })).toBeNull();
+    expect(card.getByRole("button", { name: "Show confirmation window" })).toBeDisabled();
   });
 
   it("counts window capture consents and desktop actions in the shell", async () => {
@@ -337,7 +324,7 @@ describe("desktop capture consent", () => {
     });
     renderWithAppState(<DeviceControlReviewBanner />, { bridge });
     expect(await screen.findByText("Windows MCP is waiting for 2 desktop reviews.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-2");
+    expect(screen.getByRole("button", { name: "Review" })).toBeInTheDocument();
   });
 });
 
@@ -401,29 +388,33 @@ describe("paired client reviews", () => {
     const { conversationId: _conversation, origin: _chatOrigin, ...desktop } = desktopSession;
     const origin = { kind: "gateway", clientId: "client_sample", clientName: "Sample Client" } as const;
     const provider = { name: "Sample Client", kind: "hosted", destination: "Sample Client (paired client)" } as const;
-    const decideDeviceControlApproval = vi.fn(async () => {});
+    const showDeviceControlConfirmation = vi.fn(async () => {});
     const bridge = makeMockBridge({
       listDeviceControlApprovals: async () => [{
         ...desktop, origin, sessionId: desktop.id, id: "gateway-allow", provider,
         expiresAt: new Date(Date.now() + 120_000).toISOString(),
       }, approval({ name: "Chat model", kind: "local" })],
       listDeviceControlActionConfirmations: async () => [desktopAction(chatOrigin("chat-2"))],
-      decideDeviceControlApproval,
+      showDeviceControlConfirmation,
     });
     renderWithAppState(<DeviceControlReviewBanner />, { bridge });
-    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await userEvent.click(await screen.findByRole("button", { name: "View requests" }));
     const drawer = screen.getByRole("dialog", { name: "Requests from paired clients" });
     expect(within(drawer).getByText("From Sample Client via gateway")).toBeInTheDocument();
     expect(within(drawer).getByText("Windows MCP wants to use Sample Notes")).toBeInTheDocument();
     expect(within(drawer).getByText("Window text goes to Sample Client (paired client) under the organization’s redaction settings.")).toBeInTheDocument();
     expect(within(drawer).queryByText("Chat model")).not.toBeInTheDocument();
     expect(within(drawer).queryByText("Save note")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "/chat/chat-2");
+    expect(within(drawer).getByText(WAITING_FOR_CONFIRMATION)).toBeInTheDocument();
+    expect(within(drawer).queryByRole("button", { name: /^(Allow|Deny)$/ })).toBeNull();
+    await userEvent.click(within(drawer).getByRole("button", { name: "Show confirmation window" }));
+    expect(showDeviceControlConfirmation).toHaveBeenCalledExactlyOnceWith();
+    showDeviceControlConfirmation.mockClear();
     fireEvent.mouseDown(drawer.parentElement!);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    await userEvent.click(screen.getByRole("button", { name: "View requests" }));
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(decideDeviceControlApproval).not.toHaveBeenCalled();
+    expect(showDeviceControlConfirmation).not.toHaveBeenCalled();
   });
 });

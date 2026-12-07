@@ -5,7 +5,8 @@ import { ipcErrorMessage } from "../shared/ipc-error";
 import { useDeviceControlList } from "./use-device-control-list";
 import { Button } from "./Button";
 import { Drawer } from "./ui/Drawer";
-import { ActionCard, ApprovalCard, CaptureConsentCard, ClickCard, PermissionCard, deviceControlMode } from "./chat/DeviceControlCards";
+import { ActionCard, ApprovalCard, CaptureConsentCard, ClickCard, deviceControlMode } from "./DeviceControlDecisionCards";
+import { PermissionCard } from "./chat/DeviceControlCards";
 
 export function DeviceControlReviewBanner() {
   const { pathname } = useLocation();
@@ -15,6 +16,7 @@ export function DeviceControlReviewBanner() {
   const { items: actions } = useDeviceControlList(api?.listDeviceControlActionConfirmations);
   const { items: captures } = useDeviceControlList(api?.listDeviceControlCaptureConsents);
   const { items: permissions } = useDeviceControlList(api?.listDeviceControlPermissionNotices);
+  const [windowError, setWindowError] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const reportFailure = (id: string, message: string | null) => setFailure(message ? { id, message } : null);
@@ -26,7 +28,19 @@ export function DeviceControlReviewBanner() {
     ...permissions.map(item => ({ item, card: <PermissionCard notice={item} /> })),
   ].flatMap(({ item, card }) => item.origin.kind === "gateway"
     ? [{ id: item.id, name: item.origin.clientName, card }] : []);
+  async function showConfirmation() {
+    setWindowError(null);
+    try {
+      if (!api?.showDeviceControlConfirmation) throw new Error("Update OpenAdminOS to open the confirmation window.");
+      await api.showDeviceControlConfirmation();
+    } catch (caught) {
+      setWindowError(ipcErrorMessage(caught));
+    }
+  }
+
+  const gatewayDecision = [...approvals, ...clicks, ...actions, ...captures].some(item => item.origin.kind === "gateway");
   const elsewhere = (id: string | undefined) => id !== undefined && pathname !== `/chat/${encodeURIComponent(id)}`;
+  const allowReview = approvals.find(({ conversationId }) => elsewhere(conversationId));
   const desktopReviews = actions.filter(({ conversationId }) => elsewhere(conversationId));
   const portalReview = clicks.find(({ session }) => elsewhere(session.conversationId));
   const captureReviews = captures.filter(({ conversationId }) => elsewhere(conversationId));
@@ -39,10 +53,16 @@ export function DeviceControlReviewBanner() {
   const desktopLabel = desktopCount === 1 ? reviewName : `${desktopCount} ${reviewName}s`;
   const review = desktopReview ? {
     conversationId: desktopReview.conversationId,
+    permissionOnly: "kind" in desktopReview,
     label: `${"kind" in desktopReview ? "macOS MCP" : desktopReview.mcp?.name ?? "Windows MCP"} is waiting for ${desktopLabel}.`,
   } : portalReview ? {
     conversationId: portalReview.session.conversationId,
+    permissionOnly: false,
     label: `${portalReview.session.mcp.name} is waiting for click confirmation in ${portalReview.portal.name}.`,
+  } : allowReview ? {
+    conversationId: allowReview.conversationId,
+    permissionOnly: false,
+    label: `${allowReview.mcp.name} is waiting for Allow.`,
   } : null;
   if (!review && !rows.length && !drawer) return null;
   const banner = "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-soft)] bg-[var(--color-surface)] px-4 py-2 text-xs";
@@ -52,15 +72,21 @@ export function DeviceControlReviewBanner() {
       {rows.length ? (
         <div role="status" className={banner}>
           <span>{rows.length === 1 ? "1 request from a paired client" : `${rows.length} requests from paired clients`}</span>
-          <button type="button" className={reviewClass} data-gateway-review onClick={() => setDrawer(true)}>Review</button>
+          <div className="flex flex-wrap gap-2">
+            {gatewayDecision ? <button type="button" className={reviewClass} onClick={() => void showConfirmation()}>Review</button> : null}
+            <button type="button" className={reviewClass} data-gateway-review onClick={() => setDrawer(true)}>View requests</button>
+          </div>
         </div>
       ) : null}
       {review?.conversationId ? (
         <div role="status" className={banner}>
           <span className="text-pretty">{review.label}</span>
-          <Link to={`/chat/${encodeURIComponent(review.conversationId)}`} className={reviewClass}>Review</Link>
+          {review.permissionOnly
+            ? <Link to={`/chat/${encodeURIComponent(review.conversationId)}`} className={reviewClass}>Review</Link>
+            : <button type="button" className={reviewClass} onClick={() => void showConfirmation()}>Review</button>}
         </div>
       ) : null}
+      {windowError ? <p role="alert" className={`${banner} text-[var(--color-danger)]`}>{windowError}</p> : null}
       <Drawer open={drawer} onClose={() => setDrawer(false)} title="Requests from paired clients" widthClassName="w-[min(500px,calc(100vw-32px))]">
         {rows.length ? (
           <ul className="divide-y divide-[var(--color-border-soft)]">
