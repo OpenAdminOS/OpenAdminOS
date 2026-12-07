@@ -1302,7 +1302,7 @@ export async function loadAgentModule(
  * Optional override directory for OTA-updated agent manifests. When set,
  * `resolveAgentDirectory` checks `<dir>/<slug>/manifest.yaml` before the
  * bundled tree, so an over-the-air update applied from the public registry
- * takes precedence over the manifest shipped with the app. Set once at
+ * takes precedence for non-script agents. Set once at
  * desktop startup via `setAgentUpdatesDir`. Defaults to undefined (no
  * override) so runtime tests and the CLI continue to read straight from
  * the bundled tree.
@@ -1368,7 +1368,15 @@ function resolveAgentDirectory(agent: AgentSummary | RegistryAgentSummary): stri
     if (existsSync(overrideDir) && statSync(overrideDir).isDirectory()) {
       const overrideManifest = join(overrideDir, "manifest.yaml");
       if (existsSync(overrideManifest)) {
-        return overrideDir;
+        // Only manifests are downloaded. Script code ships with the app.
+        try {
+          if (parseAgentTemplate(readFileSync(overrideManifest, "utf8")).execution?.kind !== "script") {
+            return overrideDir;
+          }
+        } catch {
+          // Keep the override so the caller can report the manifest error.
+          return overrideDir;
+        }
       }
     }
   }
