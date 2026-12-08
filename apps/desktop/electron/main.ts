@@ -259,6 +259,7 @@ const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
 const captureConsentModel = "claude-sonnet-5";
+const isHardenerSettingsCapture = process.env.OPENADMINOS_HARDENER_SETTINGS_CAPTURE === "1";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
 const redactionCaptureModel = "contoso-hosted-fixture";
@@ -1371,6 +1372,7 @@ async function runReportIssueSmoke(): Promise<void> {
 const rbacCaptureRunId = "screenshot-rbac-run";
 const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
 const rbacHardenerCaptureRunId = "screenshot-rbac-hardener-run";
+const rbacHardenerInvalidStepRunId = "screenshot-rbac-hardener-invalid-step";
 const rbacHardenerRefusalRunId = "screenshot-rbac-hardener-refusal";
 
 async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
@@ -1414,6 +1416,8 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   }
   return [
     baseRun,
+    { ...baseRun, id: rbacHardenerInvalidStepRunId, agentSlug: "intune-rbac-hardener",
+      status: "failed", error: 'Step "123" is unavailable for automation.', result: undefined },
     { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit },
     { ...baseRun, id: rbacHardenerCaptureRunId, agentSlug: "intune-rbac-hardener",
       status: "awaiting-confirmation", providerId: "ollama", model: "test-smoke-local-model", finishedAt: undefined, result: undefined, plan,
@@ -1421,6 +1425,30 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
     { ...baseRun, id: rbacHardenerRefusalRunId, agentSlug: "intune-rbac-hardener",
       status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
   ];
+}
+
+async function captureHardenerSettingsScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const agent = "/agents/intune-rbac-hardener";
+  for (const [width, height, size] of [[1440, 900, "desktop"], [390, 1200, "narrow"]] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(1);
+    for (const [scene, route, waitFor] of [
+      ["drawer", agent, ["Intune RBAC Hardener"]],
+      ["configure", agent + "?action=configure", ["Configure Intune RBAC Hardener"]],
+      ["failure", `/runs/${rbacHardenerInvalidStepRunId}`, ["Intune RBAC run stopped", 'Step "123"']],
+    ] as const) {
+      await runScreenshotCaptureStep(window, { kind: "route", route, reducedMotion: true, waitFor: [...waitFor] });
+      await window.webContents.executeJavaScript(`(async () => {
+        if (${width} === 390) document.querySelector('button[aria-label="Collapse sidebar"]')?.click();
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 270));
+        if (innerWidth !== ${width} || innerHeight !== ${height}) {
+          throw new Error("Unexpected hardener viewport: " + innerWidth + "x" + innerHeight);
+        }
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${size}-${scene}.png`));
+    }
+  }
 }
 
 async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
@@ -1957,7 +1985,7 @@ async function runScreenshotCapture(): Promise<void> {
     return;
   }
   if (isRbacCapture) {
-    await captureRbacScreenshots(window, screenshotCaptureOutDir);
+    await (isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots)(window, screenshotCaptureOutDir);
     app.exit(0);
     return;
   }
