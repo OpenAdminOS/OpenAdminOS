@@ -1,20 +1,67 @@
 import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { AgentRunResult, RunContext, WritePlan } from "@openadminos/agent-sdk";
+import { agentSettingError, settingValues } from "@openadminos/agent-sdk";
+import { directoryChoice, directoryPages, directoryResources, lookupDirectory, type DirectoryRow } from "./directory-settings.js";
+import type { AgentRunResult, RunContext, WriteAgentModule, WritePlan } from "@openadminos/agent-sdk";
 
 const scopeTagPath = "/deviceManagement/roleScopeTags";
 const rolePath = "/deviceManagement/roleDefinitions";
 const resourceId = /^[a-z0-9-]+$/i;
 
 export function intuneRbacWritePolicy(agentDir: string, auditorDir: string) {
+  const planner = () => import(pathToFileURL(join(agentDir, "plan.mjs")).href) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs")>;
+  const precheck: NonNullable<WriteAgentModule["precheckSettings"]> = async (graph, settings) => {
+    try {
+      const details: { skipped?: string[]; approvers?: number } = {};
+      const { planFromTenant } = await planner();
+      const plan = await planFromTenant((input, scopes) => graph.request({ ...input, optionalScopes: scopes }), settings, details);
+      return { ok: true, summary: plan.summary, actionsCount: plan.actions.length, skipped: details.skipped ?? [], approvers: details.approvers };
+    } catch (error) {
+      return { ok: false, error: agentSettingError(error) };
+    }
+  };
+  const suggest: NonNullable<WriteAgentModule["suggestSettings"]> = async (graph, settings, related) => {
+    const { buildPlan, evidenceFromTenant, DEFAULT_STEPS } = await planner();
+    const { hasEmergencyAccountName } = await import(pathToFileURL(join(auditorDir, "access.mjs")).href) as {
+      hasEmergencyAccountName(name?: string, upn?: string): boolean;
+    };
+    const groupGraph = { ...graph, request: (input: Parameters<typeof graph.request>[0]) =>
+      graph.request({ ...input, optionalScopes: ["GroupMember.Read.All"] }) };
+    const steps = settingValues(settings.steps);
+    const needsApproval = steps.some(step => step.startsWith("maa-"));
+    const serverIds = settingValues(related.serverGroupIds);
+    const servers = steps.includes("servers-scope-tag")
+      ? await lookupDirectory(groupGraph, "entra-group", serverIds.length ? "" : "server", serverIds.slice(0, 20))
+      : [];
+    const candidates: DirectoryRow[] = [];
+    if (needsApproval) {
+      const { path, select } = directoryResources["entra-group"];
+      for await (const page of directoryPages(groupGraph, path, {
+        $filter: "securityEnabled eq true and mailEnabled eq false", $select: select,
+      })) {
+        candidates.push(...page.slice(0, 40 - candidates.length));
+        if (candidates.length === 40) break;
+      }
+    }
+    const evidence = await evidenceFromTenant((input, scopes) => graph.request({ ...input, optionalScopes: scopes }),
+      settings, candidates.map(group => group.id.toLowerCase()));
+    const details: { suggestApprovers: boolean; approverGroups?: DirectoryRow[] } = { suggestApprovers: needsApproval };
+    if (needsApproval) buildPlan(evidence, { ...settings, steps: DEFAULT_STEPS }, details);
+    return {
+      approverGroupIds: (details.approverGroups ?? []).map(directoryChoice).slice(0, 6),
+      serverDeviceGroupId: servers.slice(0, 6),
+      breakGlass: (evidence.users ?? []).filter(user => hasEmergencyAccountName(user.displayName, user.userPrincipalName))
+        .map(directoryChoice).slice(0, 6),
+    };
+  };
   return {
+    precheck, suggest,
     readonlyPaths: [auditorDir],
     async validate(plan: WritePlan, ctx: RunContext): Promise<void> {
       // Reconstruct the entire plan from host-owned settings and fresh tenant evidence.
       // Even a valid Graph operation is refused if its body or diff differs.
-      const moduleUrl = pathToFileURL(join(agentDir, "plan.mjs")).href;
-      const { planFromTenant } = await import(moduleUrl) as typeof import("../../../agents/intune-rbac-hardener/plan.mjs");
+      const { planFromTenant } = await planner();
       const expected = await planFromTenant(input => ctx.graph.request(input), ctx.settings ?? {});
       if (!isDeepStrictEqual(plan, expected)) {
         throw new Error("The write plan differs from the verified Intune RBAC changes. Run the hardener again and review the new plan.");

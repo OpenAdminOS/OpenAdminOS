@@ -422,6 +422,7 @@ export interface AgentCommunitySubmissionState {
 }
 
 export interface AgentUpdateInfo {
+  changes?: string;
   /** Semver string from `agents/index.json` at the registry root. */
   version: string;
   /** Raw GitHub URL of the new manifest.yaml. */
@@ -715,6 +716,7 @@ export interface WhatsAppWebGroupRef {
 }
 
 export interface RegistryAgentSummary extends AgentContract {
+  changes?: string;
   registryId: string;
   registryPath?: string;
   installs?: number;
@@ -1127,6 +1129,7 @@ export interface RunRecord {
   summary?: string;
   result?: unknown;
   error?: string;
+  errorField?: string;
   steps: RunStepRecord[];
   accessDenial?: GraphAccessDenial;
   /** Model fit rerun on a model on this device: every phase checks again that it runs here before building the model. */
@@ -4188,6 +4191,10 @@ export interface OpenAdminOSApi {
    * manifest schema (type-coerced where it's a safe widening; rejected
    * with a thrown error otherwise). Unknown setting ids are dropped.
    */
+  searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup>;
+  grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState>;
+  precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null>;
+  suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions>;
   updateAgentSettings(
     slug: string,
     values: Record<string, unknown>,
@@ -4487,6 +4494,7 @@ export interface AgentDraft {
  * for the "View raw" affordance.
  */
 export interface AgentManifestPreview {
+  settingsPrecheck?: boolean;
   kind: "agent-template";
   registryPath?: string;
   isUserAuthored?: boolean;
@@ -4724,6 +4732,54 @@ export interface TemplateTrigger {
   intervalSeconds?: number;
 }
 
+export const DIRECTORY_PICKER_SCOPES = {
+  "entra-group": "GroupMember.Read.All",
+  "entra-user": "User.Read.All",
+  "intune-scope-tag": "DeviceManagementRBAC.Read.All",
+} as const;
+
+export type DirectoryPickerKind = keyof typeof DIRECTORY_PICKER_SCOPES;
+export interface DirectoryChoice {
+  id: string;
+  label: string;
+  detail?: string;
+}
+export type DirectoryLookup =
+  | { status: "ok"; items: DirectoryChoice[] }
+  | { status: "no-tenant" | "consent" | "error"; message: string };
+
+export type AgentSettingsPrecheck =
+  | { ok: true; summary: string; actionsCount: number; skipped: string[]; approvers?: number }
+  | { ok: false; error: { field?: string; message: string } };
+export type AgentSettingsSuggestions = Record<string, DirectoryChoice[]>;
+export function agentSettingError(error: unknown): { field?: string; message: string } {
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/^(?:Error invoking remote method '[^']+': )?(?:Error: )?updateAgentSettings(?:\([^)]+\))?: /, "");
+  const field = error instanceof Error && "field" in error && typeof error.field === "string" ? error.field : undefined;
+  return { message, ...(field ? { field } : {}) };
+}
+export interface SettingCondition {
+  setting: string;
+  includes: string | string[];
+}
+
+export function settingValues(value: unknown): string[] {
+  return typeof value === "string" ? value.split(",").map(entry => entry.trim()).filter(Boolean) : [];
+}
+
+export function matchesSetting(condition: SettingCondition, values: Record<string, unknown>): boolean {
+  const choices = settingValues(values[condition.setting]);
+  const accepted = Array.isArray(condition.includes) ? condition.includes : [condition.includes];
+  return accepted.some(value => choices.includes(value));
+}
+
+export function effectiveAgentSettings(declared: TemplateSetting[], overrides?: Record<string, unknown>) {
+  return Object.fromEntries(declared.flatMap(({ id, default: fallback }) => {
+    const value = Object.hasOwn(overrides ?? {}, id) ? overrides?.[id] ?? fallback : fallback;
+    return value === undefined ? [] : [[id, value]];
+  }));
+}
+
 export interface TemplateSetting {
   id: string;
   label: string;
@@ -4732,6 +4788,20 @@ export interface TemplateSetting {
   description?: string;
   hint?: string;
   required?: boolean;
+  options?: { value: string; label: string; description?: string }[];
+  picker?: DirectoryPickerKind;
+  multiple?: boolean;
+  showWhen?: SettingCondition;
+  requiredWhen?: SettingCondition;
+}
+
+export function settingSelectionError(setting: TemplateSetting, value: unknown): string | undefined {
+  const choices = settingValues(value);
+  if (!setting.options && !setting.picker) return;
+  if (!setting.multiple && choices.length > 1) return "Choose one value.";
+  if (setting.options && choices.some(choice => !setting.options?.some(option => option.value === choice))) {
+    return "Choose one of the listed options.";
+  }
 }
 
 export interface TemplateResult {
@@ -4751,6 +4821,7 @@ export interface AgentTemplate {
      * can show an upgrade prompt instead of attempting unsupported DSL.
      */
     minAppVersion?: string;
+    changes?: string;
     author: AgentAuthor;
     category: AgentCategory;
     /**
@@ -5127,6 +5198,8 @@ export interface ReadAgentModule extends AgentDefinition {
 }
 
 export interface WriteAgentModule extends AgentDefinition {
+  precheckSettings?(graph: RunGraphApi, settings: Record<string, unknown>): Promise<AgentSettingsPrecheck>;
+  suggestSettings?(graph: RunGraphApi, settings: Record<string, unknown>, related: Record<string, unknown>): Promise<AgentSettingsSuggestions>;
   mode: "write";
   plan(ctx: RunContext): Promise<WritePlan>;
   apply(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult>;
