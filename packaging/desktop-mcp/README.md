@@ -1,0 +1,55 @@
+# Standalone desktop MCP helpers
+
+Run the extracted binary as a local stdio server from your MCP client. On
+Windows use `oaos-windows-mcp.exe`. On macOS 14 or later use
+`oaos-macos-mcp`. The client can set `OAOS_MCP_TOOLS`,
+`OAOS_MCP_EXCLUDE_TOOLS` and `OAOS_MCP_AUDIT_LOG` to configure the tool list
+and local JSONL audit log. Run the binary with `--help` for the equivalent
+command-line options.
+
+## Dry-run artifacts
+
+The manually dispatched **Standalone desktop MCP release dry run** workflow
+builds Windows x64, Windows ARM64 and universal macOS helpers. With signing
+configured, it signs Windows executables and signs and notarizes the macOS
+executable. The `allow_unsigned` input permits packaging validation when
+signing credentials are unavailable. The workflow smoke tests the final
+executables after that step, including both slices of the universal macOS helper.
+
+The workflow artifact includes an `assets/` directory with a portable ZIP
+for each Windows architecture, a universal macOS `.tar.gz` for Intel and
+Apple Silicon, one Claude Desktop `.mcpb` per build, and `SHA256SUMS.txt`.
+Select the corresponding CPU architecture when installing a Windows bundle.
+From the assets directory, verify all six packages with
+`sha256sum -c SHA256SUMS.txt` or `shasum -a 256 -c SHA256SUMS.txt` on macOS.
+
+The `channels/` directory contains:
+
+- Three winget 1.6 manifests for the x64 and ARM64 portable ZIPs.
+- A Homebrew formula for the universal archive, requiring macOS Sonoma or later.
+- MCP Registry `server.json` with stdio MCPB packages and portable archive
+  links in publisher metadata.
+- `dry-run-summary.json` with archive sizes, hashes, channel file paths and verification status for each target's signature and notarization.
+
+Channel URLs are previews for the prospective `desktop-mcp-v<version>` tag.
+Channel submissions remain in dry run until a standalone release tag is cut
+and a separate publication step is authorized. The workflow retains its
+output as GitHub Actions artifacts.
+
+## Local packaging
+
+From the repository root, use Node.js 22.15 or later:
+
+```sh
+node scripts/package-desktop-mcp.mjs --check
+node scripts/package-desktop-mcp.mjs --dry-run --version 0.1.0 \
+  --win-x64 /path/to/x64/oaos-windows-mcp.exe \
+  --win-arm64 /path/to/arm64/oaos-windows-mcp.exe \
+  --macos-universal /path/to/universal/oaos-macos-mcp --out ./desktop-mcp-dry-run
+```
+
+Use a fresh output directory for each run. Optional `--repo` and `--tag`
+values change the preview URLs. The packaging version stamps the artifact names
+and manifests and must match both native `CliOptions` declarations and the
+checked-in templates. The workflow passes verified signing outcomes to the
+packager. Local packaging records them as unverified by default.

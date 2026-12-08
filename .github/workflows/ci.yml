@@ -59,6 +59,11 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Verify standalone desktop MCP packaging
+        run: |
+          node scripts/package-desktop-mcp.mjs --check
+          node --test scripts/package-desktop-mcp.test.mjs
+
       - name: Mutation register
         run: npm run test:mutations
 
@@ -145,3 +150,11 @@ jobs:
         run: node scripts/build-macos-mcp-helper.mjs
       - name: Smoke test the release helper
         run: node scripts/smoke-macos-mcp-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
+      - name: Build and smoke test the universal helper
+        env:
+          OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
+        run: |
+          node scripts/build-macos-mcp-helper.mjs --universal --out /tmp/oaos-macos-mcp-universal
+          lipo -archs /tmp/oaos-macos-mcp-universal/oaos-macos-mcp
+          lipo /tmp/oaos-macos-mcp-universal/oaos-macos-mcp -verify_arch arm64 x86_64
+          node scripts/smoke-macos-mcp-helper.mjs /tmp/oaos-macos-mcp-universal/oaos-macos-mcp
