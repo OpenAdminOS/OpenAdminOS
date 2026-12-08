@@ -11,7 +11,7 @@ import { crc32, gunzipSync, inflateRawSync } from "node:zlib";
 const script = fileURLToPath(new URL("./package-desktop-mcp.mjs", import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const version = "1.2.3-rc.1";
+const version = run("--check").stdout.trim();
 const targets = ["win-x64", "win-arm64", "macos-universal"];
 
 function fixtures(context) {
@@ -106,6 +106,11 @@ test("--dry-run builds deterministic archives and references their exact hashes"
   const registry = JSON.parse(readChannel("mcp-registry/server.json"));
   const summary = JSON.parse(readChannel("dry-run-summary.json"));
   assert.deepEqual(summary.assets, archives.map((name) => ({ name, sha256: sums[name], size: readAsset(name).length })));
+  assert.deepEqual(summary.signing, {
+    "win-x64": { signature: "unverified", notarization: "not-applicable" },
+    "win-arm64": { signature: "unverified", notarization: "not-applicable" },
+    "macos-universal": { signature: "unverified", notarization: "unverified" },
+  });
   assert.equal(registry.version, version);
   assert.equal(registry.packages.length, 3);
 
@@ -143,6 +148,15 @@ test("--dry-run builds deterministic archives and references their exact hashes"
   const repeat = run(...args, "--version", version, "--repo", "Example/Helpers", "--tag", "test-mcp");
   assert.equal(repeat.status, 0, repeat.stderr);
   for (const name of archives) assert.equal(digest(readAsset(name)), sums[name]);
+
+  const signed = run(...args, "--version", version,
+    "--win-x64-signing", "verified", "--win-arm64-signing", "unsigned", "--macos-universal-signing", "verified");
+  assert.equal(signed.status, 0, signed.stderr);
+  assert.deepEqual(JSON.parse(readChannel("dry-run-summary.json")).signing, {
+    "win-x64": { signature: "verified", notarization: "not-applicable" },
+    "win-arm64": { signature: "unsigned", notarization: "not-applicable" },
+    "macos-universal": { signature: "verified", notarization: "accepted" },
+  });
 });
 
 test("--dry-run rejects invalid versions and missing or empty binaries", (context) => {
@@ -150,6 +164,12 @@ test("--dry-run rejects invalid versions and missing or empty binaries", (contex
   const badVersion = run(...args, "--version", "v1.2");
   assert.notEqual(badVersion.status, 0);
   assert.match(badVersion.stderr, /--version must be a semantic version/);
+  const otherVersion = run(...args, "--version", `${version.split("-")[0]}-different.version`);
+  assert.notEqual(otherVersion.status, 0);
+  assert.match(otherVersion.stderr, /--version must match the native helper version/);
+  const badSigning = run(...args, "--version", version, "--macos-universal-signing", "true");
+  assert.notEqual(badSigning.status, 0);
+  assert.match(badSigning.stderr, /--macos-universal-signing must be verified, unsigned or unverified/);
 
   rmSync(join(temp, "win-arm64"));
   const missing = run(...args, "--version", version);

@@ -188,7 +188,7 @@ function homebrew(version, url, repo, assets) {
   end
 
   test do
-    assert_match(/\\Aoaos-macos-mcp \\d+\\.\\d+\\.\\d+/, shell_output("#{bin}/oaos-macos-mcp --version"))
+    assert_equal "oaos-macos-mcp ${version}", shell_output("#{bin}/oaos-macos-mcp --version").strip
   end
 end
 `;
@@ -208,6 +208,7 @@ function readBinary(path, rid) {
 function packageDryRun(options, templates) {
   const { version, repo = defaultRepo, tag = `desktop-mcp-v${version}`, out } = options;
   assert.ok(typeof version === "string" && semver.test(version), "--version must be a semantic version such as 0.1.0 or 0.1.0-rc.1");
+  assert.equal(version, templates.version, `--version must match the native helper version (${templates.version})`);
   assert.ok(/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repo) && !repo.endsWith("/.") && !repo.endsWith("/.."),
     "--repo must be a GitHub owner/repo");
   assert.ok(/^[\w./-]+$/.test(tag) && tag.split("/").every((part) => part && part !== "." && part !== ".."),
@@ -216,6 +217,15 @@ function packageDryRun(options, templates) {
   const binaries = Object.fromEntries(Object.keys(targets).map((rid) => {
     assert.ok(options[rid], `--${rid} is required`);
     return [rid, readBinary(options[rid], rid)];
+  }));
+  const signing = Object.fromEntries(Object.entries(targets).map(([rid, { platform }]) => {
+    const option = `${rid}-signing`;
+    const status = options[option] ?? "unverified";
+    assert.ok(["verified", "unsigned", "unverified"].includes(status), `--${option} must be verified, unsigned or unverified`);
+    return [rid, {
+      signature: status,
+      notarization: platform === "windows" ? "not-applicable" : { verified: "accepted", unsigned: "not-requested", unverified: "unverified" }[status],
+    }];
   }));
 
   const output = resolve(out);
@@ -257,6 +267,7 @@ function packageDryRun(options, templates) {
   const summaryName = "dry-run-summary.json";
   write("channels", summaryName, json({
     dryRun: true, version, repo, tag,
+    signing,
     assets: sortedAssets.map((name) => ({ name, ...assets[name] })),
     checksums: "assets/SHA256SUMS.txt",
     channels: [...Object.keys(channels), summaryName].sort(),
@@ -265,7 +276,7 @@ function packageDryRun(options, templates) {
 }
 
 try {
-  const options = Object.fromEntries(["version", "out", "repo", "tag", ...Object.keys(targets)]
+  const options = Object.fromEntries(["version", "out", "repo", "tag", ...Object.keys(targets).flatMap((rid) => [rid, `${rid}-signing`])]
     .map((key) => [key, { type: "string" }]));
   const { values } = parseArgs({ options: {
     ...options,

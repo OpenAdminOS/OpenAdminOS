@@ -13,7 +13,8 @@ The manually dispatched **Standalone desktop MCP release dry run** workflow
 builds Windows x64, Windows ARM64 and universal macOS helpers. With signing
 configured, it signs Windows executables and signs and notarizes the macOS
 executable. The `allow_unsigned` input permits packaging validation when
-signing credentials are unavailable.
+signing credentials are unavailable. The workflow smoke tests the final
+executables after that step, including both slices of the universal macOS helper.
 
 The workflow artifact includes an `assets/` directory with a portable ZIP
 for each Windows architecture, a universal macOS `.tar.gz` for Intel and
@@ -28,7 +29,7 @@ The `channels/` directory contains:
 - A Homebrew formula for the universal archive, requiring macOS Sonoma or later.
 - MCP Registry `server.json` with stdio MCPB packages and portable archive
   links in publisher metadata.
-- `dry-run-summary.json` with archive sizes, hashes and channel file paths.
+- `dry-run-summary.json` with archive sizes, hashes, channel file paths and verification status for each target's signature and notarization.
 
 Channel URLs are previews for the prospective `desktop-mcp-v<version>` tag.
 Channel submissions remain in dry run until a standalone release tag is cut
@@ -49,5 +50,6 @@ node scripts/package-desktop-mcp.mjs --dry-run --version 0.1.0 \
 
 Use a fresh output directory for each run. Optional `--repo` and `--tag`
 values change the preview URLs. The packaging version stamps the artifact names
-and manifests. A new helper version also requires changing both native
-`CliOptions` declarations and the checked-in templates.
+and manifests and must match both native `CliOptions` declarations and the
+checked-in templates. The workflow passes verified signing outcomes to the
+packager. Local packaging records them as unverified by default.

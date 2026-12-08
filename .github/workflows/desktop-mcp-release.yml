@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Asset and manifest version (defaults to the native helper version)
+        description: Expected native helper version (optional)
         type: string
       allow_unsigned:
         description: Allow unsigned dry-run artifacts when signing credentials are missing
@@ -32,12 +32,11 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           native_version=$(node scripts/package-desktop-mcp.mjs --check)
-          version=${REQUESTED_VERSION:-$native_version}
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Use a version such as 0.1.0 or 0.1.0-rc.1."
+          if [[ -n "$REQUESTED_VERSION" && "$REQUESTED_VERSION" != "$native_version" ]]; then
+            echo "::error::The requested version must match the native helper version ($native_version)."
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version=$native_version" >> "$GITHUB_OUTPUT"
       - name: Test dry-run packaging
         run: node --test scripts/package-desktop-mcp.test.mjs
 
@@ -68,8 +67,6 @@ jobs:
         env:
           OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"
         run: node scripts/build-windows-mcp-helper.mjs --rid ${{ matrix.rid }} --out staged
-      - name: Smoke test native helper
-        run: node scripts/smoke-windows-mcp-helper.mjs staged/oaos-windows-mcp.exe
       - name: Sign and verify Authenticode
         shell: pwsh
         env:
@@ -89,6 +86,7 @@ jobs:
           if ($missing) {
             if ($env:ALLOW_UNSIGNED -eq 'true') {
               Write-Output "::warning::Unsigned Windows dry run. Missing configuration: $($missing -join ', ')."
+              Set-Content -Path staged/signing-status.txt -Value unsigned
               exit 0
             }
             throw "Windows signing requires $($missing -join ', ')."
@@ -111,16 +109,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $signature = Get-AuthenticodeSignature -FilePath $binary
           if ($signature.Status -ne 'Valid') { throw "Authenticode verification returned $($signature.Status)." }
+          Set-Content -Path staged/signing-status.txt -Value verified
+      - name: Smoke test the final Windows helper
+        env:
+          OAOS_MCP_EXPECTED_VERSION: ${{ needs.preflight.outputs.version }}
+        run: node scripts/smoke-windows-mcp-helper.mjs staged/oaos-windows-mcp.exe
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-mcp-bin-${{ matrix.rid }}
-          path: staged/oaos-windows-mcp.exe
+          path: |
+            staged/oaos-windows-mcp.exe
+            staged/signing-status.txt
           if-no-files-found: error
 
   build-macos:
     name: Build macos-universal
     needs: preflight
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -139,7 +144,6 @@ jobs:
           node scripts/build-macos-mcp-helper.mjs --universal --out staged
           lipo -archs staged/oaos-macos-mcp
           lipo staged/oaos-macos-mcp -verify_arch arm64 x86_64
-          node scripts/smoke-macos-mcp-helper.mjs staged/oaos-macos-mcp
       - name: Sign and notarize universal helper
         env:
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
@@ -157,6 +161,7 @@ jobs:
           if (( ${#missing[@]} )); then
             if [[ "$ALLOW_UNSIGNED" == true ]]; then
               echo "::warning::Unsigned macOS dry run. Missing configuration: ${missing[*]}."
+              printf '%s\n' unsigned > staged/signing-status.txt
               exit 0
             fi
             echo "::error::macOS signing and notarization require ${missing[*]}."
@@ -208,10 +213,27 @@ jobs:
             --key "$signing_dir/notary.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" |
             tee "$signing_dir/notary-result.json"
           node -e 'const { status, id } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (status !== "Accepted") throw new Error(`Notarization ${id}: ${status}`)' "$signing_dir/notary-result.json"
+          printf '%s\n' verified > staged/signing-status.txt
+      - name: Smoke test both slices of the final macOS helper
+        env:
+          OAOS_MCP_EXPECTED_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          node scripts/smoke-macos-mcp-helper.mjs staged/oaos-macos-mcp
+          if [[ "$(uname -m)" == arm64 ]]; then
+            if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+              sudo -n softwareupdate --install-rosetta --agree-to-license
+            fi
+            OAOS_MCP_SMOKE_ARCH=x86_64 node scripts/smoke-macos-mcp-helper.mjs staged/oaos-macos-mcp
+          else
+            echo '::error::The universal smoke test requires an Apple Silicon runner to exercise both slices.'
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-mcp-bin-macos-universal
-          path: staged/oaos-macos-mcp
+          path: |
+            staged/oaos-macos-mcp
+            staged/signing-status.txt
           if-no-files-found: error
 
   package-dry-run:
@@ -234,8 +256,11 @@ jobs:
         run: |
           node scripts/package-desktop-mcp.mjs --dry-run --version "$VERSION" --repo "$GITHUB_REPOSITORY" \
             --win-x64 binaries/desktop-mcp-bin-win-x64/oaos-windows-mcp.exe \
+            --win-x64-signing "$(tr -d '\r\n' < binaries/desktop-mcp-bin-win-x64/signing-status.txt)" \
             --win-arm64 binaries/desktop-mcp-bin-win-arm64/oaos-windows-mcp.exe \
+            --win-arm64-signing "$(tr -d '\r\n' < binaries/desktop-mcp-bin-win-arm64/signing-status.txt)" \
             --macos-universal binaries/desktop-mcp-bin-macos-universal/oaos-macos-mcp \
+            --macos-universal-signing "$(tr -d '\r\n' < binaries/desktop-mcp-bin-macos-universal/signing-status.txt)" \
             --out dry-run
       - name: Verify generated output
         run: |

@@ -22,10 +22,19 @@ function within(promise, message, milliseconds = 3000) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
+function helperCommand(binary, args) {
+  const executable = resolve(binary);
+  if (process.platform === "darwin" && process.env.OAOS_MCP_SMOKE_ARCH === "x86_64") {
+    return ["/usr/bin/arch", ["-x86_64", executable, ...args]];
+  }
+  return [executable, args];
+}
+
 export async function withHelper(binary, args, run) {
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !["OAOS_MCP_TOOLS", "OAOS_MCP_EXCLUDE_TOOLS", "OAOS_MCP_AUDIT_LOG"].includes(key.toUpperCase())));
-  const child = spawn(resolve(binary), args, { stdio: ["pipe", "pipe", "inherit"], windowsHide: true, env });
+  const [command, commandArgs] = helperCommand(binary, args);
+  const child = spawn(command, commandArgs, { stdio: ["pipe", "pipe", "inherit"], windowsHide: true, env });
   const exited = once(child, "close");
   void exited.catch(() => {});
   const output = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -63,8 +72,10 @@ export async function withHelper(binary, args, run) {
 }
 
 export async function smokeStandalone(binary, name) {
-  const { stdout } = await promisify(execFile)(resolve(binary), ["--version"], { timeout: 3000, windowsHide: true });
-  assert.equal(stdout.trim(), `${name} 0.1.0`);
+  const version = process.env.OAOS_MCP_EXPECTED_VERSION ?? "0.1.0";
+  const [command, args] = helperCommand(binary, ["--version"]);
+  const { stdout } = await promisify(execFile)(command, args, { timeout: 3000, windowsHide: true });
+  assert.equal(stdout.trim(), `${name} ${version}`);
 
   await withHelper(binary, ["--host"], async ({ send, reply }) => {
     send(initialize);
@@ -76,7 +87,7 @@ export async function smokeStandalone(binary, name) {
       send(initialize);
       const result = await reply(1);
       assert.equal(result.protocolVersion, "2025-06-18");
-      assert.deepEqual(result.serverInfo, { name, version: "0.1.0" });
+      assert.deepEqual(result.serverInfo, { name, version });
       assert.deepEqual(result.capabilities, { tools: {}, logging: {} });
       assert.match(result.instructions, /desktop_focus/);
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
