@@ -19,9 +19,9 @@ Creates safer Intune admin roles, scope tags and approval rules. A default run a
 | Category | `devices` |
 | Required Entra tier | `free` |
 | Preferred model | `not pinned` |
-| Minimum app version | `0.8.2-nightly.20261208092036` |
+| Minimum app version | `0.8.2-nightly.20261208120000` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-08 · `028780e6` |
+| Last changed | 2026-12-08 · `97fdb431` |
 
 ## Execution
 
@@ -36,8 +36,6 @@ This agent runs `agent.mjs` inside the experimental `mxc` sandbox. The Graph and
 | Read role assignment details | `GET /deviceManagement/roleAssignments/{id}` | `DeviceManagementRBAC.Read.All` |
 | Read scopeTags | `GET /deviceManagement/roleScopeTags` | `DeviceManagementRBAC.Read.All` |
 | Read scope tag assignments | `GET /deviceManagement/roleScopeTags/{id}/assignments` | `DeviceManagementRBAC.Read.All` |
-| Read managed devices | `GET /deviceManagement/managedDevices` | `DeviceManagementManagedDevices.Read.All` (optional) |
-| Read managed device scope tags | `GET /deviceManagement/managedDevices/{id}` | `DeviceManagementManagedDevices.Read.All` (optional) |
 | Read maaPolicies | `GET /deviceManagement/operationApprovalPolicies` | `DeviceManagementRBAC.Read.All` |
 | Read entraAssignments | `GET /roleManagement/directory/roleAssignments` | `RoleManagement.Read.Directory` |
 | Read entraDefinitions | `GET /roleManagement/directory/roleDefinitions` | `RoleManagement.Read.Directory` |
@@ -67,7 +65,6 @@ At most 8 actions per run (manifest limit). Plans above the limit fail before co
 | Create policy | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
 | Delete approval policy | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
 | Delete role assignment | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
-| Delete scope tag | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
 | Delete role | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
 
 Write agents always pause for confirmation in OpenAdminOS. Destructive operations require the typed confirmation phrase shown by the app.
