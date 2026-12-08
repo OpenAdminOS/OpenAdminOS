@@ -14,6 +14,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
     private Automation? automation;
     private ShellApps? apps;
     private SnapshotState? latest;
+    private SnapshotBaseline? baseline;
     private string? overlayTarget;
     private int elementSequence;
 
@@ -95,8 +96,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         {
             case "desktop_snapshot":
             case "desktop_find":
-                return Snapshot(target, name == "desktop_find" ? args.Text("text", 256, true) : null,
-                    name == "desktop_find" ? args.Text("role", 80, true) : null);
+                return Snapshot(target, new SnapshotQuery(args, name == "desktop_find"));
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
@@ -149,22 +149,45 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private static JsonObject Done() => new() { ["ok"] = true };
 
-    private JsonNode? Snapshot(Target target, string? text, string? role)
+    private JsonNode? Snapshot(Target target, SnapshotQuery query)
     {
+        var previous = latest;
         latest = null;
+        IElement? parent = null;
+        if (query.Parent is int parentId)
+        {
+            if (previous?.Window != target ||
+                previous.Nodes.FirstOrDefault(node => node.Element.Id == parentId && !node.Element.Secure) is not { } entry)
+                throw Refusal.Stale();
+            parent = entry.Node;
+        }
         if (!Win32.GetWindowRect(target.Hwnd, out var before) || Win32.IsIconic(target.Hwnd)) throw Refusal.Stale();
         long foregroundChanges = events!.ForegroundChanges;
         nint foreground = Win32.GetForegroundWindow();
         var tree = new AutomationTree(Uia, target);
-        var (nodes, truncated) = SnapshotCompactor.Read(tree, Uia.Root(target.Hwnd), () => checked(++elementSequence));
+        if (parent is not null) Uia.RequireNonSecure(parent, target);
+        var (nodes, truncated) = SnapshotCompactor.Read(tree, parent ?? Uia.Root(target.Hwnd), () => checked(++elementSequence),
+            maxDepth: query.Depth ?? Limits.ElementDepth, checkTime: query.CheckTime);
         Windows.Require(target.Id);
         if (!Win32.GetWindowRect(target.Hwnd, out var bounds) || bounds != before) throw Refusal.Stale();
+        if (parent is not null) Uia.RequireNonSecure(parent, target);
+        var elements = query.Select(nodes.Select(node => node.Element).ToArray());
         latest = new SnapshotState(target, bounds, foreground, foregroundChanges, nodes);
-        var elements = nodes.Select(node => node.Element).Where(element =>
-            (role is null || element.Role.Equals(role, StringComparison.OrdinalIgnoreCase)) &&
-            (text is null || element.Name.Contains(text, StringComparison.OrdinalIgnoreCase) ||
-                element.Value?.Contains(text, StringComparison.OrdinalIgnoreCase) == true)).ToArray();
-        return JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated), WireJson.Default.Snapshot);
+        var output = JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated), WireJson.Default.Snapshot)!.AsObject();
+        if (!query.Incremental) return output;
+
+        string snapshotId = Guid.NewGuid().ToString("N");
+        var rows = output["elements"]!.AsArray();
+        var diff = baseline is { } prior && prior.WindowId == target.Id && query.BaseId is { } baseId
+            ? prior.Diff(baseId, rows) : null;
+        baseline = new SnapshotBaseline(target.Id, snapshotId, rows);
+        output["snapshotId"] = snapshotId;
+        if (diff is not null && (query.Mode == "diff" || diff.ToJsonString().Length < rows.ToJsonString().Length))
+        {
+            output["diff"] = diff;
+            if (hello.IsStandalone) output.Remove("elements");
+        }
+        return output;
     }
 
     private void CheckCapture(Target target)

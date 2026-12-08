@@ -260,6 +260,9 @@ final class HelperTests: XCTestCase {
         XCTAssertThrowsError(try Catalog.validate("desktop_capture", ["windowId": "1", "outline": true]))
         XCTAssertThrowsError(try Catalog.validate("desktop_list_apps", ["ignored": true]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find", ["windowId": "1"]))
+        XCTAssertNoThrow(try Catalog.validate("desktop_find",
+            ["windowId": "1", "parentElementId": 2, "text": "^Save", "match": "regex", "timeoutMs": 1500, "maxDepth": 3]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_snapshot", ["windowId": "1", "mode": "auto", "maxDepth": 2]))
         XCTAssertNoThrow(try Catalog.validate("desktop_window",
             ["windowId": "1", "action": "set-bounds", "x": -1280, "y": 0, "width": 1000, "height": 700]))
         XCTAssertThrowsError(try Catalog.validate("desktop_window", ["windowId": "1", "action": "close", "width": 1]))
@@ -267,6 +270,22 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(unicodeChunks(text), [String(repeating: "a", count: 19), "😀"])
         let data = try Catalog.toolResult("desktop_capture", data: ["png": "test"])
         XCTAssertEqual((data["content"] as? [JSON])?.first?["text"] as? String, "Window captured as PNG.")
+    }
+
+    func testSnapshotDiffRebasesUnchangedRows() throws {
+        let previous: [JSON] = [
+            ["id": 3, "name": "root"], ["id": 4, "parentId": 3, "name": "old"], ["id": 5, "parentId": 3, "name": "removed"]
+        ]
+        let current: [JSON] = [["id": 10, "name": "root"], ["id": 11, "parentId": 10, "name": "new"]]
+        let baseline = SnapshotBaseline(windowID: "window", id: "base", rows: previous)
+        XCTAssertNil(baseline.diff(baseID: "unknown", current: current))
+        let diff = try XCTUnwrap(baseline.diff(baseID: "base", current: current))
+        XCTAssertEqual(integer(diff["idOffset"]), 7)
+        XCTAssertEqual(integer(diff["elementCount"]), 2)
+        let patches = try XCTUnwrap(diff["patches"] as? [JSON])
+        XCTAssertEqual(patches.count, 1)
+        XCTAssertEqual(integer(patches.first?["index"]), 1)
+        XCTAssertEqual((patches.first?["element"] as? JSON)?["name"] as? String, "new")
     }
 
     func testBlockListOnlyExtendsBuiltIns() {

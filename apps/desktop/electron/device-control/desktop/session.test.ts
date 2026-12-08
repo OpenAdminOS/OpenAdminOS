@@ -173,6 +173,25 @@ test("desktop list requires no Allow and target apps need individual Allow decis
   }
 });
 
+test("desktop snapshot diffs omit private paths and rich find forwards its scope", async t => {
+  const f = await fixture(t);
+  const first = f.session.call("desktop_snapshot", { windowId: "company", mode: "auto" });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  assert.equal((await first as { snapshotId: string }).snapshotId, "snapshot-1");
+
+  f.clock.advance();
+  const diff = await f.session.call("desktop_snapshot", { windowId: "company", mode: "auto", baseSnapshotId: "snapshot-1" });
+  assert.deepEqual(Object.keys(diff as object).sort(), ["diff", "snapshotId", "truncated", "windowId"]);
+  assert.doesNotMatch(JSON.stringify(diff), /fixture-private-path|explorerNavigation|itemPath/);
+  assert.match(JSON.stringify(diff), /"id":2/);
+
+  f.clock.advance();
+  const filter = { windowId: "company", parentElementId: 2, maxDepth: 3, text: "^Sync", match: "regex", timeoutMs: 1200 };
+  await f.session.call("desktop_find", filter);
+  assert.deepEqual(f.sent.find(call => call.name === "desktop_find")?.args, filter);
+});
+
 test("desktop read mode refuses writes in the core", async t => {
   const f = await fixture(t, "read");
   await assert.rejects(f.session.call("desktop_focus", { windowId: "company" }), { code: "read-only" });

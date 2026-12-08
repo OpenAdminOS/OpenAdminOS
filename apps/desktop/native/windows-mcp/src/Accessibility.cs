@@ -16,7 +16,7 @@ internal static class SnapshotCompactor
 {
     internal static (SnapshotNode<T>[] Nodes, bool Truncated) Read<T>(
         ITreeSource<T> source, T root, Func<int> nextId, int maxCount = Limits.ElementCount,
-        int maxDepth = Limits.ElementDepth) where T : class
+        int maxDepth = Limits.ElementDepth, Action? checkTime = null) where T : class
     {
         var nodes = new List<SnapshotNode<T>>();
         bool truncated = false;
@@ -26,6 +26,7 @@ internal static class SnapshotCompactor
 
         void Visit(T node, int depth, int? parent)
         {
+            checkTime?.Invoke();
             if (++scanned > maxCount || depth > maxDepth)
             {
                 truncated = true;

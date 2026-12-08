@@ -111,13 +111,13 @@ Physical input outside OpenAdminOS is reported once when it interrupts an overla
 
 ## Tools and results
 
-Window IDs are opaque and local to the helper process. Element IDs are numbers from the latest snapshot or find response and become stale when another snapshot replaces it or a mutation succeeds. Window and element bounds use desktop pixel coordinates. `desktop_find` returns the same shape as snapshot and uses a case-insensitive substring on name and value and an exact role match.
+Window IDs are opaque and local to the helper process. Element IDs are numbers from the latest snapshot or find response and become stale when another snapshot replaces it or a mutation succeeds. Window and element bounds use desktop pixel coordinates.
 
 | Tool | Arguments | Structured content |
 | --- | --- | --- |
 | `desktop_list_windows` | None | `{windows}` with ID, title, app display name when available, process image, elevation, bounds, and availability. |
-| `desktop_snapshot` | `windowId` | `{windowId, elements, truncated}`. Elements carry ID, optional parent ID, role, name, optional value, states, bounds, secure flag, and the filename, extension, item type and file kind of resolved Explorer items. |
-| `desktop_find` | `windowId`, optional `text`, `role` | Fresh snapshot filtered to matching elements. |
+| `desktop_snapshot` | `windowId`, optional `mode`, `baseSnapshotId`, `parentElementId`, `maxDepth` | Full tree by default. See [snapshots and find](../../../../packaging/desktop-mcp/README.md#snapshots-and-find) for incremental and scoped reads. |
+| `desktop_find` | `windowId`, optional `text`, `role`, `match`, `parentElementId`, `maxDepth`, `timeoutMs` | Fresh snapshot filtered to matching elements. |
 | `desktop_capture` | `windowId`, optional numeric `outline` | `{mimeType: "image/png", png, width, height}` with standard base64. |
 | `desktop_focus` | `windowId` | `{ok: true}`. |
 | `desktop_invoke` | `windowId`, `elementId` | `{ok: true}`. |

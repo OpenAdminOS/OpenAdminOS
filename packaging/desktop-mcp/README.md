@@ -7,6 +7,26 @@ Windows use `oaos-windows-mcp.exe`. On macOS 14 or later use
 and local JSONL audit log. Run the binary with `--help` for the equivalent
 command-line options.
 
+## Snapshots and find
+
+`desktop_snapshot` defaults to a full tree. To enable diffs, first call it with
+`mode: "auto"` or `mode: "diff"` and keep the returned `snapshotId` and
+`elements`. Pass that ID as `baseSnapshotId` on the next call for the same
+window. The helper keeps one baseline. It returns a full tree if the base is
+unavailable, or if `auto` finds the diff costs more than the full tree.
+
+To apply a `diff`, truncate or extend the previous array to `elementCount`,
+add `idOffset` to each retained element ID and parent ID, then replace or fill
+each zero-based index in `patches` with its supplied `element`. Use the latest
+IDs for subsequent actions, even when the diff has no patches.
+
+Full snapshots and `desktop_find` accept `parentElementId` from the latest
+read and `maxDepth` from 1 to 12, relative to the selected root. Find matches
+`text` against names and values and `role` exactly, with case-insensitive
+comparison. Set `match` to `contains` (default), `exact`, or `regex`.
+`timeoutMs` sets a search budget of 1–3,000 ms. Regex searches default to a
+2,000 ms budget.
+
 ## Dry-run artifacts
 
 The manually dispatched **Standalone desktop MCP release dry run** workflow

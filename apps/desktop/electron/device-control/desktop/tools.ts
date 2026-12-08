@@ -12,6 +12,7 @@ const windowId = z.string().max(80);
 const elementId = z.number().int().min(1).max(2147483647);
 const window = { windowId };
 const element = { windowId, elementId };
+const snapshotScope = { parentElementId: elementId.optional(), maxDepth: z.number().int().min(1).max(12).optional() };
 const coordinate = z.number().int().min(-100_000).max(100_000).optional();
 const dimension = z.number().int().min(1).max(100_000).optional();
 
@@ -27,8 +28,17 @@ export const desktopTools = {
     return action === "set-bounds" ? geometry.every(value => value !== undefined) : geometry.every(value => value === undefined);
   }).describe("Request a window state or bounds change, or ask the app to close the window. Set-bounds requires x, y, width and height in the units from desktop_list_displays."),
   desktop_capture: z.strictObject(window).describe("Capture one window as an image. Hosted models need the admin to share each capture."),
-  desktop_snapshot: z.strictObject(window).describe("Read the accessibility tree of one window."),
-  desktop_find: z.strictObject({ ...window, text: z.string().max(256).optional(), role: z.string().max(80).optional() }).describe("Find elements in a fresh snapshot."),
+  desktop_snapshot: z.strictObject({
+    ...window, ...snapshotScope, mode: z.enum(["full", "auto", "diff"]).optional(), baseSnapshotId: z.string().max(80).optional(),
+  }).refine(({ parentElementId, maxDepth, mode, baseSnapshotId }) => {
+    const incremental = mode === "auto" || mode === "diff";
+    return incremental ? parentElementId === undefined && maxDepth === undefined : baseSnapshotId === undefined;
+  }).describe("Read a window tree. For a diff, start with mode auto or diff, then pass the last snapshotId as baseSnapshotId. Add idOffset to retained IDs and parent IDs, resize to elementCount, and replace the indexed patches. Scoped reads use full mode."),
+  desktop_find: z.strictObject({
+    ...window, ...snapshotScope, text: z.string().max(256).optional(), role: z.string().max(80).optional(),
+    match: z.enum(["contains", "exact", "regex"]).optional(), timeoutMs: z.number().int().min(1).max(3_000).optional(),
+  }).refine(({ text, match }) => match === undefined || text !== undefined)
+    .describe("Find elements by name, value or role in a fresh snapshot. Use a parentElementId from the latest read to limit the search to that subtree."),
   desktop_list_apps: z.strictObject({}).describe("List available Start-menu apps."),
   desktop_focus: z.strictObject(window).describe("Bring an available window forward."),
   desktop_scroll: z.strictObject({ ...window, elementId: elementId.optional(), direction: z.enum(["up", "down", "left", "right"]) }).describe("Scroll the target window or an element."),

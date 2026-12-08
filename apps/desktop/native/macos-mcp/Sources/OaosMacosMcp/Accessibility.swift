@@ -178,25 +178,27 @@ struct Snapshot: @unchecked Sendable {
 
     let target: DesktopWindow
     let root: AXUIElement
+    private let scope: AXUIElement?
     let foregroundGeneration: Int?
     private var defaultButton: AXUIElement?
     private(set) var nodes: [SnapshotNode] = []
     private(set) var truncated = false
 
-    init(target: DesktopWindow, root: AXUIElement, foregroundGeneration: Int?) {
+    init(target: DesktopWindow, root: AXUIElement, foregroundGeneration: Int?, scope: AXUIElement? = nil) {
         self.target = target
         self.root = root
         self.foregroundGeneration = foregroundGeneration
+        self.scope = scope
     }
 
-    mutating func read(nextID: () -> Int) {
+    mutating func read(deadline requestedDeadline: TimeInterval? = nil, maxDepth: Int = Snapshot.maxDepth, nextID: () -> Int) {
         defaultButton = AX.element(root, kAXDefaultButtonAttribute)
-        let deadline = ProcessInfo.processInfo.systemUptime + 4
-        visit(root, parent: nil, depth: 0, deadline: deadline, nextID: nextID)
+        let deadline = min(requestedDeadline ?? .infinity, ProcessInfo.processInfo.systemUptime + 4)
+        visit(scope ?? root, parent: nil, depth: 0, maxDepth: maxDepth, deadline: deadline, nextID: nextID)
     }
 
-    private mutating func visit(_ node: AXUIElement, parent: Int?, depth: Int, deadline: TimeInterval, nextID: () -> Int) {
-        guard depth <= Self.maxDepth, nodes.count < Self.maxElements,
+    private mutating func visit(_ node: AXUIElement, parent: Int?, depth: Int, maxDepth: Int, deadline: TimeInterval, nextID: () -> Int) {
+        guard depth <= maxDepth, nodes.count < Self.maxElements,
               ProcessInfo.processInfo.systemUptime < deadline else {
             truncated = true
             return
@@ -220,7 +222,7 @@ struct Snapshot: @unchecked Sendable {
         }
 
         let id = nextID()
-        let item = target.isFinder && secure == false && depth > 0 ? AX.finderItem(node) : nil
+        let item = target.isFinder && secure == false && !CFEqual(node, root) ? AX.finderItem(node) : nil
         let wireRole = item == nil || role == "data-item" ? role : "list-item"
         nodes.append(SnapshotNode(node: node, id: id, parent: parent, role: wireRole, name: secure ? "" : AX.name(node),
                                   value: value.map { cap($0) }, states: states, bounds: AX.bounds(node), secure: secure, item: item))
@@ -229,7 +231,7 @@ struct Snapshot: @unchecked Sendable {
         var count: CFIndex = 0
         let key = kAXChildrenAttribute as CFString
         guard AXUIElementGetAttributeValueCount(node, key, &count) == .success, count > 0 else { return }
-        if depth == Self.maxDepth || nodes.count == Self.maxElements {
+        if depth == maxDepth || nodes.count == Self.maxElements {
             truncated = true
             return
         }
@@ -240,18 +242,8 @@ struct Snapshot: @unchecked Sendable {
               let children = children as? [AXUIElement] else { return }
         for child in children {
             if nodes.count == Self.maxElements { truncated = true; break }
-            visit(child, parent: id, depth: depth + 1, deadline: deadline, nextID: nextID)
+            visit(child, parent: id, depth: depth + 1, maxDepth: maxDepth, deadline: deadline, nextID: nextID)
         }
     }
 
-    func filtered(text: String?, role: String?) -> [JSON] {
-        nodes.filter { node in
-            let roleMatches = role.map { $0.caseInsensitiveCompare(node.role) == .orderedSame } ?? true
-            let textMatches = text.map { query in
-                query.isEmpty || node.name.range(of: query, options: .caseInsensitive) != nil ||
-                    node.value?.range(of: query, options: .caseInsensitive) != nil
-            } ?? true
-            return roleMatches && textMatches
-        }.map(\.wire)
-    }
 }
