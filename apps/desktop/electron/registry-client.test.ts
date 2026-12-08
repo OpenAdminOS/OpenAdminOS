@@ -162,7 +162,7 @@ describe("registry source validation", () => {
     }
   });
 
-  it("includes both RBAC agents in the official catalog and supports them on the 0.8.2 nightly", async () => {
+  it("includes both RBAC agents in the official catalog and gates the hardener on its first compatible nightly", async () => {
     const indexText = readFileSync(findRepoFile("agents/index.json"), "utf8");
     const dir = await mkdtemp(join(tmpdir(), "openadminos-official-registry-"));
     const originalFetch = globalThis.fetch;
@@ -178,7 +178,9 @@ describe("registry source validation", () => {
       for (const id of ["intune-rbac-auditor", "intune-rbac-hardener"]) {
         const entry = result.entries.find((candidate) => candidate.id === id);
         assert.ok(entry, `Missing ${id} from the official catalog`);
-        const summary = entryToRegistrySummary(entry, "0.8.2-nightly.20261204181020");
+        const earlierSummary = entryToRegistrySummary(entry, "0.8.2-nightly.20261204181020");
+        assert.equal(earlierSummary.compatibility?.supported, id === "intune-rbac-auditor", id);
+        const summary = entryToRegistrySummary(entry, "0.8.2-nightly.20261208092036");
         assert.equal(summary.compatibility?.supported, true, id);
       }
     } finally {

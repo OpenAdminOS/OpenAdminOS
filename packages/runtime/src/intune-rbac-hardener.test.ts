@@ -9,7 +9,7 @@ import {
   approverGroup, contosoHardenerEvidence, contosoHardenerSettings, contosoScopeTagSettings, serverDeviceGroup,
 } from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
 import { agentTemplateToRegistrySummary, parseAgentTemplate } from "./agent-template.js";
-import { loadAgentModule } from "./index.js";
+import { appVersionSatisfies, loadAgentModule } from "./index.js";
 import { noopLlm } from "./llm-ollama.js";
 import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
 import { createSandboxBroker } from "./sandbox-broker.js";
@@ -19,6 +19,15 @@ const auditorDir = fileURLToPath(new URL("../../../agents/intune-rbac-auditor", 
 const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune-rbac-hardener/manifest.yaml", import.meta.url), "utf8"));
 const agent = agentTemplateToRegistrySummary(manifest);
 const evidence = contosoHardenerEvidence();
+
+test("the bundled hardener requires the nightly that ships named settings", () => {
+  const minimum = manifest.descriptor.minAppVersion!;
+  assert.equal(minimum, "0.8.2-nightly.20261208092036");
+  assert.equal(appVersionSatisfies("0.8.1", minimum), false);
+  assert.equal(appVersionSatisfies("0.8.2-nightly.20261208092035", minimum), false);
+  assert.equal(appVersionSatisfies("0.8.2-nightly.20261208092036", minimum), true);
+  assert.equal(appVersionSatisfies("0.8.2", minimum), true);
+});
 
 function assertServerOperationsPlan(settings: Record<string, unknown>) {
   const plan = buildPlan({ ...evidence, roleAssignments: [] }, settings);
