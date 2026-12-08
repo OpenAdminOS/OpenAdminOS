@@ -28,12 +28,14 @@ export function RunWithMenu({
   activeModelByProviderId,
   onRun,
   disabled = false,
+  variant = "primary",
 }: {
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
   activeModelByProviderId?: Partial<Record<ProviderId, string>>;
   onRun: (choice?: RunWithChoice) => void;
   disabled?: boolean;
+  variant?: "primary" | "secondary";
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -58,7 +60,7 @@ export function RunWithMenu({
   if (totalChoices <= 1 && !hasUnavailable) {
     return (
       <Button
-        variant="primary"
+        variant={variant}
         size="md"
         leadingIcon={<IconPlay size={12} />}
         onClick={() => onRun()}
@@ -79,7 +81,7 @@ export function RunWithMenu({
       }
     }}>
       <Button
-        variant="primary"
+        variant={variant}
         size="md"
         leadingIcon={<IconPlay size={12} />}
         onClick={() => onRun()}
@@ -89,7 +91,7 @@ export function RunWithMenu({
         Run agent
       </Button>
       <Button
-        variant="primary"
+        variant={variant}
         size="md"
         onClick={() => setOpen((value) => !value)}
         disabled={disabled}
@@ -104,7 +106,7 @@ export function RunWithMenu({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-[calc(100%+6px)] z-30 w-[320px] overflow-hidden rounded-xl bg-[var(--color-bg-elevated)] shadow-[var(--shadow-modal)] ring-1 ring-[var(--color-border-strong)] animate-fade-in-scale"
+          className="absolute right-0 top-[calc(100%+6px)] z-30 w-[320px] max-sm:left-0 max-sm:right-auto max-sm:w-[260px] overflow-hidden rounded-xl bg-[var(--color-bg-elevated)] shadow-[var(--shadow-modal)] ring-1 ring-[var(--color-border-strong)] animate-fade-in-scale"
         >
           <button
             onClick={() => {

@@ -595,6 +595,14 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:remove-saved-app-registration", clientId, directoryTenantId),
   getAgentManifest: (slug: string) =>
     ipcRenderer.invoke("openadminos:get-agent-manifest", slug),
+  searchDirectory: (slug, field, tenantId, query, ids) =>
+    ipcRenderer.invoke("openadminos:directory-search", slug, field, tenantId, query, ids),
+  grantDirectoryAccess: (slug, field, tenantId) =>
+    ipcRenderer.invoke("openadminos:directory-consent", slug, field, tenantId),
+  precheckAgent: (slug, tenantId, settings) =>
+    ipcRenderer.invoke("openadminos:agent-settings-precheck", slug, tenantId, settings),
+  suggestAgentSettings: (slug, tenantId, settings) =>
+    ipcRenderer.invoke("openadminos:agent-settings-suggest", slug, tenantId, settings),
   updateAgentSettings: (slug: string, values: Record<string, unknown>) =>
     ipcRenderer.invoke("openadminos:update-agent-settings", slug, values),
   updateAgentSchedule: (slug, schedule) =>

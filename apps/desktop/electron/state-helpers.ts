@@ -86,6 +86,7 @@ export function entryToRegistrySummary(
     registryId: entry.id,
     name: entry.name,
     description: entry.description,
+    changes: typeof entry.changes === "string" ? entry.changes.slice(0, 300) : undefined,
     version: entry.version,
     mode: entry.mode,
     category: entry.category as RegistryAgentSummary["category"],

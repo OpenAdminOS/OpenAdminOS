@@ -363,6 +363,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
     <>
     {crossOrganizationDialog}
     <RunPage
+      canUpdate={!!agent?.updateAvailable && agent.updateAvailable.supported !== false}
       key={run.id}
       run={run}
       displayName={displayName}
@@ -448,6 +449,7 @@ function MissingRun({ onBack }: { onBack: () => void }) {
 
 function RunPage({
   run,
+  canUpdate,
   displayName,
   tenantName,
   providerName,
@@ -472,6 +474,7 @@ function RunPage({
     onOpenProviders: () => void;
   };
   run: RunRecord;
+  canUpdate?: boolean;
   displayName: string;
   tenantName: string;
   providerName: string;
@@ -489,6 +492,13 @@ function RunPage({
 }) {
   const navigate = useNavigate();
   const hardenerFailure = run.agentSlug === "intune-rbac-hardener" && run.status === "failed" && run.error;
+  const failingField = run.errorField ?? (typeof hardenerFailure === "string" && /^Step ".+" is unavailable for automation/.test(hardenerFailure) ? "steps" : undefined);
+  const configurePath = "/agents/intune-rbac-hardener?action=configure" + (failingField ? `&field=${encodeURIComponent(failingField)}` : "");
+  const updateAndRetry = canUpdate && run.status === "failed" && !isSystemRun ? (
+    <Button size="sm" variant="secondary" onClick={() => navigate(`/agents/${encodeURIComponent(run.agentSlug)}?action=update-retry`, {
+      state: { runChoice: { tenantId: run.tenantId, providerId: run.providerId, model: run.model, dryRun: run.dryRun } },
+    })}>Update and retry</Button>
+  ) : null;
   const live = run.status === "queued" || run.status === "running";
   const toast = useToast();
   const [cancelling, setCancelling] = useState(false);
@@ -574,9 +584,10 @@ function RunPage({
             <div role="alert" className="rounded-[14px] bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)]">
               <p className="font-medium">Intune RBAC run stopped</p>
               <p className="mt-1 break-words">{hardenerFailure}</p>
-              <Button variant="secondary" size="sm" className="mt-3" onClick={() => navigate("/agents/intune-rbac-hardener?action=configure")}>
-                Open hardener settings
-              </Button>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" onClick={() => navigate(configurePath)}>Open hardener settings</Button>
+                {updateAndRetry}
+              </div>
             </div>
           ) : !modelFit || modelFit.issue.reason === "thinking-only" ? (
             <RunFailureRemediation
@@ -584,6 +595,7 @@ function RunPage({
               hasReasoningModelFitOffer={!!modelFit && (modelFit.choices.local.length > 0 || modelFit.choices.hosted.length > 0)}
             />
           ) : null}
+          {!hardenerFailure && updateAndRetry}
           {modelFit ? (
             <ModelFitNotice
               issue={modelFit.issue}
@@ -657,13 +669,23 @@ function isHardenerOutcome(result: unknown): result is HardenerWriteOutcome {
 }
 
 function HardenerOutcome({ result }: { result: HardenerWriteOutcome }) {
+  const toast = useToast();
+  const openIntune = (id: string) => {
+    const section = id.startsWith("maa-") ? "multiAdminApproval" : "roles";
+    const url = `https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/TenantAdminMenu/~/${section}`;
+    void window.openAdminOS?.openExternal(url).catch(() => toast.error("Open the Intune admin center in your browser and choose Tenant administration."));
+  };
   return (
     <RunSection title="Change outcomes">
+      <p className="px-4 pb-2 text-sm text-[var(--color-text-muted)]">No automatic undo. Delete created objects in Intune if needed.</p>
       <ul className="divide-y divide-[var(--color-border-soft)]">
         {result.completed.map(change => (
           <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
             <span>{change.name}</span>
-            <Badge tone="neutral">Applied</Badge>
+            <div className="flex items-center gap-2">
+              <Badge tone="neutral">Applied</Badge>
+              <Button variant="ghost" size="sm" onClick={() => openIntune(change.id)}>Open in Intune</Button>
+            </div>
           </li>
         ))}
         {result.failed.map(change => (
@@ -1193,7 +1215,7 @@ function ConfirmationPage({
           {plan ? (
             <>
               <WritePlanRiskSummary assessment={run.riskAssessment} />
-              <Section title={plan.summary}>
+              <Section title={dryRun && run.agentSlug === "intune-rbac-hardener" ? "Would create" : plan.summary}>
                 <div className="divide-y divide-[var(--color-border-soft)] overflow-hidden rounded-[14px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border-soft)]">
                   {plan.actions.map((action, index) => (
                     <ActionRow key={action.id} action={action} index={index} showDiff={run.agentSlug === "intune-rbac-hardener"}
@@ -1201,6 +1223,7 @@ function ConfirmationPage({
                   ))}
                 </div>
               </Section>
+              {run.agentSlug === "intune-rbac-hardener" ? <HardenerSkipped summary={plan.summary} /> : null}
               {dryRun ? (
                 <div className="space-y-3 border-t border-[var(--color-border)] pt-5">
                   <p className="text-sm text-[var(--color-text-muted)]">Run for real reads the tenant again and prepares a fresh plan using the same settings. Review and confirmation are required before any change.</p>
@@ -1230,6 +1253,18 @@ function ConfirmationPage({
       </PageBody>
     </>
   );
+}
+
+function HardenerSkipped({ summary }: { summary: string }) {
+  const items = summary.replace(/^\d+ Intune RBAC changes proposed\.\s*/, "").match(
+    /The assignment was skipped because [^.]+\. Review its permissions before assigning it manually\.|[^.]+ already exists and was skipped\./g,
+  ) ?? [];
+  if (!items.length) return null;
+  return <Section title="Already exists, skipped">
+    <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--color-text-muted)]">
+      {items.map(item => <li key={item}>{item.trim().replace(/ already exists and was skipped\.$/, "")}</li>)}
+    </ul>
+  </Section>;
 }
 
 function TypedConfirmation({
