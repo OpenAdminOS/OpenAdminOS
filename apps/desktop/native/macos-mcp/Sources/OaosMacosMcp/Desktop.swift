@@ -35,15 +35,17 @@ final class Desktop: WireDesktop {
 
     static func standaloneAncestors(
         pid: pid_t = getpid(),
-        parentOf: (pid_t) -> pid_t? = Desktop.parentPid(of:),
-        bundleOf: (pid_t) -> String? = Desktop.bundleId(of:)
+        parentOf: ((pid_t) -> pid_t?)? = nil,
+        bundleOf: ((pid_t) -> String?)? = nil
     ) -> (pids: Set<pid_t>, bundles: [String]) {
         var pids: Set<pid_t> = []
         var bundles: [String] = []
         var current = pid
         for _ in 0..<128 {
-            guard let parent = parentOf(current), parent > 1, parent != pid, !pids.contains(parent) else { break }
-            if let bundle = bundleOf(parent) {
+            let next = parentOf != nil ? parentOf!(current) : Self.parentPid(of: current)
+            guard let parent = next, parent > 1, parent != pid, !pids.contains(parent) else { break }
+            let bundle = bundleOf != nil ? bundleOf!(parent) : Self.bundleId(of: parent)
+            if let bundle {
                 if bundle.lowercased() == AppPolicy.finder { break }
                 bundles.append(bundle)
             }
