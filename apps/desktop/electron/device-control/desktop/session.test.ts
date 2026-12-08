@@ -339,6 +339,31 @@ test("window close requires a typed review and revalidates the target", async t 
   assert.equal(f.sent.some(call => call.name === "desktop_window"), false);
 });
 
+test("window bounds and restore dispatch only after review and record the operation", async t => {
+  const f = await fixture(t);
+  const bounds = { windowId: "company", action: "set-bounds", x: -120, y: 0, width: 900, height: 600 };
+  const change = f.session.call("desktop_window", bounds);
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.match(action.name ?? "", /\(-120, 0\), 900 × 600/);
+  assert.equal(action.requiresTypedPhrase, false);
+  assert.ok(!f.sent.some(call => call.name === "desktop_window"));
+  f.interaction.decideAction(action.id, true);
+  assert.deepEqual(await change, { ok: true });
+  assert.deepEqual(f.sent.find(call => call.name === "desktop_window")?.args, bounds);
+  assert.ok(f.audit.some(event => event.details?.tool === "desktop_window" && event.details?.outcome === "confirmed" &&
+    (event.details?.windowOperation as { action?: string } | undefined)?.action === "set-bounds"));
+
+  await f.message({ scenario: { restorable: true } });
+  f.clock.advance();
+  const restore = f.session.call("desktop_window", { windowId: "company", action: "restore" });
+  const restoreAction = await until(() => f.interaction.actions.list()[0]);
+  f.interaction.decideAction(restoreAction.id, true);
+  assert.deepEqual(await restore, { ok: true });
+  assert.equal(f.sent.filter(call => call.name === "desktop_window").at(-1)?.args?.action, "restore");
+});
+
 test("displays are available in read-only mode and session disconnect stops control", async t => {
   const f = await fixture(t, "read");
   await assert.rejects(f.session.call("desktop_window", { windowId: "company", action: "minimize" }), { code: "read-only" });

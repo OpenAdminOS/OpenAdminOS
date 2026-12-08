@@ -40,6 +40,8 @@ internal sealed class AuditLog(string path)
         if (args.Get("windowId").AsString() is { } windowId && Guid.TryParseExact(windowId, "N", out _))
             entry["windowId"] = windowId;
         if (code is null && args.Get("appId").AsString() is { } appId) entry["appId"] = appId;
+        if (tool == "desktop_window" && args.Get("action").AsString() is { } action && WindowManagement.Actions.Contains(action))
+            entry["windowAction"] = action;
         if (tool == "desktop_capture" && data?["png"]?.GetValue<string>() is { } png)
         {
             try { entry["captureSha256"] = Convert.ToHexStringLower(SHA256.HashData(Convert.FromBase64String(png))); }

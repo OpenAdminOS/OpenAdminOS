@@ -122,7 +122,7 @@ internal sealed class WindowEvents : IDisposable
         const int connectState = 8; // WTSConnectState
         if (!WTSQuerySessionInformation(0, -1, connectState, out nint buffer, out int bytes)) return false;
         try { return buffer != 0 && bytes >= sizeof(int) && Marshal.ReadInt32(buffer) == 4; } // WTSDisconnected
-        finally { WTSFreeMemory(buffer); }
+        finally { if (buffer != 0) WTSFreeMemory(buffer); }
     }
 
     private void UiLoop()

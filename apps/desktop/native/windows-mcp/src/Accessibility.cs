@@ -54,6 +54,11 @@ internal sealed class Automation
         api.SetTransactionTimeout(2_000);
     }
 
+    internal static bool IsTimeout(Exception error) => error.HResult is
+        unchecked((int)0x80131505) or // UIA_E_TIMEOUT
+        unchecked((int)0x8001011F) or // RPC_E_TIMEOUT
+        unchecked((int)0x800705B4);   // HRESULT_FROM_WIN32(ERROR_TIMEOUT)
+
     internal IElement Root(nint hwnd)
     {
         api.ElementFromHandle(hwnd, out nint root);

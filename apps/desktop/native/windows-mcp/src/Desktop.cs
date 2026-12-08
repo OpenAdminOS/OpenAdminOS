@@ -47,7 +47,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             latest = null;
             throw Refusal.Stale();
         }
-        catch (Exception e) when (e is TimeoutException || e.HResult == unchecked((int)0x80131505))
+        catch (Exception e) when (Automation.IsTimeout(e))
         {
             latest = null;
             throw new Refusal("accessibility-timeout", "The target did not answer Windows Accessibility. Check the window and take a fresh snapshot before trying again.");
@@ -109,8 +109,10 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_window":
                 string action = args.Text("action", 32)!;
                 latest = null;
+                var bounds = WindowManagement.Bounds(args, action);
+                var current = Windows.Require(target.Id);
                 events!.RequireInput();
-                WindowManagement.Apply(Windows.Require(target.Id), action, WindowManagement.Bounds(args, action));
+                WindowManagement.Apply(current, action, bounds);
                 return Done();
         }
 

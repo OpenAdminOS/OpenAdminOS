@@ -425,7 +425,10 @@ export class DesktopControlSession {
     }
   }
 
-  private async confirm(helper: DesktopHelper & PermissionHelper, action: Action, snapshot?: DesktopSnapshot, element?: DesktopElement, waiting?: (message: string) => void): Promise<void> {
+  private async confirm(
+    helper: DesktopHelper & PermissionHelper, action: Action, snapshot?: DesktopSnapshot, element?: DesktopElement,
+    waiting?: (message: string) => void, windowOperation?: DesktopToolArgs["desktop_window"],
+  ): Promise<void> {
     // Batch form confirmation will need a separate review flow.
     let screenshotSha256: string | undefined;
     if (snapshot && element) {
@@ -465,8 +468,9 @@ export class DesktopControlSession {
     action.mcp = this.mcp;
     this.ensureActive();
     const details = {
-      tool: action.verb, elementRole: element?.role, elementName: element?.secure ? "Secure field" : element?.name,
-      app: action.target, screenshotSha256,
+      tool: windowOperation ? "desktop_window" : action.verb,
+      elementRole: element?.role, elementName: element?.secure ? "Secure field" : element?.name,
+      app: action.target, screenshotSha256, windowOperation,
     };
     await this.audit("action-confirmation", "requested", details);
     const outcome = await this.review(helper, async () => {
@@ -599,6 +603,7 @@ export class DesktopControlSession {
     this.ensureActive();
     if (tool === "desktop_window" && "action" in args) {
       const { action, x, y, width, height } = args;
+      const operation = { windowId, action, x, y, width, height };
       const subject = window.available && window.title ? window.title : target.name;
       const name = action === "set-bounds"
         ? `Move or resize ${subject} to (${x}, ${y}), ${width} × ${height}`
@@ -607,13 +612,13 @@ export class DesktopControlSession {
         sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
         verb: "desktop_invoke", name, requiresTypedPhrase: action === "close",
         ...(action === "close" && { typedPhrase: "CLOSE WINDOW" }),
-      }, undefined, undefined, waiting);
+      }, undefined, undefined, waiting, operation);
       const current = (await this.callHelper(helper, "desktop_list_windows", {})).find(window => window.id === windowId);
       if (!current || !(current.available || (restoring && current.restorable)) || current.elevated ||
           current.processImage !== window.processImage || current.title !== window.title) throw changed();
       await this.verifyPolicy();
       this.snapshot = undefined;
-      return this.callHelper(helper, tool, { windowId, action, x, y, width, height }, target.image);
+      return this.callHelper(helper, tool, operation, target.image);
     }
     if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
     if (tool === "desktop_snapshot" || tool === "desktop_find") {

@@ -32,6 +32,9 @@ struct AuditLog {
         entry["code"] = code
         if let key = args["windowId"] as? String, UInt32(key) != nil { entry["windowId"] = key }
         if code == nil { entry["appId"] = args["appId"] as? String }
+        if tool == "desktop_window", let action = args["action"] as? String, WindowManagement.actions.contains(action) {
+            entry["windowAction"] = action
+        }
         if tool == "desktop_capture", let png = data?["png"] as? String, let bytes = Data(base64Encoded: png) {
             entry["captureSha256"] = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         }

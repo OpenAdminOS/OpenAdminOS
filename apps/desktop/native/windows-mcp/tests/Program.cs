@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Runtime.InteropServices;
 using Oaos.WindowsMcp;
 
 const string nonce = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -10,6 +11,14 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("native accessibility timeout codes are distinguished from stale elements", () =>
+    {
+        True(Automation.IsTimeout(new TimeoutException()));
+        True(Automation.IsTimeout(new COMException("UIA", unchecked((int)0x80131505))));
+        True(Automation.IsTimeout(new COMException("RPC", unchecked((int)0x8001011F))));
+        True(Automation.IsTimeout(new COMException("Win32", unchecked((int)0x800705B4))));
+        True(!Automation.IsTimeout(new COMException("stale", unchecked((int)0x80040201))));
+    }),
     ("window bounds accept negative display coordinates and reject incomplete geometry", () =>
     {
         using var valid = JsonDocument.Parse("""{"windowId":"window","action":"set-bounds","x":-1280,"y":0,"width":1000,"height":700}""");

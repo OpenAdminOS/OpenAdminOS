@@ -1,5 +1,7 @@
 import AppKit
 import ApplicationServices
+import CoreFoundation
+import Darwin
 
 @MainActor
 final class WindowManagement {
@@ -64,6 +66,8 @@ final class WindowManagement {
             } else if let (identity, frame) = maximized[target.id], identity == target.identity {
                 try setBounds(frame, on: root, beforeChange: beforeChange)
                 maximized.removeValue(forKey: target.id)
+            } else {
+                try beforeChange()
             }
         case "maximize":
             guard let primary = Self.primaryScreen() else { throw error }
@@ -74,9 +78,11 @@ final class WindowManagement {
             }
             guard let screen else { throw error }
             let frame = Self.desktopRect(screen.visibleFrame, primaryTop: primary.frame.maxY)
+            if maximized[target.id]?.0 != target.identity {
+                if maximized.count >= 128 { maximized.removeAll() }
+                maximized[target.id] = (target.identity, target.bounds)
+            }
             try setBounds(frame, on: root, beforeChange: beforeChange)
-            if maximized.count >= 128 { maximized.removeAll() }
-            if maximized[target.id]?.0 != target.identity { maximized[target.id] = (target.identity, target.bounds) }
         case "set-bounds":
             guard let bounds else { throw Refusal.invalid }
             try setBounds(bounds, on: root, beforeChange: beforeChange)

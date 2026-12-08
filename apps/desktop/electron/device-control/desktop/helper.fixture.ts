@@ -73,7 +73,11 @@ lines.on("line", (line) => {
         process.send({ name, args, expectedImage: _meta.expectedImage });
         let result;
         switch (name) {
-          case "desktop_list_windows": result = { windows: [first, second, { ...first, id: "company-2" }] }; break;
+          case "desktop_list_windows": {
+            const target = scenario.restorable ? { ...first, title: "Not available", available: false, restorable: true } : first;
+            result = { windows: [target, second, { ...first, id: "company-2" }] };
+            break;
+          }
           case "desktop_list_displays": result = { coordinateSpace: macos ? "points" : "pixels", displays: [] }; break;
           case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage, shortcutArguments: scenario.shortcutArguments }] }; break;
           case "desktop_find":
