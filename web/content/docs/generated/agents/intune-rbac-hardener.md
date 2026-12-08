@@ -21,7 +21,7 @@ Creates safer Intune admin roles, scope tags and approval rules. A default run a
 | Preferred model | `not pinned` |
 | Minimum app version | `0.8.2-nightly.20261208092036` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-08 · `cf57b6c9` |
+| Last changed | 2026-12-08 · `d287c30c` |
 
 ## Execution
 
