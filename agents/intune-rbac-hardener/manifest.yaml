@@ -73,6 +73,7 @@ skills:
     settings:
       method: GET
       path: /deviceManagement/managedDevices
+      scopes: []
       optionalScopes: [DeviceManagementManagedDevices.Read.All]
   - id: read_device_tags
     format: graph
@@ -80,6 +81,7 @@ skills:
     settings:
       method: GET
       path: /deviceManagement/managedDevices/{id}
+      scopes: []
       optionalScopes: [DeviceManagementManagedDevices.Read.All]
   - id: read_maa_policies
     format: graph
@@ -224,7 +226,7 @@ skills:
         label: Delete approval policy
         request:
           method: DELETE
-          path: /deviceManagement/operationApprovalPolicies/{id}
+          path: /deviceManagement/operationApprovalPolicies/{operationApprovalPolicy-id}
       scopes: [DeviceManagementRBAC.ReadWrite.All]
   - id: delete_assignment
     format: write
@@ -238,7 +240,7 @@ skills:
         label: Delete role assignment
         request:
           method: DELETE
-          path: /deviceManagement/roleAssignments/{id}
+          path: /deviceManagement/roleAssignments/{deviceAndAppManagementRoleAssignment-id}
       scopes: [DeviceManagementRBAC.ReadWrite.All]
   - id: delete_tag
     format: write
@@ -252,7 +254,7 @@ skills:
         label: Delete scope tag
         request:
           method: DELETE
-          path: /deviceManagement/roleScopeTags/{id}
+          path: /deviceManagement/roleScopeTags/{roleScopeTag-id}
       scopes: [DeviceManagementRBAC.ReadWrite.All]
   - id: delete_role
     format: write
@@ -266,7 +268,7 @@ skills:
         label: Delete role
         request:
           method: DELETE
-          path: /deviceManagement/roleDefinitions/{id}
+          path: /deviceManagement/roleDefinitions/{roleDefinition-id}
       scopes: [DeviceManagementRBAC.ReadWrite.All]
   - id: summarize
     format: llm

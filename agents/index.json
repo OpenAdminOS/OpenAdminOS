@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 23,
+  "revision": 24,
   "agents": [
     {
       "id": "compliance-overview",
@@ -215,7 +215,7 @@
         "maxActions": 8
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
-      "manifestSha256": "938ea158c6a36b16d842e6e8a3ee0ede2eadbb4e2085914f1767df22ce7abdc5"
+      "manifestSha256": "c48d9c884da158707304e019af1557425ac04d3bea49582d65b3ec3f4b0f02e6"
     },
     {
       "id": "offboarding-agent",
