@@ -260,6 +260,8 @@ const isScreenshotCaptureLaunch =
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
 const captureConsentModel = "claude-sonnet-5";
 const isHardenerSettingsCapture = process.env.OPENADMINOS_HARDENER_SETTINGS_CAPTURE === "1";
+const isHardenerUndoCapture = process.env.OPENADMINOS_HARDENER_UNDO_CAPTURE === "1";
+const isHardenerUndoBeforeCapture = process.env.OPENADMINOS_HARDENER_UNDO_BEFORE === "1";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
 const redactionCaptureModel = "contoso-hosted-fixture";
@@ -1373,6 +1375,10 @@ async function runReportIssueSmoke(): Promise<void> {
 const rbacCaptureRunId = "screenshot-rbac-run";
 const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
 const rbacHardenerCaptureRunId = "screenshot-rbac-hardener-run";
+const rbacHardenerCompletedRunId = "screenshot-rbac-hardener-completed";
+const rbacHardenerUndoReviewRunId = "screenshot-rbac-hardener-undo-review";
+const rbacHardenerUndoOutcomeRunId = "screenshot-rbac-hardener-undo-outcome";
+const hardenerUndoApprovalDetail = "A second admin must approve this removal in Intune. Requests expire after 3 days.";
 const rbacHardenerDryRunId = "screenshot-rbac-hardener-planned";
 const rbacHardenerInvalidStepRunId = "screenshot-rbac-hardener-invalid-step";
 const rbacHardenerRefusalRunId = "screenshot-rbac-hardener-refusal";
@@ -1401,8 +1407,10 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   const coverageAudit = buildAudit(await contosoRbacEvidenceWithoutPim(), settings, observedAt);
   const planUrl = pathToFileURL(join(repository, "agents/intune-rbac-hardener/plan.mjs")).href;
   const hardenerFixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
-  const [{ buildPlan }, { contosoHardenerEvidence, contosoHardenerSettings }] = await Promise.all([
-    import(planUrl) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs")>,
+  const [{ buildPlan, buildUndoPlan }, { contosoHardenerEvidence, contosoHardenerSettings }] = await Promise.all([
+    import(planUrl) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs") & {
+      buildUndoPlan(evidence: Record<string, unknown>, objects: unknown[]): WritePlan;
+    }>,
     import(hardenerFixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")>,
   ]);
   const evidence = contosoHardenerEvidence();
@@ -1419,6 +1427,18 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
     if (!(error instanceof Error) || !error.message.includes("two enabled human approvers")) throw error;
     refusal = error.message;
   }
+  const role = { id: "server-operations-role", objectId: "contoso-role-id", kind: "role", displayName: "Server Operations (No Wipe)" };
+  const { policyType, policyPlatform, approverGroupIds } = plan.actions[1]!.request!.body as Record<string, unknown>;
+  const policy = { id: "maa-deviceAction", objectId: "contoso-policy-id", kind: "approvalPolicy",
+    displayName: "Require approval for Device actions", properties: { policyType, policyPlatform, approverGroupIds } };
+  const tag = { id: "servers-scope-tag", objectId: "contoso-scope-tag-id", kind: "scopeTag", displayName: "Servers" };
+  const undoPlan = isHardenerUndoCapture && !isHardenerUndoBeforeCapture ? buildUndoPlan({
+    roleDefinitions: [{ ...role, id: role.objectId, permissions: ["ManagedDevices_Read"] }], roleAssignments: [],
+    maaPolicies: [{ ...plan.actions[1]!.request!.body as object, id: policy.objectId }],
+  }, [{ ...role, properties: { allowedResourceActions: ["ManagedDevices_Read"] } }, policy, tag]) : undefined;
+  const undoRun: RunRecord = { ...baseRun, agentSlug: "intune-rbac-hardener", undoOfRunId: rbacHardenerCompletedRunId,
+    providerId: "ollama", model: "test-smoke-local-model" };
+  const [policyDelete, roleDelete] = undoPlan?.actions ?? [];
   return [
     baseRun,
     { ...baseRun, id: rbacHardenerInvalidStepRunId, agentSlug: "intune-rbac-hardener",
@@ -1434,6 +1454,24 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
       summary: plan.summary, riskAssessment: { status: "complete", flags: [] } },
     { ...baseRun, id: rbacHardenerRefusalRunId, agentSlug: "intune-rbac-hardener",
       status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
+    ...(undoPlan ? [{ ...undoRun, id: rbacHardenerUndoReviewRunId, status: "awaiting-confirmation", finishedAt: undefined,
+      summary: undoPlan.summary, plan: undoPlan, result: undefined, riskAssessment: { status: "complete", flags: [] } }, {
+      ...undoRun, id: rbacHardenerUndoOutcomeRunId, summary: "Removed 0 of 2 Intune RBAC objects. 1 already removed. 1 pending approval in Intune.",
+      result: { mode: "undo", undoOfRunId: rbacHardenerCompletedRunId,
+        completed: [], alreadyRemoved: [{ ...role, id: roleDelete!.id, name: roleDelete!.label }],
+        pendingApproval: [{ ...policy, id: policyDelete!.id, name: policyDelete!.label, detail: hardenerUndoApprovalDetail }],
+        skipped: undoPlan.skipped, failed: [], total: 2, successCount: 0, pendingApprovalCount: 1, failureCount: 0 } }] satisfies RunRecord[] : []),
+    { ...baseRun, id: rbacHardenerCompletedRunId, agentSlug: "intune-rbac-hardener",
+      status: "completed", providerId: "ollama", model: "test-smoke-local-model",
+      summary: "Applied 2 of 2 Intune RBAC changes.",
+      result: {
+        completed: [
+          { ...role, name: "Create Server Operations (No Wipe)" },
+          { ...policy, name: policy.displayName },
+        ],
+        failed: [], total: 2, successCount: 2, failureCount: 0,
+      },
+    },
   ];
 }
 
@@ -1557,6 +1595,56 @@ async function captureHardenerSettingsScreenshots(window: BrowserWindow, outDir:
     await wait("Configure Intune RBAC Hardener");
     const focused = await js("new Promise(resolve => requestAnimationFrame(() => resolve(document.activeElement?.id)))");
     if (focused !== "setting-steps") throw new Error("The failure link did not focus the hardening steps.");
+  }
+}
+
+async function captureHardenerUndoScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const outcomes = ["Change outcomes", "Create Server Operations (No Wipe)", ...(isHardenerUndoBeforeCapture ? [] : ["Undo changes"])];
+  const scenes = [
+    [rbacHardenerCompletedRunId, "outcomes", 1100, 1, outcomes],
+    ...(!isHardenerUndoBeforeCapture ? [
+      [rbacHardenerUndoReviewRunId, "undo-review", 2100, 0.68, ["Before", "After", "Deleted", "Skipped", "Scope tags can be used by profiles, apps and scripts that undo cannot check.", "DELETE 2 RBAC OBJECTS"]],
+      [rbacHardenerUndoOutcomeRunId, "undo-outcome", 1200, 1, ["Change outcomes", "Pending approval in Intune", hardenerUndoApprovalDetail, "Already removed"]],
+    ] as const : []),
+  ] as const;
+  for (const [runId, name, narrowHeight, desktopZoom, waitFor] of scenes) {
+    for (const [width, height, zoom, layout] of [[1440, 900, desktopZoom, "desktop"], [390, narrowHeight, 1, "narrow"]] as const) {
+      window.setContentSize(width, height);
+      window.webContents.setZoomFactor(zoom);
+      await runScreenshotCaptureStep(window, { kind: "route", route: `/runs/${runId}`, reducedMotion: true, waitFor: [...waitFor] });
+      await window.webContents.executeJavaScript(`(async () => {
+        const expand = document.querySelector('button[aria-label="Expand sidebar"]');
+        if (Boolean(expand) === (${width} !== 390)) (expand ?? document.querySelector('button[aria-label="Collapse sidebar"]'))?.click();
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1)
+          throw new Error("Unexpected hardener viewport: " + innerWidth + "x" + innerHeight);
+        const page = document.querySelector(".app-page-body");
+        if (!page) throw new Error("Missing hardener page body");
+        if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) throw new Error("Hardener page has horizontal overflow");
+        const bounds = page.getBoundingClientRect();
+        if (${runId === rbacHardenerUndoReviewRunId}) {
+          page.scrollTop = 0;
+          const field = document.getElementById("run-confirmation-phrase")?.getBoundingClientRect();
+          if (!field || field.top < bounds.top || field.bottom > bounds.bottom) throw new Error("Undo confirmation is outside the capture area");
+          return;
+        }
+        const heading = [...document.querySelectorAll("h2")].find(element => element.textContent.trim() === "Change outcomes");
+        const section = heading?.closest("section");
+        if (!section) throw new Error("Missing hardener outcomes section");
+        const target = page.scrollTop + section.getBoundingClientRect().top - bounds.top - 12;
+        if (target > page.scrollHeight - page.clientHeight) {
+          const spacer = document.createElement("div");
+          spacer.style.height = page.clientHeight + "px";
+          page.append(spacer);
+        }
+        page.scrollTop = target;
+        const visible = section.getBoundingClientRect();
+        if (Math.abs(visible.top - bounds.top - 12) > 1 || visible.bottom > bounds.bottom)
+          throw new Error("Hardener outcomes are outside the capture area at " + innerWidth + "px (scroll " + page.scrollTop + " of " + target + ")");
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${layout}-${name}.png`));
+    }
   }
 }
 
@@ -2094,7 +2182,9 @@ async function runScreenshotCapture(): Promise<void> {
     return;
   }
   if (isRbacCapture) {
-    await (isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots)(window, screenshotCaptureOutDir);
+    const capture = isHardenerUndoCapture ? captureHardenerUndoScreenshots
+      : isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots;
+    await capture(window, screenshotCaptureOutDir);
     app.exit(0);
     return;
   }
@@ -4661,6 +4751,7 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
   }
   if (value.runForRealOfRunId !== undefined) options.runForRealOfRunId = requireBoundedString(value.runForRealOfRunId, "startRun.runForRealOfRunId", 256);
   if (value.retryOfRunId !== undefined) options.retryOfRunId = requireBoundedString(value.retryOfRunId, "startRun.retryOfRunId", 256);
+  if (value.undoRunId !== undefined) options.undoRunId = requireBoundedString(value.undoRunId, "startRun.undoRunId", 256);
   if (value.tenantId !== undefined) {
     options.tenantId = requireBoundedString(value.tenantId, "startRun.tenantId", 256);
   }

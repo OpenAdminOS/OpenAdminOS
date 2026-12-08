@@ -49,11 +49,76 @@ describe("RunResult write confirmation", () => {
     expect(outcomes.getByText("Applied")).toBeInTheDocument();
     expect(outcomes.getByText("Failed")).toBeInTheDocument();
     expect(outcomes.getByText("Check pending approvals in Intune before retrying.")).toBeInTheDocument();
-    expect(outcomes.getByText("No automatic undo. To remove a created object, open Intune and go to Tenant administration, then Roles or Multi Admin Approval.")).toBeInTheDocument();
+    expect(outcomes.getByText("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.")).toBeInTheDocument();
     expect(outcomes.getAllByRole("button")).toHaveLength(1);
     await user.click(outcomes.getByRole("button", { name: "Open Intune admin center" }));
     expect(openExternal).toHaveBeenCalledWith("https://intune.microsoft.com/");
     expect(await screen.findByText("Open the Intune admin center in your browser and choose Tenant administration.")).toBeInTheDocument();
+  });
+
+  const undoSourceId = "contoso-original";
+  const skipped = { id: "servers-scope-tag", label: "Servers", reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." };
+
+  it.each(["tenant-1", "contoso-other"])("opens the run review first for undo in the original organization (%s)", async (activeTenantId) => {
+    const run = createAwaitingConfirmationRun({ id: undoSourceId, agentSlug: "intune-rbac-hardener",
+      status: "completed", plan: undefined, result: { completed: [
+        { id: "contoso-role", objectId: "contoso-role-id", kind: "role", name: "Create Contoso Operators" },
+      ], failed: [] } });
+    const contoso = createMockAppState().tenants[0]!;
+    const bridge = makeMockBridge({}, createMockAppState({
+      runs: [run], activeTenantId, installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })],
+      tenants: [contoso, { ...contoso, id: "contoso-other", displayName: "Contoso Other" }],
+    }));
+    renderWithAppState(<Routes>
+      <Route path="/runs/:id" element={<RunResult />} />
+      <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
+    </Routes>, { route: `/runs/${run.id}`, bridge });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Undo changes" }));
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    if (activeTenantId === run.tenantId) {
+      const review = within(await screen.findByRole("dialog", { name: "Review run" }));
+      expect(review.getByText("Contoso IT")).toBeInTheDocument();
+      await user.click(review.getByRole("button", { name: "Start run" }));
+      await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
+        undoRunId: run.id, tenantId: run.tenantId,
+      })));
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Undo can only run in Contoso IT, where the original run was applied. Switch to Contoso IT and try again.");
+      expect(bridge.startRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it("shows undo diffs, skipped objects and typed confirmation", async () => {
+    const plan = { summary: "2 Intune RBAC objects to delete. 1 skipped.", confirmationPhrase: "DELETE 2 RBAC OBJECTS", skipped: [skipped],
+      actions: ([["operationApprovalPolicies", "Contoso Approval"], ["roleDefinitions", "Contoso Operators"]] as const).map(([collection, label]) => ({
+        id: label, kind: "graph-write", label: `Delete ${label}`, severity: "destructive" as const, metadata: { before: label, after: "Deleted" },
+        request: { method: "DELETE" as const, path: `/deviceManagement/${collection}/contoso-object` },
+      })) };
+    const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", undoOfRunId: undoSourceId, plan });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findAllByText("Before")).toHaveLength(2);
+    expect(screen.getAllByText("Deleted")).toHaveLength(2);
+    expect(screen.getByRole("heading", { name: "Skipped" })).toBeInTheDocument();
+    expect(screen.getByText(skipped.label).closest("li")).toHaveTextContent(skipped.reason);
+    expect(screen.getByText(plan.confirmationPhrase)).toBeInTheDocument();
+  });
+
+  it("shows deleted and already removed objects and pending approvals for a completed undo", async () => {
+    const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", undoOfRunId: undoSourceId,
+      status: "completed", plan: undefined, result: { mode: "undo", completed: [{ id: "contoso-role", name: "Delete Contoso Operators" }],
+        alreadyRemoved: [{ id: "contoso-assignment", name: "Delete Contoso Assignment" }],
+        pendingApproval: [{ id: "contoso-policy", name: "Delete Contoso Approval" }], skipped: [skipped], failed: [] } });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const outcomes = within(await screen.findByRole("region", { name: "Change outcomes" }));
+    expect(outcomes.getByText("Deleted")).toBeInTheDocument();
+    expect(outcomes.getByText("Already removed")).toBeInTheDocument();
+    expect(outcomes.getByText("Pending approval in Intune")).toBeInTheDocument();
+    expect(outcomes.getByText("A second admin must approve this removal in Intune. Requests expire after 3 days.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo changes" })).not.toBeInTheDocument();
   });
 
   it("requires danger acknowledgement and the exact phrase, and marks the affected action", async () => {

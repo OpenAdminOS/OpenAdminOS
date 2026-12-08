@@ -179,7 +179,7 @@ export default function AgentDetail({
   const [uninstalling, setUninstalling] = useState(false);
   const [requestedScopes, setRequestedScopes] = useState<RequestedScope[]>([]);
   const [pendingRunChoice, setPendingRunChoice] = useState<
-    { dryRun?: boolean; runForRealOfRunId?: string; retryOfRunId?: string; tenantId?: string; providerId?: ProviderId; model?: string; modelFit?: ModelFitIssue; safeguards?: { onDevice: boolean }; expectedProviderDestination?: string; destinationFailed?: true; startRefused?: true } | null
+    { dryRun?: boolean; runForRealOfRunId?: string; retryOfRunId?: string; undoRunId?: string; tenantId?: string; providerId?: ProviderId; model?: string; modelFit?: ModelFitIssue; safeguards?: { onDevice: boolean }; expectedProviderDestination?: string; destinationFailed?: true; startRefused?: true } | null
   >(null);
   const consumedStartRunOnOpen = useRef(false);
   const resumedIntentRef = useRef<string | null>(null);
@@ -242,6 +242,7 @@ export default function AgentDetail({
     dryRun?: boolean;
     runForRealOfRunId?: string;
     retryOfRunId?: string;
+    undoRunId?: string;
     tenantId?: string;
     providerId?: ProviderId;
     model?: string;
@@ -279,6 +280,7 @@ export default function AgentDetail({
           ...(choice?.dryRun ? { dryRun: true } : {}),
           ...(choice?.runForRealOfRunId ? { runForRealOfRunId: choice.runForRealOfRunId } : {}),
           ...(choice?.retryOfRunId ? { retryOfRunId: choice.retryOfRunId } : {}),
+          ...(choice?.undoRunId ? { undoRunId: choice.undoRunId } : {}),
           ...(choice?.tenantId ? { tenantId: choice.tenantId } : {}),
           ...(choice?.providerId ? { providerId: choice.providerId } : {}),
           ...(choice?.model ? { model: choice.model } : {}),
@@ -320,6 +322,7 @@ export default function AgentDetail({
     // Run again passes the original run's provider and model.
     const runChoice = (location.state as { runChoice?: RerunChoice } | null)?.runChoice;
     queueRunPreflight({
+      ...(runChoice?.undoRunId ? { undoRunId: runChoice.undoRunId, tenantId: runChoice.tenantId } : {}),
       ...(runChoice?.providerId ? { providerId: runChoice.providerId } : {}),
       ...(typeof runChoice?.model === "string" ? { model: runChoice.model } : {}),
       ...(runChoice?.modelFit ? { modelFit: runChoice.modelFit } : {}),
@@ -344,7 +347,7 @@ export default function AgentDetail({
     resumedIntentRef.current = resumed.createdAt;
     navigate(location.pathname, { replace: true, state: null });
     const restoredTenantId = resumed.tenantId
-      ? state.tenants.some((tenant) => tenant.id === resumed.tenantId)
+      ? resumed.undoRunId || state.tenants.some((tenant) => tenant.id === resumed.tenantId)
         ? resumed.tenantId
         : state.activeTenantId
       : undefined;
@@ -360,6 +363,7 @@ export default function AgentDetail({
       ...(resumed.providerId ? { providerId: resumed.providerId } : {}),
       ...(resumed.model ? { model: resumed.model } : {}),
       ...(resumed.retryOfRunId ? { retryOfRunId: resumed.retryOfRunId } : {}),
+      ...(resumed.undoRunId ? { undoRunId: resumed.undoRunId } : {}),
       ...(resumed.modelFit ? { modelFit: resumed.modelFit } : {}),
       ...(resumed.safeguards ? { safeguards: resumed.safeguards } : {}),
     });
@@ -425,6 +429,7 @@ export default function AgentDetail({
     dryRun?: boolean;
     runForRealOfRunId?: string;
     retryOfRunId?: string;
+    undoRunId?: string;
     tenantId?: string;
     providerId?: ProviderId;
     model?: string;
@@ -453,11 +458,12 @@ export default function AgentDetail({
         ? { providerId: pendingEndpoint.id, model: pendingModel, expectedOllamaCloud: isRemoteBackedModel(pendingEndpoint, pendingModel) }
         : undefined;
       const options =
-        choice && (choice.dryRun || choice.runForRealOfRunId || choice.retryOfRunId || choice.tenantId || choice.providerId || choice.model || fitLike || reviewedOllama)
+        choice && (choice.dryRun || choice.runForRealOfRunId || choice.retryOfRunId || choice.undoRunId || choice.tenantId || choice.providerId || choice.model || fitLike || reviewedOllama)
           ? {
               ...(choice.dryRun ? { dryRun: true } : {}),
               ...(choice.runForRealOfRunId ? { runForRealOfRunId: choice.runForRealOfRunId } : {}),
               ...(choice.retryOfRunId ? { retryOfRunId: choice.retryOfRunId } : {}),
+              ...(choice.undoRunId ? { undoRunId: choice.undoRunId } : {}),
               ...pinTenant,
               // A model on this device is checked again by the host before the run is admitted.
               // Decided by the provider this review shows, so a provider picked in setup sets it too.
@@ -1191,8 +1197,8 @@ export default function AgentDetail({
           open={pendingRunChoice !== null}
           dryRun={pendingRunChoice?.dryRun === true}
           agent={agent}
-          settingsCheckSlug={preview?.settingsPrecheck ? agent.slug : undefined}
-          settingsCheckLoading={agent.mode === "write" && agent.execution?.kind === "script" && previewLoading}
+          settingsCheckSlug={preview?.settingsPrecheck && !pendingRunChoice?.undoRunId ? agent.slug : undefined}
+          settingsCheckLoading={!pendingRunChoice?.undoRunId && agent.mode === "write" && agent.execution?.kind === "script" && previewLoading}
           settingsCheckValues={runSettings}
           onFixSettings={field => {
             setPendingRunChoice(null);
@@ -1249,6 +1255,7 @@ export default function AgentDetail({
               createPendingIntent({
                 kind: "agent-run",
                 slug: agent.slug,
+                ...(choice.undoRunId ? { undoRunId: choice.undoRunId, tenantId: choice.tenantId } : {}),
                 ...(choice.dryRun ? { dryRun: true } : {}),
                 ...(choice.providerId ? { providerId: choice.providerId } : {}),
                 ...(choice.model ? { model: choice.model } : {}),
@@ -2841,6 +2848,8 @@ function modelFitForIntent(issue: ModelFitIssue): ModelFitIssue {
 
 /** What Run again keeps from the original run when it opens the preflight. */
 export interface RerunChoice {
+  undoRunId?: string;
+  tenantId?: string;
   providerId?: ProviderId;
   model?: string;
   /** Set by Run with <provider> on a run the local model could not fit (mockup 36, section F). */

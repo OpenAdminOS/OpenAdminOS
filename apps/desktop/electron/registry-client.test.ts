@@ -180,7 +180,7 @@ describe("registry source validation", () => {
         assert.ok(entry, `Missing ${id} from the official catalog`);
         const earlierSummary = entryToRegistrySummary(entry, "0.8.2-nightly.20261204181020");
         assert.equal(earlierSummary.compatibility?.supported, id === "intune-rbac-auditor", id);
-        const summary = entryToRegistrySummary(entry, "0.8.2-nightly.20261208092036");
+        const summary = entryToRegistrySummary(entry, "0.8.2-nightly.20261208120000");
         assert.equal(summary.compatibility?.supported, true, id);
       }
     } finally {

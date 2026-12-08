@@ -744,6 +744,7 @@ export type RunStatus =
   | "cancelled";
 
 export interface StartRunOptions {
+  undoRunId?: string;
   /** Plan a write agent without permitting any apply or external mutation. */
   dryRun?: boolean;
   /** Start fresh from a completed dry run using its host-owned input snapshot. */
@@ -1051,6 +1052,7 @@ export interface RunLogRecord {
 }
 
 export interface RunRecord {
+  undoOfRunId?: string;
   dryRun?: boolean;
   /** Input settings saved at queue time for a fresh run after a dry run. */
   inputSettings?: Record<string, unknown>;
@@ -5171,6 +5173,7 @@ export interface WritePlan {
   summary: string;
   confirmationPhrase: string;
   actions: WriteAction[];
+  skipped?: Array<{ id: string; label: string; reason: string }>;
 }
 
 export interface WritePlanRiskFlag {

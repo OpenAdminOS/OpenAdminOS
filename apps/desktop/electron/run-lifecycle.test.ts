@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RunRecord, RunLlmApi, AgentSummary, GraphRequestInput } from "@openadminos/agent-sdk";
-import { RunService, type RunPersistedState, type RunServiceHost } from "./runs.js";
+import { OrganizationBoundaryError, RunService, type RunPersistedState, type RunServiceHost } from "./runs.js";
 
 function deferred() {
   let resolve!: () => void;
@@ -621,4 +621,31 @@ it('saves an unrelated run failure without waiting on provider discovery', async
   await h.service.persistRunSnapshot(failed);
   assert.equal(h.state().runs.find((run) => run.id === 'r3')?.status, 'failed');
   assert.equal(listed, 0);
+});
+
+it("starts hardener undo only in the original organization with recorded objects", async () => {
+  const h = harness();
+  const agent = { id: "intune-rbac-hardener", slug: "intune-rbac-hardener", name: "Intune RBAC Hardener",
+    mode: "write", version: "1.0.0", installedAt: new Date().toISOString(), description: "Harden Contoso RBAC",
+    category: "devices", tier: "agent", requiresEntraTier: "free", scopes: [], author: { name: "Contoso" } } satisfies AgentSummary;
+  const object = { id: "contoso-role", objectId: "contoso-role-id", kind: "role", displayName: "Contoso Operators" };
+  const legacy = { id: "contoso-old-role", name: "Contoso Legacy Operators" };
+  const original: RunRecord = { id: "contoso-original", agentSlug: agent.slug, status: "completed", tenantId: "contoso",
+    providerId: "ollama", model: "test", queuedAt: new Date().toISOString(), steps: [], logs: [],
+    result: { completed: [object, legacy] } };
+  const old = { ...original, id: "contoso-legacy", result: { completed: [legacy] } };
+  Object.assign(h.host, { appVersion: "0.8.2", listProviders: async () => [{ id: "ollama", status: "connected", models: ["test"], isLocal: true }],
+    providerCanRun: () => true, buildLlm: async () => new Promise(() => {}) });
+  await h.host.write({ ...h.state(), installedAgents: [agent], runs: [original, old], activeTenantId: "contoso-other",
+    tenants: [{ id: "contoso", displayName: "Contoso" }, { id: "contoso-other", displayName: "Contoso Other" }] as RunPersistedState["tenants"] });
+  const start = (undoRunId: string, tenantId?: string) => h.service.startRun(agent.slug, { undoRunId, tenantId });
+  const boundary = (error: unknown) => error instanceof OrganizationBoundaryError && /Undo can only run in Contoso,/.test(error.message);
+  await assert.rejects(start(original.id), boundary);
+  await h.host.write({ ...h.state(), activeTenantId: "contoso" });
+  await assert.rejects(start(original.id, "contoso-other"), boundary);
+  await assert.rejects(start(old.id),
+    { message: "This run was applied before undo was available. Remove its objects in Intune under Tenant administration." });
+  const undo = await start(original.id);
+  assert.deepEqual([undo.tenantId, undo.undoOfRunId], [original.tenantId, original.id]);
+  assert.deepEqual(undo.inputSettings, { __undoRunId: original.id, __undoObjects: [object] });
 });

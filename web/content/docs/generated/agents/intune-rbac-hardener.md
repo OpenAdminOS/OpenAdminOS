@@ -13,15 +13,15 @@ Creates safer Intune admin roles, scope tags and approval rules. A default run a
 | Field | Value |
 | --- | --- |
 | Agent ID | `intune-rbac-hardener` |
-| Version | `0.1.3` |
+| Version | `0.1.4` |
 | Mode | `write` |
 | Tier | `agent` |
 | Category | `devices` |
 | Required Entra tier | `free` |
 | Preferred model | `not pinned` |
-| Minimum app version | `0.8.2-nightly.20261208092036` |
+| Minimum app version | `0.8.2-nightly.20261208120000` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-08 · `8039cd22` |
+| Last changed | 2026-12-08 · `99b64910` |
 
 ## Execution
 
@@ -35,6 +35,7 @@ This agent runs `agent.mjs` inside the experimental `mxc` sandbox. The Graph and
 | Read roleAssignments | `GET /deviceManagement/roleAssignments` | `DeviceManagementRBAC.Read.All` |
 | Read role assignment details | `GET /deviceManagement/roleAssignments/{id}` | `DeviceManagementRBAC.Read.All` |
 | Read scopeTags | `GET /deviceManagement/roleScopeTags` | `DeviceManagementRBAC.Read.All` |
+| Read scope tag assignments | `GET /deviceManagement/roleScopeTags/{id}/assignments` | `DeviceManagementRBAC.Read.All` |
 | Read maaPolicies | `GET /deviceManagement/operationApprovalPolicies` | `DeviceManagementRBAC.Read.All` |
 | Read entraAssignments | `GET /roleManagement/directory/roleAssignments` | `RoleManagement.Read.Directory` |
 | Read entraDefinitions | `GET /roleManagement/directory/roleDefinitions` | `RoleManagement.Read.Directory` |
@@ -62,6 +63,9 @@ At most 8 actions per run (manifest limit). Plans above the limit fail before co
 | Create tag | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
 | Create auto assignment | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
 | Create policy | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
+| Delete approval policy | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
+| Delete role assignment | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
+| Delete role | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
 
 Write agents always pause for confirmation in OpenAdminOS. Destructive operations require the typed confirmation phrase shown by the app.
 
