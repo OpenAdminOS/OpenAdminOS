@@ -272,12 +272,15 @@ async function undoFixture(policyReply: () => unknown = () => undefined, roleRep
   ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
   const rows = new Map<string, unknown>([
     ["roleDefinitions", { value: [role] }], ["roleAssignments", { value: [assignment] }],
-    [`roleAssignments/${assignment.id}`, assignment], ["roleScopeTags", { value: [tag] }],
-    [`roleScopeTags/${tag.id}/assignments`, { value: [] }], ["managedDevices", { value: [] }],
+    [`roleAssignments/${assignment.id}`, assignment],
     ["operationApprovalPolicies", { value: [policy] }],
   ]);
   const graph = { async request(input: GraphRequestInput) {
-    if (input.method === "GET") return rows.get(input.path.replace("/deviceManagement/", ""));
+    if (input.method === "GET") {
+      const path = input.path.replace("/deviceManagement/", "");
+      assert.ok(rows.has(path), `Unexpected undo read: ${input.path}`);
+      return rows.get(path);
+    }
     writes.push(input);
     if (input.path.endsWith(policy.id)) return policyReply();
     if (input.path.endsWith(role.id)) return roleReply();
@@ -312,10 +315,10 @@ for (const label of ["completed", "accepted", "approval error"] as const) {
     };
     assert.deepEqual(writes, [
       "operationApprovalPolicies/contoso-policy", "roleAssignments/contoso-assignment",
-      "roleScopeTags/contoso-tag", "roleDefinitions/contoso-role",
+      "roleDefinitions/contoso-role",
     ].map(path => ({ method: "DELETE", path: `/deviceManagement/${path}` })));
     assert.deepEqual(completed.map(change => change.kind),
-      label === "completed" ? ["approvalPolicy", "assignment", "scopeTag", "role"] : ["assignment", "scopeTag", "role"]);
+      label === "completed" ? ["approvalPolicy", "assignment", "role"] : ["assignment", "role"]);
     assert.deepEqual(failed, []);
     assert.deepEqual(pendingApproval.map(change => [change.objectId, change.kind, change.detail]), label === "completed" ? [] : [
       ["contoso-policy", "approvalPolicy", "A second admin must approve this removal in Intune. Requests expire after 3 days."],

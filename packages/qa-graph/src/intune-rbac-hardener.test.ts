@@ -193,13 +193,15 @@ describe("Intune RBAC undo plans", () => {
     { ...assignment, kind: "assignment", properties: { roleDefinitionId: role.id, roleScopeTagIds: [tag.id] } },
     { ...policy, kind: "approvalPolicy", properties: { policyType: policy.policyType } },
   ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
-  const evidence = { roleDefinitions: [role], roleAssignments: [assignment], scopeTags: [tag], maaPolicies: [policy], devices: [] };
+  const evidence = { roleDefinitions: [role], roleAssignments: [assignment], maaPolicies: [policy] };
 
-  it("deletes in reverse dependency order and removes auto-assignment with its tag", () => {
+  it("deletes in reverse dependency order and skips created scope tags", () => {
     const plan = buildUndoPlan(evidence, objects);
     assert.deepEqual(plan.actions.map(action => [action.id, action.request?.method, action.severity, action.metadata?.after]),
-      [policy, assignment, tag, role].map(row => [`undo-${row.id}`, "DELETE", "destructive", "Deleted"]));
-    assert.equal(plan.confirmationPhrase, "DELETE 4 RBAC OBJECTS");
+      [policy, assignment, role].map(row => [`undo-${row.id}`, "DELETE", "destructive", "Deleted"]));
+    assert.equal(plan.confirmationPhrase, "DELETE 3 RBAC OBJECTS");
+    assert.deepEqual(plan.skipped, [{ id: tag.id, label: tag.displayName,
+      reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." }]);
   });
 
   for (const [changes, id, label, reason] of [
@@ -208,21 +210,14 @@ describe("Intune RBAC undo plans", () => {
     [{ maaPolicies: [{ ...policy, policyType: "script" }] }, policy.id, policy.displayName, "Policy settings changed since this run."],
     [{ roleDefinitions: [{ ...role, permissions: [] }] }, role.id, role.displayName, "Role permissions or scope tags changed since this run."],
     [{ roleAssignments: [{ ...assignment, members: [approverGroup] }] }, assignment.id, assignment.displayName, "Role assignment settings changed since this run."],
-    [{ scopeTags: [{ ...tag, assignments: [] }] }, tag.id, tag.displayName, "Scope tag auto-assignments changed since this run."],
     [{ roleAssignments: [assignment, { ...assignment, id: "contoso-other-assignment", roleScopeTagIds: [] }] },
       role.id, role.displayName, "Role has assignments other than the one this run created."],
-    [{ roleDefinitions: [role, { ...role, id: "contoso-other-role", roleScopeTagIds: [tag.id] }] },
-      tag.id, tag.displayName, "Still referenced by another Intune role."],
-    [{ roleAssignments: [assignment, { ...assignment, id: "contoso-other-assignment", roleDefinitionId: "contoso-other-role" }] },
-      tag.id, tag.displayName, "Still referenced by an Intune role assignment."],
-    [{ devices: [{ id: "contoso-device", roleScopeTagIds: [tag.id] }] }, tag.id, tag.displayName, "Still assigned to managed devices."],
-    [{ deviceTagsIncomplete: true }, tag.id, tag.displayName, "Could not verify whether managed devices still use this scope tag."],
   ] as const) {
     it(`skips unsafe deletions: ${reason}`, () => {
       const plan = buildUndoPlan({ ...evidence, ...changes }, objects);
       assert.ok(plan.skipped?.some(item => item.id === id && item.label === label && item.reason === reason));
       assert.ok(!plan.actions.some(action => action.id === `undo-${id}`));
-      assert.equal(plan.actions.length, id === assignment.id ? 1 : 3);
+      assert.equal(plan.actions.length, id === assignment.id ? 1 : 2);
       assert.equal(plan.confirmationPhrase, `DELETE ${plan.actions.length} RBAC OBJECTS`);
     });
   }

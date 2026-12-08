@@ -139,10 +139,7 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
       const pending = await ctx.step(label, description, async () => {
         if (!ctx.realWrites) return false;
         if (request?.method !== "DELETE") throw new Error("The reviewed undo deletion is missing. Start the undo again.");
-        if (remainingAssignments.some(assignment =>
-          (kind === "role" && assignment.properties?.roleDefinitionId === objectId) ||
-          (kind === "scopeTag" && (assignment.properties?.roleScopeTagIds as string[] | undefined)?.includes(objectId))
-        )) {
+        if (kind === "role" && remainingAssignments.some(assignment => assignment.properties?.roleDefinitionId === objectId)) {
           throw new Error("A related role assignment could not be removed. Review its error before starting the undo again.");
         }
         try {

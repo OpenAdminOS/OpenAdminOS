@@ -1433,7 +1433,6 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   const undoPlan = isHardenerUndoCapture && !isHardenerUndoBeforeCapture ? buildUndoPlan({
     roleDefinitions: [{ ...role, id: role.objectId, permissions: ["ManagedDevices_Read"] }], roleAssignments: [],
     maaPolicies: [{ ...plan.actions[1]!.request!.body as object, id: policy.objectId }],
-    scopeTags: [{ id: tag.objectId, displayName: tag.displayName, assignments: [] }], devices: [{ roleScopeTagIds: [tag.objectId] }],
   }, [{ ...role, properties: { allowedResourceActions: ["ManagedDevices_Read"] } }, policy, tag]) : undefined;
   const undoRun: RunRecord = { ...baseRun, agentSlug: "intune-rbac-hardener", undoOfRunId: rbacHardenerCompletedRunId,
     providerId: "ollama", model: "test-smoke-local-model" };
@@ -1602,7 +1601,7 @@ async function captureHardenerUndoScreenshots(window: BrowserWindow, outDir: str
   const scenes = [
     [rbacHardenerCompletedRunId, "outcomes", 1100, 1, outcomes],
     ...(!isHardenerUndoBeforeCapture ? [
-      [rbacHardenerUndoReviewRunId, "undo-review", 2100, 0.68, ["Before", "After", "Deleted", "Skipped", "Still assigned to managed devices.", "DELETE 2 RBAC OBJECTS"]],
+      [rbacHardenerUndoReviewRunId, "undo-review", 2100, 0.68, ["Before", "After", "Deleted", "Skipped", "Scope tags can be used by profiles, apps and scripts that undo cannot check.", "DELETE 2 RBAC OBJECTS"]],
       [rbacHardenerUndoOutcomeRunId, "undo-outcome", 1200, 1, ["Change outcomes", "Pending approval in Intune", hardenerUndoApprovalDetail, "Deleted"]],
     ] as const : []),
   ] as const;

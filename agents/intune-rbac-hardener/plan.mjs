@@ -41,12 +41,11 @@ export async function planFromTenant(request, settings, details) {
 const undoCollections = {
   approvalPolicy: "maaPolicies",
   assignment: "roleAssignments",
-  scopeTag: "scopeTags",
   role: "roleDefinitions",
 };
 const undoId = id => typeof id === "string" && /^[a-z0-9_-]+$/i.test(id);
 const undoEntries = objects => (Array.isArray(objects) ? objects : []).filter(entry =>
-  undoId(entry?.objectId) && (Object.hasOwn(undoCollections, entry.kind) || entry.kind === "scopeTagAssignment"));
+  undoId(entry?.objectId) && (Object.hasOwn(undoCollections, entry.kind) || entry.kind === "scopeTag"));
 
 export function isUndoSettings(settings) {
   return typeof settings?.__undoRunId === "string" && settings.__undoRunId.length > 0;
@@ -95,7 +94,7 @@ export async function undoEvidenceFromTenant(request, undoObjects) {
   if (kinds.has("approvalPolicy")) {
     evidence.maaPolicies = await collection("maaPolicies", "Multi Admin Approval policies");
   }
-  if (kinds.has("role") || kinds.has("assignment") || kinds.has("scopeTag")) {
+  if (kinds.has("role") || kinds.has("assignment")) {
     evidence.roleDefinitions = await collection("roleDefinitions", "role definitions");
     const assignments = await collection("roleAssignments", "role assignments");
     try {
@@ -108,33 +107,6 @@ export async function undoEvidenceFromTenant(request, undoObjects) {
       });
     } catch {
       throw readIncomplete("role assignments");
-    }
-  }
-  if (kinds.has("scopeTag")) {
-    const scopeTags = await collection("scopeTags", "scope tags");
-    const targetIds = new Set(entries.filter(entry => entry.kind === "scopeTag").map(entry => entry.objectId));
-    evidence.scopeTags = await undoBatch(scopeTags, async tag => {
-      if (!targetIds.has(tag.id)) return tag;
-      try {
-        const assignments = await undoPages(request, `${PATHS.tag}/${tag.id}/assignments`, {});
-        return { ...tag, assignments };
-      } catch {
-        return { ...tag, assignments: undefined };
-      }
-    });
-    const [path, scopes] = SOURCES.devices;
-    try {
-      const devices = await undoPages(request, path, { $select: "id,deviceName" }, scopes, 1000);
-      evidence.devices = await undoBatch(devices, async device => {
-        if (Array.isArray(device.roleScopeTagIds)) return device;
-        const detail = await request({
-          method: "GET", path: `${path}/${device.id}`, query: { $select: "id,roleScopeTagIds" },
-        }, scopes);
-        if (detail?.id !== device.id || !Array.isArray(detail?.roleScopeTagIds)) throw readIncomplete("device scope tags");
-        return detail;
-      });
-    } catch {
-      evidence.deviceTagsIncomplete = true;
     }
   }
   return evidence;
@@ -150,10 +122,10 @@ const lower = value => typeof value === "string" ? value.toLowerCase() : value;
 const displayList = values => stringList(values).toSorted().join(", ") || "None";
 const policyType = policy => policy.policySet?.policyType ?? policy.policyType;
 const policyPlatform = policy => policy.policySet?.policyPlatform ?? policy.policyPlatform;
-const assignedGroup = assignment => assignment?.target?.groupId ?? assignment?.targetGroupId;
-const referencesTag = (row, id) => stringList(row.roleScopeTagIds).includes(id);
-
-function undoSkipReason(entry, live, evidence, autoAssignment, plannedDeleteIds, runCreatedAssignmentIds) {
+function undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssignmentIds) {
+  if (entry.kind === "scopeTag") {
+    return "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags.";
+  }
   if (!live) return "Already removed in Intune.";
   if (typeof live.displayName !== "string" || typeof entry.displayName !== "string" ||
       live.displayName.trim() !== entry.displayName.trim()) {
@@ -176,24 +148,6 @@ function undoSkipReason(entry, live, evidence, autoAssignment, plannedDeleteIds,
         return "Role assignment settings changed since this run.";
       }
       break;
-    case "scopeTag": {
-      if (!Array.isArray(live.assignments)) return "Scope tag assignments could not be verified.";
-      const group = autoAssignment?.properties?.groupId;
-      if (!sameList(live.assignments.map(assignedGroup), group ? [group] : [], lower)) {
-        return "Scope tag auto-assignments changed since this run.";
-      }
-      if (evidence.roleDefinitions.some(role => !plannedDeleteIds.has(role.id) && referencesTag(role, entry.objectId))) {
-        return "Still referenced by another Intune role.";
-      }
-      if (evidence.roleAssignments.some(assignment => !plannedDeleteIds.has(assignment.id) && referencesTag(assignment, entry.objectId))) {
-        return "Still referenced by an Intune role assignment.";
-      }
-      if (evidence.deviceTagsIncomplete || !Array.isArray(evidence.devices)) {
-        return "Could not verify whether managed devices still use this scope tag.";
-      }
-      if (evidence.devices.some(device => referencesTag(device, entry.objectId))) return "Still assigned to managed devices.";
-      break;
-    }
     case "role": {
       const expectedTags = properties.roleScopeTagIds;
       const tagsMatch = expectedTags !== undefined
@@ -220,8 +174,6 @@ function undoBefore(kind, live) {
       return `Approval policy: ${live.displayName}\nType: ${policyType(live)}\nPlatform: ${policyPlatform(live)}\nApprover groups: ${displayList(live.approverGroupIds)}`;
     case "assignment":
       return `Role assignment: ${live.displayName}\nRole: ${assignmentRoleId(live)}\nMember groups: ${displayList(live.members)}\nScope groups: ${displayList(live.resourceScopes)}\nScope tags: ${displayList(live.roleScopeTagIds)}`;
-    case "scopeTag":
-      return `Scope tag: ${live.displayName}\nAuto-assigned groups: ${displayList(live.assignments.map(assignedGroup))}`;
     case "role":
       return `Role: ${live.displayName}\nPermissions: ${displayList(permissionsFor(live))}\nScope tags: ${displayList(live.roleScopeTagIds)}`;
   }
@@ -230,21 +182,18 @@ function undoBefore(kind, live) {
 export function buildUndoPlan(evidence, undoObjects, details) {
   const entries = undoEntries(undoObjects);
   const order = Object.keys(undoCollections);
-  const deletable = entries.filter(entry => Object.hasOwn(undoCollections, entry.kind))
-    .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
-  if (!deletable.length) {
+  const ordered = entries.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  if (!ordered.length) {
     refuse("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.");
   }
   const plannedDeleteIds = new Set();
   const runCreatedAssignmentIds = new Set(entries.filter(entry => entry.kind === "assignment").map(entry => entry.objectId));
   const actions = [];
   const skipped = [];
-  for (const entry of deletable) {
+  for (const entry of ordered) {
     const key = undoCollections[entry.kind];
-    const live = evidence[key].find(row => row.id === entry.objectId);
-    const autoAssignment = entry.kind === "scopeTag" && entries.find(row =>
-      row.kind === "scopeTagAssignment" && row.properties?.scopeTagId === entry.objectId);
-    const reason = undoSkipReason(entry, live, evidence, autoAssignment, plannedDeleteIds, runCreatedAssignmentIds);
+    const live = key ? evidence[key].find(row => row.id === entry.objectId) : undefined;
+    const reason = undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssignmentIds);
     if (reason) {
       skipped.push({ id: entry.id, label: entry.displayName ?? entry.name, reason });
       continue;
@@ -252,11 +201,11 @@ export function buildUndoPlan(evidence, undoObjects, details) {
     plannedDeleteIds.add(entry.objectId);
     const description = entry.kind === "approvalPolicy"
       ? "Deleting an approval policy may require Multi Admin Approval in Intune. Requests expire after 3 days."
-      : autoAssignment ? "Deleting this scope tag also removes its auto-assignment." : undefined;
+      : undefined;
     actions.push({
       id: `undo-${entry.id}`,
       kind: "graph-write",
-      label: `Delete ${live.displayName}${entry.kind === "scopeTag" ? " scope tag" : ""}`,
+      label: `Delete ${live.displayName}`,
       ...(description ? { description } : {}),
       severity: "destructive",
       metadata: { before: undoBefore(entry.kind, live), after: "Deleted", undoKind: entry.kind,

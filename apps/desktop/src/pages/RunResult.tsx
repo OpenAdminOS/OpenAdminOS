@@ -737,7 +737,7 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
           {isUndo
             ? "Reviewed Intune RBAC removals were processed. Pending approvals can be completed in Intune under Tenant administration, Multi Admin Approval."
             : canUndo
-              ? "Undo reads each created object from Intune again and requires review and typed confirmation before deleting anything."
+              ? "Undo checks eligible objects in Intune and requires review and typed confirmation before deleting anything."
               : "This run was applied before undo was available. Remove its objects in Intune under Tenant administration."}
         </p>
         <div className="flex flex-wrap items-center gap-2">
