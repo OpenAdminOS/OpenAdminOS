@@ -406,6 +406,7 @@ export default function AgentDetail({
       if (updateRetry.current) queueRunPreflight(updateRetry.current);
       updateRetry.current = null;
     } catch (error) {
+      updateRetry.current = null;
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setUpdating(false);
