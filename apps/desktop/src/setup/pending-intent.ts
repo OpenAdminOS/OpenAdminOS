@@ -19,6 +19,7 @@ export type PendingIntent =
       kind: "agent-run";
       slug: string;
       retryOfRunId?: string;
+      undoRunId?: string;
       dryRun?: boolean;
       runForRealOfRunId?: string;
       tenantId?: string;
@@ -114,6 +115,7 @@ function isPendingIntent(value: unknown): value is PendingIntent {
         (value.dryRun === undefined || typeof value.dryRun === "boolean") &&
         (value.runForRealOfRunId === undefined || isBoundedString(value.runForRealOfRunId, 256)) &&
         (value.retryOfRunId === undefined || isBoundedString(value.retryOfRunId, 256)) &&
+        (value.undoRunId === undefined || isBoundedString(value.undoRunId, 256)) &&
         (value.modelFit === undefined || isModelFitIssue(value.modelFit)) &&
         (value.safeguards === undefined || (isRecord(value.safeguards) && typeof value.safeguards.onDevice === "boolean" && onlyKnownKeys(value.safeguards, ["onDevice"]))) &&
         onlyKnownKeys(value, [
@@ -125,6 +127,7 @@ function isPendingIntent(value: unknown): value is PendingIntent {
           "modelFit",
           "safeguards",
           "retryOfRunId",
+          "undoRunId",
           "dryRun",
           "runForRealOfRunId",
           "returnTo",

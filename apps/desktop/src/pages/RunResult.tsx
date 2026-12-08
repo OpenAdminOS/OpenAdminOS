@@ -402,14 +402,12 @@ function RunResultPage({ run }: { run: RunRecord }) {
           }
         : {})}
       onCancel={() => cancelRun(run.id)}
-      onStartUndo={async () => {
-        const nextRun = await startRun("intune-rbac-hardener", {
+      onStartUndo={() => {
+        openRerunPreflight(run.agentSlug, {
+          ...ownRerunChoice,
           undoRunId: run.id,
-          ...(run.tenantId ? { tenantId: run.tenantId } : {}),
-          ...(run.providerId ? { providerId: run.providerId } : {}),
-          ...(run.model ? { model: run.model } : {}),
+          tenantId: run.tenantId,
         });
-        navigate(`/runs/${nextRun.id}`);
       }}
       onRetargetCurrent={() => {
         if (!run.officeContext) {
@@ -501,7 +499,7 @@ function RunPage({
   onBack: () => void;
   onRerun: () => void;
   onCancel: () => Promise<RunRecord>;
-  onStartUndo: () => Promise<void>;
+  onStartUndo: () => void;
   onRetargetCurrent: () => void;
 }) {
   const navigate = useNavigate();
@@ -704,29 +702,20 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
   run: RunRecord;
   activeTenantId: string | undefined;
   organizationName: string;
-  onStartUndo: () => Promise<void>;
+  onStartUndo: () => void;
 }) {
   const toast = useToast();
-  const [undoing, setUndoing] = useState(false);
   const [undoError, setUndoError] = useState<string | null>(null);
   const isUndo = result.mode === "undo" || Boolean(run.undoOfRunId);
   const canUndo = !isUndo && !run.dryRun && run.status === "completed" && result.completed.some(change =>
     typeof change.objectId === "string" && ["role", "assignment", "scopeTag", "approvalPolicy"].includes(change.kind ?? ""),
   );
-  const handleUndo = async () => {
+  const handleUndo = () => {
     if (run.tenantId && run.tenantId !== activeTenantId) {
       setUndoError(`Undo can only run in ${organizationName}, where the original run was applied. Switch to ${organizationName} and try again.`);
       return;
     }
-    setUndoError(null);
-    setUndoing(true);
-    try {
-      await onStartUndo();
-    } catch (error) {
-      setUndoError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setUndoing(false);
-    }
+    onStartUndo();
   };
   const openIntune = () => {
     void window.openAdminOS?.openExternal("https://intune.microsoft.com/").catch(() => toast.error("Open the Intune admin center in your browser and choose Tenant administration."));
@@ -742,7 +731,7 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
               : "This run was applied before undo was available. Remove its objects in Intune under Tenant administration."}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          {canUndo ? <Button variant="secondary" size="sm" onClick={handleUndo} disabled={undoing}>Undo changes</Button> : null}
+          {canUndo ? <Button variant="secondary" size="sm" onClick={handleUndo}>Undo changes</Button> : null}
           <Button variant="ghost" size="sm" onClick={openIntune}>Open Intune admin center</Button>
         </div>
       </div>
