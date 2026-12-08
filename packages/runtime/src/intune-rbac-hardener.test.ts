@@ -4,14 +4,16 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import type { GraphRequestInput, RunContext, RunGraphApi, WritePlan } from "@openadminos/agent-sdk";
-import { buildPlan, DEFAULT_STEPS } from "../../../agents/intune-rbac-hardener/plan.mjs";
+import { PERMISSIONS } from "../../../agents/intune-rbac-auditor/access.mjs";
+import { buildPlan, DEFAULT_STEPS, planFromTenant } from "../../../agents/intune-rbac-hardener/plan.mjs";
 import {
   approverGroup, contosoHardenerEvidence, contosoHardenerSettings, contosoScopeTagSettings, serverDeviceGroup,
 } from "../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
 import { agentTemplateToRegistrySummary, parseAgentTemplate } from "./agent-template.js";
 import { appVersionSatisfies, loadAgentModule } from "./index.js";
 import { noopLlm } from "./llm-ollama.js";
-import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
+import { createGraphAdapter } from "./graph-adapter.js";
+import { intuneRbacWritePolicy, type HardenerCompletedChange } from "./intune-rbac-hardener.js";
 import { createSandboxBroker } from "./sandbox-broker.js";
 
 const agentDir = fileURLToPath(new URL("../../../agents/intune-rbac-hardener", import.meta.url));
@@ -66,7 +68,7 @@ test("the hardener preserves a saved non-empty step selection", () => {
   );
 });
 
-function context(writes: GraphRequestInput[], users = evidence.users): RunContext {
+function context(writes: GraphRequestInput[], users = evidence.users, createPolicy = false): RunContext {
   const values = new Map([
     ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
     ["/deviceManagement/roleAssignments", evidence.roleAssignments],
@@ -83,7 +85,8 @@ function context(writes: GraphRequestInput[], users = evidence.users): RunContex
     async request(input: GraphRequestInput) {
       if (input.method !== "GET") {
         writes.push(input);
-        if (input.path.endsWith("operationApprovalPolicies")) throw new Error("Intune refused the policy.");
+        if (input.path.endsWith("operationApprovalPolicies") && !createPolicy) throw new Error("Intune refused the policy.");
+        if (input.path.endsWith("operationApprovalPolicies")) return { id: "contoso-policy-id" };
         if (input.path === "/deviceManagement/roleScopeTags") return { id: "contoso-tag-id" };
         if (input.path === "/deviceManagement/roleScopeTags/contoso-tag-id/assign") {
           return {
@@ -98,7 +101,7 @@ function context(writes: GraphRequestInput[], users = evidence.users): RunContex
             }],
           };
         }
-        return { id: "created-role-id" };
+        return { id: "contoso-role-id" };
       }
       if (input.path === "/deviceManagement/roleAssignments/contoso-approver-assignment") {
         assert.equal(input.query?.$expand, "roleDefinition");
@@ -140,7 +143,7 @@ test("host validation refuses unreviewable Intune writes and preserves per-objec
   const plan = buildPlan(evidence, contosoHardenerSettings);
   for (const [method, target] of [
     ["PATCH", "/deviceManagement/roleDefinitions/1"],
-    ["DELETE", "/deviceManagement/roleAssignments/1"],
+    ["DELETE", "/deviceManagement/managedDevices/1"],
     ["PATCH", "/deviceManagement/settings/scopedPermissions"],
     ["PATCH", "/deviceManagement/settings/allowUnlicensedAdmins"],
     ["POST", "/deviceManagement/operationApprovalRequests/1/approve"],
@@ -153,6 +156,8 @@ test("host validation refuses unreviewable Intune writes and preserves per-objec
   }
   const spoofed = structuredClone(plan);
   spoofed.actions[1]!.request!.body = { displayName: "Unreviewed Roles policy", policyType: "role" };
+  await assert.rejects(module.apply(ctx, spoofed), /differs from the verified/);
+  spoofed.actions[1]!.request = { method: "DELETE", path: "/deviceManagement/roleAssignments/1" };
   await assert.rejects(module.apply(ctx, spoofed), /differs from the verified/);
   assert.deepEqual(writes, []);
   const outcome = await module.apply(ctx, plan);
@@ -224,3 +229,95 @@ test("hardener precheck returns the same read-only action count and tags setting
   assert.deepEqual(buildPlan(evidence, { ...contosoHardenerSettings, policyPlatform: "" }), buildPlan(evidence, contosoHardenerSettings));
   assert.deepEqual(writes, []);
 });
+
+test("apply records IDs and reviewed properties only for real creations", async () => {
+  const module = await loadAgentModule(agent);
+  assert.equal(module.mode, "write");
+  const writes: GraphRequestInput[] = [];
+  const settings = { ...contosoHardenerSettings, ...contosoScopeTagSettings,
+    steps: `${contosoHardenerSettings.steps},${contosoScopeTagSettings.steps}` };
+  const ctx = { ...context(writes, evidence.users, true), settings };
+  const plan = buildPlan(evidence, settings);
+  const completed = (await module.apply(ctx, plan)).result as { completed: HardenerCompletedChange[] };
+  const byKind = Object.fromEntries(completed.completed.map(({ kind, objectId, displayName, properties }) =>
+    [String(kind), { objectId, displayName, properties }]));
+  assert.deepEqual(byKind, {
+    role: { objectId: "contoso-role-id", displayName: "Server Operations (No Wipe)",
+      properties: { allowedResourceActions: PERMISSIONS.serverOperations } },
+    scopeTag: { objectId: "contoso-tag-id", displayName: "Servers", properties: undefined },
+    scopeTagAssignment: { objectId: `${serverDeviceGroup}_0`,
+      displayName: plan.actions.find(action => action.request?.path.endsWith("/assign"))!.label,
+      properties: { scopeTagId: "contoso-tag-id", groupId: serverDeviceGroup } },
+    approvalPolicy: { objectId: "contoso-policy-id", displayName: "Require approval for Device actions",
+      properties: { policyType: "deviceAction", policyPlatform: "windows10AndLater", approverGroupIds: [approverGroup] } },
+  });
+  const simulated = (await module.apply({ ...ctx, realWrites: false }, plan)).result as typeof completed;
+  assert.equal(writes.length, 4);
+  assert.equal(simulated.completed.length, 4);
+  assert.ok(simulated.completed.every(change => !Object.hasOwn(change, "objectId")));
+});
+
+async function undoFixture(policyReply: () => unknown = () => undefined) {
+  const module = await loadAgentModule(agent);
+  assert.equal(module.mode, "write");
+  const writes: GraphRequestInput[] = [];
+  const role = { id: "contoso-role", displayName: "Contoso Operators" };
+  const assignment = { id: "contoso-assignment", displayName: "Contoso Assignment", roleDefinitionId: role.id };
+  const tag = { id: "contoso-tag", displayName: "Servers" };
+  const policy = { id: "contoso-policy", displayName: "Contoso Approval" };
+  const __undoObjects = [
+    { ...role, kind: "role" }, { ...tag, kind: "scopeTag" },
+    { ...assignment, kind: "assignment", properties: { roleDefinitionId: role.id } },
+    { ...policy, kind: "approvalPolicy" },
+  ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
+  const rows = new Map<string, unknown>([
+    ["roleDefinitions", { value: [role] }], ["roleAssignments", { value: [assignment] }],
+    [`roleAssignments/${assignment.id}`, assignment], ["roleScopeTags", { value: [tag] }],
+    [`roleScopeTags/${tag.id}/assignments`, { value: [] }], ["managedDevices", { value: [] }],
+    ["operationApprovalPolicies", { value: [policy] }],
+  ]);
+  const graph = { async request(input: GraphRequestInput) {
+    if (input.method === "GET") return rows.get(input.path.replace("/deviceManagement/", ""));
+    writes.push(input);
+    if (input.path.endsWith(policy.id)) return policyReply();
+  } } as RunGraphApi;
+  const settings = { __undoRunId: "contoso-original", __undoObjects };
+  const plan = await planFromTenant(input => graph.request(input), settings);
+  return { module, ctx: { ...context(writes), graph, settings }, plan, writes, role };
+}
+
+test("undo verifies current tenant evidence before sending a delete", async () => {
+  const { module, ctx, plan, writes, role } = await undoFixture();
+  role.displayName = "Contoso Renamed";
+  await assert.rejects(module.apply(ctx, plan),
+    { message: "The tenant changed since this undo was planned. Start the undo again and review the new plan." });
+  assert.deepEqual(writes, []);
+});
+
+for (const label of ["completed", "accepted", "approval error"] as const) {
+  test(`undo sends deletes in dependency order with a policy response of ${label}`, async () => {
+    const adapter = createGraphAdapter({ tokenProvider: async () => "contoso-token", unauditedWrites: true,
+      fetchImpl: async () => new Response(null, { status: 202 }) });
+    const response = label === "accepted" ? await adapter.request({
+      method: "DELETE", path: "/deviceManagement/operationApprovalPolicies/contoso-policy",
+    }) : undefined;
+    if (label === "accepted") assert.deepEqual(response, { status: 202 });
+    const { module, ctx, plan, writes } = await undoFixture(() => {
+      if (label === "approval error") throw new Error("An approval request is required.");
+      return response;
+    });
+    const { completed, pendingApproval, failed } = (await module.apply(ctx, plan)).result as {
+      completed: HardenerCompletedChange[]; pendingApproval: Array<HardenerCompletedChange & { detail: string }>; failed: unknown[];
+    };
+    assert.deepEqual(writes, [
+      "operationApprovalPolicies/contoso-policy", "roleAssignments/contoso-assignment",
+      "roleScopeTags/contoso-tag", "roleDefinitions/contoso-role",
+    ].map(path => ({ method: "DELETE", path: `/deviceManagement/${path}` })));
+    assert.deepEqual(completed.map(change => change.kind),
+      label === "completed" ? ["approvalPolicy", "assignment", "scopeTag", "role"] : ["assignment", "scopeTag", "role"]);
+    assert.deepEqual(failed, []);
+    assert.deepEqual(pendingApproval.map(change => [change.objectId, change.kind, change.detail]), label === "completed" ? [] : [
+      ["contoso-policy", "approvalPolicy", "A second admin must approve this removal in Intune. Requests expire after 3 days."],
+    ]);
+  });
+}
