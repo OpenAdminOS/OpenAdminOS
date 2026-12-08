@@ -103,6 +103,7 @@ lines.on("line", (line) => {
                 baseSnapshotId: args.baseSnapshotId, idOffset: 1, elementCount: elements.length,
                 patches: [{ index: 0, element: { ...element, itemPath: "fixture-private-path", explorerNavigation: true } }],
               };
+              if (scenario.diffWithoutElements) delete result.elements;
             }
             break;
           }

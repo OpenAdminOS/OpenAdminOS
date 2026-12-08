@@ -262,6 +262,9 @@ final class HelperTests: XCTestCase {
         XCTAssertNoThrow(try Catalog.validate("desktop_find", ["windowId": "1"]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find",
             ["windowId": "1", "parentElementId": 2, "text": "^Save", "match": "regex", "timeoutMs": 1500, "maxDepth": 3]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_find", ["windowId": "1", "text": "[", "match": "regex"])) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "invalid-regex")
+        }
         XCTAssertThrowsError(try Catalog.validate("desktop_snapshot", ["windowId": "1", "mode": "auto", "maxDepth": 2]))
         XCTAssertNoThrow(try Catalog.validate("desktop_window",
             ["windowId": "1", "action": "set-bounds", "x": -1280, "y": 0, "width": 1000, "height": 700]))

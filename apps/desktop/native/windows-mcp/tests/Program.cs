@@ -39,6 +39,13 @@ var tests = new (string Name, Action Run)[]
             throw new Exception("Incompatible options accepted.");
         }
         catch (Refusal error) { Equal("invalid-arguments", error.Code); }
+        using var malformed = JsonDocument.Parse("""{"windowId":"window","text":"[","match":"regex"}""");
+        try
+        {
+            ToolCatalog.Validate("desktop_find", malformed.RootElement);
+            throw new Exception("Malformed regex accepted.");
+        }
+        catch (Refusal error) { Equal("invalid-regex", error.Code); }
     }),
     ("native accessibility timeout codes are distinguished from stale elements", () =>
     {

@@ -1,6 +1,6 @@
 import Foundation
 
-struct SnapshotQuery: Sendable {
+struct SnapshotQuery {
     let parent: Int?
     let depth: Int?
     let mode: String?
@@ -9,8 +9,11 @@ struct SnapshotQuery: Sendable {
     private let text: String?
     private let role: String?
     private let match: String?
+    private let expression: NSRegularExpression?
 
-    var incremental: Bool { mode == "auto" || mode == "diff" }
+    var incremental: Bool { Self.isIncremental(mode) }
+
+    private static func isIncremental(_ mode: String?) -> Bool { mode == "auto" || mode == "diff" }
 
     init(_ args: JSON, find: Bool) throws {
         parent = integer(args["parentElementId"])
@@ -22,9 +25,16 @@ struct SnapshotQuery: Sendable {
         match = find ? args["match"] as? String : nil
         let milliseconds = find ? integer(args["timeoutMs"]) ?? (match == "regex" ? 2_000 : nil) : nil
         deadline = milliseconds.map { ProcessInfo.processInfo.systemUptime + Double($0) / 1_000 }
+        let incremental = Self.isIncremental(mode)
         guard (depth ?? 0) <= Snapshot.maxDepth, (milliseconds ?? 0) <= 3_000,
               match == nil || text != nil, baseID == nil || incremental,
               !incremental || (parent == nil && depth == nil) else { throw Refusal.invalid }
+        if match == "regex", let text {
+            do { expression = try NSRegularExpression(pattern: text, options: [.caseInsensitive]) }
+            catch { throw Refusal("invalid-regex", "Use a valid regular expression in desktop_find.") }
+        } else {
+            expression = nil
+        }
     }
 
     static let timedOut = Refusal("find-timeout", "The accessibility search timed out. Use a smaller subtree, lower depth or a simpler search.")
@@ -34,13 +44,6 @@ struct SnapshotQuery: Sendable {
     }
 
     func select(_ nodes: [SnapshotNode]) throws -> [JSON] {
-        let expression: NSRegularExpression?
-        if match == "regex", let text {
-            do { expression = try NSRegularExpression(pattern: text, options: [.caseInsensitive]) }
-            catch { throw Refusal("invalid-regex", "Use a valid regular expression in desktop_find.") }
-        } else {
-            expression = nil
-        }
         var selected: [JSON] = []
         for node in nodes {
             try checkTime()

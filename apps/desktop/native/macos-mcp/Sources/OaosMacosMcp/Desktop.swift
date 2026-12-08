@@ -224,10 +224,12 @@ final class Desktop: WireDesktop {
         let first = elementSequence
         elementSequence += Snapshot.maxElements
         let request = Snapshot(target: target, root: root, foregroundGeneration: generation, scope: parent)
+        let deadline = query.deadline
+        let maxDepth = query.depth ?? Snapshot.maxDepth
         let state = await Task.detached {
             var sequence = first
             var state = request
-            state.read(deadline: query.deadline, maxDepth: query.depth ?? Snapshot.maxDepth) {
+            state.read(deadline: deadline, maxDepth: maxDepth) {
                 sequence += 1
                 return sequence
             }

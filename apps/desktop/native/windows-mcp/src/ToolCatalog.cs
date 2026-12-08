@@ -110,7 +110,7 @@ internal static class ToolCatalog
             }
         }
         if (name == "desktop_window") WindowManagement.Bounds(args, args.Text("action", 32)!);
-        if (name is "desktop_find" or "desktop_snapshot") new SnapshotQuery(args, name == "desktop_find").Validate();
+        if (name is "desktop_find" or "desktop_snapshot") _ = new SnapshotQuery(args, name == "desktop_find");
     }
 }
 

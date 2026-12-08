@@ -190,6 +190,11 @@ test("desktop snapshot diffs omit private paths and rich find forwards its scope
   const filter = { windowId: "company", parentElementId: 2, maxDepth: 3, text: "^Sync", match: "regex", timeoutMs: 1200 };
   await f.session.call("desktop_find", filter);
   assert.deepEqual(f.sent.find(call => call.name === "desktop_find")?.args, filter);
+
+  await f.message({ scenario: { diffWithoutElements: true } });
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_snapshot", { windowId: "company", mode: "diff", baseSnapshotId: "snapshot-2" }),
+    { code: "helper-protocol" });
 });
 
 test("desktop read mode refuses writes in the core", async t => {

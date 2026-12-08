@@ -5,26 +5,44 @@ using System.Text.RegularExpressions;
 
 namespace Oaos.WindowsMcp;
 
-internal sealed class SnapshotQuery(JsonElement args, bool find)
+internal sealed class SnapshotQuery
 {
-    internal int? Parent { get; } = args.Number("parentElementId", true);
-    internal int? Depth { get; } = args.Number("maxDepth", true);
-    internal string? Mode { get; } = find ? null : args.Text("mode", 16, true);
-    internal string? BaseId { get; } = find ? null : args.Text("baseSnapshotId", 80, true);
-    private readonly string? text = find ? args.Text("text", 256, true) : null;
-    private readonly string? role = find ? args.Text("role", 80, true) : null;
-    private readonly string? match = find ? args.Text("match", 16, true) : null;
-    private readonly int? timeout = find ? args.Number("timeoutMs", true) ??
-        (args.Text("match", 16, true) == "regex" ? 2_000 : (int?)null) : null;
+    internal int? Parent { get; }
+    internal int? Depth { get; }
+    internal string? Mode { get; }
+    internal string? BaseId { get; }
+    private readonly string? text;
+    private readonly string? role;
+    private readonly string? match;
+    private readonly int? timeout;
+    private readonly Regex? regex;
     private readonly long started = Stopwatch.GetTimestamp();
 
     internal bool Incremental => Mode is "auto" or "diff";
-    internal bool Scoped => Parent.HasValue || Depth.HasValue;
 
-    internal void Validate()
+    internal SnapshotQuery(JsonElement args, bool find)
     {
+        Parent = args.Number("parentElementId", true);
+        Depth = args.Number("maxDepth", true);
+        if (find)
+        {
+            text = args.Text("text", 256, true);
+            role = args.Text("role", 80, true);
+            match = args.Text("match", 16, true);
+            timeout = args.Number("timeoutMs", true) ?? (match == "regex" ? 2_000 : (int?)null);
+        }
+        else
+        {
+            Mode = args.Text("mode", 16, true);
+            BaseId = args.Text("baseSnapshotId", 80, true);
+        }
         if (Depth > Limits.ElementDepth || timeout > 3_000 || (match is not null && text is null) ||
-            (BaseId is not null && !Incremental) || (Incremental && Scoped)) throw Refusal.Invalid();
+            (BaseId is not null && !Incremental) || (Incremental && (Parent.HasValue || Depth.HasValue))) throw Refusal.Invalid();
+        if (match == "regex")
+        {
+            try { regex = new Regex(text!, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)); }
+            catch (ArgumentException) { throw new Refusal("invalid-regex", "Use a valid regular expression in desktop_find."); }
+        }
     }
 
     internal void CheckTime()
@@ -35,7 +53,6 @@ internal sealed class SnapshotQuery(JsonElement args, bool find)
 
     internal Element[] Select(Element[] nodes)
     {
-        var regex = Pattern();
         var selected = new List<Element>();
         foreach (var node in nodes)
         {
@@ -56,13 +73,6 @@ internal sealed class SnapshotQuery(JsonElement args, bool find)
             }
             catch (RegexMatchTimeoutException) { throw TimedOut(); }
         }
-    }
-
-    private Regex? Pattern()
-    {
-        if (match != "regex") return null;
-        try { return new Regex(text!, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)); }
-        catch (ArgumentException) { throw new Refusal("invalid-regex", "Use a valid regular expression in desktop_find."); }
     }
 
     private static Refusal TimedOut() => new("find-timeout", "The accessibility search timed out. Use a smaller subtree, lower depth or a simpler search.");

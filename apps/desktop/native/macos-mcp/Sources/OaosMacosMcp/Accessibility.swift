@@ -66,7 +66,7 @@ enum AX {
     // Follow live containment and refuse cross-app, detached and secure descendants.
     static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t) throws {
         var current = node
-        for _ in 0...24 {
+        for _ in 0...64 {
             guard owned(current, by: pid) else { break }
             if secure(current) { throw Refusal.secure }
             if CFEqual(current, root) { return }
