@@ -1,0 +1,102 @@
+{
+  "manifest_version": "0.4",
+  "name": "oaos-windows-mcp",
+  "display_name": "OpenAdminOS Windows MCP",
+  "version": "0.1.0",
+  "description": "Connect an MCP client to the OpenAdminOS native Windows desktop helper.",
+  "author": {
+    "name": "OpenAdminOS",
+    "url": "https://github.com/OpenAdminOS/OpenAdminOS"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OpenAdminOS/OpenAdminOS"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "bin/oaos-windows-mcp.exe",
+    "mcp_config": {
+      "command": "${__dirname}/bin/oaos-windows-mcp.exe",
+      "env": {
+        "OAOS_MCP_TOOLS": "${user_config.tools}",
+        "OAOS_MCP_EXCLUDE_TOOLS": "${user_config.exclude_tools}",
+        "OAOS_MCP_AUDIT_LOG": "${user_config.audit_log}"
+      }
+    }
+  },
+  "user_config": {
+    "tools": {
+      "type": "string",
+      "title": "Tools",
+      "description": "Comma-separated tool names to enable. Leave blank to allow all tools.",
+      "required": false,
+      "default": ""
+    },
+    "exclude_tools": {
+      "type": "string",
+      "title": "Excluded tools",
+      "description": "Comma-separated tool names to disable.",
+      "required": false,
+      "default": ""
+    },
+    "audit_log": {
+      "type": "string",
+      "title": "Audit log",
+      "description": "Optional path for the local JSONL audit log.",
+      "required": false,
+      "default": ""
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "win32"
+    ]
+  },
+  "tools": [
+    {
+      "name": "desktop_list_windows",
+      "description": "List visible top-level windows."
+    },
+    {
+      "name": "desktop_snapshot",
+      "description": "Read the accessibility tree of one window."
+    },
+    {
+      "name": "desktop_find",
+      "description": "Find elements in a fresh snapshot."
+    },
+    {
+      "name": "desktop_capture",
+      "description": "Capture a PNG of one window."
+    },
+    {
+      "name": "desktop_focus",
+      "description": "Bring an available window forward."
+    },
+    {
+      "name": "desktop_invoke",
+      "description": "Activate the selected enabled element."
+    },
+    {
+      "name": "desktop_type",
+      "description": "Enter text in a non-secure field."
+    },
+    {
+      "name": "desktop_key",
+      "description": "Send one allowed key to the target window."
+    },
+    {
+      "name": "desktop_scroll",
+      "description": "Scroll the target window or an element."
+    },
+    {
+      "name": "desktop_list_apps",
+      "description": "List available Start-menu apps."
+    },
+    {
+      "name": "desktop_launch",
+      "description": "Launch an available Start-menu app."
+    }
+  ]
+}

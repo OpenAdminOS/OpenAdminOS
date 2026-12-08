@@ -1,0 +1,250 @@
+name: Standalone desktop MCP release dry run
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Asset and manifest version (defaults to the native helper version)
+        type: string
+      allow_unsigned:
+        description: Allow unsigned dry-run artifacts when signing credentials are missing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check manifests and resolve version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          native_version=$(node scripts/package-desktop-mcp.mjs --check)
+          version=${REQUESTED_VERSION:-$native_version}
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Use a version such as 0.1.0 or 0.1.0-rc.1."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Test dry-run packaging
+        run: node --test scripts/package-desktop-mcp.test.mjs
+
+  build-windows:
+    name: Build ${{ matrix.rid }}
+    needs: preflight
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-latest
+          - rid: win-arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/desktop/native/windows-mcp/global.json
+      - name: Build Native AOT helper
+        env:
+          OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"
+        run: node scripts/build-windows-mcp-helper.mjs --rid ${{ matrix.rid }} --out staged
+      - name: Smoke test native helper
+        run: node scripts/smoke-windows-mcp-helper.mjs staged/oaos-windows-mcp.exe
+      - name: Sign and verify Authenticode
+        shell: pwsh
+        env:
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_CERT_PROFILE_NAME: ${{ vars.AZURE_CERT_PROFILE_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $missing = @(
+            'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
+            'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT_NAME', 'AZURE_CERT_PROFILE_NAME'
+          ) | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+          if ($missing) {
+            if ($env:ALLOW_UNSIGNED -eq 'true') {
+              Write-Output "::warning::Unsigned Windows dry run. Missing configuration: $($missing -join ', ')."
+              exit 0
+            }
+            throw "Windows signing requires $($missing -join ', ')."
+          }
+          if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue)) {
+            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+          }
+          Install-Module -Name TrustedSigning -MinimumVersion 0.5.0 -Force -AllowClobber -Repository PSGallery -Scope CurrentUser
+          Import-Module TrustedSigning
+          # TrustedSigning supplies its x64 signing tools. The hook also
+          # calls the runner's Windows SDK SignTool to verify the result.
+          $sdkBins = 'C:\Program Files (x86)\Windows Kits\10\bin'
+          $sdkArch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $signtool = Get-ChildItem "$sdkBins\10.*\$sdkArch\signtool.exe", "$sdkBins\10.*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "Windows SDK $sdkArch signtool.exe is unavailable." }
+          $env:PATH = "$($signtool.DirectoryName);$env:PATH"
+          $binary = (Resolve-Path staged/oaos-windows-mcp.exe).Path
+          node -e 'require("./apps/desktop/scripts/sign-windows.cjs").sign({ path: process.argv[1] })' $binary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $signature = Get-AuthenticodeSignature -FilePath $binary
+          if ($signature.Status -ne 'Valid') { throw "Authenticode verification returned $($signature.Status)." }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mcp-bin-${{ matrix.rid }}
+          path: staged/oaos-windows-mcp.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macos-universal
+    needs: preflight
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test Swift helper
+        working-directory: apps/desktop/native/macos-mcp
+        run: swift test
+      - name: Build and verify universal helper
+        env:
+          OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
+        run: |
+          node scripts/build-macos-mcp-helper.mjs --universal --out staged
+          lipo -archs staged/oaos-macos-mcp
+          lipo -verify_arch arm64 x86_64 staged/oaos-macos-mcp
+          node scripts/smoke-macos-mcp-helper.mjs staged/oaos-macos-mcp
+      - name: Sign and notarize universal helper
+        env:
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        shell: bash
+        run: |
+          missing=()
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            if [[ "$ALLOW_UNSIGNED" == true ]]; then
+              echo "::warning::Unsigned macOS dry run. Missing configuration: ${missing[*]}."
+              exit 0
+            fi
+            echo "::error::macOS signing and notarization require ${missing[*]}."
+            exit 1
+          fi
+
+          umask 077
+          signing_dir=$(mktemp -d)
+          keychain="$signing_dir/signing.keychain-db"
+          previous_keychains=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%\"}"
+            line="${line#\"}"
+            if [[ -n "$line" ]]; then previous_keychains+=("$line"); fi
+          done < <(security list-keychains -d user)
+          cleanup() {
+            if (( ${#previous_keychains[@]} )); then
+              security list-keychains -d user -s "${previous_keychains[@]}" 2>/dev/null || true
+            fi
+            security delete-keychain "$keychain" 2>/dev/null || true
+            rm -rf "$signing_dir"
+          }
+          trap cleanup EXIT
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          if [[ "$CSC_LINK" == https://* ]]; then
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "$CSC_LINK" --output "$signing_dir/certificate.p12"
+          else
+            printf '%s' "$CSC_LINK" | base64 -D > "$signing_dir/certificate.p12"
+          fi
+          printf '%s' "$APPLE_API_KEY" > "$signing_dir/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" "${previous_keychains[@]}"
+          security import "$signing_dir/certificate.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk '/"Developer ID Application: .* \(D259ULY2B4\)"/ { print $2; exit }')
+          if [[ -z "$identity" ]]; then
+            echo "::error::Developer ID Application identity for D259ULY2B4 is unavailable."
+            exit 1
+          fi
+          codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp staged/oaos-macos-mcp
+          codesign --verify --strict --verbose=2 staged/oaos-macos-mcp
+          ditto -c -k --keepParent staged/oaos-macos-mcp "$signing_dir/oaos-macos-mcp.zip"
+          xcrun notarytool submit "$signing_dir/oaos-macos-mcp.zip" --wait --output-format json \
+            --key "$signing_dir/notary.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" |
+            tee "$signing_dir/notary-result.json"
+          node -e 'const { status, id } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (status !== "Accepted") throw new Error(`Notarization ${id}: ${status}`)' "$signing_dir/notary-result.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mcp-bin-macos-universal
+          path: staged/oaos-macos-mcp
+          if-no-files-found: error
+
+  package-dry-run:
+    needs: [preflight, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-mcp-bin-*
+          path: binaries
+      - name: Generate dry-run release assets and manifests
+        run: |
+          node scripts/package-desktop-mcp.mjs --dry-run --version "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --win-x64 binaries/desktop-mcp-bin-win-x64/oaos-windows-mcp.exe \
+            --win-arm64 binaries/desktop-mcp-bin-win-arm64/oaos-windows-mcp.exe \
+            --macos-universal binaries/desktop-mcp-bin-macos-universal/oaos-macos-mcp \
+            --out dry-run
+      - name: Verify generated output
+        run: |
+          (cd dry-run/assets && sha256sum -c SHA256SUMS.txt)
+          if command -v ruby >/dev/null; then ruby -c dry-run/channels/homebrew/Formula/oaos-macos-mcp.rb; fi
+          node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' dry-run/channels/mcp-registry/server.json
+          echo "Dry run complete. No tag, GitHub Release, or external channel submission was performed."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mcp-dry-run-${{ env.VERSION }}
+          path: dry-run/
+          if-no-files-found: error
