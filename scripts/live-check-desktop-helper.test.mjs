@@ -10,11 +10,11 @@ const privateText = "Private window text for Sample User";
 function fakeCheck(overrides = {}) {
   const platform = overrides.platform ?? "windows";
   const image = platform === "macos" ? "com.apple.TextEdit" : "notepad.exe";
-  const blocked = platform === "macos" ? "com.apple.Terminal" : "cmd.exe";
+  const blocked = overrides.blockedImage ?? (platform === "macos" ? "com.apple.Terminal" : "cmd.exe");
   const calls = [];
   const prompts = [];
   let helperCount = 0;
-  let closedHelpers = 0;
+  const closedHelpers = new Set();
   let time = 0;
   let document;
   let confirmingDiscard = false;
@@ -50,7 +50,10 @@ function fakeCheck(overrides = {}) {
           };
         },
         async permissions() { return { accessibility: "granted", screenRecording: "granted", ...overrides.permissions }; },
-        async close() { closedHelpers++; },
+        async close() {
+          assert.ok(!closedHelpers.has(session));
+          closedHelpers.add(session);
+        },
         async reviewPending(pending) { calls.push(["review", pending]); },
         async overlay(id) { calls.push(["overlay", id]); },
         async waitForEvent(event, id) {
@@ -69,7 +72,10 @@ function fakeCheck(overrides = {}) {
                 document = undefined;
               }
               const windows = [{ id: blockedId, processImage: blocked, available: false, elevated: false, title: privateText }];
-              if (document !== undefined) windows.push({ id: windowId, processImage: image, available: true, elevated: false, title: privateText });
+              if (document !== undefined) {
+                const available = !overrides.coldStart || session === launchingSession || closedHelpers.has(launchingSession);
+                windows.push({ id: windowId, processImage: image, available, elevated: false, title: privateText });
+              }
               return { windows };
             }
             case "desktop_launch":
@@ -132,7 +138,7 @@ function fakeCheck(overrides = {}) {
   };
   return {
     run: () => runLiveCheck({ ...settings, ...overrides }), calls, prompts, pngText,
-    helpers: () => [helperCount, closedHelpers],
+    helpers: () => [helperCount, closedHelpers.size],
   };
 }
 
@@ -154,6 +160,38 @@ test("live check records helper results and a manual skip", async () => {
     assert.ok(!output.includes(fake.pngText));
     assert.ok(!output.includes(MARKER));
   }
+});
+
+for (const blockedImage of ["cmd.exe", "conhost.exe", "WindowsTerminal.exe", "OpenConsole.exe"]) {
+  test(`Windows live check confirms that ${blockedImage} is blocked`, async () => {
+    const report = await fakeCheck({ blockedImage }).run();
+    assert.equal(report.steps.find(({ id }) => id === "blocked-app")?.status, "pass");
+    assert.ok(report.refusalCodes.includes("blocked-app"));
+  });
+}
+
+test("fresh manual helpers can see cold-started Notepad after the launching helper closes", async () => {
+  const fake = fakeCheck({ coldStart: true });
+  const report = await fake.run();
+  const manualSteps = ["real-input", "overlay-stop", "session-locked", "target-closed"];
+  assert.deepEqual(report.steps.filter(({ id }) => manualSteps.includes(id)).map(({ id, status }) => [id, status]),
+    manualSteps.map((id) => [id, "pass"]));
+  assert.deepEqual(fake.helpers(), [5, 5]);
+  const before = fake.prompts.indexOf("Next check (target-closed): Close the target window. Press Enter in this window to arm it, or type s and press Enter to skip.");
+  const armed = fake.prompts.indexOf("Armed (target-closed): Close the target window. Discard any changes when prompted.");
+  assert.ok(before >= 0 && armed > before);
+});
+
+test("skipping target closure after a manual step asks the operator to clean up", async () => {
+  let promptCount = 0;
+  const fake = fakeCheck({ acceptClose: true, ask: async () => ++promptCount === 1 ? "ready" : "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "real-input")?.status, "pass");
+  assert.equal(report.steps.find(({ id }) => id === "target-closed")?.reason, "operator");
+  assert.deepEqual(report.steps.at(-1), { id: "cleanup", status: "fail", durationMs: 1, reason: "check-failed" });
+  assert.ok(!fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Alt+F4"));
+  assert.match(fake.prompts.at(-1), /Close the test document by hand/);
+  assert.deepEqual(fake.helpers(), [2, 2]);
 });
 
 test("live check types, reads back and cleans up when Notepad focuses its title bar", async () => {

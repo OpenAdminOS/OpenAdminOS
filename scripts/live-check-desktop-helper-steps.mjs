@@ -5,7 +5,7 @@ export const MARKER = "OAOS LIVE CHECK";
 export const PROTOCOL_VERSION = "2025-06-18";
 
 const TARGETS = {
-  windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4", discard: "Don't save" },
+  windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe", "windowsterminal.exe", "openconsole.exe"], closeKey: "Alt+F4", discard: "Don't save" },
   macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Don't Save" },
 };
 const MANUAL = [
@@ -126,7 +126,7 @@ function checkPng(capture) {
 }
 
 export async function runLiveCheck({
-  platform, osVersion, openHelper, ask, announce = () => {}, manualTimeoutMs = 60_000, now = () => performance.now(),
+  platform, osVersion, openHelper, ask, announce = () => {}, manualTimeoutMs = 120_000, now = () => performance.now(),
 }) {
   const target = TARGETS[platform];
   requireCheck(target);
@@ -253,8 +253,13 @@ export async function runLiveCheck({
 
     for (const [event, prompt] of MANUAL) {
       await step(event, blankConfirmed && (async () => {
-        announce(`${prompt}. Press Enter when ready, or type s and press Enter to skip.`);
+        announce(`Next check (${event}): ${prompt}. Press Enter in this window to arm it, or type s and press Enter to skip.`);
         if (await within(manualTimeoutMs, (signal) => ask(signal)) === "skip") return skip;
+        // A live launcher can make its target a blocked descendant in a fresh session.
+        if (helper) {
+          await helper.close();
+          helper = undefined;
+        }
         const session = openHelper();
         try {
           await session.initialize();
@@ -267,7 +272,7 @@ export async function runLiveCheck({
           if (event === "real-input") await session.reviewPending(false);
           await within(manualTimeoutMs, (signal) => {
             const result = session.waitForEvent(event, id, signal);
-            announce(event === "target-closed" ? `${prompt}. Discard any changes when prompted.` : prompt);
+            announce(`Armed (${event}): ${prompt}.${event === "target-closed" ? " Discard any changes when prompted." : ""}`);
             return result;
           });
         } finally {
@@ -279,6 +284,7 @@ export async function runLiveCheck({
     // Only the launching helper can send the close key.
     await step("cleanup", blankConfirmed && (async () => {
       if (passed("target-closed")) return;
+      requireCheck(helper);
       const id = await findTarget(helper, target);
       requireCheck(id === windowId);
       await action(helper, "desktop_focus", { windowId: id });
