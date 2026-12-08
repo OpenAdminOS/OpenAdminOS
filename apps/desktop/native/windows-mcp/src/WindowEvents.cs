@@ -218,7 +218,7 @@ internal sealed class WindowEvents : IDisposable
     {
         if (Volatile.Read(ref reviewPending) != 0) return;
         Win32.GetWindowThreadProcessId(Win32.GetForegroundWindow(), out uint foregroundPid);
-        // TODO(ugur): confirm ignoring physical input while an ancestor MCP client has focus in standalone mode (enables approval prompts without pausing control)
+        // Maintainer decision: ignore input while an ancestor MCP client has focus so approval prompts do not pause control.
         if ((parentPid != 0 && foregroundPid == parentPid) ||
             (standalone && (foregroundPid == (uint)Environment.ProcessId || clientPids.Contains(foregroundPid)))) return;
         if (active is not null)

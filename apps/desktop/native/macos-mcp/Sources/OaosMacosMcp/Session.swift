@@ -193,7 +193,7 @@ final class Session {
         if let frontmost {
             let pid = frontmost.processIdentifier
             let bundle = frontmost.bundleIdentifier?.lowercased()
-            // TODO(ugur): confirm ignoring physical input while an ancestor MCP client has focus in standalone mode (enables approval prompts without pausing control)
+            // Maintainer decision: ignore input while an ancestor MCP client has focus so approval prompts do not pause control.
             if pid == getpid() || (parentPid != 0 && pid == parentPid) ||
                 (standalone && (clientPids.contains(pid) || bundle.map { clientBundles.contains($0) } == true)) ||
                 (!standalone && bundle == AppPolicy.hostBundle) { return }
