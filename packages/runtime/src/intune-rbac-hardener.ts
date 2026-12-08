@@ -39,19 +39,29 @@ interface CreateBody {
   approverGroupIds?: string[];
 }
 
+function withoutUndoSettings(settings: Record<string, unknown>) {
+  const { __undoRunId, __undoObjects, ...publicSettings } = settings;
+  return publicSettings;
+}
+
 export function intuneRbacWritePolicy(agentDir: string, auditorDir: string) {
-  const planner = () => import(pathToFileURL(join(agentDir, "plan.mjs")).href) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs")>;
+  const planner = () => import(pathToFileURL(join(agentDir, "plan.mjs")).href) as Promise<
+    typeof import("../../../agents/intune-rbac-hardener/plan.mjs") & {
+      isUndoSettings(settings: RunContext["settings"]): boolean;
+    }
+  >;
   const precheck: NonNullable<WriteAgentModule["precheckSettings"]> = async (graph, settings) => {
     try {
       const details: { skipped?: string[]; approvers?: number } = {};
       const { planFromTenant } = await planner();
-      const plan = await planFromTenant((input, scopes) => graph.request({ ...input, optionalScopes: scopes }), settings, details);
+      const plan = await planFromTenant((input, scopes) => graph.request({ ...input, optionalScopes: scopes }), withoutUndoSettings(settings), details);
       return { ok: true, summary: plan.summary, actionsCount: plan.actions.length, skipped: details.skipped ?? [], approvers: details.approvers };
     } catch (error) {
       return { ok: false, error: agentSettingError(error) };
     }
   };
   const suggest: NonNullable<WriteAgentModule["suggestSettings"]> = async (graph, settings, related) => {
+    settings = withoutUndoSettings(settings);
     const { buildPlan, evidenceFromTenant, DEFAULT_STEPS } = await planner();
     const { hasEmergencyAccountName } = await import(pathToFileURL(join(auditorDir, "access.mjs")).href) as {
       hasEmergencyAccountName(name?: string, upn?: string): boolean;
@@ -91,13 +101,83 @@ export function intuneRbacWritePolicy(agentDir: string, auditorDir: string) {
     async validate(plan: WritePlan, ctx: RunContext): Promise<void> {
       // Reconstruct the entire plan from host-owned settings and fresh tenant evidence.
       // Even a valid Graph operation is refused if its body or diff differs.
-      const { planFromTenant } = await planner();
-      const expected = await planFromTenant(input => ctx.graph.request(input), ctx.settings ?? {});
+      const { isUndoSettings, planFromTenant } = await planner();
+      const expected = await planFromTenant((input, scopes) => ctx.graph.request(scopes?.length
+        ? { ...input, optionalScopes: scopes } : input), ctx.settings ?? {});
       if (!isDeepStrictEqual(plan, expected)) {
+        if (isUndoSettings(ctx.settings)) {
+          throw new Error("The tenant changed since this undo was planned. Start the undo again and review the new plan.");
+        }
         throw new Error("The write plan differs from the verified Intune RBAC changes. Run the hardener again and review the new plan.");
       }
     },
-    apply: applyIntuneRbacPlan,
+    async apply(ctx: RunContext, plan: WritePlan) {
+      const { isUndoSettings } = await planner();
+      return isUndoSettings(ctx.settings) ? applyIntuneRbacUndo(ctx, plan) : applyIntuneRbacPlan(ctx, plan);
+    },
+  };
+}
+
+const pendingApprovalDetail = "A second admin must approve this removal in Intune. Requests expire after 3 days.";
+const pendingApprovalError = /\b202\b|multi[\s-]?admin approval|operationApprovalRequest|approval request|requires? approval|pending approval|needs? approval/i;
+
+async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult> {
+  const completed: HardenerCompletedChange[] = [];
+  const pendingApproval: Array<HardenerCompletedChange & { detail: string }> = [];
+  const failed: Array<{ id: string; name: string; error: string }> = [];
+  const originalObjects = ctx.settings?.__undoObjects as HardenerCompletedChange[];
+  const failedAssignments: HardenerCompletedChange[] = [];
+  for (const { id, label, description, request, metadata } of plan.actions) {
+    ctx.signal?.throwIfAborted();
+    const kind = metadata?.undoKind as HardenerObjectKind;
+    const objectId = metadata?.objectId as string;
+    const displayName = metadata?.displayName as string;
+    const completion = { id, name: label, objectId, kind, displayName };
+    const approvalPolicy = kind === "approvalPolicy" || request?.path.startsWith("/deviceManagement/operationApprovalPolicies/");
+    try {
+      const pending = await ctx.step(label, description, async () => {
+        if (!ctx.realWrites) return false;
+        if (request?.method !== "DELETE") throw new Error("The reviewed undo deletion is missing. Start the undo again.");
+        if (failedAssignments.some(assignment =>
+          (kind === "role" && assignment.properties?.roleDefinitionId === objectId) ||
+          (kind === "scopeTag" && (assignment.properties?.roleScopeTagIds as string[] | undefined)?.includes(objectId))
+        )) {
+          throw new Error("A related role assignment could not be removed. Review its error before starting the undo again.");
+        }
+        try {
+          const result = await ctx.graph.request({ method: "DELETE", path: request.path }) as
+            { status?: unknown; httpStatus?: unknown; approvalStatus?: unknown } | undefined;
+          return approvalPolicy && (result?.status === 202 || result?.httpStatus === 202 ||
+            [result?.status, result?.approvalStatus].some(status => /approval|pending|needsApproval/i.test(String(status))));
+        } catch (error) {
+          ctx.signal?.throwIfAborted();
+          if (approvalPolicy && ((error as { status?: unknown })?.status === 202 ||
+              pendingApprovalError.test(error instanceof Error ? error.message : String(error)))) return true;
+          throw error;
+        }
+      });
+      if (pending) pendingApproval.push({ ...completion, kind: "approvalPolicy", detail: pendingApprovalDetail });
+      else if (ctx.realWrites) completed.push(completion);
+    } catch (error) {
+      ctx.signal?.throwIfAborted();
+      const assignment = kind === "assignment" ? originalObjects?.find(entry =>
+        entry.kind === "assignment" && entry.objectId === objectId) : undefined;
+      if (assignment) failedAssignments.push(assignment);
+      const reason = error instanceof Error ? error.message : String(error);
+      const recovery = "Check Intune for this object and review permissions or pending approvals before starting the undo again.";
+      failed.push({ id, name: label, error: `${reason} ${recovery}` });
+      ctx.log("error", `${label}: ${reason} ${recovery}`);
+    }
+  }
+  return {
+    summary: `Removed ${completed.length} of ${plan.actions.length} Intune RBAC objects.` +
+      (pendingApproval.length ? ` ${pendingApproval.length} pending approval in Intune.` : "") +
+      (failed.length ? ` ${failed.length} failed. Review each failed removal before retrying.` : ""),
+    result: {
+      mode: "undo", undoOfRunId: String(ctx.settings?.__undoRunId), completed, pendingApproval,
+      skipped: plan.skipped ?? [], failed, total: plan.actions.length, successCount: completed.length,
+      pendingApprovalCount: pendingApproval.length, failureCount: failed.length,
+    },
   };
 }
 

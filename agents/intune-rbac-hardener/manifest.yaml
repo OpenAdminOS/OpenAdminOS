@@ -5,7 +5,7 @@ descriptor:
   description: >-
     Creates safer Intune admin roles, scope tags and approval rules.
     A default run adds one role: Server Operations (No Wipe).
-  version: 0.1.3
+  version: 0.1.4
   minAppVersion: 0.8.2-nightly.20261208092036
   changes: Choose hardening steps and directory objects by name, and check settings before starting a run.
   author:
@@ -60,6 +60,27 @@ skills:
       path: /deviceManagement/roleScopeTags
       scopes:
         - DeviceManagementRBAC.Read.All
+  - id: read_scope_tag_assignments
+    format: graph
+    label: Read scope tag assignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags/{id}/assignments
+      scopes: [DeviceManagementRBAC.Read.All]
+  - id: read_devices
+    format: graph
+    label: Read managed devices
+    settings:
+      method: GET
+      path: /deviceManagement/managedDevices
+      optionalScopes: [DeviceManagementManagedDevices.Read.All]
+  - id: read_device_tags
+    format: graph
+    label: Read managed device scope tags
+    settings:
+      method: GET
+      path: /deviceManagement/managedDevices/{id}
+      optionalScopes: [DeviceManagementManagedDevices.Read.All]
   - id: read_maa_policies
     format: graph
     label: Read maaPolicies
@@ -191,6 +212,62 @@ skills:
           path: /deviceManagement/operationApprovalPolicies
       scopes:
         - DeviceManagementRBAC.ReadWrite.All
+  - id: delete_policy
+    format: write
+    label: Delete approval policy
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete approval policy
+        request:
+          method: DELETE
+          path: /deviceManagement/operationApprovalPolicies/{id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_assignment
+    format: write
+    label: Delete role assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete role assignment
+        request:
+          method: DELETE
+          path: /deviceManagement/roleAssignments/{id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_tag
+    format: write
+    label: Delete scope tag
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete scope tag
+        request:
+          method: DELETE
+          path: /deviceManagement/roleScopeTags/{id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_role
+    format: write
+    label: Delete role
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete role
+        request:
+          method: DELETE
+          path: /deviceManagement/roleDefinitions/{id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
   - id: summarize
     format: llm
     label: Summarize the verified change counts

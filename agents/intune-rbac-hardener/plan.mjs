@@ -1,5 +1,5 @@
 import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
-import { collectEvidence } from "../intune-rbac-auditor/collect.mjs";
+import { collectEvidence, SOURCES } from "../intune-rbac-auditor/collect.mjs";
 
 export const DEFAULT_STEPS = "server-operations-role";
 
@@ -32,7 +32,245 @@ function stepIds(settings) {
 }
 
 export async function planFromTenant(request, settings, details) {
+  if (isUndoSettings(settings)) {
+    return buildUndoPlan(await undoEvidenceFromTenant(request, settings.__undoObjects), settings.__undoObjects, details);
+  }
   return buildPlan(await evidenceFromTenant(request, settings), settings, details);
+}
+
+const undoCollections = {
+  approvalPolicy: "maaPolicies",
+  assignment: "roleAssignments",
+  scopeTag: "scopeTags",
+  role: "roleDefinitions",
+};
+const undoId = id => typeof id === "string" && /^[a-z0-9_-]+$/i.test(id);
+const undoEntries = objects => (Array.isArray(objects) ? objects : []).filter(entry =>
+  undoId(entry?.objectId) && (Object.hasOwn(undoCollections, entry.kind) || entry.kind === "scopeTagAssignment"));
+
+export function isUndoSettings(settings) {
+  return typeof settings?.__undoRunId === "string" && settings.__undoRunId.length > 0;
+}
+
+async function undoPages(request, path, query, scopes, limit = 25_000) {
+  const rows = [];
+  for (let page = 0; page < 100; page++) {
+    const payload = await request({ method: "GET", path, query }, scopes);
+    if (!Array.isArray(payload?.value) || payload.value.length > limit - rows.length ||
+        payload.value.some(row => !undoId(row?.id))) throw new Error("Incomplete collection");
+    rows.push(...payload.value);
+    const link = payload["@odata.nextLink"];
+    if (link === undefined || link === null || link === "") return rows;
+    if (typeof link !== "string" || rows.length >= limit) break;
+    const url = new URL(link);
+    if (url.origin !== "https://graph.microsoft.com" || url.username || url.password ||
+        url.pathname !== `/beta${path}` || url.hash) break;
+    query = Object.fromEntries(url.searchParams);
+  }
+  throw new Error("Incomplete collection");
+}
+
+async function undoBatch(rows, read) {
+  const result = [];
+  for (let start = 0; start < rows.length; start += 4) {
+    result.push(...await Promise.all(rows.slice(start, start + 4).map(read)));
+  }
+  return result;
+}
+
+const assignmentRoleId = assignment => assignment.roleDefinition?.id ?? assignment.roleDefinitionId;
+
+export async function undoEvidenceFromTenant(request, undoObjects) {
+  const entries = undoEntries(undoObjects);
+  const kinds = new Set(entries.map(entry => entry.kind));
+  const evidence = {};
+  const readIncomplete = label => new Error(`The ${label} read was incomplete. Check your Intune read access, then start the undo again.`);
+  const collection = async (key, label) => {
+    try {
+      return await undoPages(request, SOURCES[key][0], {});
+    } catch {
+      throw readIncomplete(label);
+    }
+  };
+  if (kinds.has("approvalPolicy")) {
+    evidence.maaPolicies = await collection("maaPolicies", "Multi Admin Approval policies");
+  }
+  if (kinds.has("role") || kinds.has("assignment") || kinds.has("scopeTag")) {
+    evidence.roleDefinitions = await collection("roleDefinitions", "role definitions");
+    const assignments = await collection("roleAssignments", "role assignments");
+    try {
+      evidence.roleAssignments = await undoBatch(assignments, async assignment => {
+        const path = `${PATHS.assignment}/${assignment.id}`;
+        const detail = await request({ method: "GET", path, query: { $expand: "roleDefinition" } });
+        const roleId = detail && assignmentRoleId(detail);
+        if (detail?.id !== assignment.id || !undoId(roleId)) throw readIncomplete("role assignments");
+        return { ...assignment, ...detail, roleDefinition: { ...detail.roleDefinition, id: roleId } };
+      });
+    } catch {
+      throw readIncomplete("role assignments");
+    }
+  }
+  if (kinds.has("scopeTag")) {
+    const scopeTags = await collection("scopeTags", "scope tags");
+    const targetIds = new Set(entries.filter(entry => entry.kind === "scopeTag").map(entry => entry.objectId));
+    evidence.scopeTags = await undoBatch(scopeTags, async tag => {
+      if (!targetIds.has(tag.id)) return tag;
+      try {
+        const assignments = await undoPages(request, `${PATHS.tag}/${tag.id}/assignments`, {});
+        return { ...tag, assignments };
+      } catch {
+        return { ...tag, assignments: undefined };
+      }
+    });
+    const [path, scopes] = SOURCES.devices;
+    try {
+      const devices = await undoPages(request, path, { $select: "id,deviceName" }, scopes, 1000);
+      evidence.devices = await undoBatch(devices, async device => {
+        if (Array.isArray(device.roleScopeTagIds)) return device;
+        const detail = await request({
+          method: "GET", path: `${path}/${device.id}`, query: { $select: "id,roleScopeTagIds" },
+        }, scopes);
+        if (detail?.id !== device.id || !Array.isArray(detail?.roleScopeTagIds)) throw readIncomplete("device scope tags");
+        return detail;
+      });
+    } catch {
+      evidence.deviceTagsIncomplete = true;
+    }
+  }
+  return evidence;
+}
+
+const stringList = value => Array.isArray(value) ? value : [];
+const sameList = (live, recorded, normalize = value => value) => {
+  const actual = stringList(live).map(normalize).sort();
+  const expected = stringList(recorded).map(normalize).sort();
+  return actual.length === expected.length && actual.every((value, index) => value === expected[index]);
+};
+const lower = value => typeof value === "string" ? value.toLowerCase() : value;
+const displayList = values => stringList(values).toSorted().join(", ") || "None";
+const policyType = policy => policy.policySet?.policyType ?? policy.policyType;
+const policyPlatform = policy => policy.policySet?.policyPlatform ?? policy.policyPlatform;
+const assignedGroup = assignment => assignment?.target?.groupId ?? assignment?.targetGroupId;
+const referencesTag = (row, id) => stringList(row.roleScopeTagIds).includes(id);
+
+function undoSkipReason(entry, live, evidence, autoAssignment, plannedDeleteIds, runCreatedAssignmentIds) {
+  if (!live) return "Already removed in Intune.";
+  if (typeof live.displayName !== "string" || typeof entry.displayName !== "string" ||
+      live.displayName.trim() !== entry.displayName.trim()) {
+    return "Display name changed since this run.";
+  }
+  const properties = entry.properties ?? {};
+  switch (entry.kind) {
+    case "approvalPolicy":
+      if ((properties.policyType !== undefined && policyType(live) !== properties.policyType) ||
+          (properties.policyPlatform !== undefined && policyPlatform(live) !== properties.policyPlatform) ||
+          (properties.approverGroupIds !== undefined && !sameList(live.approverGroupIds, properties.approverGroupIds, lower))) {
+        return "Policy settings changed since this run.";
+      }
+      break;
+    case "assignment":
+      if (assignmentRoleId(live) !== properties.roleDefinitionId ||
+          !sameList(live.members, properties.members, lower) ||
+          !sameList(live.resourceScopes, properties.resourceScopes, lower) ||
+          !sameList(live.roleScopeTagIds, properties.roleScopeTagIds)) {
+        return "Role assignment settings changed since this run.";
+      }
+      break;
+    case "scopeTag": {
+      if (!Array.isArray(live.assignments)) return "Scope tag assignments could not be verified.";
+      const group = autoAssignment?.properties?.groupId;
+      if (!sameList(live.assignments.map(assignedGroup), group ? [group] : [], lower)) {
+        return "Scope tag auto-assignments changed since this run.";
+      }
+      if (evidence.roleDefinitions.some(role => !plannedDeleteIds.has(role.id) && referencesTag(role, entry.objectId))) {
+        return "Still referenced by another Intune role.";
+      }
+      if (evidence.roleAssignments.some(assignment => !plannedDeleteIds.has(assignment.id) && referencesTag(assignment, entry.objectId))) {
+        return "Still referenced by an Intune role assignment.";
+      }
+      if (evidence.deviceTagsIncomplete || !Array.isArray(evidence.devices)) {
+        return "Could not verify whether managed devices still use this scope tag.";
+      }
+      if (evidence.devices.some(device => referencesTag(device, entry.objectId))) return "Still assigned to managed devices.";
+      break;
+    }
+    case "role": {
+      const expectedTags = properties.roleScopeTagIds;
+      const tagsMatch = expectedTags !== undefined
+        ? sameList(live.roleScopeTagIds, expectedTags)
+        : sameList(live.roleScopeTagIds, []) || sameList(live.roleScopeTagIds, ["0"]);
+      if (!sameList(permissionsFor(live), properties.allowedResourceActions, lower) || !tagsMatch) {
+        return "Role permissions or scope tags changed since this run.";
+      }
+      const assignments = evidence.roleAssignments.filter(assignment => assignmentRoleId(assignment) === entry.objectId);
+      if (assignments.some(assignment => !runCreatedAssignmentIds.has(assignment.id))) {
+        return "Role has assignments other than the one this run created.";
+      }
+      if (assignments.some(assignment => !plannedDeleteIds.has(assignment.id))) {
+        return "Role still has an assignment that was skipped by this undo.";
+      }
+      break;
+    }
+  }
+}
+
+function undoBefore(kind, live) {
+  switch (kind) {
+    case "approvalPolicy":
+      return `Approval policy: ${live.displayName}\nType: ${policyType(live)}\nPlatform: ${policyPlatform(live)}\nApprover groups: ${displayList(live.approverGroupIds)}`;
+    case "assignment":
+      return `Role assignment: ${live.displayName}\nRole: ${assignmentRoleId(live)}\nMember groups: ${displayList(live.members)}\nScope groups: ${displayList(live.resourceScopes)}\nScope tags: ${displayList(live.roleScopeTagIds)}`;
+    case "scopeTag":
+      return `Scope tag: ${live.displayName}\nAuto-assigned groups: ${displayList(live.assignments.map(assignedGroup))}`;
+    case "role":
+      return `Role: ${live.displayName}\nPermissions: ${displayList(permissionsFor(live))}\nScope tags: ${displayList(live.roleScopeTagIds)}`;
+  }
+}
+
+export function buildUndoPlan(evidence, undoObjects, details) {
+  const entries = undoEntries(undoObjects);
+  const order = Object.keys(undoCollections);
+  const deletable = entries.filter(entry => Object.hasOwn(undoCollections, entry.kind))
+    .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  if (!deletable.length) {
+    refuse("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.");
+  }
+  const plannedDeleteIds = new Set();
+  const runCreatedAssignmentIds = new Set(entries.filter(entry => entry.kind === "assignment").map(entry => entry.objectId));
+  const actions = [];
+  const skipped = [];
+  for (const entry of deletable) {
+    const key = undoCollections[entry.kind];
+    const live = evidence[key].find(row => row.id === entry.objectId);
+    const autoAssignment = entry.kind === "scopeTag" && entries.find(row =>
+      row.kind === "scopeTagAssignment" && row.properties?.scopeTagId === entry.objectId);
+    const reason = undoSkipReason(entry, live, evidence, autoAssignment, plannedDeleteIds, runCreatedAssignmentIds);
+    if (reason) {
+      skipped.push({ id: entry.id, label: entry.displayName ?? entry.name, reason });
+      continue;
+    }
+    plannedDeleteIds.add(entry.objectId);
+    const description = entry.kind === "approvalPolicy"
+      ? "Deleting an approval policy may require Multi Admin Approval in Intune. Requests expire after 3 days."
+      : autoAssignment ? "Deleting this scope tag also removes its auto-assignment." : undefined;
+    actions.push({
+      id: `undo-${entry.id}`,
+      kind: "graph-write",
+      label: `Delete ${live.displayName}${entry.kind === "scopeTag" ? " scope tag" : ""}`,
+      ...(description ? { description } : {}),
+      severity: "destructive",
+      metadata: { before: undoBefore(entry.kind, live), after: "Deleted", undoKind: entry.kind,
+        objectId: entry.objectId, displayName: live.displayName },
+      request: { method: "DELETE", path: `${SOURCES[key][0]}/${entry.objectId}` },
+    });
+  }
+  if (details) details.skipped = skipped.map(entry => entry.reason);
+  return {
+    summary: `${actions.length} Intune RBAC ${actions.length === 1 ? "object" : "objects"} to delete.${skipped.length ? ` ${skipped.length} skipped.` : ""}`,
+    confirmationPhrase: `DELETE ${actions.length} RBAC OBJECTS`,
+    actions,
+    ...(skipped.length ? { skipped } : {}),
+  };
 }
 
 export async function evidenceFromTenant(request, settings, candidateIds = []) {

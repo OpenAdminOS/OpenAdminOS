@@ -535,6 +535,15 @@ export function validateBrokeredWritePlan(
     );
   }
 
+  if (plan.skipped !== undefined && (!Array.isArray(plan.skipped) || plan.skipped.some(entry =>
+    !isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string" || typeof entry.reason !== "string"
+  ))) {
+    throw new SandboxBrokerError(
+      `Agent "${agent.slug}" returned invalid skipped changes. Run the agent again to review a fresh plan.`,
+      "invalid_request",
+    );
+  }
+
   for (const action of plan.actions) {
     if (
       !isRecord(action) ||
