@@ -126,19 +126,20 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
   const pendingApproval: Array<HardenerCompletedChange & { detail: string }> = [];
   const failed: Array<{ id: string; name: string; error: string }> = [];
   const originalObjects = ctx.settings?.__undoObjects as HardenerCompletedChange[];
-  const failedAssignments: HardenerCompletedChange[] = [];
+  const remainingAssignments: HardenerCompletedChange[] = [];
   for (const { id, label, description, request, metadata } of plan.actions) {
     ctx.signal?.throwIfAborted();
     const kind = metadata?.undoKind as HardenerObjectKind;
     const objectId = metadata?.objectId as string;
     const displayName = metadata?.displayName as string;
     const completion = { id, name: label, objectId, kind, displayName };
-    const approvalPolicy = kind === "approvalPolicy" || request?.path.startsWith("/deviceManagement/operationApprovalPolicies/");
+    const assignment = kind === "assignment" ? originalObjects?.find(entry =>
+      entry.kind === "assignment" && entry.objectId === objectId) : undefined;
     try {
       const pending = await ctx.step(label, description, async () => {
         if (!ctx.realWrites) return false;
         if (request?.method !== "DELETE") throw new Error("The reviewed undo deletion is missing. Start the undo again.");
-        if (failedAssignments.some(assignment =>
+        if (remainingAssignments.some(assignment =>
           (kind === "role" && assignment.properties?.roleDefinitionId === objectId) ||
           (kind === "scopeTag" && (assignment.properties?.roleScopeTagIds as string[] | undefined)?.includes(objectId))
         )) {
@@ -146,23 +147,26 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
         }
         try {
           const result = await ctx.graph.request({ method: "DELETE", path: request.path }) as
-            { status?: unknown; httpStatus?: unknown; approvalStatus?: unknown } | undefined;
-          return approvalPolicy && (result?.status === 202 || result?.httpStatus === 202 ||
-            [result?.status, result?.approvalStatus].some(status => /approval|pending|needsApproval/i.test(String(status))));
+            { status?: unknown; httpStatus?: unknown; approvalStatus?: unknown; "@odata.type"?: string; message?: string } | undefined;
+          return result?.status === 202 || result?.httpStatus === 202 ||
+            [result?.status, result?.approvalStatus, result?.["@odata.type"]].some(status => /approval|pending/i.test(String(status))) ||
+            pendingApprovalError.test(result?.message ?? "");
         } catch (error) {
           ctx.signal?.throwIfAborted();
-          if (approvalPolicy && ((error as { status?: unknown })?.status === 202 ||
-              pendingApprovalError.test(error instanceof Error ? error.message : String(error)))) return true;
+          const response = error as { status?: unknown; httpStatus?: unknown; graphMessage?: unknown; errorCode?: unknown } | undefined;
+          if (response?.status === 202 || response?.httpStatus === 202 ||
+              [error instanceof Error ? error.message : error, response?.graphMessage, response?.errorCode]
+                .some(value => pendingApprovalError.test(String(value)))) return true;
           throw error;
         }
       });
-      if (pending) pendingApproval.push({ ...completion, kind: "approvalPolicy", detail: pendingApprovalDetail });
-      else if (ctx.realWrites) completed.push(completion);
+      if (pending) {
+        pendingApproval.push({ ...completion, detail: pendingApprovalDetail });
+        if (assignment) remainingAssignments.push(assignment);
+      } else if (ctx.realWrites) completed.push(completion);
     } catch (error) {
       ctx.signal?.throwIfAborted();
-      const assignment = kind === "assignment" ? originalObjects?.find(entry =>
-        entry.kind === "assignment" && entry.objectId === objectId) : undefined;
-      if (assignment) failedAssignments.push(assignment);
+      if (assignment) remainingAssignments.push(assignment);
       const reason = error instanceof Error ? error.message : String(error);
       const recovery = "Check Intune for this object and review permissions or pending approvals before starting the undo again.";
       failed.push({ id, name: label, error: `${reason} ${recovery}` });

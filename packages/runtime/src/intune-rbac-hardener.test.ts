@@ -257,7 +257,7 @@ test("apply records IDs and reviewed properties only for real creations", async 
   assert.ok(simulated.completed.every(change => !Object.hasOwn(change, "objectId")));
 });
 
-async function undoFixture(policyReply: () => unknown = () => undefined) {
+async function undoFixture(policyReply: () => unknown = () => undefined, roleReply: () => unknown = () => undefined) {
   const module = await loadAgentModule(agent);
   assert.equal(module.mode, "write");
   const writes: GraphRequestInput[] = [];
@@ -280,6 +280,7 @@ async function undoFixture(policyReply: () => unknown = () => undefined) {
     if (input.method === "GET") return rows.get(input.path.replace("/deviceManagement/", ""));
     writes.push(input);
     if (input.path.endsWith(policy.id)) return policyReply();
+    if (input.path.endsWith(role.id)) return roleReply();
   } } as RunGraphApi;
   const settings = { __undoRunId: "contoso-original", __undoObjects };
   const plan = await planFromTenant(input => graph.request(input), settings);
@@ -321,3 +322,14 @@ for (const label of ["completed", "accepted", "approval error"] as const) {
     ]);
   });
 }
+
+test("undo records a role delete accepted for approval without reporting it as deleted", async () => {
+  const { module, ctx, plan } = await undoFixture(undefined, () => ({ status: 202 }));
+  const outcome = await module.apply(ctx, plan);
+  const { completed, pendingApproval, failed } = outcome.result as {
+    completed: HardenerCompletedChange[]; pendingApproval: HardenerCompletedChange[]; failed: unknown[];
+  };
+  assert.ok(completed.every(change => change.kind !== "role"));
+  assert.deepEqual(pendingApproval.map(change => [change.objectId, change.kind]), [["contoso-role", "role"]]);
+  assert.deepEqual(failed, []);
+});
