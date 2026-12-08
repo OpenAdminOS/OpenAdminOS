@@ -45,8 +45,14 @@ internal static class SnapshotCompactor
 
 internal sealed class Automation
 {
-    private readonly IAutomation api = Com.Create<IAutomation>(
-        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation).GUID);
+    private readonly IAutomation2 api = Com.Create<IAutomation2>(
+        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation2).GUID);
+
+    internal Automation()
+    {
+        api.SetConnectionTimeout(1_000);
+        api.SetTransactionTimeout(2_000);
+    }
 
     internal IElement Root(nint hwnd)
     {

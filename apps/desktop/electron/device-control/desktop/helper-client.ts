@@ -54,6 +54,7 @@ function readEvent(value: unknown): DesktopEvent | undefined {
       if (event.device === "keyboard" || event.device === "mouse") return { type: event.type, device: event.device };
       break;
     case "session-locked":
+    case "session-disconnected":
     case "overlay-stop":
       return { type: event.type };
     case "log":

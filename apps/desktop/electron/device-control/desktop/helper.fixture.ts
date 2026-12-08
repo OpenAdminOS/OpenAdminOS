@@ -74,6 +74,7 @@ lines.on("line", (line) => {
         let result;
         switch (name) {
           case "desktop_list_windows": result = { windows: [first, second, { ...first, id: "company-2" }] }; break;
+          case "desktop_list_displays": result = { coordinateSpace: macos ? "points" : "pixels", displays: [] }; break;
           case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage, shortcutArguments: scenario.shortcutArguments }] }; break;
           case "desktop_find":
           case "desktop_snapshot": {

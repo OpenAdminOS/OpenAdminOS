@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Oaos.WindowsMcp;
 
@@ -9,6 +10,19 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("window bounds accept negative display coordinates and reject incomplete geometry", () =>
+    {
+        using var valid = JsonDocument.Parse("""{"windowId":"window","action":"set-bounds","x":-1280,"y":0,"width":1000,"height":700}""");
+        ToolCatalog.Validate("desktop_window", valid.RootElement);
+        Equal<Rect?>(new Rect(-1280, 0, -280, 700), WindowManagement.Bounds(valid.RootElement, "set-bounds"));
+        using var invalid = JsonDocument.Parse("""{"windowId":"window","action":"close","width":1}""");
+        try
+        {
+            ToolCatalog.Validate("desktop_window", invalid.RootElement);
+            throw new Exception("Unexpected geometry accepted.");
+        }
+        catch (Refusal error) { Equal("invalid-arguments", error.Code); }
+    }),
     ("strict host requires hello, default mode accepts standalone initialize", () =>
     {
         Equal("hello-required", Error(StandaloneMessages(new CliOptions(RequireHost: true), new FakeDesktop(),

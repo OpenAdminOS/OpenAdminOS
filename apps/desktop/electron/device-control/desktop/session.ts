@@ -199,7 +199,7 @@ export class DesktopControlSession {
   private handleEvent(event: DesktopEvent): void {
     if (event.type === "real-input") {
       if (!this.options.isAppFocused() && !this.reviewing) this.stopFromEvent("user-input");
-    } else if (event.type === "overlay-stop" || event.type === "session-locked" ||
+    } else if (event.type === "overlay-stop" || event.type === "session-locked" || event.type === "session-disconnected" ||
         (event.type === "target-closed" && event.windowId === this.windowId)) {
       this.stopFromEvent(event.type);
     } else if (event.type === "log") {
@@ -355,7 +355,7 @@ export class DesktopControlSession {
   private async callHelper<K extends keyof DesktopToolArgs>(
     helper: DesktopHelper & PermissionHelper, tool: K, args: DesktopToolArgs[K], expectedImage?: string, confirmationCapture = false,
   ): Promise<DesktopToolResults[K]> {
-    if (this.mcp.id !== "macos") return helper.call(tool, args, expectedImage);
+    if (this.mcp.id !== "macos" || tool === "desktop_list_displays") return helper.call(tool, args, expectedImage);
     const permissions = await this.readPermissions(helper);
     if (permissions?.accessibility === "denied") return this.denyPermission("accessibility", true);
     if (tool === "desktop_capture" && permissions?.screenRecording !== "granted") {
@@ -548,7 +548,7 @@ export class DesktopControlSession {
       if (permissions?.screenRecording !== "granted") return this.denyPermission("screen-recording", true);
     }
     if (this.options.origin.kind === "gateway" && !this.target && !this.discoveryAllowed &&
-        (tool === "desktop_list_windows" || tool === "desktop_list_apps")) {
+        (tool === "desktop_list_windows" || tool === "desktop_list_apps" || tool === "desktop_list_displays")) {
       const target = { kind: "app", name: "This device", image: "" } as const;
       await this.allow(helper, target);
       this.discoveryAllowed = true;
@@ -556,6 +556,7 @@ export class DesktopControlSession {
       this.publish();
     }
     if (tool === "desktop_list_windows") return { windows: await this.callHelper(helper, tool, {}) };
+    if (tool === "desktop_list_displays") return this.callHelper(helper, tool, {});
     if (tool === "desktop_list_apps") return { apps: await this.callHelper(helper, tool, {}) };
     if (tool === "desktop_launch" && "appId" in args) {
       const entry = async () => (await this.callHelper(helper, "desktop_list_apps", {})).find(app => app.appId === args.appId);
@@ -581,7 +582,8 @@ export class DesktopControlSession {
     const { windowId } = args;
     const window = (await this.callHelper(helper, "desktop_list_windows", {})).find(window => window.id === windowId);
     this.ensureActive();
-    if (!window?.available || window.elevated || !window.processImage) {
+    const restoring = tool === "desktop_window" && "action" in args && args.action === "restore";
+    if (!window || !(window.available || (restoring && window.restorable)) || window.elevated || !window.processImage) {
       throw new DeviceControlRefusal("window-unavailable", "This window is unavailable for desktop control. List windows and choose an available target.");
     }
     const target = {
@@ -595,6 +597,24 @@ export class DesktopControlSession {
     }
     await this.allow(helper, target, window);
     this.ensureActive();
+    if (tool === "desktop_window" && "action" in args) {
+      const { action, x, y, width, height } = args;
+      const subject = window.available && window.title ? window.title : target.name;
+      const name = action === "set-bounds"
+        ? `Move or resize ${subject} to (${x}, ${y}), ${width} × ${height}`
+        : `${action[0]!.toUpperCase()}${action.slice(1)} ${subject}`;
+      await this.confirm(helper, {
+        sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
+        verb: "desktop_invoke", name, requiresTypedPhrase: action === "close",
+        ...(action === "close" && { typedPhrase: "CLOSE WINDOW" }),
+      }, undefined, undefined, waiting);
+      const current = (await this.callHelper(helper, "desktop_list_windows", {})).find(window => window.id === windowId);
+      if (!current || !(current.available || (restoring && current.restorable)) || current.elevated ||
+          current.processImage !== window.processImage || current.title !== window.title) throw changed();
+      await this.verifyPolicy();
+      this.snapshot = undefined;
+      return this.callHelper(helper, tool, { windowId, action, x, y, width, height }, target.image);
+    }
     if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
     if (tool === "desktop_snapshot" || tool === "desktop_find") {
       this.snapshot = undefined;

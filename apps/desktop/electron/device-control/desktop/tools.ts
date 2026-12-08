@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { DeviceControlPlatform } from "../policy.js";
-import type { DesktopToolArgs } from "./protocol.js";
+import { DESKTOP_WINDOW_ACTIONS, type DesktopToolArgs } from "./protocol.js";
 
 export const DESKTOP_ROUTING = "Use desktop tools only for questions about this device or when the admin asks to work in a desktop app. Prefer Graph and the cache for tenant questions.";
 export function isDesktopCaptureTool(tool: string): boolean {
@@ -12,10 +12,20 @@ const windowId = z.string().max(80);
 const elementId = z.number().int().min(1).max(2147483647);
 const window = { windowId };
 const element = { windowId, elementId };
+const coordinate = z.number().int().min(-100_000).max(100_000).optional();
+const dimension = z.number().int().min(1).max(100_000).optional();
 
 // Mirrors the native ToolCatalog. Chat needs the schemas before the first call starts the helper.
 export const desktopTools = {
   desktop_list_windows: z.strictObject({}).describe("List visible top-level windows."),
+  desktop_list_displays: z.strictObject({}).describe("List active displays, work areas and scaling."),
+  desktop_window: z.strictObject({
+    ...window, action: z.enum(DESKTOP_WINDOW_ACTIONS),
+    x: coordinate, y: coordinate, width: dimension, height: dimension,
+  }).refine(({ action, x, y, width, height }) => {
+    const geometry = [x, y, width, height];
+    return action === "set-bounds" ? geometry.every(value => value !== undefined) : geometry.every(value => value === undefined);
+  }).describe("Request a window state or bounds change, or ask the app to close the window. Set-bounds requires x, y, width and height in the units from desktop_list_displays."),
   desktop_capture: z.strictObject(window).describe("Capture one window as an image. Hosted models need the admin to share each capture."),
   desktop_snapshot: z.strictObject(window).describe("Read the accessibility tree of one window."),
   desktop_find: z.strictObject({ ...window, text: z.string().max(256).optional(), role: z.string().max(80).optional() }).describe("Find elements in a fresh snapshot."),
@@ -33,7 +43,7 @@ export const desktopTools = {
 
 export type DesktopTool = keyof typeof desktopTools;
 export const DESKTOP_READ_TOOLS: ReadonlySet<DesktopTool> = new Set([
-  "desktop_list_windows", "desktop_snapshot", "desktop_find", "desktop_list_apps", "desktop_capture",
+  "desktop_list_windows", "desktop_list_displays", "desktop_snapshot", "desktop_find", "desktop_list_apps", "desktop_capture",
 ]);
 
 export function desktopToolDefinitions(mode: "read" | "write", captures = false, platform: DeviceControlPlatform = "windows") {

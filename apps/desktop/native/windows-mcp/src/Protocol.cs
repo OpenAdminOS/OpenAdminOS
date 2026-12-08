@@ -386,6 +386,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                 "real-input" => "Physical input paused desktop control.",
                 "overlay-stop" => "Stop paused desktop control.",
                 "session-locked" => "Screen lock paused desktop control.",
+                "session-disconnected" => "Windows session disconnect paused desktop control.",
                 "target-closed" => "The target window closed and desktop control paused.",
                 _ => null
             };

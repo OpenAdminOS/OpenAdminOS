@@ -50,6 +50,8 @@ The script writes `live-check-windows-<timestamp>.json` and a matching Markdown 
 
 ## Standalone MCP mode
 
+`desktop_list_displays` reports bounds, work areas, orientation and DPI scaling in desktop pixels. `desktop_window` requests minimize, maximize, restore, set-bounds or close for a previously listed window. Set-bounds requires `x`, `y`, `width` and `height`. List windows again to confirm the result. Close lets the app handle unsaved changes. Standalone clients must set `OAOS_MCP_ALLOW_WINDOW_CLOSE=1` to enable it. OpenAdminOS prompts before window operations and requires typing `CLOSE WINDOW` for close. A Windows session disconnect pauses control. Reconnect before using `desktop_focus` to resume standalone control.
+
 Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
 
 In Claude Code, run the following command with the actual binary path.

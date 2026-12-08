@@ -12,6 +12,7 @@ final class Desktop: WireDesktop {
     private let windows: Windows
     private let applications: AppCatalog
     private let session: Session
+    private let windowManagement = WindowManagement()
     private let standalone: Bool
     private let liveCheck: Bool
     private var liveCheckLaunches: [pid_t: Date] = [:]
@@ -79,7 +80,7 @@ final class Desktop: WireDesktop {
 
     func overlay(_ key: String?) throws {
         if let key {
-            try session.setOverlay(windows.require(key))
+            try session.setOverlay(windows.require(key, allowManagedMinimized: true))
         } else {
             try session.setOverlay(nil)
         }
@@ -90,6 +91,7 @@ final class Desktop: WireDesktop {
         if attachOverlay, name != "desktop_focus" { try session.requireInput() }
         switch name {
         case "desktop_list_windows": return ["windows": windows.list()]
+        case "desktop_list_displays": return try WindowManagement.displays()
         case "desktop_list_apps": return ["apps": applications.list()]
         case "desktop_launch":
             guard let id = args["appId"] as? String else { throw Refusal.invalid }
@@ -107,13 +109,19 @@ final class Desktop: WireDesktop {
         }
 
         guard let key = args["windowId"] as? String else { throw Refusal.invalid }
+        let windowAction = name == "desktop_window" ? args["action"] as? String : nil
+        let restoring = windowAction == "restore"
+        if standalone, windowAction == "close", ProcessInfo.processInfo.environment["OAOS_MCP_ALLOW_WINDOW_CLOSE"] != "1" {
+            throw Refusal("not-allowed", "Close the window yourself or enable OAOS_MCP_ALLOW_WINDOW_CLOSE for this standalone client.")
+        }
         let liveCheckClose = name == "desktop_key" && args["key"] as? String == Catalog.liveCheckClose
         let target: DesktopWindow
         do {
-            target = try windows.require(key)
+            target = try windows.require(key, allowManagedMinimized: restoring)
         } catch is Refusal where liveCheckClose {
             throw Refusal.invalid
         }
+        if windowAction != nil, !standalone, expectedImage != target.identity.bundle { throw Refusal.stale }
         if liveCheckClose {
             let launchedHere = liveCheckLaunches[target.pid].map { $0 == target.identity.launched } ?? false
             guard Catalog.allowsLiveCheckClose(Catalog.liveCheckClose, liveCheck: liveCheck,
@@ -145,6 +153,20 @@ final class Desktop: WireDesktop {
             }
         case "desktop_focus":
             try await focus(target)
+        case "desktop_window":
+            guard let windowAction else { throw Refusal.invalid }
+            latest = nil
+            let root = try AX.matchingWindow(AX.app(target.pid), target: target, allowMinimized: restoring)
+            try windowManagement.apply(windowAction, target: target, root: root,
+                                       bounds: WindowManagement.bounds(args, action: windowAction)) {
+                try self.session.requireInput()
+                let live = try self.windows.require(key, allowManagedMinimized: restoring)
+                guard live.identity == target.identity else { throw Refusal.stale }
+                try AX.requireWithin(root, root: root, pid: target.pid)
+            }
+            if windowAction == "minimize" || restoring {
+                windows.recordMinimized(target, windowAction == "minimize")
+            }
         default:
             let result = try mutate(name, target: target, args: args)
             latest = nil

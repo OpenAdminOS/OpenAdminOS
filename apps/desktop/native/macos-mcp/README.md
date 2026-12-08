@@ -62,6 +62,8 @@ Browsers are available by default. IT can still block a browser by adding its bu
 
 ## Standalone MCP mode
 
+`desktop_list_displays` reports bounds, work areas, orientation and backing scale in desktop points. `desktop_window` requests minimize, maximize, restore, set-bounds or close for a previously listed window. Set-bounds requires `x`, `y`, `width` and `height`. Maximize uses the display's usable area. Restore can undo minimizing or maximizing a window from this helper session. Close lets the app handle unsaved changes. Standalone clients must set `OAOS_MCP_ALLOW_WINDOW_CLOSE=1` to enable it. OpenAdminOS prompts before window operations and requires typing `CLOSE WINDOW` for close.
+
 Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
 
 In Claude Code, run the following command with the actual binary path.
