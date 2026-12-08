@@ -1459,8 +1459,12 @@ export class RunService {
       // A plan with no organization has no tenant to apply to, whatever is
       // active now; it is refused here so it stays exactly as it was.
       if (!run.tenantId) throw new OrganizationBoundaryError(PLAN_NO_ORGANIZATION_COPY);
-      if ((boundary.activeOrganizationOnly || run.undoOfRunId || run.origin === "device-control") &&
-          run.tenantId !== persisted.activeTenantId) {
+      if (run.undoOfRunId && run.tenantId !== persisted.activeTenantId) {
+        const name = organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
+          persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ?? run.tenantId;
+        throw new OrganizationBoundaryError(`Undo can only run in ${name}, where the original run was applied. Switch to ${name} and try again.`);
+      }
+      if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {
         const name =
           organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
           persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ??
