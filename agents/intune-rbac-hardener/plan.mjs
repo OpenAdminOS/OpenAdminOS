@@ -134,9 +134,13 @@ function undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssig
   const properties = entry.properties ?? {};
   switch (entry.kind) {
     case "approvalPolicy":
-      if ((properties.policyType !== undefined && policyType(live) !== properties.policyType) ||
-          (properties.policyPlatform !== undefined && policyPlatform(live) !== properties.policyPlatform) ||
-          (properties.approverGroupIds !== undefined && !sameList(live.approverGroupIds, properties.approverGroupIds, lower))) {
+      if (typeof properties.policyType !== "string" || !properties.policyType ||
+          typeof properties.policyPlatform !== "string" || !properties.policyPlatform ||
+          !Array.isArray(properties.approverGroupIds)) {
+        return "Recorded settings are incomplete, so changes could not be verified.";
+      }
+      if (policyType(live) !== properties.policyType || policyPlatform(live) !== properties.policyPlatform ||
+          !Array.isArray(live.approverGroupIds) || !sameList(live.approverGroupIds, properties.approverGroupIds, lower)) {
         return "Policy settings changed since this run.";
       }
       break;

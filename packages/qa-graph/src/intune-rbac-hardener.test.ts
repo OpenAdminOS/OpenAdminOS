@@ -184,14 +184,15 @@ describe("Intune RBAC undo plans", () => {
   const role = { id: "contoso-role", displayName: "Contoso Operators", permissions: ["ManagedDevices_Read"] };
   const tag = { id: "contoso-tag", displayName: "Servers", assignments: [{ target: { groupId: serverDeviceGroup } }] };
   const assignment = { id: "contoso-assignment", displayName: "Contoso Assignment", roleDefinitionId: role.id, roleScopeTagIds: [tag.id] };
-  const policy = { id: "contoso-policy", displayName: "Contoso Approval", policyType: "deviceAction" };
+  const policySettings = { policyType: "deviceAction", policyPlatform: "windows10AndLater", approverGroupIds: [approverGroup] };
+  const policy = { id: "contoso-policy", displayName: "Contoso Approval", ...policySettings };
   const objects = [
     { ...role, kind: "role", properties: { allowedResourceActions: role.permissions } },
     { ...tag, kind: "scopeTag" },
     { id: "contoso-tag-assignment", displayName: "Contoso Servers", kind: "scopeTagAssignment",
       properties: { scopeTagId: tag.id, groupId: serverDeviceGroup } },
     { ...assignment, kind: "assignment", properties: { roleDefinitionId: role.id, roleScopeTagIds: [tag.id] } },
-    { ...policy, kind: "approvalPolicy", properties: { policyType: policy.policyType } },
+    { ...policy, kind: "approvalPolicy", properties: policySettings },
   ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
   const evidence = { roleDefinitions: [role], roleAssignments: [assignment], maaPolicies: [policy] };
 
@@ -203,6 +204,16 @@ describe("Intune RBAC undo plans", () => {
     assert.deepEqual(plan.skipped, [{ id: tag.id, label: tag.displayName,
       reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." }]);
   });
+
+  for (const field of Object.keys(policySettings) as Array<keyof typeof policySettings>) {
+    it(`skips approval policies missing recorded ${field}`, () => {
+      const plan = buildUndoPlan(evidence, objects.map(entry => entry.id === policy.id
+        ? { ...entry, properties: { ...policySettings, [field]: undefined } } : entry));
+      assert.ok(plan.skipped?.some(item => item.id === policy.id &&
+        item.reason === "Recorded settings are incomplete, so changes could not be verified."));
+      assert.ok(!plan.actions.some(action => action.id === `undo-${policy.id}`));
+    });
+  }
 
   for (const [changes, id, label, reason] of [
     [{ maaPolicies: [] }, policy.id, policy.displayName, "Already removed in Intune."],

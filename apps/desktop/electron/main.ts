@@ -1428,7 +1428,9 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
     refusal = error.message;
   }
   const role = { id: "server-operations-role", objectId: "contoso-role-id", kind: "role", displayName: "Server Operations (No Wipe)" };
-  const policy = { id: "maa-deviceAction", objectId: "contoso-policy-id", kind: "approvalPolicy", displayName: "Require approval for Device actions" };
+  const { policyType, policyPlatform, approverGroupIds } = plan.actions[1]!.request!.body as Record<string, unknown>;
+  const policy = { id: "maa-deviceAction", objectId: "contoso-policy-id", kind: "approvalPolicy",
+    displayName: "Require approval for Device actions", properties: { policyType, policyPlatform, approverGroupIds } };
   const tag = { id: "servers-scope-tag", objectId: "contoso-scope-tag-id", kind: "scopeTag", displayName: "Servers" };
   const undoPlan = isHardenerUndoCapture && !isHardenerUndoBeforeCapture ? buildUndoPlan({
     roleDefinitions: [{ ...role, id: role.objectId, permissions: ["ManagedDevices_Read"] }], roleAssignments: [],

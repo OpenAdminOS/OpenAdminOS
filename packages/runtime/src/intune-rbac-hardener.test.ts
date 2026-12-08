@@ -264,11 +264,12 @@ async function undoFixture(policyReply: () => unknown = () => undefined, roleRep
   const role = { id: "contoso-role", displayName: "Contoso Operators" };
   const assignment = { id: "contoso-assignment", displayName: "Contoso Assignment", roleDefinitionId: role.id };
   const tag = { id: "contoso-tag", displayName: "Servers" };
-  const policy = { id: "contoso-policy", displayName: "Contoso Approval" };
+  const policySettings = { policyType: "deviceAction", policyPlatform: "windows10AndLater", approverGroupIds: [] };
+  const policy = { id: "contoso-policy", displayName: "Contoso Approval", ...policySettings };
   const __undoObjects = [
     { ...role, kind: "role" }, { ...tag, kind: "scopeTag" },
     { ...assignment, kind: "assignment", properties: { roleDefinitionId: role.id } },
-    { ...policy, kind: "approvalPolicy" },
+    { ...policy, kind: "approvalPolicy", properties: policySettings },
   ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
   const rows = new Map<string, unknown>([
     ["roleDefinitions", { value: [role] }], ["roleAssignments", { value: [assignment] }],
