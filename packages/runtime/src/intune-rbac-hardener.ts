@@ -9,6 +9,36 @@ const scopeTagPath = "/deviceManagement/roleScopeTags";
 const rolePath = "/deviceManagement/roleDefinitions";
 const resourceId = /^[a-z0-9-]+$/i;
 
+export type HardenerObjectKind = "role" | "assignment" | "scopeTag" | "scopeTagAssignment" | "approvalPolicy";
+
+export interface HardenerCompletedChange {
+  id: string;
+  name: string;
+  objectId?: string;
+  kind?: HardenerObjectKind;
+  displayName?: string;
+  properties?: Record<string, unknown>;
+}
+
+const createdKinds = new Map<string, HardenerObjectKind>([
+  [rolePath, "role"],
+  ["/deviceManagement/roleAssignments", "assignment"],
+  [scopeTagPath, "scopeTag"],
+  ["/deviceManagement/operationApprovalPolicies", "approvalPolicy"],
+]);
+
+interface CreateBody {
+  displayName?: unknown;
+  rolePermissions?: Array<{ resourceActions?: Array<{ allowedResourceActions?: string[] }> }>;
+  roleScopeTagIds?: string[];
+  members?: string[];
+  resourceScopes?: string[];
+  assignments?: Array<{ target?: { groupId?: string } }>;
+  policyType?: string;
+  policyPlatform?: string;
+  approverGroupIds?: string[];
+}
+
 export function intuneRbacWritePolicy(agentDir: string, auditorDir: string) {
   const planner = () => import(pathToFileURL(join(agentDir, "plan.mjs")).href) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs")>;
   const precheck: NonNullable<WriteAgentModule["precheckSettings"]> = async (graph, settings) => {
@@ -74,11 +104,12 @@ export function intuneRbacWritePolicy(agentDir: string, auditorDir: string) {
 async function applyIntuneRbacPlan(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult> {
   const created = new Map<string, string>();
   const failed: Array<{ id: string; name: string; error: string }> = [];
-  const completed: Array<{ id: string; name: string }> = [];
+  const completed: HardenerCompletedChange[] = [];
 
   for (const { id, label, description, request } of plan.actions) {
     ctx.signal?.throwIfAborted();
     try {
+      const completion: HardenerCompletedChange = { id, name: label };
       await ctx.step(label, description, async () => {
         if (!ctx.realWrites) return;
         if (!request) throw new Error("The reviewed request is missing.");
@@ -94,10 +125,36 @@ async function applyIntuneRbacPlan(ctx: RunContext, plan: WritePlan): Promise<Ag
           const assignment = body as Record<string, unknown>;
           body = { ...assignment, "roleDefinition@odata.bind": `https://graph.microsoft.com/beta${rolePath}/${roleId}` };
         }
-        const result = await ctx.graph.request({ method: "POST", path, body }) as { id?: string } | undefined;
-        if (result?.id && resourceId.test(result.id)) created.set(id, result.id);
+        const result = await ctx.graph.request({ method: "POST", path, body }) as
+          { id?: unknown; value?: Array<{ id?: unknown }> } | undefined;
+        const autoAssignment = path.startsWith(scopeTagPath + "/") && path.endsWith("/assign");
+        const kind = autoAssignment ? "scopeTagAssignment" : createdKinds.get(path);
+        const objectId = autoAssignment ? result?.value?.[0]?.id ?? result?.id : result?.id;
+        if (!kind || typeof objectId !== "string" ||
+            !(autoAssignment ? /^[a-z0-9_-]+$/i : resourceId).test(objectId)) return;
+        if (!autoAssignment) created.set(id, objectId);
+
+        const reviewed = body as CreateBody | undefined;
+        const displayName = !autoAssignment && typeof reviewed?.displayName === "string" ? reviewed.displayName : label;
+        Object.assign(completion, { objectId, kind, displayName });
+        if (kind === "role") completion.properties = {
+          allowedResourceActions: reviewed?.rolePermissions?.[0]?.resourceActions?.[0]?.allowedResourceActions ?? [],
+          ...(Array.isArray(reviewed?.roleScopeTagIds) ? { roleScopeTagIds: reviewed.roleScopeTagIds } : {}),
+        };
+        if (kind === "assignment") completion.properties = {
+          roleDefinitionId: created.get("workstation-helpdesk-role"),
+          members: reviewed?.members ?? [], resourceScopes: reviewed?.resourceScopes ?? [],
+          roleScopeTagIds: reviewed?.roleScopeTagIds ?? [],
+        };
+        if (kind === "scopeTagAssignment") completion.properties = {
+          scopeTagId: created.get("servers-scope-tag"), groupId: reviewed?.assignments?.[0]?.target?.groupId,
+        };
+        if (kind === "approvalPolicy") completion.properties = {
+          policyType: reviewed?.policyType, policyPlatform: reviewed?.policyPlatform,
+          approverGroupIds: reviewed?.approverGroupIds ?? [],
+        };
       });
-      completed.push({ id, name: label });
+      completed.push(completion);
     } catch (error) {
       ctx.signal?.throwIfAborted();
       const reason = error instanceof Error ? error.message : String(error);
