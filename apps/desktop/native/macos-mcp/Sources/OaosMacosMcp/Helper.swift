@@ -5,20 +5,52 @@ import Darwin
 import Foundation
 
 @MainActor
+protocol WireDesktop: AnyObject {
+    var permissions: JSON { get }
+    func reviewPending(_ pending: Bool)
+    func overlay(_ key: String?) throws
+    func call(_ name: String, args: JSON, expectedImage: String?) async throws -> JSON
+}
+
+@MainActor
 final class WireProtocol {
+    typealias Event = (String, String?) -> Void
+    typealias Start = (Hello, @escaping Event) -> any WireDesktop
+
+    private static let logLevels: [String: Int] = [
+        "debug": 0, "info": 1, "notice": 2, "warning": 3,
+        "error": 4, "critical": 5, "alert": 6, "emergency": 7
+    ]
+
+    private let options: CliOptions
+    private let output: @MainActor (JSON) -> Void
+    private let start: Start
+    private let audit: AuditLog?
+    private var auditFailed = false
+    private var minLogLevel = 0
+    private var closed = false
     private var hello: Hello?
-    private var desktop: Desktop?
+    private var desktop: (any WireDesktop)?
     private var parentWatch: DispatchSourceProcess?
     private var initialized = false
     private var ready = false
 
+    init(options: CliOptions = CliOptions(), output: (@MainActor (JSON) -> Void)? = nil, start: Start? = nil) {
+        self.options = options
+        self.output = output ?? { Self.write($0) }
+        self.start = start ?? { Desktop(hello: $0, emit: $1) }
+        audit = options.auditLogPath.map { AuditLog(path: $0) }
+    }
+
     func run(_ lines: AsyncStream<Data>) async {
         for await line in lines {
             await receive(line)
+            if closed { break }
         }
     }
 
-    private func receive(_ line: Data) async {
+    func receive(_ line: Data) async {
+        guard closed == false else { return }
         let id: Any?
         let root: JSON
         do {
@@ -31,31 +63,49 @@ final class WireProtocol {
             }
         } catch {
             sendError(nil, -32700, Refusal("invalid-json", "Send one valid JSON object per line."))
+            if hello == nil, options.requireHost { closed = true }
             return
         }
 
         do {
             try await handle(root, id: id)
         } catch let refusal as Refusal {
-            sendError(id, refusal.code == "unknown-tool" ? -32602 : -32000, refusal)
+            let invalid = refusal.code == "unknown-tool" || (hello?.standalone == true && refusal.code == "invalid-arguments")
+            sendError(id, invalid ? -32602 : -32000, refusal)
+            if hello == nil, options.requireHost { closed = true }
         } catch {
             sendError(id, -32000, .unavailable)
         }
     }
 
     private func handle(_ root: JSON, id: Any?) async throws {
-        guard let hello, let desktop else {
-            let connection = try Hello(root)
+        if hello == nil {
+            let connection: Hello
+            if options.requireHost || root["oaos"] as? String == "hello" {
+                connection = try Hello(root)
+            } else {
+                guard root["jsonrpc"] as? String == "2.0", root["method"] as? String == "initialize", id != nil else {
+                    sendError(id, -32600, Refusal("not-initialized", "Send a JSON-RPC 2.0 initialize request first."))
+                    closed = true
+                    return
+                }
+                connection = Hello.standaloneConnection()
+            }
             guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 else {
                 throw Refusal("macos-too-old", "macOS MCP needs macOS 14 or later.")
             }
-            try watchParent(connection.parentPid)
-            self.hello = connection
-            self.desktop = Desktop(hello: connection) { [weak self] in self?.event($0, $1) }
+            if connection.parentPid > 0 { try watchParent(connection.parentPid) }
+            hello = connection
+            desktop = start(connection) { [weak self] in self?.event($0, $1) }
             if connection.liveCheck {
                 notification(["type": "log", "level": "info", "code": "live-check",
                               "message": "Live check mode is on. The close-window key is allowed for applications this helper launched."])
             }
+            if !connection.standalone { return }
+        }
+        guard let hello, let desktop else { throw Refusal.unavailable }
+        if hello.standalone {
+            try await handleStandalone(root, id: id, desktop: desktop)
             return
         }
 
@@ -131,6 +181,135 @@ final class WireProtocol {
         send(["id": id, "result": result])
     }
 
+    private func handleStandalone(_ root: JSON, id: Any?, desktop: any WireDesktop) async throws {
+        guard root["jsonrpc"] as? String == "2.0", let method = root["method"] as? String,
+              id != nil || root["id"] == nil else {
+            sendError(id, -32600, Refusal("invalid-request", "Send a JSON-RPC 2.0 request or notification."))
+            return
+        }
+        guard let id else {
+            if method == "notifications/initialized", initialized { ready = true }
+            return
+        }
+
+        let params = root["params"] as? JSON ?? [:]
+        let result: JSON
+        switch method {
+        case "initialize" where !initialized:
+            initialized = true
+            let versions = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+            let version = params["protocolVersion"] as? String ?? ""
+            result = [
+                "protocolVersion": versions.contains(version) ? version : "2025-06-18",
+                "capabilities": ["tools": JSON(), "logging": JSON()],
+                "serverInfo": ["name": CliOptions.name, "version": CliOptions.version],
+                "instructions": "List windows, take a snapshot or find an element, then act on the target. " +
+                    "Physical input, screen lock, Stop, or a closed target pauses desktop input. " +
+                    "Confirm with the user before calling desktop_focus to resume."
+            ]
+        case "initialize":
+            sendError(id, -32600, Refusal("already-initialized", "The helper is already initialized."))
+            return
+        case "ping":
+            result = [:]
+        case "logging/setLevel" where ready:
+            guard let level = params["level"] as? String, let severity = Self.logLevels[level] else {
+                throw Refusal.invalid
+            }
+            minLogLevel = severity
+            result = [:]
+        case "logging/setLevel":
+            throw Refusal("not-initialized", "Initialize the helper before setting the log level.")
+        case "tools/list" where ready:
+            result = Catalog.list(enabled: options.enabledTools)
+        case "tools/call":
+            result = try await standaloneCall(params, desktop: desktop)
+        case "tools/list":
+            throw Refusal("not-initialized", "Initialize the helper before requesting its tools.")
+        default:
+            sendError(id, -32601, Refusal("unknown-method", "Use initialize, ping, logging/setLevel, tools/list or tools/call."))
+            return
+        }
+        send(["id": id, "result": result])
+    }
+
+    private func standaloneCall(_ params: JSON, desktop: any WireDesktop) async throws -> JSON {
+        if auditFailed { throw AuditLog.unavailable }
+        let name = params["name"] as? String
+        let tool = Catalog.tools.first { $0.0 == name }?.0 ?? "unknown"
+        let started = ProcessInfo.processInfo.systemUptime
+        let file: FileHandle?
+        do {
+            file = try audit?.openFile()
+        } catch {
+            auditFailed = true
+            throw AuditLog.unavailable
+        }
+
+        var args: JSON = [:]
+        var data: JSON?
+        var validated = false
+        let outcome: Result<JSON, Refusal>
+        do {
+            guard ready else {
+                throw Refusal("not-initialized", "Initialize the helper before requesting its tools.")
+            }
+            guard options.enabledTools?.contains(tool) != false else {
+                throw Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.")
+            }
+            (_, args) = try Catalog.validate(name, params["arguments"])
+            validated = true
+            let reply = try await desktop.call(tool, args: args, expectedImage: nil)
+            data = reply
+            outcome = .success(try Catalog.toolResult(tool, data: reply, standalone: true))
+        } catch let refusal as Refusal {
+            outcome = .failure(refusal)
+        } catch {
+            outcome = .failure(.unavailable)
+        }
+
+        let refusal: Refusal?
+        switch outcome {
+        case .success: refusal = nil
+        case .failure(let error): refusal = error
+        }
+        var auditWriteFailed = false
+        if let file {
+            do {
+                try AuditLog.write(file, tool: tool, started: started, args: args, data: data, code: refusal?.code)
+            } catch {
+                auditFailed = true
+                if !validated { throw AuditLog.unavailable }
+                auditWriteFailed = true
+            }
+        }
+        var reply: JSON
+        if let refusal, validated {
+            let message: String
+            switch refusal.code {
+            case "accessibility-denied":
+                message = "Grant Accessibility to the responsible app in System Settings, Privacy and Security, then try again."
+            case "screen-recording-denied":
+                message = "Grant Screen Recording to the responsible app in System Settings, Privacy and Security, then try again."
+            default:
+                message = refusal.message
+            }
+            reply = ["isError": true, "content": [["type": "text", "text": "\(message) (\(refusal.code))"]]]
+        } else {
+            reply = try outcome.get()
+        }
+        if auditWriteFailed {
+            reply["isError"] = true
+            var content = reply["content"] as? [JSON] ?? []
+            content.append([
+                "type": "text",
+                "text": "The action ran, but the audit log could not be written (audit-log-unavailable). Subsequent calls are blocked until the helper restarts."
+            ])
+            reply["content"] = content
+        }
+        return reply
+    }
+
     private func watchParent(_ pid: pid_t) throws {
         guard pid == getppid(), kill(pid, 0) == 0 else {
             throw Refusal("not-allowed", "The parent process is unavailable. Restart OpenAdminOS.")
@@ -142,7 +321,22 @@ final class WireProtocol {
         if pid != getppid() { exit(0) }
     }
 
-    private func event(_ type: String, _ detail: String?) {
+    func event(_ type: String, _ detail: String?) {
+        if hello?.standalone == true {
+            guard ready, minLogLevel <= (Self.logLevels["warning"] ?? 3) else { return }
+            let message: String
+            switch type {
+            case "real-input": message = "Physical input paused desktop control."
+            case "overlay-stop": message = "Stop paused desktop control."
+            case "session-locked": message = "Screen lock paused desktop control."
+            case "target-closed": message = "The target window closed and desktop control paused."
+            default: return
+            }
+            let params: JSON = ["level": "warning", "logger": CliOptions.name,
+                                "data": ["type": type, "message": message]]
+            send(["method": "notifications/message", "params": params])
+            return
+        }
         var params: JSON = ["type": type]
         if type == "real-input" { params["device"] = detail }
         if type == "target-closed" { params["windowId"] = detail }
@@ -160,6 +354,10 @@ final class WireProtocol {
     private func send(_ body: JSON) {
         var reply = body
         reply["jsonrpc"] = "2.0"
+        output(reply)
+    }
+
+    private static func write(_ reply: JSON) {
         do {
             var data = try JSONSerialization.data(withJSONObject: reply)
             data.append(10)
@@ -193,14 +391,37 @@ struct RequestLines {
 struct Helper {
     @MainActor
     static func main() {
+        let options: CliOptions
+        do {
+            options = try CliOptions.parse(Array(CommandLine.arguments.dropFirst()))
+        } catch {
+            let message = (error as? Refusal)?.message ?? "Invalid helper arguments."
+            try? FileHandle.standardError.write(contentsOf: Data((message + "\n" + CliOptions.usage + "\n").utf8))
+            exit(2)
+        }
+        if options.showHelp || options.showVersion {
+            print(options.showHelp ? CliOptions.usage : "\(CliOptions.name) \(CliOptions.version)")
+            return
+        }
+
         let (lines, writer) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(16))
-        let wire = WireProtocol()
-        Task { await wire.run(lines) }
+        let wire = WireProtocol(options: options)
+        Task {
+            await wire.run(lines)
+            exit(0)
+        }
+        let requireHost = options.requireHost
         DispatchQueue.global(qos: .userInitiated).async {
             var buffer = RequestLines()
             while true {
                 let chunk = FileHandle.standardInput.availableData
-                if chunk.isEmpty { exit(0) }
+                if chunk.isEmpty {
+                    if requireHost { exit(0) }
+                    writer.finish()
+                    // Drain complete requests at EOF while still bounding a hung native provider call.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) { exit(0) }
+                    return
+                }
                 for byte in chunk {
                     guard let line = buffer.append(byte) else { continue }
                     if case .dropped = writer.yield(line) {

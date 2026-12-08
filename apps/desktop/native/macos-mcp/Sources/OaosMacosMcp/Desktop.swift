@@ -8,23 +8,63 @@ func textEndRange(_ text: String) -> CFRange {
 }
 
 @MainActor
-final class Desktop {
+final class Desktop: WireDesktop {
     private let windows: Windows
     private let applications: AppCatalog
     private let session: Session
+    private let standalone: Bool
     private let liveCheck: Bool
     private var liveCheckLaunches: [pid_t: Date] = [:]
     private var latest: Snapshot?
     private var elementSequence = 0
 
     init(hello: Hello, emit: @escaping (String, String?) -> Void) {
-        let policy = AppPolicy(hello.blockedApps)
+        let ancestors = hello.standalone ? Self.standaloneAncestors() : (pids: Set<pid_t>(), bundles: [String]())
+        let policy = AppPolicy(hello.blockedApps + ancestors.bundles)
         let windows = Windows(policy: policy, parentPid: hello.parentPid)
         self.windows = windows
         liveCheck = hello.liveCheck
+        standalone = hello.standalone
         applications = AppCatalog(policy: policy)
-        session = Session(windows: windows, parentPid: hello.parentPid, emit: emit)
+        session = Session(windows: windows, parentPid: hello.parentPid, standalone: hello.standalone,
+                          clientPids: ancestors.pids,
+                          clientBundles: Set(ancestors.bundles.map { $0.lowercased() }),
+                          emit: emit)
         session.start()
+    }
+
+    static func standaloneAncestors(
+        pid: pid_t = getpid(),
+        parentOf: (pid_t) -> pid_t? = Desktop.parentPid(of:),
+        bundleOf: (pid_t) -> String? = Desktop.bundleId(of:)
+    ) -> (pids: Set<pid_t>, bundles: [String]) {
+        var pids: Set<pid_t> = []
+        var bundles: [String] = []
+        var current = pid
+        for _ in 0..<128 {
+            guard let parent = parentOf(current), parent > 1, parent != pid, !pids.contains(parent) else { break }
+            if let bundle = bundleOf(parent) {
+                if bundle.lowercased() == AppPolicy.finder { break }
+                bundles.append(bundle)
+            }
+            pids.insert(parent)
+            current = parent
+        }
+        return (pids, bundles)
+    }
+
+    private static func parentPid(of pid: pid_t) -> pid_t? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        let status = sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0)
+        guard status == 0, size == MemoryLayout<kinfo_proc>.stride else { return nil }
+        let ppid = info.kp_eproc.e_ppid
+        return ppid > 1 ? ppid : nil
+    }
+
+    private static func bundleId(of pid: pid_t) -> String? {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
     }
 
     var permissions: JSON {
@@ -44,6 +84,8 @@ final class Desktop {
     }
 
     func call(_ name: String, args: JSON, expectedImage: String?) async throws -> JSON {
+        let attachOverlay = standalone && Catalog.isWindowMutation(name)
+        if attachOverlay, name != "desktop_focus" { try session.requireInput() }
         switch name {
         case "desktop_list_windows": return ["windows": windows.list()]
         case "desktop_list_apps": return ["apps": applications.list()]
@@ -76,6 +118,10 @@ final class Desktop {
                                                bundle: target.identity.bundle, launchedHere: launchedHere) else {
                 throw Refusal.invalid
             }
+        }
+        if attachOverlay {
+            if name == "desktop_focus" { try session.resumeStandalone() }
+            try session.setOverlay(target)
         }
         switch name {
         case "desktop_snapshot", "desktop_find":
@@ -325,6 +371,9 @@ final class Desktop {
         let current = AX.finderItem(node.node)
         try FinderItem.requireOpenable(current)
         guard current == node.item else { throw Refusal.stale }
+        if standalone, let item = current, FinderItem.executableExtensions.contains(item.fileExtension) {
+            throw Refusal("confirmation-required", "Open executable files and installers yourself in Finder.")
+        }
     }
 
     private func requireSingleFinderSelection(_ node: SnapshotNode, root: AXUIElement) throws {

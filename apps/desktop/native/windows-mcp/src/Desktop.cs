@@ -24,8 +24,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         get
         {
             if (windows is not null) return windows;
-            var policy = new WindowPolicy(blocked, hello.ParentPid, launchHistory);
-            events = new WindowEvents(emit, policy.TrackDestroyed, hello.ParentPid);
+            var ancestors = hello.IsStandalone ? WindowPolicy.CollectStandaloneAncestors() : null;
+            var policy = new WindowPolicy(blocked, hello.ParentPid, launchHistory, ancestors);
+            events = new WindowEvents(emit, policy.TrackDestroyed, hello.ParentPid, hello.IsStandalone, ancestors);
             events.WaitUntilStarted();
             windows = policy;
             return policy;
@@ -62,12 +63,21 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
 
         string id = args.Text("windowId", 80)!;
+        var policy = Windows;
+        bool attachOverlay = hello.IsStandalone && ToolCatalog.IsWindowMutation(name);
+        if (attachOverlay && name != "desktop_focus") events!.RequireInput();
         bool liveCheckClose = name == "desktop_key" && args.Get("key").AsString() == KeyRules.LiveCheckClose;
         Target target;
-        try { target = Windows.Require(id); }
+        try { target = policy.Require(id); }
         catch (Refusal) when (liveCheckClose) { throw Refusal.Invalid(); }
         if (liveCheckClose && !KeyRules.AllowsLiveCheckClose(hello.LiveCheck, KeyRules.LiveCheckClose, target.Image,
             liveCheckLaunches.Contains((target.Pid, target.ProcessCreated)))) throw Refusal.Invalid();
+        if (attachOverlay)
+        {
+            if (name == "desktop_focus") events!.ResumeStandalone();
+            events!.SetOverlay(target);
+            overlayTarget = target.Id;
+        }
         switch (name)
         {
             case "desktop_snapshot":
@@ -90,7 +100,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         {
             // Refuse a blocked item from the snapshot before checking whether input can be posted.
             var row = RequireElement(target, invokeId, false).Element;
-            if (ExplorerRules.IsItem(row.Role) && row.ExplorerItem is not null) ExplorerRules.RequireOpenable(row);
+            if (ExplorerRules.IsItem(row.Role) && row.ExplorerItem is not null) RequireExplorerOpenable(row);
             else if (row.ExplorerNavigation != true) throw ExplorerRules.InvokeRefusal();
         }
         RequireSnapshot(target);
@@ -215,7 +225,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             (selected.Element.ExplorerNavigation != true ||
              !AutomationTree.IsExplorerNavigation(Uia, selected.Node, target, selected.Element.Role)))
             throw ExplorerRules.InvokeRefusal();
-        if (item) ExplorerRules.RequireOpenable(selected.Element);
+        if (item) RequireExplorerOpenable(selected.Element);
         IElement node = selected.Node;
         var invoke = Automation.Pattern<IInvokePattern>(node, 10000);
         var toggle = Automation.Pattern<ITogglePattern>(node, 10015);
@@ -327,7 +337,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
         if (explorer && key is ("Enter" or "Space"))
         {
-            ExplorerRules.RequireOpenable(selected.Element);
+            RequireExplorerOpenable(selected.Element);
             RequireExplorerItem(target, selected, forKey: true);
         }
         if (Uia.Focused() is not { } current || !Uia.Same(current, focused)) throw Refusal.Stale();
@@ -341,7 +351,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private JsonObject BrowseArchive(Target target, SnapshotNode<IElement> selected, bool forKey)
     {
-        var item = ExplorerRules.RequireOpenable(selected.Element);
+        var item = RequireExplorerOpenable(selected.Element);
         RequireExplorerItem(target, selected, forKey);
         BeforeElementInput(target, selected);
         latest = null;
@@ -395,6 +405,15 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Uia.RequireNonSecure(hit, target);
         if (expected is not null && !Uia.Same(hit, expected)) throw Refusal.Stale();
         return hit;
+    }
+
+    private ExplorerItem RequireExplorerOpenable(Element element)
+    {
+        var item = ExplorerRules.RequireOpenable(element);
+        if (hello.IsStandalone && !item.Folder && item.Extension is { } extension &&
+            ExplorerRules.ExecutableExtensions.Contains(extension))
+            throw new Refusal("confirmation-required", "Open executable files and installers yourself in File Explorer.");
+        return item;
     }
 
     private void RequireExplorerItem(Target target, SnapshotNode<IElement> selected, bool forKey)

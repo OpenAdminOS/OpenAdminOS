@@ -7,11 +7,26 @@ namespace Oaos.WindowsMcp;
 
 internal static class Program
 {
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.InputEncoding = new UTF8Encoding(false);
         Console.OutputEncoding = new UTF8Encoding(false);
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { NewLine = "\n" });
+        CliOptions options;
+        try { options = CliOptions.Parse(args, Environment.GetEnvironmentVariable); }
+        catch (ArgumentException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            Console.Error.WriteLine(CliOptions.Usage);
+            return 2;
+        }
+        if (options.ShowHelp || options.ShowVersion)
+        {
+            Console.WriteLine(options.ShowHelp ? CliOptions.Usage : $"{CliOptions.Name} {CliOptions.Version}");
+            Console.Out.Flush();
+            return 0;
+        }
+
         int com = Com.CoInitializeEx(0, 0);
         if (com < 0)
         {
@@ -22,13 +37,14 @@ internal static class Program
         try
         {
             var incoming = new BlockingCollection<string>(16);
-            new Thread(() => ReadInput(incoming)) { IsBackground = true, Name = "Windows MCP stdin" }.Start();
+            new Thread(() => ReadInput(incoming, options.RequireHost)) { IsBackground = true, Name = "Windows MCP stdin" }.Start();
+            using var requests = incoming.GetConsumingEnumerable().GetEnumerator();
             Protocol? protocol = null;
-            protocol = new Protocol(() => incoming.TryTake(out string? line, Timeout.Infinite) ? line : null, Console.Out, hello =>
+            protocol = new Protocol(() => requests.MoveNext() ? requests.Current : null, Console.Out, hello =>
             {
-                WatchParent(hello.ParentPid);
+                if (hello.ParentPid > 0) WatchParent(hello.ParentPid);
                 return new Desktop(hello, protocol!.Event);
-            });
+            }, options);
             protocol.Run();
             return 0;
         }
@@ -39,7 +55,7 @@ internal static class Program
         finally { Com.CoUninitialize(); }
     }
 
-    private static void ReadInput(BlockingCollection<string> incoming)
+    private static void ReadInput(BlockingCollection<string> incoming, bool requireHost)
     {
         try
         {
@@ -53,7 +69,13 @@ internal static class Program
             }
         }
         catch (IOException) { }
-        Environment.Exit(0); // End the session even when a native provider call is hung.
+        if (!requireHost)
+        {
+            incoming.CompleteAdding();
+            // Drain complete requests at EOF while still bounding a hung native provider call.
+            Thread.Sleep(2000);
+        }
+        Environment.Exit(0);
     }
 
     private static void WatchParent(int pid)
