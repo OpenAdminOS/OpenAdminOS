@@ -34,6 +34,7 @@ internal sealed record App(string AppId, string Name, string? Image, bool? Short
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(Window[]))]
+[JsonSerializable(typeof(Rect))]
 [JsonSerializable(typeof(Snapshot))]
 [JsonSerializable(typeof(Capture))]
 [JsonSerializable(typeof(App[]))]

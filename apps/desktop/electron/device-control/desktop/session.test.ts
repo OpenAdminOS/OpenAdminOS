@@ -136,10 +136,10 @@ test("desktop eligibility requires Windows, install, helper, policy and release 
   const mode = eligibleDesktopMode({ ...input, policy: { windowsMcp: { desktop: "read" } } });
   assert.equal(mode, "read");
   assert.deepEqual(desktopToolDefinitions(mode!).map(tool => tool.name), [
-    "mcp__windows__desktop_list_windows", "mcp__windows__desktop_snapshot",
+    "mcp__windows__desktop_list_windows", "mcp__windows__desktop_list_displays", "mcp__windows__desktop_snapshot",
     "mcp__windows__desktop_find", "mcp__windows__desktop_list_apps",
   ]);
-  assert.equal(desktopToolDefinitions("write").length, 10);
+  assert.equal(desktopToolDefinitions("write").length, 12);
   assert.ok(desktopToolDefinitions("write").every(tool => !tool.name.endsWith("capture")));
 });
 
@@ -321,6 +321,56 @@ test("desktop launch confirms the app identity and has no window capture", async
   await result;
   assert.equal((await until(() => f.sent.find(call => call.name === "desktop_launch"))).expectedImage, "CompanyPortal.exe");
   assert.ok(!f.sent.some(call => call.name === "desktop_capture"));
+});
+
+test("window close requires a typed review and revalidates the target", async t => {
+  const f = await fixture(t);
+  const result = f.session.call("desktop_window", { windowId: "company", action: "close" });
+  const refusal = assert.rejects(result, { code: "window-changed" });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.name, "Close Synthetic window title");
+  assert.equal(action.typedPhrase, "CLOSE WINDOW");
+  assert.equal(f.sent.some(call => call.name === "desktop_window"), false);
+  await f.message({ scenario: { title: "Different synthetic title" } });
+  f.interaction.decideAction(action.id, true, "CLOSE WINDOW");
+  await refusal;
+  assert.equal(f.sent.some(call => call.name === "desktop_window"), false);
+});
+
+test("window bounds and restore dispatch only after review and record the operation", async t => {
+  const f = await fixture(t);
+  const bounds = { windowId: "company", action: "set-bounds", x: -120, y: 0, width: 900, height: 600 };
+  const change = f.session.call("desktop_window", bounds);
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.match(action.name ?? "", /\(-120, 0\), 900 × 600/);
+  assert.equal(action.requiresTypedPhrase, false);
+  assert.ok(!f.sent.some(call => call.name === "desktop_window"));
+  f.interaction.decideAction(action.id, true);
+  assert.deepEqual(await change, { ok: true });
+  assert.deepEqual(f.sent.find(call => call.name === "desktop_window")?.args, bounds);
+  assert.ok(f.audit.some(event => event.details?.tool === "desktop_window" && event.details?.outcome === "confirmed" &&
+    (event.details?.windowOperation as { action?: string } | undefined)?.action === "set-bounds"));
+
+  await f.message({ scenario: { restorable: true } });
+  f.clock.advance();
+  const restore = f.session.call("desktop_window", { windowId: "company", action: "restore" });
+  const restoreAction = await until(() => f.interaction.actions.list()[0]);
+  f.interaction.decideAction(restoreAction.id, true);
+  assert.deepEqual(await restore, { ok: true });
+  assert.equal(f.sent.filter(call => call.name === "desktop_window").at(-1)?.args?.action, "restore");
+});
+
+test("displays are available in read-only mode and session disconnect stops control", async t => {
+  const f = await fixture(t, "read");
+  await assert.rejects(f.session.call("desktop_window", { windowId: "company", action: "minimize" }), { code: "read-only" });
+  assert.deepEqual(await f.session.call("desktop_list_displays", {}), { coordinateSpace: "pixels", displays: [] });
+  await f.message({ event: { type: "session-disconnected" } });
+  await until(f.stopped);
+  assert.ok(f.audit.some(event => event.type === "device-control.session-stop" && event.details?.outcome === "session-disconnected"));
 });
 
 test("physical input stops a session unless OpenAdminOS is focused or a confirmation is pending", async t => {
@@ -511,7 +561,7 @@ test("macOS eligibility checks its version, install, helper, policy and release 
   assert.equal(eligibleDesktopMode({ ...input, verified: [], capture: true, macosVersion: "13.6" }), undefined);
   assert.equal(eligibleDesktopMode({ ...input, policy: { macosMcp: { desktop: "read" } } }), "read");
   assert.deepEqual(desktopToolDefinitions("read", true, "macos").map(tool => tool.name), [
-    "mcp__macos__desktop_list_windows", "mcp__macos__desktop_capture", "mcp__macos__desktop_snapshot",
+    "mcp__macos__desktop_list_windows", "mcp__macos__desktop_list_displays", "mcp__macos__desktop_capture", "mcp__macos__desktop_snapshot",
     "mcp__macos__desktop_find", "mcp__macos__desktop_list_apps",
   ]);
   assert.equal(permitsDesktopCapture(hostedProvider, { macosMcp: { hostedCaptures: "off" } }, "macos"), false);

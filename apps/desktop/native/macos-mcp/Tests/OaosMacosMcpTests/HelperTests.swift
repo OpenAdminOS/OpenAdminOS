@@ -252,7 +252,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 11)
+        XCTAssertEqual(Catalog.tools.count, 13)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
@@ -260,6 +260,9 @@ final class HelperTests: XCTestCase {
         XCTAssertThrowsError(try Catalog.validate("desktop_capture", ["windowId": "1", "outline": true]))
         XCTAssertThrowsError(try Catalog.validate("desktop_list_apps", ["ignored": true]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find", ["windowId": "1"]))
+        XCTAssertNoThrow(try Catalog.validate("desktop_window",
+            ["windowId": "1", "action": "set-bounds", "x": -1280, "y": 0, "width": 1000, "height": 700]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_window", ["windowId": "1", "action": "close", "width": 1]))
         let text = String(repeating: "a", count: 19) + "😀"
         XCTAssertEqual(unicodeChunks(text), [String(repeating: "a", count: 19), "😀"])
         let data = try Catalog.toolResult("desktop_capture", data: ["png": "test"])

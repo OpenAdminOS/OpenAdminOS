@@ -22,6 +22,7 @@ internal sealed class WindowEvents : IDisposable
     private string? pauseReason;
     private int reviewPending;
     private volatile bool locked;
+    private volatile bool disconnected;
     private readonly bool standalone;
     private readonly uint parentPid;
     private readonly IReadOnlySet<uint> clientPids;
@@ -86,6 +87,7 @@ internal sealed class WindowEvents : IDisposable
 
     internal void RequireInput()
     {
+        RequireConnected();
         bool paused = Volatile.Read(ref pauseReason) is not null;
         bool interactive = Win32.IsDefaultInputDesktop();
         if (standalone && (paused || locked || !interactive)) throw InputPaused();
@@ -96,6 +98,7 @@ internal sealed class WindowEvents : IDisposable
     internal void ResumeStandalone()
     {
         if (!standalone) return;
+        RequireConnected();
         string? reason = Volatile.Read(ref pauseReason);
         if (locked || !Win32.IsDefaultInputDesktop()) throw InputPaused();
         Interlocked.CompareExchange(ref pauseReason, null, reason);
@@ -105,6 +108,22 @@ internal sealed class WindowEvents : IDisposable
     private Refusal InputPaused() => new("input-paused",
         $"Desktop input is paused ({Volatile.Read(ref pauseReason) ?? "session-locked"}). " +
         "Unlock Windows if needed and confirm with the user before calling desktop_focus to resume.");
+
+    internal static Refusal Disconnected() => new("session-disconnected",
+        "The Windows session is disconnected. Reconnect to Windows before starting desktop control again.");
+
+    internal void RequireConnected()
+    {
+        if (disconnected || IsDisconnected()) throw Disconnected();
+    }
+
+    internal static bool IsDisconnected()
+    {
+        const int connectState = 8; // WTSConnectState
+        if (!WTSQuerySessionInformation(0, -1, connectState, out nint buffer, out int bytes)) return false;
+        try { return buffer != 0 && bytes >= sizeof(int) && Marshal.ReadInt32(buffer) == 4; } // WTSDisconnected
+        finally { if (buffer != 0) WTSFreeMemory(buffer); }
+    }
 
     private void UiLoop()
     {
@@ -340,6 +359,13 @@ internal sealed class WindowEvents : IDisposable
             case 0x02b1 when wparam == 8: // WTS_SESSION_UNLOCK
                 locked = false;
                 return 0;
+            case 0x02b1 when wparam is 2 or 4: // WTS_CONSOLE_DISCONNECT / WTS_REMOTE_DISCONNECT
+                disconnected = true;
+                End("session-disconnected");
+                return 0;
+            case 0x02b1 when wparam is 1 or 3: // WTS_CONSOLE_CONNECT / WTS_REMOTE_CONNECT
+                disconnected = false;
+                return 0;
             case 0x0021: // WM_MOUSEACTIVATE
                 return 3;
             case 0x0084 when hwnd != pill: // WM_NCHITTEST
@@ -458,6 +484,9 @@ internal sealed class WindowEvents : IDisposable
     [DllImport("user32")] internal static extern bool UnhookWinEvent(nint hook);
     [DllImport("wtsapi32")] private static extern bool WTSRegisterSessionNotification(nint hwnd, uint flags);
     [DllImport("wtsapi32")] private static extern bool WTSUnRegisterSessionNotification(nint hwnd);
+    [DllImport("wtsapi32", EntryPoint = "WTSQuerySessionInformationW")]
+    private static extern bool WTSQuerySessionInformation(nint server, int session, int information, out nint buffer, out int bytes);
+    [DllImport("wtsapi32")] private static extern void WTSFreeMemory(nint memory);
     [DllImport("user32")] private static extern nuint SetTimer(nint hwnd, nuint id, uint milliseconds, nint callback);
     [DllImport("user32")] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
     [DllImport("user32")] private static extern bool ShowWindow(nint hwnd, int command);

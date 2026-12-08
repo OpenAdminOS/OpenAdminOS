@@ -43,10 +43,10 @@ enum AX {
         return app
     }
 
-    static func matchingWindow(_ app: AXUIElement, target: DesktopWindow) throws -> AXUIElement {
+    static func matchingWindow(_ app: AXUIElement, target: DesktopWindow, allowMinimized: Bool = false) throws -> AXUIElement {
         let candidates = elements(app, kAXWindowsAttribute).prefix(256).filter { node in
             guard owned(node, by: target.pid), let bounds = bounds(node), sameGeometry(bounds, target.bounds) else { return false }
-            return flag(node, kAXMinimizedAttribute) != true
+            return allowMinimized || flag(node, kAXMinimizedAttribute) != true
         }
         let matching = target.title.isEmpty ? Array(candidates) : candidates.filter { string($0, kAXTitleAttribute) == target.title }
         guard matching.count == 1, let window = matching.first else { throw Refusal.stale }

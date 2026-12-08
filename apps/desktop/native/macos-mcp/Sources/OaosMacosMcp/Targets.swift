@@ -34,6 +34,7 @@ struct DesktopWindow {
 
 @MainActor
 final class Windows {
+    private var minimized: [CGWindowID: WindowIdentity] = [:]
     private let policy: AppPolicy
     private let parentPid: pid_t
     private var listed: [CGWindowID: WindowIdentity] = [:]
@@ -84,7 +85,13 @@ final class Windows {
                 continue
             }
             if listed.count < 1024 && retired.contains(id) == false { listed[id] = window.identity }
-            result.append(window.wire)
+            var wire = window.wire
+            if !window.available, minimized[id] == window.identity,
+               inspect(row, visible: true)?.available == true {
+                wire["restorable"] = true
+                wire["appName"] = cap(window.appName)
+            }
+            result.append(wire)
             if result.count == 128 { break }
         }
         return result
@@ -101,18 +108,25 @@ final class Windows {
         for id in listed.keys where live.contains(id) == false {
             retired.insert(id)
             listed.removeValue(forKey: id)
+            minimized.removeValue(forKey: id)
         }
     }
 
-    func require(_ key: String) throws -> DesktopWindow {
+    func recordMinimized(_ window: DesktopWindow, _ isMinimized: Bool) {
+        minimized[window.id] = isMinimized ? window.identity : nil
+    }
+
+    func require(_ key: String, allowManagedMinimized: Bool = false) throws -> DesktopWindow {
         let gone = Refusal("not-found", "The window is gone. List windows and choose an available target.")
         guard let id = CGWindowID(key), String(id) == key, let known = listed[id], retired.contains(id) == false,
               let windowRows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [JSON],
               let row = windowRows.first(where: { number($0) == id }),
-              let window = inspect(row, visible: row[kCGWindowIsOnscreen as String] as? Bool == true) else { throw gone }
+              let window = inspect(row, visible: row[kCGWindowIsOnscreen as String] as? Bool == true ||
+                                   (allowManagedMinimized && minimized[id] == known)) else { throw gone }
         guard window.identity == known else {
             retired.insert(id)
             listed.removeValue(forKey: id)
+            minimized.removeValue(forKey: id)
             throw Refusal.stale
         }
         guard window.available else {

@@ -5,7 +5,7 @@ namespace Oaos.WindowsMcp;
 
 internal static class ToolCatalog
 {
-    private sealed record Field(string Name, string Type, bool Optional = false, int Max = 0, string[]? Choices = null);
+    private sealed record Field(string Name, string Type, bool Optional = false, int Max = 0, string[]? Choices = null, int Minimum = 1);
     private sealed record Tool(string Description, params Field[] Fields);
 
     private static readonly Field Window = new("windowId", "string", Max: 80);
@@ -13,6 +13,12 @@ internal static class ToolCatalog
     private static readonly Dictionary<string, Tool> Tools = new()
     {
         ["desktop_list_windows"] = new("List visible top-level windows."),
+        ["desktop_list_displays"] = new("List active displays, work areas and scaling."),
+        ["desktop_window"] = new("Request a window state or bounds change, or ask the app to close the window.", Window,
+            new("action", "string", Choices: WindowManagement.Actions),
+            new("x", "integer", true, Minimum: -WindowManagement.CoordinateLimit),
+            new("y", "integer", true, Minimum: -WindowManagement.CoordinateLimit),
+            new("width", "integer", true), new("height", "integer", true)),
         ["desktop_snapshot"] = new("Read the accessibility tree of one window.", Window),
         ["desktop_find"] = new("Find elements in a fresh snapshot.", Window,
             new("text", "string", true, 256), new("role", "string", true, 80)),
@@ -31,7 +37,7 @@ internal static class ToolCatalog
     internal static IEnumerable<string> Names => Tools.Keys;
 
     internal static bool IsWindowMutation(string name) =>
-        name is "desktop_focus" or "desktop_invoke" or "desktop_type" or "desktop_key" or "desktop_scroll";
+        name is "desktop_focus" or "desktop_invoke" or "desktop_type" or "desktop_key" or "desktop_scroll" or "desktop_window";
 
     internal static JsonObject List(IReadOnlySet<string>? enabled = null)
     {
@@ -46,7 +52,11 @@ internal static class ToolCatalog
             {
                 var property = new JsonObject { ["type"] = field.Type };
                 if (field.Max > 0) property["maxLength"] = field.Max;
-                if (field.Type == "integer") property["minimum"] = 1;
+                if (field.Type == "integer")
+                {
+                    property["minimum"] = field.Minimum;
+                    if (name == "desktop_window") property["maximum"] = WindowManagement.CoordinateLimit;
+                }
                 if (field.Choices is { } choices)
                     property["enum"] = new JsonArray(choices.Select(choice => (JsonNode?)JsonValue.Create(choice)).ToArray());
                 properties[field.Name] = property;
@@ -83,7 +93,8 @@ internal static class ToolCatalog
             if (!seen.Add(property.Name) || !fields.Any(field => field.Name == property.Name)) throw Refusal.Invalid();
         foreach (var field in fields)
         {
-            if (field.Type == "integer") args.Number(field.Name, field.Optional);
+            if (field.Type == "integer" && name != "desktop_window") args.Number(field.Name, field.Optional);
+            else if (field.Type == "integer") continue; // WindowManagement validates all four bounds together.
             else
             {
                 string? value = args.Text(field.Name, field.Max > 0 ? field.Max : 32, field.Optional);
@@ -92,6 +103,7 @@ internal static class ToolCatalog
                     throw Refusal.Invalid();
             }
         }
+        if (name == "desktop_window") WindowManagement.Bounds(args, args.Text("action", 32)!);
     }
 }
 

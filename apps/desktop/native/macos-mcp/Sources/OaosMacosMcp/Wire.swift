@@ -118,10 +118,12 @@ struct Field {
     var optional = false
     var choices: [String]? = nil
     var numeric = false
+    var minimum = 1
+    var maximum: Int? = nil
 
     var schema: JSON {
         var properties: JSON = ["type": numeric ? "integer" : "string"]
-        if numeric { properties["minimum"] = 1 }
+        if numeric { properties["minimum"] = minimum; properties["maximum"] = maximum }
         if max > 0 { properties["maxLength"] = max }
         if let choices { properties["enum"] = choices }
         return properties
@@ -129,7 +131,10 @@ struct Field {
 
     func accepts(_ value: Any?) -> Bool {
         guard let value else { return optional }
-        if numeric { return (integer(value) ?? 0) > 0 }
+        if numeric {
+            guard let number = integer(value) else { return false }
+            return number >= minimum && number <= (maximum ?? Int.max)
+        }
         guard let text = boundedText(value, max > 0 ? max : 32) else { return false }
         return choices?.contains(text) ?? true
     }
@@ -155,6 +160,13 @@ enum Catalog {
         let element = Field(name: "elementId", numeric: true)
         return [
             ("desktop_list_windows", "List visible top-level windows.", []),
+            ("desktop_list_displays", "List active displays, work areas and scaling.", []),
+            ("desktop_window", "Request a window state or bounds change, or ask the app to close the window.", [window,
+                Field(name: "action", choices: WindowManagement.actions),
+                Field(name: "x", optional: true, numeric: true, minimum: -WindowManagement.coordinateLimit, maximum: WindowManagement.coordinateLimit),
+                Field(name: "y", optional: true, numeric: true, minimum: -WindowManagement.coordinateLimit, maximum: WindowManagement.coordinateLimit),
+                Field(name: "width", optional: true, numeric: true, maximum: WindowManagement.coordinateLimit),
+                Field(name: "height", optional: true, numeric: true, maximum: WindowManagement.coordinateLimit)]),
             ("desktop_snapshot", "Read the accessibility tree of one window.", [window]),
             ("desktop_find", "Find elements in a fresh snapshot.", [window, Field(name: "text", max: 256, optional: true), Field(name: "role", max: 80, optional: true)]),
             ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
@@ -170,7 +182,7 @@ enum Catalog {
     }()
 
     static func isWindowMutation(_ name: String) -> Bool {
-        ["desktop_focus", "desktop_invoke", "desktop_type", "desktop_key", "desktop_scroll"].contains(name)
+        ["desktop_focus", "desktop_invoke", "desktop_type", "desktop_key", "desktop_scroll", "desktop_window"].contains(name)
     }
 
     static var list: JSON { list(enabled: nil) }
@@ -207,6 +219,7 @@ enum Catalog {
                   field.accepts(args[field.name]) || (liveCheck && name == "desktop_key" && field.name == "key" &&
                       args[field.name] as? String == liveCheckClose)
               }) else { throw Refusal.invalid }
+        if name == "desktop_window", let action = args["action"] as? String { _ = try WindowManagement.bounds(args, action: action) }
         return (name, args)
     }
 

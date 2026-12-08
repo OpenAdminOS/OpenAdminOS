@@ -768,7 +768,7 @@ describe("gateway hosted redaction", () => {
     const tools = [
       "portal_open", "portal_snapshot", "portal_find", "portal_navigate", "portal_click", "portal_scroll",
       "portal_wait_for", "portal_read_table", "portal_highlight", "portal_fill", "portal_choose", "portal_submit",
-      "desktop_list_windows", "desktop_list_apps",
+      "desktop_list_windows", "desktop_list_displays", "desktop_list_apps", "desktop_window",
       "desktop_snapshot", "desktop_find", "desktop_focus", "desktop_scroll", "desktop_invoke",
       "desktop_type", "desktop_key", "desktop_launch", "desktop_capture",
     ];

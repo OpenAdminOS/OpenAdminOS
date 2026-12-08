@@ -10,6 +10,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added display inventory and reviewed window operations to Windows and macOS MCP, plus Windows accessibility timeouts and disconnect handling.
 - Added standalone MCP support, tool filters, optional audit logging, and browser support for the Windows and macOS desktop helpers.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
 - Matched dry-run package versions to the native helpers, smoke tested final binaries on every target, and recorded signing and notarization status in the artifact summary.

@@ -55,6 +55,14 @@
   },
   "tools": [
     {
+      "name": "desktop_list_displays",
+      "description": "List active displays, work areas and scaling."
+    },
+    {
+      "name": "desktop_window",
+      "description": "Request a window state or bounds change, or ask the app to close the window."
+    },
+    {
       "name": "desktop_list_windows",
       "description": "List visible top-level windows."
     },

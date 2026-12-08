@@ -47,13 +47,21 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             latest = null;
             throw Refusal.Stale();
         }
+        catch (Exception e) when (Automation.IsTimeout(e))
+        {
+            latest = null;
+            throw new Refusal("accessibility-timeout", "The target did not answer Windows Accessibility. Check the window and take a fresh snapshot before trying again.");
+        }
     }
 
     private JsonNode? Dispatch(string name, JsonElement args, string? expectedImage)
     {
+        events?.RequireConnected();
+        if (events is null && WindowEvents.IsDisconnected()) throw WindowEvents.Disconnected();
         switch (name)
         {
             case "desktop_list_windows": return new JsonObject { ["windows"] = JsonSerializer.SerializeToNode(Windows.List(), WireJson.Default.WindowArray) };
+            case "desktop_list_displays": return WindowManagement.Displays();
             case "desktop_list_apps": return new JsonObject { ["apps"] = JsonSerializer.SerializeToNode(Apps.List(), WireJson.Default.AppArray) };
             case "desktop_launch":
                 _ = Windows;
@@ -63,6 +71,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
 
         string id = args.Text("windowId", 80)!;
+        if (name == "desktop_window" && hello.IsStandalone && args.Text("action", 32) == "close" &&
+            Environment.GetEnvironmentVariable("OAOS_MCP_ALLOW_WINDOW_CLOSE") != "1")
+            throw new Refusal("not-allowed", "Close the window yourself or enable OAOS_MCP_ALLOW_WINDOW_CLOSE for this standalone client.");
         var policy = Windows;
         bool attachOverlay = hello.IsStandalone && ToolCatalog.IsWindowMutation(name);
         if (attachOverlay && name != "desktop_focus") events!.RequireInput();
@@ -70,6 +81,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Target target;
         try { target = policy.Require(id); }
         catch (Refusal) when (liveCheckClose) { throw Refusal.Invalid(); }
+        if (name == "desktop_window" && !hello.IsStandalone && !string.Equals(expectedImage, target.Image, StringComparison.OrdinalIgnoreCase))
+            throw Refusal.Stale();
         if (liveCheckClose && !KeyRules.AllowsLiveCheckClose(hello.LiveCheck, KeyRules.LiveCheckClose, target.Image,
             liveCheckLaunches.Contains((target.Pid, target.ProcessCreated)))) throw Refusal.Invalid();
         if (attachOverlay)
@@ -92,6 +105,14 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 return JsonSerializer.SerializeToNode(capture, WireJson.Default.Capture);
             case "desktop_focus":
                 Focus(target);
+                return Done();
+            case "desktop_window":
+                string action = args.Text("action", 32)!;
+                latest = null;
+                var bounds = WindowManagement.Bounds(args, action);
+                var current = Windows.Require(target.Id);
+                events!.RequireInput();
+                WindowManagement.Apply(current, action, bounds);
                 return Done();
         }
 

@@ -45,8 +45,19 @@ internal static class SnapshotCompactor
 
 internal sealed class Automation
 {
-    private readonly IAutomation api = Com.Create<IAutomation>(
-        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation).GUID);
+    private readonly IAutomation2 api = Com.Create<IAutomation2>(
+        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation2).GUID);
+
+    internal Automation()
+    {
+        api.SetConnectionTimeout(1_000);
+        api.SetTransactionTimeout(2_000);
+    }
+
+    internal static bool IsTimeout(Exception error) => error.HResult is
+        unchecked((int)0x80131505) or // UIA_E_TIMEOUT
+        unchecked((int)0x8001011F) or // RPC_E_TIMEOUT
+        unchecked((int)0x800705B4);   // HRESULT_FROM_WIN32(ERROR_TIMEOUT)
 
     internal IElement Root(nint hwnd)
     {

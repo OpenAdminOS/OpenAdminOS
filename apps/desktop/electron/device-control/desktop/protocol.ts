@@ -1,7 +1,7 @@
 export const DESKTOP_PROTOCOL_VERSION = "2025-06-18";
 export const DESKTOP_EVENT_METHOD = "notifications/oaos/event";
 export const DESKTOP_TOOLS = [
-  "desktop_list_windows", "desktop_snapshot", "desktop_find", "desktop_capture", "desktop_focus",
+  "desktop_list_windows", "desktop_list_displays", "desktop_window", "desktop_snapshot", "desktop_find", "desktop_capture", "desktop_focus",
   "desktop_invoke", "desktop_type", "desktop_key", "desktop_scroll", "desktop_list_apps", "desktop_launch",
 ] as const;
 
@@ -14,7 +14,7 @@ export interface DesktopHello {
 
 export type DesktopEvent =
   | { type: "real-input"; device: "keyboard" | "mouse" }
-  | { type: "session-locked" | "overlay-stop" }
+  | { type: "session-locked" | "session-disconnected" | "overlay-stop" }
   | { type: "target-closed"; windowId: string }
   | { type: "log"; level: "error"; code: string; message: string };
 
@@ -29,6 +29,18 @@ export type DesktopParentNotification =
   | { jsonrpc: "2.0"; method: "notifications/oaos/overlay"; params: { windowId: string } };
 
 export interface DesktopBounds { left: number; top: number; right: number; bottom: number }
+export interface DesktopDisplays {
+  coordinateSpace: "pixels" | "points";
+  displays: {
+    id: string;
+    primary: boolean;
+    bounds: DesktopBounds;
+    workArea: DesktopBounds;
+    scale: number;
+    effectiveDpi?: number;
+    orientation: "landscape" | "portrait";
+  }[];
+}
 export interface DesktopWindow {
   id: string;
   title: string;
@@ -38,6 +50,7 @@ export interface DesktopWindow {
   elevated: boolean;
   bounds: DesktopBounds;
   available: boolean;
+  restorable?: boolean;
 }
 
 export interface DesktopElement {
@@ -69,9 +82,19 @@ export type DesktopKey =
 
 type WindowArgs = { windowId: string };
 type ElementArgs = WindowArgs & { elementId: number };
+export const DESKTOP_WINDOW_ACTIONS = ["minimize", "maximize", "restore", "set-bounds", "close"] as const;
+type WindowOperation = WindowArgs & {
+  action: typeof DESKTOP_WINDOW_ACTIONS[number];
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+};
 
 export interface DesktopToolArgs {
   desktop_list_windows: Record<string, never>;
+  desktop_list_displays: Record<string, never>;
+  desktop_window: WindowOperation;
   desktop_snapshot: WindowArgs;
   desktop_find: WindowArgs & { text?: string; role?: string };
   desktop_capture: WindowArgs & { outline?: number };
@@ -86,6 +109,8 @@ export interface DesktopToolArgs {
 
 export interface DesktopToolResults {
   desktop_list_windows: DesktopWindow[];
+  desktop_list_displays: DesktopDisplays;
+  desktop_window: { ok: true };
   desktop_snapshot: DesktopSnapshot;
   desktop_find: DesktopSnapshot;
   desktop_capture: DesktopCapture;
