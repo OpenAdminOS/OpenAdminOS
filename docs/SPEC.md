@@ -4005,6 +4005,11 @@ Agent settings may declare labeled `options` or a directory `picker` for Entra g
 
 Verified host agents can register a read-only settings check. Configure runs it on Save, and the run review runs it automatically before Start. A settings refusal points to the relevant field. Saving remains available with a visible warning when tenant reads cannot complete. Suggestions require an explicit selection. The hardener defaults approval policies to Windows 10 and later, including previously saved blank platforms. Write agents emphasize Dry run until a successful dry run exists for the active organization and current settings. The write confirmation rules still govern every applied plan.
 
+**Intune RBAC hardener undo.** Live applies record each created object's Graph ID, kind (`role`, `assignment`, `scopeTag`, `scopeTagAssignment`, or `approvalPolicy`), `displayName`, and created properties in the run result. Older runs without IDs cannot be undone and direct admins to **Tenant administration** in Intune for manual removal.
+**Undo changes** starts a new hardener run only in the organization where the original run was applied. The host supplies `undoRunId`, which is unavailable in Configure. The run rereads objects from Microsoft Graph and plans DELETE actions in reverse dependency order, starting with approval policies, then role assignments, scope tags, and custom roles.
+It lists why each missing, changed, or in-use object was skipped and pauses for destructive review with `DELETE N RBAC OBJECTS`. The host revalidates the plan before any deletion.
+If an approval policy removal returns HTTP 202 Accepted or an approval-request error, the run records **Pending approval in Intune**.
+
 macOS notification caveat: Electron 42 uses Apple's `UNNotification` framework. Native notifications require a code-signed app bundle on macOS; unsigned `electron .` dev runs can fail to deliver notifications even when `launchd` successfully runs the scheduler. The app must listen for native notification `failed` events so this is visible during development. Production verification must be done from the signed/notarized DMG.
 
 ---
