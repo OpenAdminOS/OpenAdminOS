@@ -20,7 +20,7 @@ const redaction = process.argv.includes("--redaction");
 // On Linux, use xvfb-run -a -s "-screen 0 1600x2400x24".
 const rbac = process.argv.includes("--rbac");
 const deviceControl = process.argv.includes("--device-control");
-const outDir = resolve(root, deviceControl ? "docs/screenshots/device-control" : rbac ? "docs/screenshots/rbac" : redaction
+const outDir = resolve(root, deviceControl ? "docs/screenshots/device-control" : rbac ? process.env.OPENADMINOS_RBAC_CAPTURE_OUT_DIR ?? "docs/screenshots/rbac" : redaction
   ? process.env.OPENADMINOS_REDACTION_CAPTURE_OUT_DIR ?? "docs/screenshots/redaction"
   : landing ? "docs/screenshots/landing" : "docs/screenshots");
 let renderer;

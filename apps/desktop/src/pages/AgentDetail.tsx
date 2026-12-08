@@ -1,4 +1,4 @@
-import { isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
+import { agentSettingError, isRemoteBackedModel, providerForModel, settingValues, type AgentSettingsPrecheck } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ServiceMark } from "../components/ServiceMark";
 import { ProviderLogo } from "../components/ProviderLogo";
@@ -19,6 +19,7 @@ import {
 } from "../components/ManifestPreview";
 import { stripMarkdownToPlainText } from "../components/MarkdownPreview";
 import { Modal, ModalHeader } from "../components/Modal";
+import { AgentSettingsSummary, hasCurrentDryRun } from "../components/AgentSettingsSummary";
 import { ConfigureAgentModal } from "../components/ConfigureAgentModal";
 import { RunWithMenu } from "../components/RunWithMenu";
 import { useToast } from "../components/Toast";
@@ -158,6 +159,8 @@ export default function AgentDetail({
   const [previewLoading, setPreviewLoading] = useState(true);
   const [configureOpen, setConfigureOpen] = useState(false);
   const [hardeningStep, setHardeningStep] = useState<string>();
+  const [configureField, setConfigureField] = useState<string>();
+  const updateRetry = useRef<RerunChoice | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [editInvalidOpen, setEditInvalidOpen] = useState(false);
   const invalidEntry = agent?.manifestError
@@ -383,7 +386,10 @@ export default function AgentDetail({
       }
       await updateAgent(agent.slug);
       toast.success(`${agent.name} updated.`);
+      if (updateRetry.current) queueRunPreflight(updateRetry.current);
+      updateRetry.current = null;
     } catch (error) {
+      updateRetry.current = null;
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setUpdating(false);
@@ -397,11 +403,20 @@ export default function AgentDetail({
       await updateAgent(agent.slug, { confirmTrustChanges: true });
       setUpdateReview(null);
       toast.success(`${agent.name} updated.`);
+      if (updateRetry.current) queueRunPreflight(updateRetry.current);
+      updateRetry.current = null;
     } catch (error) {
+      updateRetry.current = null;
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setUpdating(false);
     }
+  };
+
+  const dismissUpdateReview = () => {
+    if (updating) return;
+    setUpdateReview(null);
+    updateRetry.current = null;
   };
 
   const startingRunRef = useRef(false);
@@ -521,6 +536,7 @@ export default function AgentDetail({
     const next = new URLSearchParams(searchParams);
     next.delete("action");
     next.delete("step");
+    next.delete("field");
     next.delete("install");
     next.delete("add");
     navigate({
@@ -534,6 +550,7 @@ export default function AgentDetail({
       const next = new URLSearchParams(current);
       next.delete("action");
     next.delete("step");
+    next.delete("field");
       return next;
     }, { replace: true });
   }, [setSearchParams]);
@@ -546,9 +563,15 @@ export default function AgentDetail({
       return;
     }
     if (action === "configure") {
+      if (!preview) return;
       setHardeningStep(slug === "intune-rbac-hardener" ? searchParams.get("step") ?? undefined : undefined);
+      setConfigureField(searchParams.get("field") ?? undefined);
       setConfigureOpen(true);
       clearAction();
+    } else if (action === "update-retry" && agent.updateAvailable && !updateRequiresNewerApp(agent)) {
+      updateRetry.current = (location.state as { runChoice?: RerunChoice } | null)?.runChoice ?? {};
+      clearAction();
+      void reviewAndApplyUpdate();
     } else if (action === "uninstall") {
       setUninstallOpen(true);
       clearAction();
@@ -570,6 +593,8 @@ export default function AgentDetail({
       }
       clearAction();
     }
+    // Route actions run only while their query parameter is present.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent, clearAction, preview, searchParams, slug]);
 
   if (!slug) return null;
@@ -613,6 +638,11 @@ export default function AgentDetail({
     );
   }
 
+  const settings = preview?.manifest.definition.settings;
+  const dryRunFirst = agent.mode === "write" && !hasCurrentDryRun(state.runs, agent, settings ?? [], state.activeTenantId);
+  const selectedSteps = settingValues(agent.settings?.steps);
+  const originalSteps = selectedSteps.length ? selectedSteps : settingValues(settings?.find(setting => setting.id === "steps")?.default);
+  const runSettings = state.runs.find(run => run.id === pendingRunChoice?.runForRealOfRunId)?.inputSettings ?? agent.settings ?? null;
   return (
     <>
       <Drawer
@@ -623,7 +653,7 @@ export default function AgentDetail({
           <>
             {agent.mode === "write" ? (
               <Button
-                variant="secondary"
+                variant={dryRunFirst ? "primary" : "secondary"}
                 size="sm"
                 disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)}
                 onClick={() => queueRunPreflight({ dryRun: true })}
@@ -632,6 +662,7 @@ export default function AgentDetail({
               </Button>
             ) : null}
             <RunWithMenu
+              variant={dryRunFirst ? "secondary" : "primary"}
               providers={state.providers}
               activeProviderId={state.activeProviderId}
               activeModelByProviderId={state.activeModelByProviderId}
@@ -772,6 +803,9 @@ export default function AgentDetail({
                   ? `, this agent update requires OpenAdminOS ${agent.updateAvailable.minAppVersion}. Update the app before applying it.`
                   : ", this fetches the new manifest from GitHub and replaces the local copy. Settings and schedule are preserved."}
               </span>
+              {agent.updateAvailable.changes && <p className="mt-1 break-words [text-wrap:pretty]">
+                <span className="font-medium">What changed</span>{" "}{agent.updateAvailable.changes}
+              </p>}
             </div>
             <Button
               variant="secondary"
@@ -784,6 +818,8 @@ export default function AgentDetail({
             </Button>
           </div>
         )}
+        {settings?.length ? <AgentSettingsSummary agent={agent} fields={settings} tenantId={state.activeTenantId ?? null}
+          onEdit={() => setConfigureOpen(true)} /> : null}
         {/* While the run review is open, it shows the error itself. */}
         {runError && pendingRunChoice === null && (
           <div className="mb-4 flex items-start justify-between gap-3 rounded-lg bg-[var(--color-danger-soft)] px-4 py-3 ring-1 ring-[var(--color-danger)]/30">
@@ -1021,9 +1057,11 @@ export default function AgentDetail({
       {preview && (
         <ConfigureAgentModal
           open={configureOpen}
-          onClose={() => { setConfigureOpen(false); setHardeningStep(undefined); }}
+          onClose={() => { setConfigureOpen(false); setHardeningStep(undefined); setConfigureField(undefined); }}
           agent={agent}
-          initialOverrides={hardeningStep ? { steps: hardeningStep } : undefined}
+          initialOverrides={hardeningStep ? { steps: [...new Set([...originalSteps, hardeningStep])].join(",") } : undefined}
+          focusField={configureField}
+          precheck={preview.settingsPrecheck}
           manifest={preview.manifest}
           onSave={(values) => updateAgentSettings(agent.slug, values)}
         />
@@ -1054,9 +1092,7 @@ export default function AgentDetail({
       )}
       <Modal
         open={updateReview !== null}
-        onClose={() => {
-          if (!updating) setUpdateReview(null);
-        }}
+        onClose={dismissUpdateReview}
         size="lg"
       >
         <ModalHeader
@@ -1066,7 +1102,7 @@ export default function AgentDetail({
               ? `${agent.name} v${updateReview.fromVersion} -> v${updateReview.toVersion}`
               : undefined
           }
-          onClose={() => setUpdateReview(null)}
+          onClose={dismissUpdateReview}
           badge={<Pill tone="warning">Registry update</Pill>}
         />
         {updateReview && (
@@ -1129,7 +1165,7 @@ export default function AgentDetail({
               <Button
                 variant="ghost"
                 disabled={updating}
-                onClick={() => setUpdateReview(null)}
+                onClick={dismissUpdateReview}
               >
                 Cancel
               </Button>
@@ -1155,6 +1191,14 @@ export default function AgentDetail({
           open={pendingRunChoice !== null}
           dryRun={pendingRunChoice?.dryRun === true}
           agent={agent}
+          settingsCheckSlug={preview?.settingsPrecheck ? agent.slug : undefined}
+          settingsCheckLoading={agent.mode === "write" && agent.execution?.kind === "script" && previewLoading}
+          settingsCheckValues={runSettings}
+          onFixSettings={field => {
+            setPendingRunChoice(null);
+            setConfigureField(field);
+            setConfigureOpen(true);
+          }}
           activeTenant={pendingTenant}
           providerName={pendingProvider?.name ?? pendingProviderId}
           providerId={pendingProviderId}
@@ -2835,7 +2879,15 @@ function RunPreflightModal({
   onClose,
   onConfirm,
   modelFit,
+  settingsCheckSlug,
+  settingsCheckLoading,
+  settingsCheckValues,
+  onFixSettings,
 }: {
+  settingsCheckSlug?: string;
+  settingsCheckLoading?: boolean;
+  settingsCheckValues?: Record<string, unknown> | null;
+  onFixSettings?: (field?: string) => void;
   /** This run moves off the local model that could not fit the last one: say why, and that it is this run only. */
   modelFit?: ModelFitIssue | undefined;
   /** The run's provider can start a run now. */
@@ -2915,6 +2967,20 @@ function RunPreflightModal({
     destinationState === undefined &&
     missingServices.length === 0 &&
     !scopeBlockCopy;
+  const [check, setCheck] = useState<AgentSettingsPrecheck>();
+  const [checkRetry, retryCheck] = useState(0);
+  const tenantId = activeTenant?.id ?? null;
+  useEffect(() => {
+    setCheck(undefined);
+    if (!open || !settingsCheckSlug) return;
+    let cancelled = false;
+    const fallback = "The organization check could not run. Retry or check the connection.";
+    void (window.openAdminOS?.precheckAgent(settingsCheckSlug, tenantId, settingsCheckValues ?? null) ?? Promise.resolve(null))
+      .then(result => { if (!cancelled) setCheck(result ?? { ok: false, error: { message: fallback } }); })
+      .catch(error => { if (!cancelled) setCheck({ ok: false, error: agentSettingError(error) }); });
+    return () => { cancelled = true; };
+  }, [open, settingsCheckSlug, tenantId, settingsCheckValues, checkRetry]);
+  const settingsCanStart = !settingsCheckLoading && (!settingsCheckSlug || check?.ok === true);
   const firstNeeded = agentServiceIds(agent)[0];
   const neededText = neededTitles.length > 0 ? formatServiceList(neededTitles) : "Microsoft 365";
   // Why a model fit rerun cannot start yet; Start and Try again wait for the same thing.
@@ -2983,7 +3049,19 @@ function RunPreflightModal({
         subtitle={agent.name}
         onClose={onClose}
       />
-      <div className="space-y-4 px-6 pb-6 pt-4">
+      <div className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6 pt-4">
+        {settingsCheckSlug && <div className="space-y-2 break-words rounded-lg bg-[var(--color-surface)] px-3 py-2 text-base">
+          <p role={check?.ok === false ? "alert" : "status"} className="[text-wrap:pretty]">
+            {!check ? `Checking settings against ${organizationName ?? activeTenant?.displayName ?? "the active organization"}…`
+              : check.ok ? `Ready: ${check.actionsCount} ${check.actionsCount === 1 ? "change" : "changes"} would be created.${check.approvers === undefined ? "" : ` Verified approvers: ${check.approvers}.`}`
+              : check.error.message}
+          </p>
+          {check?.ok === false && <div className="flex flex-wrap gap-2">
+            {check.error.field ? <Button variant="secondary" size="sm" onClick={() => onFixSettings?.(check.error.field)}>Fix in settings</Button>
+              : <><Button variant="secondary" size="sm" onClick={() => { setCheck(undefined); retryCheck(count => count + 1); }}>Retry check</Button>
+                {onOpenConnections && <Button variant="ghost" size="sm" onClick={onOpenConnections}>Open Connections</Button>}</>}
+          </div>}
+        </div>}
         {blocker ? <PreflightBlockerBlock blocker={blocker} /> : null}
         {modelFit && (modelFit.providerId !== providerId || modelFit.model !== model) ? (
           <p data-model-fit-reason="" className="rounded-lg bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text-soft)] ring-1 ring-[var(--color-border)]">
@@ -3007,7 +3085,7 @@ function RunPreflightModal({
             )}
             {serviceFree
               ? "Nothing. It reads no service data."
-              : `${neededTitles.length > 0 ? formatServiceList(neededTitles) : "Microsoft 365 sign-in"}, ${agent.mode === "write" ? "read and write" : "read-only"}`}
+              : `${neededTitles.length > 0 ? formatServiceList(neededTitles) : "Microsoft 365 sign-in"}, ${agent.mode === "write" && !dryRun ? "read and write" : "read-only"}`}
           </PreflightFact>
           <PreflightFact label="Model">
             <span className="inline-flex items-center gap-1.5">
@@ -3060,7 +3138,7 @@ function RunPreflightModal({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant={canStart ? "primary" : "secondary"} disabled={!canStart} onClick={onConfirm}>
+          <Button variant={canStart && settingsCanStart ? "primary" : "secondary"} disabled={!canStart || !settingsCanStart} onClick={onConfirm}>
             {deliverySaving ? "Saving delivery…" : dryRun ? "Start dry run" : "Start run"}
           </Button>
         </div>

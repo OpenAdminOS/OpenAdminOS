@@ -18,6 +18,7 @@ import type {
   ReadAgentModule,
   RunContext,
   AgentTemplate,
+  TemplateSetting,
   ConnectorStep,
   TemplateStep,
   TransformStep,
@@ -30,6 +31,8 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   AVAILABLE_SERVICES,
+  DIRECTORY_PICKER_SCOPES,
+  settingSelectionError,
   assertWritePlanLimits,
   scopesNotCoveredByServices,
   servicesForScopes,
@@ -74,6 +77,10 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     if (typeof descriptor[field] !== "string" || (descriptor[field] as string).length === 0) {
       throw new ManifestValidationError(`descriptor.${field}`, "must be a non-empty string");
     }
+  }
+  if (descriptor.changes !== undefined && (typeof descriptor.changes !== "string" ||
+      !descriptor.changes.trim() || descriptor.changes.length > 300)) {
+    throw new ManifestValidationError("descriptor.changes", "must be a short summary of the update");
   }
   const mode = descriptor.mode;
   if (mode !== "read" && mode !== "write") {
@@ -173,6 +180,7 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     }
   }
 
+  validateSettingDefinitions(definition.settings);
   const template: AgentTemplate = {
     descriptor: descriptor as AgentTemplate["descriptor"],
     ...(execution ? { execution } : {}),
@@ -198,6 +206,44 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     }
   }
   return template;
+}
+
+function validateSettingDefinitions(raw: unknown) {
+  if (raw === undefined) return;
+  if (!Array.isArray(raw)) throw new ManifestValidationError("definition.settings", "must be an array");
+  const ids = new Set(raw.map(setting => setting?.id));
+  for (const [index, setting] of (raw as TemplateSetting[]).entries()) {
+    const path = `definition.settings[${index}]`;
+    const fail = (field: string, message: string): never => {
+      throw new ManifestValidationError(`${path}.${field}`, message);
+    };
+    if (!setting || typeof setting !== "object") fail("id", "must be a setting object");
+    const { options, picker, multiple } = setting;
+    if (picker !== undefined && !Object.hasOwn(DIRECTORY_PICKER_SCOPES, picker)) fail("picker", "unknown directory picker");
+    if (options !== undefined && (
+      !Array.isArray(options) || !options.length ||
+      options.some(option => !option || typeof option.value !== "string" || !option.value.trim() ||
+        option.value !== option.value.trim() || option.value.includes(",") || typeof option.label !== "string" || !option.label.trim() ||
+        (option.description !== undefined && typeof option.description !== "string")) ||
+      new Set(options.map(option => option.value)).size !== options.length
+    )) fail("options", "must list unique values with labels");
+    if (picker && options) fail("picker", "cannot be combined with options");
+    if ((picker || options || multiple !== undefined) && setting.type !== "string") fail("type", "selection settings must be strings");
+    if (multiple !== undefined && typeof multiple !== "boolean") fail("multiple", "must be a boolean");
+    if ((picker || options) && setting.default !== undefined &&
+        (typeof setting.default !== "string" || settingSelectionError(setting, setting.default))) {
+      fail("default", "must be a valid selection");
+    }
+    for (const field of ["showWhen", "requiredWhen"] as const) {
+      const condition = setting[field];
+      if (condition === undefined) continue;
+      const includes = Array.isArray(condition?.includes) ? condition.includes : [condition?.includes];
+      if (!condition || !ids.has(condition.setting) || condition.setting === setting.id ||
+          !includes.length || includes.some(value => typeof value !== "string" || !value.trim())) {
+        fail(field, "must reference another setting and list the values that activate it");
+      }
+    }
+  }
 }
 
 function requireObject(obj: Record<string, unknown>, key: string): Record<string, unknown> {

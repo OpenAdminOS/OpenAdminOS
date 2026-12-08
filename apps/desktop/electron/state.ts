@@ -103,6 +103,8 @@ import {
   listAllRegistryAgentsWithIssues,
   listRegisteredConnectors,
   loadAgentManifestPreview,
+  loadAgentModule,
+  lookupDirectory,
   noSecrets,
   noopLlm,
   parseAgentTemplate,
@@ -227,6 +229,13 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   deriveTrustState,
+  agentServiceIds,
+  missingServicesForAgent,
+  agentSettingError,
+  DIRECTORY_PICKER_SCOPES,
+  type AgentSettingsPrecheck,
+  type AgentSettingsSuggestions,
+  type DirectoryLookup,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
@@ -4884,6 +4893,7 @@ export class AppStateStore {
       return {
         ...preview,
         isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+        settingsPrecheck: await this.hasSettingsPrecheck(registryAgent, preview),
       };
     }
     // Fall back to an installed agent for the rare case where it's no
@@ -4898,7 +4908,14 @@ export class AppStateStore {
     return {
       ...preview,
       isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+      settingsPrecheck: await this.hasSettingsPrecheck(installed, preview),
     };
+  }
+
+  private async hasSettingsPrecheck(agent: AgentSummary | RegistryAgentSummary, preview: AgentManifestPreview) {
+    if (preview.manifest.execution?.kind !== "script" || preview.manifest.descriptor.mode !== "write") return false;
+    const module = await loadAgentModule(agent).catch(() => undefined);
+    return module?.mode === "write" && !!module.precheckSettings;
   }
 
   async listAgents(): Promise<AgentSummary[]> {
@@ -6872,6 +6889,128 @@ export class AppStateStore {
     this.connectorConfigCache.set(WHATSAPP_WEB_CONNECTOR_ID, defaultConfig);
   }
 
+  private async activeSettingsTenant(tenantId: string | null) {
+    const persisted = await this.read();
+    const tenant = tenantId && persisted.activeTenantId === tenantId
+      ? persisted.tenants.find(record => record.id === tenantId) : undefined;
+    if (!tenant) throw new Error("Connect or select an organization in Connections, then try again.");
+    return tenant;
+  }
+
+  private async settingsReadGraph(tenant: TenantRecord, allowedScopes: string[]): Promise<RunGraphApi> {
+    const { createGraph } = await this.buildGraph(tenant.id, allowedScopes);
+    const graph = createGraph(() => {});
+    return {
+      ...graph,
+      listManagedDevices: async () => { throw new Error("Use a declared read for settings checks."); },
+      retireManagedDevice: async () => { throw new Error("Settings checks cannot change devices."); },
+      request: async input => {
+        await this.activeSettingsTenant(tenant.id);
+        const scopes = input.optionalScopes ?? allowedScopes;
+        if (input.method !== "GET" || !scopes.length || scopes.some(scope => !allowedScopes.includes(scope))) {
+          throw new Error("This read is outside the agent's settings permissions.");
+        }
+        const value = await graph.request({ ...input, optionalScopes: scopes });
+        await this.activeSettingsTenant(tenant.id);
+        return value;
+      },
+    };
+  }
+
+  private async installedSettingsAgent(slug: string) {
+    const agent = (await this.read()).installedAgents.find(entry => entry.slug === slug);
+    if (!agent) throw new Error("Install the agent before configuring its settings.");
+    return agent;
+  }
+
+  private async directorySetting(slug: string, field: string) {
+    const agent = await this.installedSettingsAgent(slug);
+    const preview = loadAgentManifestPreview(agent);
+    const kind = preview?.manifest.definition.settings?.find(setting => setting.id === field)?.picker;
+    const scope = kind && DIRECTORY_PICKER_SCOPES[kind];
+    if (!kind || !scope || !agent.scopes.includes(scope)) {
+      throw new Error("This agent does not declare directory read access for this setting.");
+    }
+    return { kind, scope };
+  }
+
+  async searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup> {
+    if (!tenantId) return { status: "no-tenant", message: "Connect an organization to search the directory, or paste an ID." };
+    try {
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const { kind, scope } = await this.directorySetting(slug, field);
+      if (!grantedScopeSet(tenant).has(scope)) {
+        return { status: "consent", message: "Grant read access to search the directory, or paste an ID." };
+      }
+      const graph = await this.settingsReadGraph(tenant, [scope]);
+      return { status: "ok", items: await lookupDirectory(graph, kind, query, ids) };
+    } catch (error) {
+      if (/\b403\b/.test(agentSettingError(error).message)) {
+        return { status: "consent", message: "Directory access was refused. Grant read access or ask your administrator to review your permissions." };
+      }
+      return { status: "error", message: "The directory search did not finish. Retry, check the sign-in in Connections, or paste an ID." };
+    }
+  }
+
+  async grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState> {
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const { scope } = await this.directorySetting(slug, field);
+    if (tenant.appRegistration?.kind === "custom") {
+      throw new Error(`Add ${scope} to your app registration, then choose Check again in Connections.`);
+    }
+    return this.runTenantCheck(tenant, "access", async operation => {
+      try {
+        const result = await this.tenantCheckSignIn(operation, tenant, toResourceScopes([scope]));
+        assertSignedInAccount(result, connectedAccountOf(tenant));
+        const grants = grantsFromTokenScopes(result.scopes);
+        await this.saveCheckGrants(operation, entry => mergeGrantedScopes(entry, grants));
+        operation.grants = "added";
+        return this.getAppState();
+      } catch (error) {
+        throw await this.signInFailure(error, tenant.appRegistration);
+      }
+    });
+  }
+
+  async precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null> {
+    try {
+      const agent = await this.installedSettingsAgent(slug);
+      const module = await loadAgentModule(agent);
+      if (module.mode !== "write" || !module.precheckSettings) return null;
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const services = missingServicesForAgent(tenant, agentServiceIds(agent));
+      if (services.length) {
+        return { ok: false, error: { message: `Connect ${services.map(service => service.title).join(" and ")} in Connections, then retry.` } };
+      }
+      const readScopes = this.settingsReadScopes(agent);
+      const missing = readScopes.filter(scope => !grantedScopeSet(tenant).has(scope));
+      if (missing.length) {
+        return { ok: false, error: { message: `Grant these read permissions in Connections, then retry: ${missing.join(", ")}.` } };
+      }
+      return module.precheckSettings(await this.settingsReadGraph(tenant, readScopes), settings ?? agent.settings ?? {});
+    } catch (error) {
+      return { ok: false, error: agentSettingError(error) };
+    }
+  }
+
+  async suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions> {
+    const agent = await this.installedSettingsAgent(slug);
+    const module = await loadAgentModule(agent);
+    if (module.mode !== "write" || !module.suggestSettings) return {};
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const scopes = this.settingsReadScopes(agent);
+    if (missingServicesForAgent(tenant, agentServiceIds(agent)).length ||
+        scopes.some(scope => !grantedScopeSet(tenant).has(scope))) return {};
+    const auditor = (await this.read()).installedAgents.find(entry => entry.slug === "intune-rbac-auditor");
+    return module.suggestSettings(await this.settingsReadGraph(tenant, scopes), settings, auditor?.settings ?? {});
+  }
+
+  private settingsReadScopes(agent: AgentSummary) {
+    const skills = loadAgentManifestPreview(agent)?.manifest.skills ?? [];
+    return [...new Set(skills.flatMap(skill => skill.format === "graph" && skill.settings.method === "GET"
+      ? (skill.settings.scopes ?? []).filter(scope => !/write|privilegedoperations/i.test(scope)) : []))];
+  }
+
   /**
    * Persist per-install overrides for an agent's `definition.settings[]`.
    * The manifest is the source of truth for the legal key set and type
@@ -7901,6 +8040,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ...compatibleAgent,
         updateAvailable: {
           version: candidate.version,
+          changes: candidate.changes,
           manifestUrl: candidate.manifestUrl,
           manifestSha256: candidate.manifestSha256,
           minAppVersion: candidate.minAppVersion,

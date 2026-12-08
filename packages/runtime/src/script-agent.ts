@@ -68,7 +68,7 @@ if (isMainThread && target) {
       }
       writeFileSync(target, JSON.stringify(carrier
         ? { message, brokerRequestId: carrier.brokerRequestId, brokerErrorMessage: String(carrier.message) }
-        : { message }));
+        : { message, ...(typeof error?.field === "string" ? { field: error.field } : {}) }));
     } catch {}
   };
   // Node tells monitor listeners, then uncaughtException listeners, through
@@ -116,6 +116,8 @@ interface BuiltInScriptWritePolicy {
   validate: NonNullable<SandboxBrokerInput["validateScriptWritePlan"]>;
   readonlyPaths?: string[];
   apply?: WriteAgentModule["apply"];
+  precheck?: WriteAgentModule["precheckSettings"];
+  suggest?: WriteAgentModule["suggestSettings"];
 }
 
 export function scriptAgentTemplateToModule(
@@ -181,6 +183,10 @@ export function scriptAgentTemplateToModule(
     const module: WriteAgentModule = {
       ...metadata,
       mode: "write",
+      precheckSettings: writePolicy.precheck
+        ? (graph, settings) => writePolicy.precheck!(graph, { ...defaultSettings, ...settings }) : undefined,
+      suggestSettings: writePolicy.suggest
+        ? (graph, settings, related) => writePolicy.suggest!(graph, { ...defaultSettings, ...settings }, related) : undefined,
       plan: (ctx) => runScriptAgent(manifest, agentDir, withSettings(ctx), options, writePolicy),
       apply: async (ctx, plan) => {
         validateBrokeredWritePlan(plan, { ...summary, mode: "write" });
@@ -262,7 +268,7 @@ async function runScriptAgent(
 
   try {
     return await ctx.step(
-      "Run MXC sandboxed script",
+      "Read tenant and build plan",
       "Executes the agent entrypoint through the experimental MXC sandbox and brokers host-owned Graph/LLM calls.",
       async () => {
         const nodePath = options.nodePath ?? process.execPath;
@@ -344,10 +350,12 @@ async function runScriptAgent(
           // on that denial, the typed error is kept as the cause so the run
           // records the Graph denial.
           const cause = reasoning ?? broker.graphDenialFor(detail);
-          throw new Error(
+          const failure = new Error(
             writePolicy && ended ? ended.message : `MXC script agent "${manifest.descriptor.id}" failed: ${truncate(detail, 600)}`,
             cause ? { cause } : undefined,
           );
+          throw writePolicy && ended?.field && manifest.definition.settings?.some(setting => setting.id === ended.field)
+            ? Object.assign(failure, { field: ended.field }) : failure;
         }
 
         if (writePolicy) {
@@ -364,12 +372,13 @@ async function runScriptAgent(
 }
 
 /** The error the script ended with, when its process recorded one. */
-async function readExitRecord(recordPath: string): Promise<ScriptExitRecord | undefined> {
+async function readExitRecord(recordPath: string): Promise<(ScriptExitRecord & { field?: string }) | undefined> {
   try {
-    const record = JSON.parse(await readFile(recordPath, "utf8")) as { message?: unknown; brokerRequestId?: unknown; brokerErrorMessage?: unknown };
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as { message?: unknown; field?: unknown; brokerRequestId?: unknown; brokerErrorMessage?: unknown };
     if (typeof record.message !== "string") return undefined;
     return {
       message: record.message,
+      ...(typeof record.field === "string" ? { field: record.field } : {}),
       ...(typeof record.brokerRequestId === "string" ? { brokerRequestId: record.brokerRequestId } : {}),
       ...(typeof record.brokerRequestId === "string" && typeof record.brokerErrorMessage === "string"
         ? { brokerErrorMessage: record.brokerErrorMessage }

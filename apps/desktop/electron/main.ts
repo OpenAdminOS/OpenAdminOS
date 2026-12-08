@@ -10,7 +10,7 @@ import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
-import { hostedOllamaDestination, providerForModel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { readModelFitContextWindow } from "./model-fit-context.js";
 import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
@@ -259,6 +259,7 @@ const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
 const captureConsentModel = "claude-sonnet-5";
+const isHardenerSettingsCapture = process.env.OPENADMINOS_HARDENER_SETTINGS_CAPTURE === "1";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
 const redactionCaptureModel = "contoso-hosted-fixture";
@@ -857,13 +858,14 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isDeviceControlCapture ? "Demo workspace" : isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            displayName: isDeviceControlCapture ? "Demo workspace" : isHardenerSettingsCapture ? "Contoso Lab" : isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
             username: isDeviceControlCapture ? "admin@demo.invalid" : isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
             homeAccountId: isWebsiteCapture ? "contoso-home-account" : "contoso-demo-home-account",
             addedAt: now,
             entraTier: "p2",
+            ...(isHardenerSettingsCapture ? { grantedScopes: DEFAULT_GRAPH_READ_SCOPE_NAMES.map(qualifyScope) } : {}),
             ...(isLandingCapture
               ? { appRegistration: { kind: "openadminos", clientId: OPENADMINOS_APP_CLIENT_ID } }
               : {}),
@@ -1371,6 +1373,8 @@ async function runReportIssueSmoke(): Promise<void> {
 const rbacCaptureRunId = "screenshot-rbac-run";
 const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
 const rbacHardenerCaptureRunId = "screenshot-rbac-hardener-run";
+const rbacHardenerDryRunId = "screenshot-rbac-hardener-planned";
+const rbacHardenerInvalidStepRunId = "screenshot-rbac-hardener-invalid-step";
 const rbacHardenerRefusalRunId = "screenshot-rbac-hardener-refusal";
 
 async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
@@ -1403,6 +1407,9 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   ]);
   const evidence = contosoHardenerEvidence();
   const plan = buildPlan(evidence, contosoHardenerSettings);
+  const dryPlan = buildPlan({
+    ...evidence, roleDefinitions: [{ displayName: "Server Operations (No Wipe)" }],
+  }, contosoHardenerSettings);
   evidence.entraAssignments.pop();
   let refusal: string;
   try {
@@ -1414,6 +1421,13 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   }
   return [
     baseRun,
+    { ...baseRun, id: rbacHardenerInvalidStepRunId, agentSlug: "intune-rbac-hardener",
+      status: "failed", error: 'Step "123" is unavailable for automation.', errorField: "steps",
+      providerId: "ollama", model: "test-smoke-local-model", result: undefined },
+    { ...baseRun, id: rbacHardenerDryRunId, agentSlug: "intune-rbac-hardener",
+      dryRun: true, status: "planned", plan: dryPlan, summary: dryPlan.summary, result: undefined,
+      inputSettings: contosoHardenerSettings, providerId: "ollama", model: "test-smoke-local-model",
+      riskAssessment: { status: "complete", flags: [] } },
     { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit },
     { ...baseRun, id: rbacHardenerCaptureRunId, agentSlug: "intune-rbac-hardener",
       status: "awaiting-confirmation", providerId: "ollama", model: "test-smoke-local-model", finishedAt: undefined, result: undefined, plan,
@@ -1421,6 +1435,129 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
     { ...baseRun, id: rbacHardenerRefusalRunId, agentSlug: "intune-rbac-hardener",
       status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
   ];
+}
+
+async function hardenerCaptureGraph() {
+  const fixture = pathToFileURL(join(app.getAppPath(), "../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
+  const { contosoHardenerEvidence, approverGroup, serverDeviceGroup } = await import(fixture) as
+    typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs");
+  const evidence = contosoHardenerEvidence();
+  const members = evidence.users.map((user, index) => ({ ...user, userPrincipalName: `approver${index + 1}@contoso.invalid` }));
+  const limitedGroupId = "01000000-0000-4000-8000-000000000004";
+  const groups = [
+    { ...evidence.groups[0], id: approverGroup, displayName: "Contoso Approvers", members, directMembers: members },
+    { ...evidence.groups[1], id: serverDeviceGroup, displayName: "Contoso Workstations", members: [], directMembers: [] },
+    { id: limitedGroupId, displayName: "Contoso Pilot Approvers", securityEnabled: true, mailEnabled: false,
+      members: members.slice(0, 1), directMembers: members.slice(0, 1) },
+  ];
+  const tag = { id: "7", displayName: "Workstations", description: "Scope tag for Contoso workstations" };
+  const collections = new Map([
+    ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
+    ["/deviceManagement/roleAssignments", []],
+    ["/deviceManagement/roleScopeTags", [tag]],
+    ["/deviceManagement/operationApprovalPolicies", evidence.maaPolicies],
+    ["/roleManagement/directory/roleDefinitions", evidence.entraDefinitions],
+    ["/roleManagement/directory/roleAssignments", evidence.entraAssignments],
+    ["/users", members],
+    ["/groups", groups],
+  ]);
+  return {
+    ...createIntuneChatSmokeGraph(),
+    async request({ method, path, query }) {
+      if (method !== "GET") throw new Error("The capture fixture only supports reads.");
+      if (path === "/groups" && query?.$search) {
+        const name = query.$search.split(":")[1]?.replaceAll('"', "").toLowerCase();
+        return { value: groups.filter(group => group.displayName.toLowerCase().includes(name ?? "")) };
+      }
+      if (collections.has(path)) return { value: collections.get(path) };
+      if (path === "/deviceManagement/roleScopeTags/7") return tag;
+      const match = /^\/groups\/([^/]+)(?:\/(members|transitiveMembers))?$/.exec(path);
+      const group = groups.find(entry => entry.id === match?.[1]);
+      if (group) return match?.[2] ? { value: group.members } : group;
+      throw new Error("No matching fixture object.");
+    },
+  } satisfies RunGraphApi;
+}
+
+async function captureHardenerSettingsScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const agent = "/agents/intune-rbac-hardener";
+  const js = (code: string) => window.webContents.executeJavaScript(code);
+  const wait = (phrase: string) => js(`(async () => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (document.body.innerText.includes(${JSON.stringify(phrase)})) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Missing hardener capture text " + ${JSON.stringify(phrase)});
+  })()`);
+  const click = (name: string) => js(`[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ${JSON.stringify(name)})?.click()`);
+  const go = (route: string, ...waitFor: string[]) =>
+    runScreenshotCaptureStep(window, { kind: "route", route, reducedMotion: true, waitFor });
+  for (const [width, height, size] of [[1440, 900, "desktop"], [390, 1420, "narrow"]] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(1);
+    const shot = async (scene: string, field?: string) => {
+      await js(`(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (innerWidth !== ${width} || innerHeight !== ${height}) throw new Error("Unexpected hardener capture viewport.");
+        if (${JSON.stringify(field ?? "")}) document.getElementById(${JSON.stringify(field ?? "")})?.scrollIntoView({ block: "center" });
+        const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+        if (dialog && dialog.scrollWidth > dialog.clientWidth + 1) throw new Error("Hardener dialog overflows horizontally.");
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${size}-${scene}.png`));
+    };
+    await go(agent, "Intune RBAC Hardener");
+    if (width === 390) await js(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+    await wait("Edit");
+    await shot("drawer");
+    await click("Dry run");
+    await wait("Ready: 1 change would be created");
+    await shot("preflight");
+    await click("Cancel");
+    await click("Edit");
+    await wait("No other settings are needed.");
+    await shot("configure");
+    await js(`for (const label of document.querySelectorAll("label")) {
+      if (["Workstation Helpdesk role", "Approval for device actions"].some(name => label.innerText.startsWith(name))) label.querySelector("input")?.click();
+    }`);
+    const pick = async (field: string, query: string, name: string) => {
+      await js(`(() => {
+        const input = document.getElementById(${JSON.stringify("setting-" + field)});
+        input.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(query)});
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await js(`(async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const option = [...document.querySelectorAll('[role="option"]')].find(item => item.firstElementChild.textContent === ${JSON.stringify(name)});
+          if (option) { option.click(); return; }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw new Error("Missing directory fixture result: " + ${JSON.stringify(name)});
+      })()`);
+    };
+    await pick("memberGroupIds", "Approvers", "Contoso Approvers");
+    await pick("workstationGroupId", "Workstations", "Contoso Workstations");
+    await pick("workstationScopeTagId", "Workstations", "Workstations");
+    await wait("Suggested");
+    if (width === 1440) {
+      await shot("configure-selected-steps", "setting-steps");
+      await shot("configure-selected", "setting-approverGroupIds");
+    } else await shot("configure-selected");
+    await pick("approverGroupIds", "Pilot", "Contoso Pilot Approvers");
+    await click("Save");
+    await wait("Found 1 enabled approver.");
+    await shot("configure-error", "setting-approverGroupIds");
+    await click("Cancel");
+    await go(`/runs/${rbacHardenerDryRunId}`, "Would create", "Already exists, skipped");
+    await shot("planned");
+    await go(`/runs/${rbacHardenerInvalidStepRunId}`, "Intune RBAC run stopped", 'Step "123"');
+    await shot("failure");
+    await click("Open hardener settings");
+    await wait("Configure Intune RBAC Hardener");
+    const focused = await js("new Promise(resolve => requestAnimationFrame(() => resolve(document.activeElement?.id)))");
+    if (focused !== "setting-steps") throw new Error("The failure link did not focus the hardening steps.");
+  }
 }
 
 async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
@@ -1957,7 +2094,7 @@ async function runScreenshotCapture(): Promise<void> {
     return;
   }
   if (isRbacCapture) {
-    await captureRbacScreenshots(window, screenshotCaptureOutDir);
+    await (isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots)(window, screenshotCaptureOutDir);
     app.exit(0);
     return;
   }
@@ -8555,6 +8692,23 @@ function registerIpcHandlers() {
     store.getAgentManifest(requireAgentSlug(slug, "slug")),
   ),
   );
+  ipcMain.handle("openadminos:directory-search", handleTrusted((_event, slug, field, tenantId, query, ids) => {
+    if (!Array.isArray(ids) || ids.length > 40 || typeof query !== "string" || query.length > 160) {
+      throw new Error("Enter a shorter query or look up fewer directory objects.");
+    }
+    return store.searchDirectory(requireAgentSlug(slug, "slug"), requireBoundedString(field, "setting", 120),
+      tenantId === null ? null : requireBoundedString(tenantId, "tenantId", 256), query,
+      ids.map(id => requireBoundedString(id, "directory identifier", 320)));
+  }));
+  ipcMain.handle("openadminos:directory-consent", handleTrusted((_event, slug, field, tenantId) =>
+    store.grantDirectoryAccess(requireAgentSlug(slug, "slug"), requireBoundedString(field, "setting", 120),
+      requireBoundedString(tenantId, "tenantId", 256))));
+  ipcMain.handle("openadminos:agent-settings-precheck", handleTrusted((_event, slug, tenantId, settings) =>
+    store.precheckAgent(requireAgentSlug(slug, "slug"), tenantId === null ? null : requireBoundedString(tenantId, "tenantId", 256),
+      settings === null ? null : validateJsonRecord(settings, "agent settings", 50_000))));
+  ipcMain.handle("openadminos:agent-settings-suggest", handleTrusted((_event, slug, tenantId, settings) =>
+    store.suggestAgentSettings(requireAgentSlug(slug, "slug"), requireBoundedString(tenantId, "tenantId", 256),
+      validateJsonRecord(settings, "agent settings", 50_000))));
   ipcMain.handle(
     "openadminos:update-agent-settings",
     handleTrusted((_event, slug: unknown, values: unknown) =>
@@ -9024,6 +9178,7 @@ if (!gotLock) {
       connectorConfigLookup: (id) => store.getConnectorConfigCached(id),
     });
 
+    const settingsCaptureGraph = isRbacCapture && isHardenerSettingsCapture ? await hardenerCaptureGraph() : undefined;
     store = new AppStateStore({
       filePath: join(userDataDir, "state.json"),
       chatDateTimeLocale,
@@ -9095,7 +9250,7 @@ if (!gotLock) {
           }
         : isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
         ? {
-            graphFactory: () => createIntuneChatSmokeGraph(),
+            graphFactory: () => settingsCaptureGraph ?? createIntuneChatSmokeGraph(),
             llmFactory: () => createIntuneChatSmokeLlm(),
             providerListFactory: () => createIntuneChatSmokeProviders(),
           }

@@ -1,3 +1,4 @@
+import { agentSettingError } from "@openadminos/agent-sdk";
 import {
   createContext,
   useCallback,
@@ -747,9 +748,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
         setState(nextState);
         setRegistryAgents(nextState.registryAgents);
       } catch (caughtError) {
-        const settingsError = toError(caughtError);
-        setError(settingsError);
-        throw settingsError;
+        throw new Error(agentSettingError(caughtError).message);
       }
     },
     [],

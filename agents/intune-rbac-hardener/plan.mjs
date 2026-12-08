@@ -16,11 +16,11 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const list = value => String(value ?? "").split(",").map(value => value.trim()).filter(Boolean);
 const names = { deviceAction: "Device actions", script: "Scripts", role: "Roles" };
 const platforms = new Set(["notApplicable", "androidDeviceAdministrator", "androidEnterprise", "iOSiPadOS", "macOS", "windows10AndLater", "windows81AndLater", "windows10X"]);
-const refuse = message => { throw new Error(message); };
+const refuse = (message, field) => { throw Object.assign(new Error(message), { field }); };
 const ids = (settings, field, label, single = false) => {
   const values = [...new Set(list(settings[field]).map(value => value.toLowerCase()))];
   if (!values.length || values.some(value => !uuid.test(value)) || (single && values.length !== 1)) {
-    refuse(`Enter ${single ? "one" : "at least one"} valid ${label} object ID in the agent settings, then run again.`);
+    refuse(`Enter ${single ? "one" : "at least one"} valid ${label} object ID in the agent settings, then run again.`, field);
   }
   return values;
 };
@@ -31,21 +31,28 @@ function stepIds(settings) {
   return steps.length ? steps : list(DEFAULT_STEPS);
 }
 
-export async function planFromTenant(request, settings) {
+export async function planFromTenant(request, settings, details) {
+  return buildPlan(await evidenceFromTenant(request, settings), settings, details);
+}
+
+export async function evidenceFromTenant(request, settings, candidateIds = []) {
   const extraGroupIds = groupFields.flatMap(field => list(settings[field]).filter(id => uuid.test(id)).map(id => id.toLowerCase()));
   const directMemberGroupIds = stepIds(settings).includes("maa-role")
     ? list(settings.approverGroupIds).filter(id => uuid.test(id)).map(id => id.toLowerCase()) : [];
-  const evidence = await collectEvidence(request, settings, { rbacOnly: true, extraGroupIds, directMemberGroupIds });
-  return buildPlan(evidence, settings);
+  return collectEvidence(request, settings, {
+    rbacOnly: true,
+    extraGroupIds: [...extraGroupIds, ...candidateIds],
+    directMemberGroupIds: [...directMemberGroupIds, ...candidateIds],
+  });
 }
 
-export function buildPlan(evidence, settings) {
+export function buildPlan(evidence, settings, details) {
   const normalized = normalizeSettings(settings);
   const choices = new Set(stepIds(settings));
   const steps = hardeningPlan(normalized, []);
   for (const id of choices) {
     if (!steps.some(step => step.id === id && step.automatable)) {
-      refuse(`Step "${id}" is unavailable for automation. Review manual steps in the audit and select an automatable step.`);
+      refuse(`Step "${id}" is unavailable for automation. Review manual steps in the audit and select an automatable step.`, "steps");
     }
   }
 
@@ -57,10 +64,13 @@ export function buildPlan(evidence, settings) {
   }
 
   const groups = new Map((evidence.groups ?? []).map(group => [group.id.toLowerCase(), group]));
-  function members(id) {
+  function members(id, field) {
     const group = groups.get(id);
     if (!group || group.securityEnabled !== true || !Array.isArray(group.members) || evidence.coverageGaps?.some(gap => gap.source === `Group members ${id}`)) {
-      refuse(`Group ${id} and its membership could not be verified. Check the group ID and directory read permissions, then run again.`);
+      const incomplete = evidence.coverageGaps?.some(gap =>
+        gap.source === `Group members ${id}` || (gap.source === `Referenced group ${id}` && !/HTTP 404/.test(gap.reason)));
+      refuse(`Group ${id} and its membership could not be verified. Check the group ID and directory read permissions, then run again.`,
+        incomplete ? undefined : field);
     }
     return group.members;
   }
@@ -91,9 +101,10 @@ export function buildPlan(evidence, settings) {
     return out;
   }
 
-  function checkGroups(groupIds, policyType) {
+  function checkGroups(groupIds, policyType, field) {
     const roleApprovers = policyType === "role";
     const policyApprovers = new Set();
+    let minimumQualified = Infinity;
     const directory = directoryAdmins();
     const users = new Map(requireCollection("users").map(person => [person.id.toLowerCase(), person]));
     const protectedAccounts = new Set(normalized.breakGlass);
@@ -110,13 +121,16 @@ export function buildPlan(evidence, settings) {
       }
     }
     for (const id of groupIds) {
-      if (protectedAccounts.has(id)) refuse("A selected group is marked as break-glass. Choose another group and run again.");
-      const groupMembers = members(id);
+      if (protectedAccounts.has(id)) refuse("A selected group is marked as break-glass. Choose another group and run again.", field);
+      const groupMembers = members(id, field);
       const enabled = new Set();
       const group = groups.get(id);
       const direct = new Set((group.directMembers ?? []).map(member => member.id.toLowerCase()));
-      const verifiedApproverGroup = roleApprovers && group.mailEnabled === false &&
-        Array.isArray(group.directMembers) && !evidence.coverageGaps?.some(gap => gap.source === `Direct group members ${id}`);
+      const incompleteDirectRead = evidence.coverageGaps?.some(gap => gap.source === `Direct group members ${id}`);
+      if (roleApprovers && incompleteDirectRead) {
+        refuse("Direct approver membership could not be verified. Check directory read access, then run again.");
+      }
+      const verifiedApproverGroup = roleApprovers && group.mailEnabled === false && Array.isArray(group.directMembers);
       for (const entry of groupMembers) {
         const memberId = entry.id.toLowerCase();
         const user = users.get(memberId);
@@ -124,20 +138,33 @@ export function buildPlan(evidence, settings) {
         const emergencyNamed = hasEmergencyAccountName(user?.displayName ?? entry.displayName, upn);
         if (directory.get(memberId)?.has("Global Administrator") || protectedAccounts.has(memberId) ||
             protectedAccounts.has(upn.toLowerCase()) || emergencyNamed) {
-          refuse(`Group ${id} contains a Global Administrator or break-glass account. Choose a group without protected members and run again.`);
+          refuse(`Group ${id} contains a Global Administrator or break-glass account. Choose a group without protected members and run again.`, field);
         }
         if (entry["@odata.type"] !== "#microsoft.graph.user" || user?.accountEnabled !== true) continue;
         if (verifiedApproverGroup && direct.has(memberId) &&
             (directory.get(memberId)?.has("Intune Administrator") || assignedApproverGroups.has(id))) enabled.add(memberId);
         if (policyType && !roleApprovers) policyApprovers.add(memberId);
       }
+      minimumQualified = Math.min(minimumQualified, enabled.size);
       if (roleApprovers && enabled.size < 2) {
-        refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with the Approval for Multi Admin Approval permission. Use a non-mail-enabled security group with tenant-wide Intune Administrators or assign the group an Intune role that grants the approval permission with Default scope tag access.`);
+        refuse(`Roles approval could lock out Intune RBAC administration. Group ${id} needs at least two enabled human approvers with the Approval for Multi Admin Approval permission. Use a non-mail-enabled security group with tenant-wide Intune Administrators or assign the group an Intune role that grants the approval permission with Default scope tag access. Found ${enabled.size} qualified ${enabled.size === 1 ? "approver" : "approvers"}.`, field);
       }
     }
     if (policyType && !roleApprovers && policyApprovers.size < 2) {
-      refuse(`Approval for ${names[policyType].toLowerCase()} needs at least two enabled human approvers across the selected approver groups. Requests cannot be approved by the person who made them. Add a second approver, then run again.`);
+      refuse(`Approval for ${names[policyType].toLowerCase()} needs at least two enabled human approvers across the selected approver groups. Requests cannot be approved by the person who made them. Add a second approver, then run again. Found ${policyApprovers.size} enabled ${policyApprovers.size === 1 ? "approver" : "approvers"}.`, field);
     }
+    return roleApprovers ? minimumQualified : policyApprovers.size;
+  }
+
+  if (details?.suggestApprovers) {
+    details.approverGroups = [...groups.values()].filter(group => {
+      try {
+        checkGroups([group.id.toLowerCase()], "role", "approverGroupIds");
+        return true;
+      } catch {
+        return false;
+      }
+    });
   }
 
   const actions = [];
@@ -160,10 +187,11 @@ export function buildPlan(evidence, settings) {
       if (blueprint.kind === "scopedCustomRole") {
         memberGroupIds = ids(settings, "memberGroupIds", "helpdesk member group");
         resourceScopes = ids(settings, "workstationGroupId", "workstation device group", true);
-        checkGroups([...memberGroupIds, ...resourceScopes]);
+        checkGroups(memberGroupIds, undefined, "memberGroupIds");
+        checkGroups(resourceScopes, undefined, "workstationGroupId");
         const tagId = String(settings.workstationScopeTagId ?? "").trim();
         if (!tagId || tagId === "0" || !requireCollection("scopeTags").some(tag => tag.id === tagId)) {
-          refuse("Enter the ID of an existing workstation scope tag other than Default, then run again.");
+          refuse("Enter the ID of an existing workstation scope tag other than Default, then run again.", "workstationScopeTagId");
         }
         tags = [tagId];
       }
@@ -187,7 +215,7 @@ export function buildPlan(evidence, settings) {
       const name = blueprint.displayName;
       if (duplicate(requireCollection("scopeTags"), name)) { skippedName(name); continue; }
       const [groupId] = ids(settings, "serverDeviceGroupId", "server device group", true);
-      checkGroups([groupId]);
+      checkGroups([groupId], undefined, "serverDeviceGroupId");
       create(id, `Create ${name} scope tag`, PATHS.tag, { displayName: name }, `Scope tag: ${name}`);
       create(id + "-assignment", `Assign ${name} scope tag`, PATHS.autoAssignment, {
         assignments: [{
@@ -197,8 +225,8 @@ export function buildPlan(evidence, settings) {
       }, `Device group: ${groupId}`);
     } else {
       const { policyType } = blueprint;
-      const policyPlatform = String(settings.policyPlatform ?? "").trim();
-      if (!platforms.has(policyPlatform)) refuse("Select the Intune approval policy platform, then run again.");
+      const policyPlatform = String(settings.policyPlatform ?? "").trim() || "windows10AndLater";
+      if (!platforms.has(policyPlatform)) refuse("Select the Intune approval policy platform, then run again.", "policyPlatform");
       const displayName = `Require approval for ${names[policyType]}`;
       const policies = requireCollection("maaPolicies", "Multi Admin Approval policies");
       if (duplicate(policies, displayName) || policies.some(row =>
@@ -208,13 +236,15 @@ export function buildPlan(evidence, settings) {
         continue;
       }
       const approverGroupIds = ids(settings, "approverGroupIds", "approver group");
-      checkGroups(approverGroupIds, policyType);
+      const count = checkGroups(approverGroupIds, policyType, "approverGroupIds");
+      if (details) details.approvers = Math.min(details.approvers ?? Infinity, count);
       create(id, displayName, PATHS.policy, {
         displayName, policyType, policyPlatform, policySet: { policyType, policyPlatform }, approverGroupIds,
       }, `Approval area: ${names[policyType]}\nPlatform: ${policyPlatform}\nApprover groups: ${approverGroupIds.join(", ")}`, WARNING);
     }
   }
 
+  if (details) details.skipped = skipped;
   return {
     summary: [`${actions.length} Intune RBAC changes proposed.`, ...skipped].join(" "),
     confirmationPhrase: `APPLY ${actions.length} RBAC CHANGES`,
