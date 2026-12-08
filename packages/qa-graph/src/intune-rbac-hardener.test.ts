@@ -205,6 +205,12 @@ describe("Intune RBAC undo plans", () => {
       reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." }]);
   });
 
+  it("refuses an undo plan when every recorded object is skipped", () => {
+    assert.throws(() => buildUndoPlan({ roleDefinitions: [], roleAssignments: [], maaPolicies: [] }, objects), {
+      message: "Nothing left to undo. 4 objects were already removed or changed; see the list in Intune under Tenant administration.",
+    });
+  });
+
   for (const field of Object.keys(policySettings) as Array<keyof typeof policySettings>) {
     it(`skips approval policies missing recorded ${field}`, () => {
       const plan = buildUndoPlan(evidence, objects.map(entry => entry.id === policy.id

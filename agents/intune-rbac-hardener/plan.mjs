@@ -217,6 +217,10 @@ export function buildUndoPlan(evidence, undoObjects, details) {
       request: { method: "DELETE", path: `${SOURCES[key][0]}/${entry.objectId}` },
     });
   }
+  if (!actions.length) {
+    const count = skipped.length;
+    refuse(`Nothing left to undo. ${count} ${count === 1 ? "object was" : "objects were"} already removed or changed; see the list in Intune under Tenant administration.`);
+  }
   if (details) details.skipped = skipped.map(entry => entry.reason);
   return {
     summary: `${actions.length} Intune RBAC ${actions.length === 1 ? "object" : "objects"} to delete.${skipped.length ? ` ${skipped.length} skipped.` : ""}`,

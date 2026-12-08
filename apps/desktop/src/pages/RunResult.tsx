@@ -688,6 +688,7 @@ type HardenerWriteOutcome = {
   undoOfRunId?: string;
   completed: Array<{ id: string; name: string; objectId?: string; kind?: string; displayName?: string }>;
   pendingApproval?: Array<{ id: string; name: string; detail?: string }>;
+  alreadyRemoved?: Array<{ id: string; name: string }>;
   skipped?: WritePlan["skipped"];
   failed: Array<{ id: string; name: string; error: string }>;
 };
@@ -751,6 +752,12 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
           <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
             <span>{change.name}</span>
             <Badge tone="neutral">{isUndo ? "Deleted" : "Applied"}</Badge>
+          </li>
+        ))}
+        {result.alreadyRemoved?.map(change => (
+          <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <span>{change.name}</span>
+            <Badge tone="neutral">Already removed</Badge>
           </li>
         ))}
         {result.pendingApproval?.map(change => (

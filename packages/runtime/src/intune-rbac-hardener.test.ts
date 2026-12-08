@@ -337,3 +337,19 @@ test("undo records a role delete accepted for approval without reporting it as d
   assert.deepEqual(pendingApproval.map(change => [change.objectId, change.kind]), [["contoso-role", "role"]]);
   assert.deepEqual(failed, []);
 });
+
+test("undo records a Graph 404 as already removed", async () => {
+  const adapter = createGraphAdapter({ tokenProvider: async () => "contoso-token", unauditedWrites: true,
+    fetchImpl: async () => new Response(null, { status: 404 }) });
+  const { module, ctx, plan } = await undoFixture(undefined, () => adapter.request({
+    method: "DELETE", path: "/deviceManagement/roleDefinitions/contoso-role",
+  }));
+  const outcome = await module.apply(ctx, plan);
+  const { completed, alreadyRemoved, failed } = outcome.result as {
+    completed: HardenerCompletedChange[]; alreadyRemoved: HardenerCompletedChange[]; failed: unknown[];
+  };
+  assert.ok(completed.every(change => change.kind !== "role"));
+  assert.deepEqual(alreadyRemoved.map(change => change.objectId), ["contoso-role"]);
+  assert.deepEqual(failed, []);
+  assert.match(outcome.summary, /1 already removed/);
+});

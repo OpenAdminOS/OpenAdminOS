@@ -124,6 +124,7 @@ const pendingApprovalError = /\b202\b|multi[\s-]?admin approval|operationApprova
 async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult> {
   const completed: HardenerCompletedChange[] = [];
   const pendingApproval: Array<HardenerCompletedChange & { detail: string }> = [];
+  const alreadyRemoved: HardenerCompletedChange[] = [];
   const failed: Array<{ id: string; name: string; error: string }> = [];
   const originalObjects = ctx.settings?.__undoObjects as HardenerCompletedChange[];
   const remainingAssignments: HardenerCompletedChange[] = [];
@@ -136,8 +137,8 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
     const assignment = kind === "assignment" ? originalObjects?.find(entry =>
       entry.kind === "assignment" && entry.objectId === objectId) : undefined;
     try {
-      const pending = await ctx.step(label, description, async () => {
-        if (!ctx.realWrites) return false;
+      const outcome = await ctx.step(label, description, async () => {
+        if (!ctx.realWrites) return;
         if (request?.method !== "DELETE") throw new Error("The reviewed undo deletion is missing. Start the undo again.");
         if (kind === "role" && remainingAssignments.some(assignment => assignment.properties?.roleDefinitionId === objectId)) {
           throw new Error("A related role assignment could not be removed. Review its error before starting the undo again.");
@@ -145,22 +146,28 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
         try {
           const result = await ctx.graph.request({ method: "DELETE", path: request.path }) as
             { status?: unknown; httpStatus?: unknown; approvalStatus?: unknown; "@odata.type"?: string; message?: string } | undefined;
-          return result?.status === 202 || result?.httpStatus === 202 ||
+          if (result?.status === 202 || result?.httpStatus === 202 ||
             [result?.status, result?.approvalStatus, result?.["@odata.type"]].some(status => /approval|pending/i.test(String(status))) ||
-            pendingApprovalError.test(result?.message ?? "");
+            pendingApprovalError.test(result?.message ?? "")) return "pending";
+          return "deleted";
         } catch (error) {
           ctx.signal?.throwIfAborted();
           const response = error as { status?: unknown; httpStatus?: unknown; graphMessage?: unknown; errorCode?: unknown } | undefined;
+          const message = error instanceof Error ? error.message : String(error);
+          if (response?.status === 404 || response?.httpStatus === 404 || /^Graph responded with HTTP 404\b/.test(message)) {
+            return "alreadyRemoved";
+          }
           if (response?.status === 202 || response?.httpStatus === 202 ||
-              [error instanceof Error ? error.message : error, response?.graphMessage, response?.errorCode]
-                .some(value => pendingApprovalError.test(String(value)))) return true;
+              [message, response?.graphMessage, response?.errorCode]
+                .some(value => pendingApprovalError.test(String(value)))) return "pending";
           throw error;
         }
       });
-      if (pending) {
+      if (outcome === "pending") {
         pendingApproval.push({ ...completion, detail: pendingApprovalDetail });
         if (assignment) remainingAssignments.push(assignment);
-      } else if (ctx.realWrites) completed.push(completion);
+      } else if (outcome === "alreadyRemoved") alreadyRemoved.push(completion);
+      else if (outcome === "deleted") completed.push(completion);
     } catch (error) {
       ctx.signal?.throwIfAborted();
       if (assignment) remainingAssignments.push(assignment);
@@ -172,10 +179,11 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
   }
   return {
     summary: `Removed ${completed.length} of ${plan.actions.length} Intune RBAC objects.` +
+      (alreadyRemoved.length ? ` ${alreadyRemoved.length} already removed.` : "") +
       (pendingApproval.length ? ` ${pendingApproval.length} pending approval in Intune.` : "") +
       (failed.length ? ` ${failed.length} failed. Review each failed removal before retrying.` : ""),
     result: {
-      mode: "undo", undoOfRunId: String(ctx.settings?.__undoRunId), completed, pendingApproval,
+      mode: "undo", undoOfRunId: String(ctx.settings?.__undoRunId), completed, pendingApproval, alreadyRemoved,
       skipped: plan.skipped ?? [], failed, total: plan.actions.length, successCount: completed.length,
       pendingApprovalCount: pendingApproval.length, failureCount: failed.length,
     },

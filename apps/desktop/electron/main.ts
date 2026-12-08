@@ -1456,11 +1456,11 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
       status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
     ...(undoPlan ? [{ ...undoRun, id: rbacHardenerUndoReviewRunId, status: "awaiting-confirmation", finishedAt: undefined,
       summary: undoPlan.summary, plan: undoPlan, result: undefined, riskAssessment: { status: "complete", flags: [] } }, {
-      ...undoRun, id: rbacHardenerUndoOutcomeRunId, summary: "Removed 1 of 2 Intune RBAC objects. 1 pending approval in Intune.",
+      ...undoRun, id: rbacHardenerUndoOutcomeRunId, summary: "Removed 0 of 2 Intune RBAC objects. 1 already removed. 1 pending approval in Intune.",
       result: { mode: "undo", undoOfRunId: rbacHardenerCompletedRunId,
-        completed: [{ ...role, id: roleDelete!.id, name: roleDelete!.label }],
+        completed: [], alreadyRemoved: [{ ...role, id: roleDelete!.id, name: roleDelete!.label }],
         pendingApproval: [{ ...policy, id: policyDelete!.id, name: policyDelete!.label, detail: hardenerUndoApprovalDetail }],
-        skipped: undoPlan.skipped, failed: [], total: 2, successCount: 1, pendingApprovalCount: 1, failureCount: 0 } }] satisfies RunRecord[] : []),
+        skipped: undoPlan.skipped, failed: [], total: 2, successCount: 0, pendingApprovalCount: 1, failureCount: 0 } }] satisfies RunRecord[] : []),
     { ...baseRun, id: rbacHardenerCompletedRunId, agentSlug: "intune-rbac-hardener",
       status: "completed", providerId: "ollama", model: "test-smoke-local-model",
       summary: "Applied 2 of 2 Intune RBAC changes.",
@@ -1604,7 +1604,7 @@ async function captureHardenerUndoScreenshots(window: BrowserWindow, outDir: str
     [rbacHardenerCompletedRunId, "outcomes", 1100, 1, outcomes],
     ...(!isHardenerUndoBeforeCapture ? [
       [rbacHardenerUndoReviewRunId, "undo-review", 2100, 0.68, ["Before", "After", "Deleted", "Skipped", "Scope tags can be used by profiles, apps and scripts that undo cannot check.", "DELETE 2 RBAC OBJECTS"]],
-      [rbacHardenerUndoOutcomeRunId, "undo-outcome", 1200, 1, ["Change outcomes", "Pending approval in Intune", hardenerUndoApprovalDetail, "Deleted"]],
+      [rbacHardenerUndoOutcomeRunId, "undo-outcome", 1200, 1, ["Change outcomes", "Pending approval in Intune", hardenerUndoApprovalDetail, "Already removed"]],
     ] as const : []),
   ] as const;
   for (const [runId, name, narrowHeight, desktopZoom, waitFor] of scenes) {
