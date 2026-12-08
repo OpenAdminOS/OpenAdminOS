@@ -48,6 +48,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
 - Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.

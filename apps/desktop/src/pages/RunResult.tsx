@@ -670,22 +670,22 @@ function isHardenerOutcome(result: unknown): result is HardenerWriteOutcome {
 
 function HardenerOutcome({ result }: { result: HardenerWriteOutcome }) {
   const toast = useToast();
-  const openIntune = (id: string) => {
-    const section = id.startsWith("maa-") ? "multiAdminApproval" : "roles";
-    const url = `https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/TenantAdminMenu/~/${section}`;
-    void window.openAdminOS?.openExternal(url).catch(() => toast.error("Open the Intune admin center in your browser and choose Tenant administration."));
+  const openIntune = () => {
+    void window.openAdminOS?.openExternal("https://intune.microsoft.com/").catch(() => toast.error("Open the Intune admin center in your browser and choose Tenant administration."));
   };
   return (
     <RunSection title="Change outcomes">
-      <p className="px-4 pb-2 text-sm text-[var(--color-text-muted)]">No automatic undo. Delete created objects in Intune if needed.</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-2">
+        <p className="text-sm text-[var(--color-text-muted)]">
+          No automatic undo. To remove a created object, open Intune and go to Tenant administration, then Roles or Multi Admin Approval.
+        </p>
+        <Button variant="ghost" size="sm" onClick={openIntune}>Open Intune admin center</Button>
+      </div>
       <ul className="divide-y divide-[var(--color-border-soft)]">
         {result.completed.map(change => (
           <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
             <span>{change.name}</span>
-            <div className="flex items-center gap-2">
-              <Badge tone="neutral">Applied</Badge>
-              <Button variant="ghost" size="sm" onClick={() => openIntune(change.id)}>Open in Intune</Button>
-            </div>
+            <Badge tone="neutral">Applied</Badge>
           </li>
         ))}
         {result.failed.map(change => (

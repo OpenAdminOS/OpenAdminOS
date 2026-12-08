@@ -34,6 +34,7 @@ describe("RunResult write confirmation", () => {
   });
 
   it("shows a partial hardener outcome with recovery for the failed object", async () => {
+    const user = userEvent.setup();
     const run = createAwaitingConfirmationRun({
       agentSlug: "intune-rbac-hardener", status: "completed", plan: undefined,
       result: {
@@ -41,12 +42,18 @@ describe("RunResult write confirmation", () => {
         failed: [{ id: "policy", name: "Require approval for Device actions", error: "Check pending approvals in Intune before retrying." }],
       },
     });
-    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    const openExternal = vi.fn().mockRejectedValue(new Error("Could not open browser"));
+    const bridge = makeMockBridge({ openExternal }, createMockAppState({ runs: [run] }));
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     const outcomes = within(await screen.findByRole("region", { name: /Change outcomes/ }));
     expect(outcomes.getByText("Applied")).toBeInTheDocument();
     expect(outcomes.getByText("Failed")).toBeInTheDocument();
     expect(outcomes.getByText("Check pending approvals in Intune before retrying.")).toBeInTheDocument();
+    expect(outcomes.getByText("No automatic undo. To remove a created object, open Intune and go to Tenant administration, then Roles or Multi Admin Approval.")).toBeInTheDocument();
+    expect(outcomes.getAllByRole("button")).toHaveLength(1);
+    await user.click(outcomes.getByRole("button", { name: "Open Intune admin center" }));
+    expect(openExternal).toHaveBeenCalledWith("https://intune.microsoft.com/");
+    expect(await screen.findByText("Open the Intune admin center in your browser and choose Tenant administration.")).toBeInTheDocument();
   });
 
   it("requires danger acknowledgement and the exact phrase, and marks the affected action", async () => {
