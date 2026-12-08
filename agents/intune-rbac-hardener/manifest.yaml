@@ -6,7 +6,7 @@ descriptor:
     Creates safer Intune admin roles, scope tags and approval rules.
     A default run adds one role: Server Operations (No Wipe).
   version: 0.1.4
-  minAppVersion: 0.8.2-nightly.20261208092036
+  minAppVersion: 0.8.2-nightly.20261208120000
   changes: "Review and undo eligible custom roles, role assignments, and approval policies created by a completed run."
   author:
     name: OpenAdminOS

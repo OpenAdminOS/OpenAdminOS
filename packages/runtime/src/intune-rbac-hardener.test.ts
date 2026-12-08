@@ -22,12 +22,12 @@ const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune
 const agent = agentTemplateToRegistrySummary(manifest);
 const evidence = contosoHardenerEvidence();
 
-test("the bundled hardener requires the nightly that ships named settings", () => {
+test("the bundled hardener requires the nightly that ships undo", () => {
   const minimum = manifest.descriptor.minAppVersion!;
-  assert.equal(minimum, "0.8.2-nightly.20261208092036");
+  assert.equal(minimum, "0.8.2-nightly.20261208120000");
   assert.equal(appVersionSatisfies("0.8.1", minimum), false);
-  assert.equal(appVersionSatisfies("0.8.2-nightly.20261208092035", minimum), false);
-  assert.equal(appVersionSatisfies("0.8.2-nightly.20261208092036", minimum), true);
+  assert.equal(appVersionSatisfies("0.8.2-nightly.20261208092036", minimum), false);
+  assert.equal(appVersionSatisfies("0.8.2-nightly.20261208120000", minimum), true);
   assert.equal(appVersionSatisfies("0.8.2", minimum), true);
 });
 
