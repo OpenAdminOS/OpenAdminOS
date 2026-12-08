@@ -21,6 +21,37 @@ const manifest: AgentTemplate = {
   definition: { settings: [{ ...steps, options: [...steps.options] }, group], result: { summary: "Fixture" } },
 };
 
+it("keeps plain text and integer defaults visible as input hints", () => {
+  const withDefaults: AgentTemplate = { ...manifest, definition: { ...manifest.definition, settings: [
+    { id: "name", label: "Name", type: "string", default: "Contoso" },
+    { id: "limit", label: "Limit", type: "integer", default: 10 },
+  ] } };
+  renderWithAppState(<ConfigureAgentModal open onClose={() => {}} agent={agent} manifest={withDefaults} onSave={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: "Name" })).toHaveAttribute("placeholder", "default: Contoso");
+  expect(screen.getByRole("spinbutton", { name: "Limit" })).toHaveAttribute("placeholder", "default: 10");
+});
+
+it("loads suggestions by selected steps and reuses them until the modal reopens", async () => {
+  const user = userEvent.setup();
+  const suggestAgentSettings = vi.fn(async () => ({ group: [{ id: "contoso-approvers", label: "Contoso Approvers" }] }));
+  const bridge = makeMockBridge({ suggestAgentSettings }, createMockAppState({ activeTenantId: mockTenant.id }));
+  const renderModal = (open: boolean) => <ConfigureAgentModal open={open} onClose={() => {}} agent={agent}
+    manifest={manifest} precheck onSave={vi.fn()} />;
+  const { rerender } = renderWithAppState(renderModal(true), { bridge });
+  await waitFor(() => expect(suggestAgentSettings).toHaveBeenCalledWith(agent.slug, mockTenant.id, { steps: "baseline" }));
+  await user.click(screen.getByRole("checkbox", { name: "Approval policy" }));
+  await user.click(await screen.findByRole("button", { name: "Contoso Approvers" }));
+  await user.click(screen.getByRole("checkbox", { name: "Approval policy" }));
+  await user.click(screen.getByRole("checkbox", { name: "Approval policy" }));
+  await waitFor(() => expect(suggestAgentSettings).toHaveBeenCalledWith(agent.slug, mockTenant.id, { steps: "baseline,extra" }));
+  await user.click(await screen.findByRole("button", { name: "Remove Contoso Approvers" }));
+  expect(await screen.findByRole("button", { name: "Contoso Approvers" })).toBeVisible();
+  expect(suggestAgentSettings).toHaveBeenCalledTimes(2);
+  rerender(renderModal(false));
+  rerender(renderModal(true));
+  await waitFor(() => expect(suggestAgentSettings).toHaveBeenCalledTimes(3));
+});
+
 it("shows default choices, validates only visible fields, and focuses a precheck refusal", async () => {
   const user = userEvent.setup();
   const onSave = vi.fn(async () => {});

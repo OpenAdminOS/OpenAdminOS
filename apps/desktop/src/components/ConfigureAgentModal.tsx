@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "./Button";
 import { DirectoryPicker, settingInputClass } from "./DirectoryPicker";
 import { Modal, ModalHeader } from "./Modal";
@@ -34,6 +34,12 @@ export function ConfigureAgentModal({ open, onClose, agent, manifest, initialOve
   const [suggestions, setSuggestions] = useState<AgentSettingsSuggestions>({});
   const [suggestionError, setSuggestionError] = useState(false);
   const [suggestionRetry, retrySuggestions] = useState(0);
+  const suggestionCache = useRef(new Map<FormValues[string] | undefined, Promise<AgentSettingsSuggestions>>());
+  const steps = values.steps;
+
+  useEffect(() => {
+    suggestionCache.current.clear();
+  }, [open, tenantId, agent.slug]);
 
   useEffect(() => {
     if (!open) return;
@@ -48,15 +54,21 @@ export function ConfigureAgentModal({ open, onClose, agent, manifest, initialOve
   useEffect(() => {
     setSuggestions({});
     setSuggestionError(false);
-    if (!open || !precheck || !tenantId || !window.openAdminOS?.suggestAgentSettings) return;
+    const bridge = window.openAdminOS;
+    if (!open || !precheck || !tenantId || !bridge?.suggestAgentSettings) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void window.openAdminOS?.suggestAgentSettings(agent.slug, tenantId, values)
+      let request = suggestionCache.current.get(steps);
+      if (!request) {
+        request = bridge.suggestAgentSettings(agent.slug, tenantId, steps === undefined ? {} : { steps });
+        suggestionCache.current.set(steps, request);
+      }
+      void request
         .then(next => { if (!cancelled) setSuggestions(next); })
         .catch(() => { if (!cancelled) setSuggestionError(true); });
     }, 350);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [open, precheck, tenantId, agent.slug, values, suggestionRetry]);
+  }, [open, precheck, tenantId, agent.slug, steps, suggestionRetry]);
 
   const visible = declared.filter(setting => !setting.showWhen || matchesSetting(setting.showWhen, values));
   const required = (setting: TemplateSetting) => setting.required === true ||
@@ -140,7 +152,10 @@ export function ConfigureAgentModal({ open, onClose, agent, manifest, initialOve
                 setMessage(undefined);
               }} />)}
             {suggestionError && <p className="text-[var(--color-text-muted)]">Suggestions could not be loaded. Search for objects directly or{" "}
-              <button type="button" className="underline" onClick={() => retrySuggestions(last => last + 1)}>retry suggestions</button>.
+              <button type="button" className="underline" onClick={() => {
+                suggestionCache.current.delete(steps);
+                retrySuggestions(last => last + 1);
+              }}>retry suggestions</button>.
             </p>}
           </fieldset>
         </div>
@@ -207,6 +222,7 @@ function SettingField({ slug, setting, value, error, required, focus, onChange, 
           {value === true ? "Enabled" : "Disabled"}
         </label>
         : <input {...control} className={settingInputClass} type={setting.type === "integer" ? "number" : "text"}
+          placeholder={setting.default !== undefined ? `default: ${String(setting.default)}` : undefined}
           value={text} onChange={event => onChange(event.target.value)} />}
       {setting.options && !setting.multiple && <p className={`${descriptionClass} empty:hidden`}>
         {setting.options.find(option => option.value === text)?.description}
