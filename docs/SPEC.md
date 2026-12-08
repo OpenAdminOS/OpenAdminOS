@@ -4001,6 +4001,10 @@ These were debated and decided. Don't relitigate without explicit reason.
 
 The hardener manifest defaults to planning the unassigned Server Operations (No Wipe) role only. The runtime keeps saved empty settings when it overlays saved settings on manifest defaults. The hardener treats a blank `steps` value as its default step.
 
+Agent settings may declare labeled `options` or a directory `picker` for Entra groups, Entra users, or Intune scope tags. Multiple selections remain comma-separated strings. Fields may declare `showWhen` or `requiredWhen` to match one or more values of another setting. A hidden field retains its saved value. Directory results stay local to the settings surface, with reads limited to permissions already declared by the agent and consented in the active organization.
+
+Verified host agents can register a read-only settings check. Configure runs it on Save, and the run review runs it automatically before Start. A settings refusal points to the relevant field. Saving remains available with a visible warning when tenant reads cannot complete. Suggestions require an explicit selection. The hardener defaults approval policies to Windows 10 and later, including previously saved blank platforms. Write agents emphasize Dry run until a successful dry run exists for the active organization and current settings. The write confirmation rules still govern every applied plan.
+
 macOS notification caveat: Electron 42 uses Apple's `UNNotification` framework. Native notifications require a code-signed app bundle on macOS; unsigned `electron .` dev runs can fail to deliver notifications even when `launchd` successfully runs the scheduler. The app must listen for native notification `failed` events so this is visible during development. Production verification must be done from the signed/notarized DMG.
 
 ---

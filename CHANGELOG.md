@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
+
 ### Added
 
 - Limited automatic desktop live-check cleanup to test editors started by the same helper instance.
