@@ -81,7 +81,7 @@ function fakeCheck(overrides = {}) {
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
-                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Don't Save" : "Don't save",
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Delete" : "Don't save",
                   states: { enabled: true }, secure: false }] };
               }
               const elements = [];

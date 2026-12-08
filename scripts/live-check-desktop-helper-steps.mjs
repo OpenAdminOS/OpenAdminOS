@@ -6,7 +6,7 @@ export const PROTOCOL_VERSION = "2025-06-18";
 
 const TARGETS = {
   windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4", discard: "Don't save" },
-  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Don't Save" },
+  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Delete" },
 };
 const MANUAL = [
   ["real-input", "Move the mouse now"],
