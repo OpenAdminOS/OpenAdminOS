@@ -5,6 +5,23 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testWindowListingMatchesAccessibilityGeometryAndTitle() {
+        let frame = CGRect(x: 213, y: 77, width: 603, height: 505)
+        let nearbyFrame = CGRect(x: 215, y: 76, width: 602, height: 507)
+        let strip = CGRect(x: 0, y: 0, width: 1920, height: 30)
+        let axWindows: [(bounds: CGRect, title: String?)] = [(frame, "Untitled")]
+
+        XCTAssertFalse(Windows.isAppWindow(bounds: strip, title: "", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: strip, title: "", axWindows: nil))
+        XCTAssertFalse(Windows.isAppWindow(bounds: CGRect(x: 0, y: 0, width: 720, height: 64),
+                                           title: "Save Panel Accessory View", axWindows: axWindows))
+        XCTAssertFalse(Windows.isAppWindow(bounds: CGRect(x: 320, y: 170, width: 390, height: 318),
+                                           title: "Save", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: nearbyFrame, title: "Untitled", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: frame, title: "", axWindows: axWindows))
+        XCTAssertFalse(Windows.isAppWindow(bounds: frame, title: "Open", axWindows: axWindows))
+    }
+
     func testTextEndRangeUsesUTF16Offsets() {
         for (text, length) in [("abc", 3), ("😀", 2), ("", 0)] {
             let range = textEndRange(text)
