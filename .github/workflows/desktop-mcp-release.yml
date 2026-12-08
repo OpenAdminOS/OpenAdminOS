@@ -223,6 +223,12 @@ jobs:
             if ! /usr/bin/arch -x86_64 /usr/bin/true; then
               sudo -n softwareupdate --install-rosetta --agree-to-license
             fi
+            if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+              echo '::error::Rosetta could not execute an x86_64 process.'
+              exit 1
+            fi
+            # Translate the helper before the smoke test's startup deadline.
+            /usr/bin/arch -x86_64 "$PWD/staged/oaos-macos-mcp" --version
             OAOS_MCP_SMOKE_ARCH=x86_64 node scripts/smoke-macos-mcp-helper.mjs staged/oaos-macos-mcp
           else
             echo '::error::The universal smoke test requires an Apple Silicon runner to exercise both slices.'

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
@@ -72,7 +73,10 @@ export async function withHelper(binary, args, run) {
 }
 
 export async function smokeStandalone(binary, name) {
-  const version = process.env.OAOS_MCP_EXPECTED_VERSION ?? "0.1.0";
+  const platform = name === "oaos-macos-mcp" ? "macos" : "windows";
+  const version = process.env.OAOS_MCP_EXPECTED_VERSION ?? JSON.parse(readFileSync(
+    new URL(`../packaging/desktop-mcp/${platform}/manifest.json`, import.meta.url), "utf8",
+  )).version;
   const [command, args] = helperCommand(binary, ["--version"]);
   const { stdout } = await promisify(execFile)(command, args, { timeout: 3000, windowsHide: true });
   assert.equal(stdout.trim(), `${name} ${version}`);
