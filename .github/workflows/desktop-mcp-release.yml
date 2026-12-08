@@ -138,7 +138,7 @@ jobs:
         run: |
           node scripts/build-macos-mcp-helper.mjs --universal --out staged
           lipo -archs staged/oaos-macos-mcp
-          lipo -verify_arch arm64 x86_64 staged/oaos-macos-mcp
+          lipo staged/oaos-macos-mcp -verify_arch arm64 x86_64
           node scripts/smoke-macos-mcp-helper.mjs staged/oaos-macos-mcp
       - name: Sign and notarize universal helper
         env:
