@@ -267,6 +267,9 @@ export class DesktopControlSession {
     if (source === "ocr" && (this.options.provider.kind !== "local" || this.options.origin.kind !== "chat")) {
       throw new DeviceControlRefusal("ocr-local-only", "Use OCR in Chat with a local model, or read the accessibility text.");
     }
+    if (source === "ocr" && !this.options.captureAllowed) {
+      throw new DeviceControlRefusal("capture-unavailable", "Window capture is unavailable. Check IT policy or read the accessibility text.");
+    }
     if (this.busy) throw new DeviceControlRefusal("busy", "A desktop tool is in progress. Wait for it to finish.");
     if (this.count >= DESKTOP_SESSION_ACTION_LIMIT) {
       await this.stop("action-limit");
@@ -492,10 +495,7 @@ export class DesktopControlSession {
     await this.verifyPolicy();
   }
 
-  private async capture(
-    helper: DesktopHelper & PermissionHelper, windowId: string, target: DeviceControlApp,
-    waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
-  ): Promise<{ content: string }> {
+  private async prepareCapture(helper: DesktopHelper & PermissionHelper, windowId: string): Promise<void> {
     if (this.captureCount >= 20) {
       throw new DeviceControlRefusal("capture-limit", "This session reached 20 window captures. Ask Chat to start a new session.");
     }
@@ -508,6 +508,13 @@ export class DesktopControlSession {
     this.lastCapture = this.clock.now();
     this.captureCount++;
     this.snapshot = undefined;
+  }
+
+  private async capture(
+    helper: DesktopHelper & PermissionHelper, windowId: string, target: DeviceControlApp,
+    waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
+  ): Promise<{ content: string }> {
+    await this.prepareCapture(helper, windowId);
     const capture = await this.callHelper(helper, "desktop_capture", { windowId });
     this.ensureActive();
     let screenshotSha256: string;
@@ -629,14 +636,15 @@ export class DesktopControlSession {
     if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
     if (tool === "desktop_read") {
       const { source, parentElementId } = args as DesktopToolArgs["desktop_read"];
-      if (source !== "ocr") this.snapshot = undefined;
+      if (parentElementId !== undefined) this.requireReadElement(windowId, parentElementId);
+      if (source === "ocr") await this.prepareCapture(helper, windowId);
+      else this.snapshot = undefined;
       const result = await this.callHelper(helper, tool, { windowId, source, parentElementId });
       return { source: result.source, text: result.text, truncated: result.truncated };
     }
     if (tool === "desktop_read_table" && "elementId" in args && typeof args.elementId === "number") {
-      const element = this.snapshot?.windowId === windowId
-        && this.snapshot.elements.find(candidate => candidate.id === args.elementId);
-      if (!element || element.secure) throw stale();
+      this.requireReadElement(windowId, args.elementId);
+      this.snapshot = undefined;
       const { rows, truncated } = await this.callHelper(helper, tool, { windowId, elementId: args.elementId });
       return { rows, truncated };
     }
@@ -756,6 +764,12 @@ export class DesktopControlSession {
     }
     if (tool === "desktop_key" && key) return this.callHelper(helper, tool, { windowId, key });
     throw stale();
+  }
+
+  private requireReadElement(windowId: string, elementId: number): void {
+    const element = this.snapshot?.windowId === windowId
+      && this.snapshot.elements.find(candidate => candidate.id === elementId);
+    if (!element || element.secure) throw stale();
   }
 
   private async refreshConfirmedTarget(helper: DesktopHelper & PermissionHelper, windowId: string): Promise<DesktopSnapshot> {

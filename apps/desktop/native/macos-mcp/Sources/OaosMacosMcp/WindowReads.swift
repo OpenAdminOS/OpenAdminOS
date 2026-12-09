@@ -46,15 +46,51 @@ enum WindowReads {
         ["source": source, "text": cap(text, textLimit), "truncated": truncated || text.utf16.count > textLimit]
     }
 
-    static func recognize(_ image: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
-        do {
+    @MainActor private static var recognizing = false
+
+    @MainActor
+    static func recognize(_ image: CGImage) async throws -> String {
+        guard !recognizing else {
+            throw Refusal("ocr-busy", "Apple Vision is still finishing its previous read. Try again or use accessibility text.")
+        }
+        recognizing = true
+        let operation = Recognition()
+        let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+        Task.detached {
+            defer { Task { @MainActor in Self.recognizing = false } }
+            do {
+                continuation.yield(try operation.read(image))
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: Refusal("ocr-unavailable", "Apple Vision could not read this window. Try accessibility text instead."))
+            }
+        }
+        let timer = Task.detached {
+            do { try await Task.sleep(for: .seconds(5)) }
+            catch { return }
+            continuation.finish(throwing: Refusal("ocr-timeout", "Apple Vision could not read this window in time. Try accessibility text instead."))
+            operation.cancel()
+        }
+        defer { timer.cancel() }
+        var result = stream.makeAsyncIterator()
+        guard let text = try await result.next() else { throw CancellationError() }
+        return text
+    }
+
+    // The worker alone reads the request's results. The deadline only calls Vision's cancel API.
+    private final class Recognition: @unchecked Sendable {
+        private let request = VNRecognizeTextRequest()
+
+        init() {
+            request.recognitionLevel = .fast
+        }
+
+        func read(_ image: CGImage) throws -> String {
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
             return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-        } catch {
-            throw Refusal("ocr-unavailable", "Apple Vision could not read this window. Try accessibility text instead.")
         }
+
+        func cancel() { request.cancel() }
     }
 
     static func table(_ table: AXUIElement, root: AXUIElement, pid: pid_t) throws -> Table {

@@ -213,10 +213,13 @@ test("native table reads require a visible snapshot ID and return only cells", a
   assert.deepEqual(await f.session.call("desktop_read_table", { windowId: "company", elementId: 1 }),
     { rows: [["First", null]], truncated: false });
   f.clock.advance();
-  assert.deepEqual(await f.session.call("desktop_read", { windowId: "company", parentElementId: 1, source: "article" }),
+  await assert.rejects(f.session.call("desktop_read", { windowId: "company", parentElementId: 1 }), { code: "stale-snapshot" });
+  const second = await f.snapshot("company", false) as { elements: { id: number }[] };
+  f.clock.advance();
+  assert.deepEqual(await f.session.call("desktop_read", { windowId: "company", parentElementId: second.elements[0]!.id, source: "article" }),
     { source: "article", text: "Sample text", truncated: false });
   f.clock.advance();
-  await assert.rejects(f.session.call("desktop_read_table", { windowId: "company", elementId: 1 }), { code: "stale-snapshot" });
+  await assert.rejects(f.session.call("desktop_read_table", { windowId: "company", elementId: second.elements[0]!.id }), { code: "stale-snapshot" });
 });
 
 test("OCR requires local Chat and returns text without image data", async t => {
@@ -231,6 +234,13 @@ test("OCR requires local Chat and returns text without image data", async t => {
   assert.deepEqual(await read, { source: "ocr", text: "Sample text", truncated: false });
   assert.ok(local.audit.some(event => event.details.tool === "desktop_read" && event.details.source === "ocr"));
   assert.doesNotMatch(JSON.stringify(local.audit), /fixture-private-pixels|Sample text/);
+  local.clock.advance();
+  await assert.rejects(local.session.call("desktop_capture", { windowId: "company" }, undefined, () => {}), { code: "capture-rate" });
+  const readSchema = (captures: boolean, localOcr: boolean) => desktopToolDefinitions("read", captures, "windows", localOcr)
+    .find(tool => tool.name.endsWith("__desktop_read"))?.inputSchema;
+  assert.doesNotMatch(JSON.stringify(readSchema(true, false)), /"ocr"/);
+  assert.doesNotMatch(JSON.stringify(readSchema(false, true)), /"ocr"/);
+  assert.match(JSON.stringify(readSchema(true, true)), /"ocr"/);
 });
 
 test("wait returns actionable fresh IDs and selection still requires a review", async t => {

@@ -144,14 +144,15 @@ final class Desktop: WireDesktop {
         case "desktop_read":
             return try await readText(target, args: args)
         case "desktop_read_table":
+            defer { latest = nil }
             guard let id = integer(args["elementId"]), let state = latest else { throw Refusal.stale }
-            _ = try selected(target, id: id, forInput: false)
+            try requireTable(target, id: id, root: state.root)
             let result = try await Task.detached {
                 guard let table = state.nodes.first(where: { $0.id == id }) else { throw Refusal.stale }
                 return try WindowReads.table(table.node, root: state.root, pid: state.target.pid)
             }.value
             try revalidate(target)
-            _ = try selected(target, id: id, forInput: false)
+            try requireTable(target, id: id, root: state.root)
             return result.wire
         case "desktop_capture":
             var outline: CGRect?
@@ -195,11 +196,17 @@ final class Desktop: WireDesktop {
         try DesktopInputPolicy.requireCaptureSafe(secure: check.nodes.contains(where: \.secure), truncated: check.truncated)
     }
 
+    private func requireTable(_ target: DesktopWindow, id: Int, root: AXUIElement) throws {
+        let table = try selected(target, id: id, forInput: false)
+        try AX.requireWithin(table.node, root: root, pid: target.pid)
+        guard AX.name(table.node) == table.name, AX.role(table.node) == table.role else { throw Refusal.stale }
+    }
+
     private func readText(_ target: DesktopWindow, args: JSON) async throws -> JSON {
         let source = args["source"] as? String ?? "accessibility"
         if source == "ocr" {
             let image = try await Capture.windowImage(target) { try self.checkCapture(target) }
-            let text = try await Task.detached { try WindowReads.recognize(image) }.value
+            let text = try await WindowReads.recognize(image)
             try revalidate(target)
             return WindowReads.textResult(text, source: source)
         }

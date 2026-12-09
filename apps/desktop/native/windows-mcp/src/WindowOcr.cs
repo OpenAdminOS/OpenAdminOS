@@ -15,10 +15,7 @@ internal static class WindowOcr
         uint length = 0;
         const int errorInsufficientBuffer = 122;
         if (GetCurrentPackageFullName(ref length, 0) == errorInsufficientBuffer)
-        {
-            try { return await ReadWinRt(image, cancellation); }
-            catch (Exception error) when (error is Refusal or COMException) { }
-        }
+            return await ReadWinRt(image, cancellation);
         return await ReadTesseract(image, cancellation);
     }
 

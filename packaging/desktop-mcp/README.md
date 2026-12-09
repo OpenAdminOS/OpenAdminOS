@@ -51,7 +51,8 @@ on-device recognition of the window. macOS uses Apple Vision. The portable
 Windows helper uses Tesseract OCR from its default Program Files installation.
 A Windows helper with package identity can also use Windows OCR. OCR
 requires the existing capture permissions and a secure-window check. It
-returns text only. In OpenAdminOS, OCR is available in Chat with a local model.
+returns text only. In OpenAdminOS, OCR is available in Chat with a local model
+and shares the image capture limit of one window per 10 seconds and 20 per session.
 Standalone clients receive the text and control where they send it.
 
 `desktop_read_table` takes `windowId` and an `elementId` from the latest

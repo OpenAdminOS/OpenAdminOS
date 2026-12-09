@@ -103,7 +103,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_read":
                 return ReadText(target, args);
             case "desktop_read_table":
-                return ReadTable(target, args.Number("elementId")!.Value);
+                try { return ReadTable(target, args.Number("elementId")!.Value); }
+                finally { latest = null; }
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
@@ -251,8 +252,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private JsonObject ReadTable(Target target, int id)
     {
-        var table = RequireElement(target, id, forInput: false).Node;
-        Uia.RequireNonSecure(table, target);
+        var table = RequireTable();
         var grid = Automation.Pattern<IGridPattern>(table, 10006) ??
             throw new Refusal("table-unavailable", "Choose a table or grid that exposes its cells through Windows Accessibility.");
         grid.GetRowCount(out int rows);
@@ -280,8 +280,18 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             }
             catch (Refusal error) when (error.Code == "secure-field") { return null; }
         });
-        RequireElement(target, id, forInput: false);
+        RequireTable();
         return result;
+
+        IElement RequireTable()
+        {
+            var selected = RequireElement(target, id, forInput: false);
+            Uia.RequireNonSecure(selected.Node, target);
+            selected.Node.GetName(out nint name);
+            if (Limits.Cap(Com.TakeBstr(name)) != selected.Element.Name ||
+                AutomationTree.ReadRole(selected.Node) != selected.Element.Role) throw Refusal.Stale();
+            return selected.Node;
+        }
     }
 
     private void Focus(Target target)

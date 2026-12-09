@@ -15,6 +15,9 @@ const element = { windowId, elementId };
 const snapshotScope = { parentElementId: elementId.optional(), maxDepth: z.number().int().min(1).max(12).optional() };
 const coordinate = z.number().int().min(-100_000).max(100_000).optional();
 const dimension = z.number().int().min(1).max(100_000).optional();
+const accessibleText = z.strictObject({
+  ...window, parentElementId: elementId.optional(), source: z.enum(["accessibility", "article"]).optional(),
+}).describe("Read accessible text or an accessible document.");
 
 // Mirrors the native ToolCatalog. Chat needs the schemas before the first call starts the helper.
 export const desktopTools = {
@@ -69,12 +72,15 @@ export const DESKTOP_READ_TOOLS: ReadonlySet<DesktopTool> = new Set([
   "desktop_read_table", "desktop_list_apps", "desktop_capture",
 ]);
 
-export function desktopToolDefinitions(mode: "read" | "write", captures = false, platform: DeviceControlPlatform = "windows") {
+export function desktopToolDefinitions(mode: "read" | "write", captures = false, platform: DeviceControlPlatform = "windows", localOcr = false) {
   return (Object.keys(desktopTools) as DesktopTool[])
     .filter(tool => (mode === "write" || DESKTOP_READ_TOOLS.has(tool)) && (tool !== "desktop_capture" || captures))
-    .map(tool => ({
-      name: `mcp__${platform}__${tool}` as const,
-      description: `${platform === "macos" ? (desktopTools[tool].description ?? "").replace("Start-menu ", "installed ") : desktopTools[tool].description} ${DESKTOP_ROUTING}`,
-      inputSchema: z.toJSONSchema(desktopTools[tool], { io: "input" }),
-    }));
+    .map(tool => {
+      const schema = tool === "desktop_read" && !(captures && localOcr) ? accessibleText : desktopTools[tool];
+      return {
+        name: `mcp__${platform}__${tool}` as const,
+        description: `${platform === "macos" ? (schema.description ?? "").replace("Start-menu ", "installed ") : schema.description} ${DESKTOP_ROUTING}`,
+        inputSchema: z.toJSONSchema(schema, { io: "input" }),
+      };
+    });
 }
