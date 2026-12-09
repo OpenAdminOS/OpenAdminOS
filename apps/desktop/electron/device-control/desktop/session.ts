@@ -263,6 +263,10 @@ export class DesktopControlSession {
     }
     const parsed = desktopTools[name].safeParse(input === undefined ? {} : input);
     if (!parsed.success) throw new DeviceControlRefusal("invalid-arguments", "Check the desktop tool parameters and try again.");
+    const source = name === "desktop_read" ? (parsed.data as DesktopToolArgs["desktop_read"]).source : undefined;
+    if (source === "ocr" && (this.options.provider.kind !== "local" || this.options.origin.kind !== "chat")) {
+      throw new DeviceControlRefusal("ocr-local-only", "Use OCR in Chat with a local model, or read the accessibility text.");
+    }
     if (this.busy) throw new DeviceControlRefusal("busy", "A desktop tool is in progress. Wait for it to finish.");
     if (this.count >= DESKTOP_SESSION_ACTION_LIMIT) {
       await this.stop("action-limit");
@@ -284,12 +288,12 @@ export class DesktopControlSession {
       }
       const helper = await this.helper;
       this.ensureActive();
-      await this.audit("tool", "requested", { tool: name });
+      await this.audit("tool", "requested", { tool: name, ...(source && { source }) });
       await this.verifyPolicy();
       let image: LlmImage | undefined;
       const result = await this.dispatch(helper, name, parsed.data, waiting, value => { image = value; });
       this.ensureActive();
-      await this.audit("tool", "completed", { tool: name });
+      await this.audit("tool", "completed", { tool: name, ...(source && { source }) });
       if (image) {
         await this.verifyPolicy();
         attach?.(image);
@@ -297,7 +301,7 @@ export class DesktopControlSession {
       return result;
     } catch (error) {
       const outcome = error instanceof DeviceControlRefusal ? error.code : "failed";
-      await this.audit("tool", outcome, { tool: name });
+      await this.audit("tool", outcome, { tool: name, ...(source && { source }) });
       if (this.options.origin.kind === "gateway" && !this.target && !this.discoveryAllowed) {
         await this.stop("request-refused");
       }
@@ -358,7 +362,8 @@ export class DesktopControlSession {
     if (this.mcp.id !== "macos" || tool === "desktop_list_displays") return helper.call(tool, args, expectedImage);
     const permissions = await this.readPermissions(helper);
     if (permissions?.accessibility === "denied") return this.denyPermission("accessibility", true);
-    if (tool === "desktop_capture" && permissions?.screenRecording !== "granted") {
+    const usesCapture = tool === "desktop_capture" || (tool === "desktop_read" && "source" in args && args.source === "ocr");
+    if (usesCapture && permissions?.screenRecording !== "granted") {
       return this.denyPermission("screen-recording", !confirmationCapture);
     }
     try {
@@ -622,6 +627,19 @@ export class DesktopControlSession {
       return this.callHelper(helper, tool, operation, target.image);
     }
     if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
+    if (tool === "desktop_read") {
+      const { source, parentElementId } = args as DesktopToolArgs["desktop_read"];
+      if (source !== "ocr") this.snapshot = undefined;
+      const result = await this.callHelper(helper, tool, { windowId, source, parentElementId });
+      return { source: result.source, text: result.text, truncated: result.truncated };
+    }
+    if (tool === "desktop_read_table" && "elementId" in args && typeof args.elementId === "number") {
+      const element = this.snapshot?.windowId === windowId
+        && this.snapshot.elements.find(candidate => candidate.id === args.elementId);
+      if (!element || element.secure) throw stale();
+      const { rows, truncated } = await this.callHelper(helper, tool, { windowId, elementId: args.elementId });
+      return { rows, truncated };
+    }
     if (tool === "desktop_snapshot" || tool === "desktop_find" || tool === "desktop_wait") {
       this.snapshot = undefined;
       // The public tool schema has already checked the arguments for this branch.

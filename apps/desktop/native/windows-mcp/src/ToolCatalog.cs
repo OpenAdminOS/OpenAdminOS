@@ -29,6 +29,9 @@ internal static class ToolCatalog
         ["desktop_wait"] = new("Wait up to three seconds for a matching accessibility element to appear or disappear.", Window,
             new("text", "string", true, 256), new("role", "string", true, 80),
             new("condition", "string", true, Choices: ["present", "absent"]), new("timeoutMs", "integer", true)),
+        ["desktop_read"] = new("Read accessible text, an accessible document, or locally recognized window text.", Window,
+            new("parentElementId", "integer", true), new("source", "string", true, Choices: ["accessibility", "article", "ocr"])),
+        ["desktop_read_table"] = new("Read cells from an accessible table or grid identified in the latest snapshot.", Window, Element),
         ["desktop_capture"] = new("Capture a PNG of one window.", Window, new("outline", "integer", true)),
         ["desktop_focus"] = new("Bring an available window forward.", Window),
         ["desktop_invoke"] = new("Activate the selected enabled element.", Window, Element),
@@ -121,6 +124,8 @@ internal static class ToolCatalog
             }
         }
         if (name == "desktop_window") WindowManagement.Bounds(args, args.Text("action", 32)!);
+        if (name == "desktop_read" && args.Text("source", 16, true) == "ocr" && args.Number("parentElementId", true) is not null)
+            throw Refusal.Invalid();
         if (name is "desktop_find" or "desktop_snapshot" or "desktop_wait")
             _ = new SnapshotQuery(args, find: name != "desktop_snapshot", wait: name == "desktop_wait");
     }

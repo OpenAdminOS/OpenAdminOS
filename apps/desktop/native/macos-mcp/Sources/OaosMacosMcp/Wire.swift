@@ -183,6 +183,10 @@ enum Catalog {
                 Field(name: "text", max: 256, optional: true), Field(name: "role", max: 80, optional: true),
                 Field(name: "condition", optional: true, choices: ["present", "absent"]),
                 Field(name: "timeoutMs", optional: true, numeric: true, maximum: 3_000)]),
+            ("desktop_read", "Read accessible text, an accessible document, or locally recognized window text.", [window,
+                Field(name: "parentElementId", optional: true, numeric: true),
+                Field(name: "source", optional: true, choices: ["accessibility", "article", "ocr"])]),
+            ("desktop_read_table", "Read cells from an accessible table or grid identified in the latest snapshot.", [window, element]),
             ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
             ("desktop_focus", "Bring an available window forward.", [window]),
             ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
@@ -236,6 +240,9 @@ enum Catalog {
                       args[field.name] as? String == liveCheckClose)
               }) else { throw Refusal.invalid }
         if name == "desktop_window", let action = args["action"] as? String { _ = try WindowManagement.bounds(args, action: action) }
+        if name == "desktop_read", args["source"] as? String == "ocr", args["parentElementId"] != nil {
+            throw Refusal.invalid
+        }
         if ["desktop_find", "desktop_snapshot", "desktop_wait"].contains(name) {
             _ = try SnapshotQuery(args, find: name != "desktop_snapshot", wait: name == "desktop_wait")
         }

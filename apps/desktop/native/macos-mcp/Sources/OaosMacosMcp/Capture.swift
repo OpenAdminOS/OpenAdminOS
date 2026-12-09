@@ -25,6 +25,22 @@ enum Capture {
 
     @MainActor
     static func read(_ target: DesktopWindow, element: CGRect?, revalidate: () throws -> Void) async throws -> JSON {
+        let captured = try await windowImage(target, revalidate: revalidate)
+        let rect = element.flatMap { outline($0, in: target.bounds, width: captured.width, height: captured.height) }
+        let image = try rect.map { try draw($0, on: captured) } ?? captured
+        let png = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+            throw Refusal.capture
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw Refusal.capture }
+        var result: JSON = ["mimeType": "image/png", "png": png.base64EncodedString(), "width": image.width, "height": image.height]
+        if let rect { result["outline"] = wireBounds(rect) }
+        return result
+    }
+
+    @MainActor
+    static func windowImage(_ target: DesktopWindow, revalidate: () throws -> Void) async throws -> CGImage {
         let filtered: SCContentFilter
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -54,17 +70,7 @@ enum Capture {
         }
         try revalidate()
         guard captured.width <= 1600, captured.height <= 1600 else { throw Refusal.capture }
-        let rect = element.flatMap { outline($0, in: target.bounds, width: captured.width, height: captured.height) }
-        let image = try rect.map { try draw($0, on: captured) } ?? captured
-        let png = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
-            throw Refusal.capture
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw Refusal.capture }
-        var result: JSON = ["mimeType": "image/png", "png": png.base64EncodedString(), "width": image.width, "height": image.height]
-        if let rect { result["outline"] = wireBounds(rect) }
-        return result
+        return captured
     }
 
     private static func draw(_ outline: CGRect, on image: CGImage) throws -> CGImage {

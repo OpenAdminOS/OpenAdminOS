@@ -105,6 +105,8 @@ final class Desktop: WireDesktop {
             return ["ok": true]
         case "desktop_capture":
             guard CGPreflightScreenCaptureAccess() else { throw Refusal.screenRecording }
+        case "desktop_read" where args["source"] as? String == "ocr":
+            guard CGPreflightScreenCaptureAccess() else { throw Refusal.screenRecording }
         default:
             guard AXIsProcessTrusted() else { throw Refusal.accessibility }
         }
@@ -139,21 +141,25 @@ final class Desktop: WireDesktop {
             return try await snapshot(target, query: SnapshotQuery(args, find: name == "desktop_find"))
         case "desktop_wait":
             return try await wait(target, query: SnapshotQuery(args, find: true, wait: true), absent: args["condition"] as? String == "absent")
+        case "desktop_read":
+            return try await readText(target, args: args)
+        case "desktop_read_table":
+            guard let id = integer(args["elementId"]), let state = latest else { throw Refusal.stale }
+            _ = try selected(target, id: id, forInput: false)
+            let result = try await Task.detached {
+                guard let table = state.nodes.first(where: { $0.id == id }) else { throw Refusal.stale }
+                return try WindowReads.table(table.node, root: state.root, pid: state.target.pid)
+            }.value
+            try revalidate(target)
+            _ = try selected(target, id: id, forInput: false)
+            return result.wire
         case "desktop_capture":
             var outline: CGRect?
             if let id = integer(args["outline"]) {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 outline = try selected(target, id: id, forInput: false).bounds
             }
-            return try await Capture.read(target, element: outline) {
-                guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-                try self.revalidate(target)
-                let root = try AX.matchingWindow(AX.app(target.pid), target: target)
-                var check = Snapshot(target: target, root: root, foregroundGeneration: nil)
-                var id = 0
-                check.read { id += 1; return id }
-                try DesktopInputPolicy.requireCaptureSafe(secure: check.nodes.contains(where: \.secure), truncated: check.truncated)
-            }
+            return try await Capture.read(target, element: outline) { try self.checkCapture(target) }
         case "desktop_focus":
             try await focus(target)
         case "desktop_window":
@@ -177,6 +183,30 @@ final class Desktop: WireDesktop {
         }
         latest = nil
         return ["ok": true]
+    }
+
+    private func checkCapture(_ target: DesktopWindow) throws {
+        guard AXIsProcessTrusted() else { throw Refusal.accessibility }
+        try revalidate(target)
+        let root = try AX.matchingWindow(AX.app(target.pid), target: target)
+        var check = Snapshot(target: target, root: root, foregroundGeneration: nil)
+        var id = 0
+        check.read { id += 1; return id }
+        try DesktopInputPolicy.requireCaptureSafe(secure: check.nodes.contains(where: \.secure), truncated: check.truncated)
+    }
+
+    private func readText(_ target: DesktopWindow, args: JSON) async throws -> JSON {
+        let source = args["source"] as? String ?? "accessibility"
+        if source == "ocr" {
+            let image = try await Capture.windowImage(target) { try self.checkCapture(target) }
+            let text = try await Task.detached { try WindowReads.recognize(image) }.value
+            try revalidate(target)
+            return WindowReads.textResult(text, source: source)
+        }
+        defer { latest = nil }
+        let result = try await snapshot(target, query: SnapshotQuery(args, find: false))
+        guard let elements = result["elements"] as? [JSON], let truncated = result["truncated"] as? Bool else { throw Refusal.unavailable }
+        return try WindowReads.text(elements, truncated: truncated, source: source)
     }
 
     private func revalidate(_ target: DesktopWindow) throws {
