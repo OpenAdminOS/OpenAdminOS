@@ -25,6 +25,10 @@ enum AX {
 
     static func string(_ node: AXUIElement, _ key: String) -> String? { attribute(node, key) as? String }
 
+    static func valueText(_ value: CFTypeRef?) -> String? {
+        value as? String ?? (value as? NSNumber)?.stringValue
+    }
+
     static func flag(_ node: AXUIElement, _ key: String) -> Bool? { boolean(attribute(node, key)) }
 
     static func bounds(_ node: AXUIElement) -> CGRect? {
@@ -207,7 +211,7 @@ struct Snapshot: @unchecked Sendable {
         let secure = AX.secure(node)
         let role = AX.role(node)
         let rawValue = secure ? nil : AX.attribute(node, kAXValueAttribute)
-        let value = rawValue as? String ?? (rawValue as? NSNumber)?.stringValue
+        let value = AX.valueText(rawValue)
         var states: JSON = [
             "enabled": AX.flag(node, kAXEnabledAttribute) ?? true,
             "focused": AX.flag(node, kAXFocusedAttribute) ?? false

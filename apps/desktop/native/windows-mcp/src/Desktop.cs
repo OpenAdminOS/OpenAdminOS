@@ -156,16 +156,16 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private JsonObject Wait(Target target, SnapshotQuery query, bool absent)
     {
-        while (true)
+        latest = null;
+        return SnapshotQuery.WaitFor(absent, query.CheckTime, () =>
+        {
+            events!.RequireConnected();
+            return Snapshot(Windows.Require(target.Id), query);
+        }, () =>
         {
             latest = null;
-            query.CheckTime();
-            events!.RequireConnected();
-            var snapshot = Snapshot(Windows.Require(target.Id), query);
-            bool found = snapshot["elements"]!.AsArray().Count > 0;
-            if (absent ? !found && snapshot["truncated"]!.GetValue<bool>() == false : found) return snapshot;
             Thread.Sleep(100);
-        }
+        });
     }
 
     private JsonObject Snapshot(Target target, SnapshotQuery query)
@@ -322,7 +322,18 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         latest = null;
         choice.Select();
         choice.GetIsSelected(out int isSelected);
-        if (isSelected == 0) throw new Refusal("selection-unverified", "The app did not confirm the selection. Take a fresh snapshot before trying again.");
+        VerifySelection(isSelected != 0);
+    }
+
+    internal static void VerifySelection(bool selected)
+    {
+        if (!selected) throw new Refusal("selection-unverified", "The app did not confirm the selection. Take a fresh snapshot before trying again.");
+    }
+
+    internal static void VerifyReplacement(string? actual, string expected)
+    {
+        if (!string.Equals(actual, expected, StringComparison.Ordinal))
+            throw new Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.");
     }
 
     private JsonObject Type(Target target, SnapshotNode<IElement> selected, string text, bool clearFirst)
@@ -351,8 +362,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             {
                 Uia.RequireNonSecure(node, target);
                 value.GetCurrentValue(out nint current);
-                if (Com.TakeBstr(current) != text)
-                    throw new Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.");
+                VerifyReplacement(Com.TakeBstr(current), text);
                 return new JsonObject { ["ok"] = true, ["replaced"] = true };
             }
             return ValueSetResult(() => GetDocumentRange(node), () => BeforeElementInput(target, selected));

@@ -209,12 +209,10 @@ final class Desktop: WireDesktop {
     }
 
     private func wait(_ target: DesktopWindow, query: SnapshotQuery, absent: Bool) async throws -> JSON {
-        while true {
-            latest = nil
-            try query.checkTime()
-            let result = try await snapshot(windows.require(target.key), query: query)
-            let found = (result["elements"] as? [JSON])?.isEmpty == false
-            if absent ? !found && result["truncated"] as? Bool == false : found { return result }
+        latest = nil
+        return try await SnapshotQuery.waitFor(absent: absent, checkTime: query.checkTime) {
+            try await snapshot(windows.require(target.key), query: query)
+        } pause: {
             latest = nil
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -366,9 +364,19 @@ final class Desktop: WireDesktop {
         _ = try requireSnapshot(target)
         _ = try selected(target, id: node.id)
         latest = nil
-        guard AXUIElementSetAttributeValue(node.node, attribute, kCFBooleanTrue) == .success,
-              AX.flag(node.node, kAXSelectedAttribute) == true else {
+        let status = AXUIElementSetAttributeValue(node.node, attribute, kCFBooleanTrue)
+        try Self.verifySelection(status == .success && AX.flag(node.node, kAXSelectedAttribute) == true)
+    }
+
+    nonisolated static func verifySelection(_ selected: Bool) throws {
+        guard selected else {
             throw Refusal("selection-unverified", "The app did not confirm the selection. Take a fresh snapshot before trying again.")
+        }
+    }
+
+    nonisolated static func verifyReplacement(_ actual: String?, _ expected: String) throws {
+        guard let actual, actual.utf16.elementsEqual(expected.utf16) else {
+            throw Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.")
         }
     }
 
@@ -387,9 +395,7 @@ final class Desktop: WireDesktop {
             }
             if clearFirst {
                 try AX.requireWithin(node.node, root: AX.matchingWindow(AX.app(target.pid), target: target), pid: target.pid)
-                guard AX.string(node.node, kAXValueAttribute) == text else {
-                    throw Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.")
-                }
+                try Self.verifyReplacement(AX.valueText(AX.attribute(node.node, kAXValueAttribute)), text)
                 return ["ok": true, "replaced": true]
             }
             let caret = moveCaretToEnd(of: text, in: node, target: target)

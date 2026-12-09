@@ -49,6 +49,20 @@ struct SnapshotQuery {
         }
     }
 
+    @MainActor
+    static func waitFor(absent: Bool, checkTime: () throws -> Void, read: @MainActor () async throws -> JSON,
+                        pause: @MainActor () async throws -> Void) async throws -> JSON {
+        while true {
+            try checkTime()
+            do {
+                let result = try await read()
+                let found = (result["elements"] as? [JSON])?.isEmpty == false
+                if absent ? !found && result["truncated"] as? Bool == false : found { return result }
+            } catch let refusal as Refusal where refusal.code == "stale-element" { }
+            try await pause()
+        }
+    }
+
     func select(_ nodes: [SnapshotNode]) throws -> [JSON] {
         var selected: [JSON] = []
         for node in nodes {

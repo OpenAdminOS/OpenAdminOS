@@ -5,6 +5,7 @@ namespace Oaos.WindowsMcp;
 
 internal interface ITreeSource<T> where T : class
 {
+    bool Incomplete => false;
     Element Read(T node, int id, int? parentId);
     T? Child(T node);
     T? Sibling(T node);
@@ -22,7 +23,7 @@ internal static class SnapshotCompactor
         bool truncated = false;
         int scanned = 0;
         Visit(root, 0, null);
-        return (nodes.ToArray(), truncated);
+        return (nodes.ToArray(), truncated || source.Incomplete);
 
         void Visit(T node, int depth, int? parent)
         {
@@ -168,6 +169,7 @@ internal sealed class Automation
 
 internal sealed class AutomationTree(Automation automation, Target target) : ITreeSource<IElement>
 {
+    public bool Incomplete { get; private set; }
     private readonly ITreeWalker walker = automation.Walker(false);
     private readonly ExplorerView? explorer = ExplorerView.IsExplorer(target) ? ExplorerView.Read(target) : null;
 
@@ -297,7 +299,11 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
             if (owner == target.Pid) return node;
             walker.GetNextSiblingElement(node, out pointer);
         }
-        if (pointer != 0) Marshal.Release(pointer);
+        if (pointer != 0)
+        {
+            Incomplete = true;
+            Marshal.Release(pointer);
+        }
         return null;
     }
 }

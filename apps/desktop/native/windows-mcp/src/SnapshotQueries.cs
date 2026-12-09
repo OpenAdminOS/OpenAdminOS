@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -52,6 +53,23 @@ internal sealed class SnapshotQuery
     {
         if (timeout is int milliseconds && Stopwatch.GetElapsedTime(started).TotalMilliseconds >= milliseconds)
             throw TimedOut();
+    }
+
+    internal static JsonObject WaitFor(bool absent, Action checkTime, Func<JsonObject> read, Action pause)
+    {
+        while (true)
+        {
+            checkTime();
+            try
+            {
+                var snapshot = read();
+                bool found = snapshot["elements"]!.AsArray().Count > 0;
+                if (absent ? !found && snapshot["truncated"]!.GetValue<bool>() == false : found) return snapshot;
+            }
+            catch (Refusal error) when (error.Code == "stale-element") { }
+            catch (COMException error) when (error.HResult == unchecked((int)0x80040201)) { }
+            pause();
+        }
     }
 
     internal Element[] Select(Element[] nodes)
