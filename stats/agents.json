@@ -1,9 +1,9 @@
 {
-  "updatedAt": "2026-12-08T12:00:43.480Z",
+  "updatedAt": "2026-12-09T00:00:43.271Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 38,
-      "installs7d": 2
+      "installs7d": 1
     },
     "intune-device-posture-auditor": {
       "installs": 13,
@@ -11,11 +11,11 @@
     },
     "offboarding-agent": {
       "installs": 25,
-      "installs7d": 2
+      "installs7d": 1
     },
     "compliance-overview": {
       "installs": 65,
-      "installs7d": 2
+      "installs7d": 1
     },
     "os-update-posture": {
       "installs": 27,
@@ -23,11 +23,11 @@
     },
     "tenant-health-report": {
       "installs": 41,
-      "installs7d": 3
+      "installs7d": 1
     },
     "user-license-overview": {
       "installs": 41,
-      "installs7d": 1
+      "installs7d": 0
     },
     "conditional-access-explainer": {
       "installs": 67,
