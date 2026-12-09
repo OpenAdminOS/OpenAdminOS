@@ -191,7 +191,7 @@ test("desktop snapshot diffs omit private paths and rich find forwards its scope
   f.clock.advance();
   const filter = { windowId: "company", parentElementId: 2, maxDepth: 3, text: "^Sync", match: "regex", timeoutMs: 1200 };
   await f.session.call("desktop_find", filter);
-  assert.deepEqual(f.sent.find(call => call.name === "desktop_find")?.args, filter);
+  assert.deepEqual((await until(() => f.sent.find(call => call.name === "desktop_find"))).args, filter);
 
   await f.message({ scenario: { diffWithoutElements: true } });
   f.clock.advance();
