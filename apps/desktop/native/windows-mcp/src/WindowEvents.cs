@@ -82,6 +82,7 @@ internal sealed class WindowEvents : IDisposable
     internal static void EnsureMessageQueue() => PeekMessage(out _, 0, 0, 0, 0);
 
     internal long ForegroundChanges => Interlocked.Read(ref foregroundChanges);
+    internal nint ClipboardOwner => listener;
 
     internal void SetReviewPending(bool pending) => Volatile.Write(ref reviewPending, pending ? 1 : 0);
 

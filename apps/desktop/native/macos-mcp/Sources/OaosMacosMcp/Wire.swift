@@ -121,8 +121,13 @@ struct Field {
     var minimum = 1
     var maximum: Int? = nil
     var logical = false
+    var listChoices: [String]? = nil
 
     var schema: JSON {
+        if let listChoices {
+            return ["type": "array", "items": ["type": "string", "enum": listChoices],
+                    "minItems": 1, "maxItems": listChoices.count, "uniqueItems": true]
+        }
         var properties: JSON = ["type": logical ? "boolean" : numeric ? "integer" : "string"]
         if numeric { properties["minimum"] = minimum; properties["maximum"] = maximum }
         if max > 0 { properties["maxLength"] = max }
@@ -132,6 +137,10 @@ struct Field {
 
     func accepts(_ value: Any?) -> Bool {
         guard let value else { return optional }
+        if let listChoices {
+            guard let list = value as? [String], !list.isEmpty, list.count <= listChoices.count else { return false }
+            return Set(list).count == list.count && list.allSatisfy(listChoices.contains)
+        }
         if logical { return boolean(value) != nil }
         if numeric {
             guard let number = integer(value) else { return false }
@@ -143,6 +152,10 @@ struct Field {
 }
 
 enum Catalog {
+    static let batchReads = ["snapshot", "text", "dialog"]
+    static let shortcuts = ["find", "select-all"]
+    static let clipboardLimit = 2000
+
     static let liveCheckClose = "Command+W"
     static let liveCheckBundle = "com.apple.TextEdit"
 
@@ -163,6 +176,13 @@ enum Catalog {
         return [
             ("desktop_list_windows", "List visible top-level windows.", []),
             ("desktop_list_displays", "List active displays, work areas and scaling.", []),
+            ("desktop_list_processes", "List process IDs and application identifiers for available visible windows.", []),
+            ("desktop_batch", "Read up to three distinct views from one fresh window snapshot.",
+                [window, Field(name: "reads", listChoices: batchReads)]),
+            ("desktop_file_dialog", "Inspect the standard file dialog in a listed window.", [window]),
+            ("desktop_shortcut", "Send Find or Select All to the focused safe window.", [window, Field(name: "action", choices: shortcuts)]),
+            ("desktop_clipboard", "Read or replace plain clipboard text with explicit permission.", [window,
+                Field(name: "action", choices: ["read", "write"]), Field(name: "text", max: clipboardLimit, optional: true)]),
             ("desktop_window", "Request a window state or bounds change, or ask the app to close the window.", [window,
                 Field(name: "action", choices: WindowManagement.actions),
                 Field(name: "x", optional: true, numeric: true, minimum: -WindowManagement.coordinateLimit, maximum: WindowManagement.coordinateLimit),
@@ -187,7 +207,12 @@ enum Catalog {
                 Field(name: "parentElementId", optional: true, numeric: true),
                 Field(name: "source", optional: true, choices: ["accessibility", "article", "ocr"])]),
             ("desktop_read_table", "Read cells from an accessible table or grid identified in the latest snapshot.", [window, element]),
-            ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
+            ("desktop_capture", "Capture a window or a window-relative region, with an optional element outline.", [window,
+                Field(name: "outline", optional: true, numeric: true),
+                Field(name: "x", optional: true, numeric: true, minimum: 0, maximum: 100_000),
+                Field(name: "y", optional: true, numeric: true, minimum: 0, maximum: 100_000),
+                Field(name: "width", optional: true, numeric: true, maximum: 100_000),
+                Field(name: "height", optional: true, numeric: true, maximum: 100_000)]),
             ("desktop_focus", "Bring an available window forward.", [window]),
             ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
             ("desktop_select", "Select an enabled choice using its accessibility selection control.", [window, element]),
@@ -202,7 +227,7 @@ enum Catalog {
     }()
 
     static func isWindowMutation(_ name: String) -> Bool {
-        ["desktop_focus", "desktop_invoke", "desktop_select", "desktop_type", "desktop_key", "desktop_scroll", "desktop_window"].contains(name)
+        ["desktop_focus", "desktop_invoke", "desktop_select", "desktop_type", "desktop_key", "desktop_scroll", "desktop_window", "desktop_shortcut", "desktop_clipboard"].contains(name)
     }
 
     static var list: JSON { list(enabled: nil) }
@@ -240,6 +265,12 @@ enum Catalog {
                       args[field.name] as? String == liveCheckClose)
               }) else { throw Refusal.invalid }
         if name == "desktop_window", let action = args["action"] as? String { _ = try WindowManagement.bounds(args, action: action) }
+        if name == "desktop_capture" { _ = try Capture.region(args) }
+        if name == "desktop_clipboard" {
+            let text = args["text"] as? String
+            guard (args["action"] as? String == "write") == (text != nil),
+                  text?.contains("\0") != true else { throw Refusal.invalid }
+        }
         if name == "desktop_read", args["source"] as? String == "ocr", args["parentElementId"] != nil {
             throw Refusal.invalid
         }

@@ -115,6 +115,10 @@ export function desktopActionPhrase(
   }
 }
 
+function publicDesktopElement({ itemPath, explorerNavigation, ...element }: DesktopElement): DesktopElement {
+  return element;
+}
+
 function requireCaptureSafe(snapshot: DesktopSnapshot): void {
   if (snapshot.elements.some(element => element.secure)) {
     throw new DeviceControlRefusal("secure-capture", "The window contains a secure field. Close it before asking Chat for a capture.");
@@ -263,6 +267,10 @@ export class DesktopControlSession {
     }
     const parsed = desktopTools[name].safeParse(input === undefined ? {} : input);
     if (!parsed.success) throw new DeviceControlRefusal("invalid-arguments", "Check the desktop tool parameters and try again.");
+    if (name === "desktop_clipboard" && (parsed.data as DesktopToolArgs["desktop_clipboard"]).action === "read" &&
+        (this.options.provider.kind !== "local" || this.options.origin.kind !== "chat")) {
+      throw new DeviceControlRefusal("clipboard-local-only", "Read the clipboard in Chat with a local model.");
+    }
     const source = name === "desktop_read" ? (parsed.data as DesktopToolArgs["desktop_read"]).source : undefined;
     if (source === "ocr" && (this.options.provider.kind !== "local" || this.options.origin.kind !== "chat")) {
       throw new DeviceControlRefusal("ocr-local-only", "Use OCR in Chat with a local model, or read the accessibility text.");
@@ -436,7 +444,7 @@ export class DesktopControlSession {
   private async confirm(
     helper: DesktopHelper & PermissionHelper, action: Action, snapshot?: DesktopSnapshot, element?: DesktopElement,
     waiting?: (message: string) => void, windowOperation?: DesktopToolArgs["desktop_window"],
-    reviewedSelection = false,
+    reviewedAction?: { tool: "desktop_select" | "desktop_shortcut" | "desktop_clipboard"; action?: string },
   ): Promise<void> {
     // Batch form confirmation will need a separate review flow.
     let screenshotSha256: string | undefined;
@@ -477,7 +485,8 @@ export class DesktopControlSession {
     action.mcp = this.mcp;
     this.ensureActive();
     const details = {
-      tool: windowOperation ? "desktop_window" : reviewedSelection ? "desktop_select" : action.verb,
+      tool: windowOperation ? "desktop_window" : reviewedAction?.tool ?? action.verb,
+      ...(reviewedAction?.action && { action: reviewedAction.action }),
       elementRole: element?.role, elementName: element?.secure ? "Secure field" : element?.name,
       app: action.target, screenshotSha256, windowOperation,
     };
@@ -495,14 +504,14 @@ export class DesktopControlSession {
     await this.verifyPolicy();
   }
 
-  private async prepareCapture(helper: DesktopHelper & PermissionHelper, windowId: string): Promise<void> {
+  private async prepareCapture(helper: DesktopHelper & PermissionHelper, windowId: string, useExistingSnapshot = false): Promise<void> {
     if (this.captureCount >= 20) {
       throw new DeviceControlRefusal("capture-limit", "This session reached 20 window captures. Ask Chat to start a new session.");
     }
     if (this.lastCapture !== undefined && this.clock.now() - this.lastCapture < 10_000) {
       throw new DeviceControlRefusal("capture-rate", `${this.mcp.name} can capture one window every 10 seconds. Wait before trying again.`);
     }
-    const snapshot = await this.callHelper(helper, "desktop_snapshot", { windowId });
+    const snapshot = useExistingSnapshot ? this.snapshot! : await this.callHelper(helper, "desktop_snapshot", { windowId });
     requireCaptureSafe(snapshot);
     await this.verifyPolicy();
     this.lastCapture = this.clock.now();
@@ -511,11 +520,14 @@ export class DesktopControlSession {
   }
 
   private async capture(
-    helper: DesktopHelper & PermissionHelper, windowId: string, target: DeviceControlApp,
+    helper: DesktopHelper & PermissionHelper, request: DesktopToolArgs["desktop_capture"], target: DeviceControlApp,
     waiting: ((message: string) => void) | undefined, attach: (image: LlmImage) => void,
   ): Promise<{ content: string }> {
-    await this.prepareCapture(helper, windowId);
-    const capture = await this.callHelper(helper, "desktop_capture", { windowId });
+    const { windowId, outline } = request;
+    if (outline !== undefined && (this.snapshot?.windowId !== windowId ||
+        !this.snapshot.elements.some(element => element.id === outline))) throw stale();
+    await this.prepareCapture(helper, windowId, outline !== undefined);
+    const capture = await this.callHelper(helper, "desktop_capture", request);
     this.ensureActive();
     let screenshotSha256: string;
     try {
@@ -565,7 +577,7 @@ export class DesktopControlSession {
       if (permissions?.screenRecording !== "granted") return this.denyPermission("screen-recording", true);
     }
     if (this.options.origin.kind === "gateway" && !this.target && !this.discoveryAllowed &&
-        (tool === "desktop_list_windows" || tool === "desktop_list_apps" || tool === "desktop_list_displays")) {
+        (tool === "desktop_list_windows" || tool === "desktop_list_apps" || tool === "desktop_list_displays" || tool === "desktop_list_processes")) {
       const target = { kind: "app", name: "This device", image: "" } as const;
       await this.allow(helper, target);
       this.discoveryAllowed = true;
@@ -574,6 +586,7 @@ export class DesktopControlSession {
     }
     if (tool === "desktop_list_windows") return { windows: await this.callHelper(helper, tool, {}) };
     if (tool === "desktop_list_displays") return this.callHelper(helper, tool, {});
+    if (tool === "desktop_list_processes") return this.callHelper(helper, tool, {});
     if (tool === "desktop_list_apps") return { apps: await this.callHelper(helper, tool, {}) };
     if (tool === "desktop_launch" && "appId" in args) {
       const entry = async () => (await this.callHelper(helper, "desktop_list_apps", {})).find(app => app.appId === args.appId);
@@ -615,7 +628,7 @@ export class DesktopControlSession {
     await this.allow(helper, target, window);
     this.ensureActive();
     if (tool === "desktop_window" && "action" in args) {
-      const { action, x, y, width, height } = args;
+      const { action, x, y, width, height } = args as DesktopToolArgs["desktop_window"];
       const operation = { windowId, action, x, y, width, height };
       const subject = window.available && window.title ? window.title : target.name;
       const name = action === "set-bounds"
@@ -633,7 +646,34 @@ export class DesktopControlSession {
       this.snapshot = undefined;
       return this.callHelper(helper, tool, operation, target.image);
     }
-    if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
+    if (tool === "desktop_capture") return this.capture(helper, args as DesktopToolArgs["desktop_capture"], target, waiting, attach);
+    if (tool === "desktop_batch" || tool === "desktop_file_dialog") {
+      this.snapshot = undefined;
+      if (tool === "desktop_file_dialog") return this.callHelper(helper, tool, { windowId });
+      const result = await this.callHelper(helper, tool, args as DesktopToolArgs["desktop_batch"]);
+      if (!result.snapshot) return result;
+      this.snapshot = result.snapshot;
+      const { elements, ...snapshot } = result.snapshot;
+      return { ...result, snapshot: { ...snapshot, elements: elements.map(publicDesktopElement) } };
+    }
+    if (tool === "desktop_shortcut" || tool === "desktop_clipboard") {
+      const request = args as DesktopToolArgs["desktop_shortcut" | "desktop_clipboard"];
+      const replacement = tool === "desktop_clipboard" && request.action === "write";
+      const names = { find: "Find", "select-all": "Select all", read: "Read clipboard text", write: "Replace clipboard text" };
+      await this.confirm(helper, {
+        sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
+        verb: "desktop_invoke", name: names[request.action], requiresTypedPhrase: replacement,
+        ...(replacement && { typedPhrase: "REPLACE CLIPBOARD", text: "text" in request ? request.text : undefined }),
+      }, undefined, undefined, waiting, undefined, { tool, action: request.action });
+      const current = (await this.callHelper(helper, "desktop_list_windows", {})).find(window => window.id === windowId);
+      if (!current?.available || current.elevated || current.processImage !== window.processImage || current.title !== window.title) throw changed();
+      await this.verifyPolicy();
+      this.snapshot = undefined;
+      await this.callHelper(helper, "desktop_snapshot", { windowId });
+      return tool === "desktop_shortcut"
+        ? this.callHelper(helper, tool, request as DesktopToolArgs["desktop_shortcut"], target.image)
+        : this.callHelper(helper, tool, request as DesktopToolArgs["desktop_clipboard"], target.image);
+    }
     if (tool === "desktop_read") {
       const { source, parentElementId } = args as DesktopToolArgs["desktop_read"];
       if (parentElementId !== undefined) this.requireReadElement(windowId, parentElementId);
@@ -653,13 +693,12 @@ export class DesktopControlSession {
       // The public tool schema has already checked the arguments for this branch.
       const query = args as DesktopToolArgs["desktop_snapshot" | "desktop_find" | "desktop_wait"];
       const snapshot = this.snapshot = await this.callHelper(helper, tool, query);
-      const toPublicElement = ({ itemPath, explorerNavigation, ...element }: DesktopElement) => element;
       const { elements, diff, ...metadata } = snapshot;
       if (diff) return {
         ...metadata,
-        diff: { ...diff, patches: diff.patches.map(({ index, element }) => ({ index, element: toPublicElement(element) })) },
+        diff: { ...diff, patches: diff.patches.map(({ index, element }) => ({ index, element: publicDesktopElement(element) })) },
       };
-      return { ...metadata, elements: elements.map(toPublicElement) };
+      return { ...metadata, elements: elements.map(publicDesktopElement) };
     }
     const navigationKey = key !== undefined && navigationKeys.has(key);
     const keySnapshot = navigationKey || key === "Enter" || key === "Space" || editingKey
@@ -729,7 +768,7 @@ export class DesktopControlSession {
           clearFirst ? `${element.name || element.role} (replace existing text)` : element.name,
         fileName: element.fileName, fileType: element.itemType,
         text, key, requiresTypedPhrase: phrase !== undefined, typedPhrase: phrase,
-      }, full, outlined, waiting, undefined, tool === "desktop_select");
+      }, full, outlined, waiting, undefined, tool === "desktop_select" ? { tool } : undefined);
       const fresh = await this.refreshConfirmedTarget(helper, windowId);
       const match = unique(fresh.elements.filter(candidate => sameElement(element, candidate)));
       if (!match || match.secure || !match.states.enabled ||

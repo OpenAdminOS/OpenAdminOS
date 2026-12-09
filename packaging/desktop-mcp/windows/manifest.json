@@ -76,7 +76,7 @@
     },
     {
       "name": "desktop_capture",
-      "description": "Capture a PNG of one window."
+      "description": "Capture one window or a window-relative region."
     },
     {
       "name": "desktop_focus",
@@ -121,6 +121,26 @@
     {
       "name": "desktop_read_table",
       "description": "Read cells from an accessible table or grid."
+    },
+    {
+      "name": "desktop_batch",
+      "description": "Read up to three distinct views from one fresh window snapshot."
+    },
+    {
+      "name": "desktop_file_dialog",
+      "description": "Inspect whether the window exposes a recognized standard file dialog."
+    },
+    {
+      "name": "desktop_list_processes",
+      "description": "List process IDs and application identifiers for available visible windows."
+    },
+    {
+      "name": "desktop_shortcut",
+      "description": "Send Find or Select All to the focused safe window."
+    },
+    {
+      "name": "desktop_clipboard",
+      "description": "Read or replace plain clipboard text with explicit permission."
     }
   ]
 }

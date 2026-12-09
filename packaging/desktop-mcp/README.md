@@ -106,3 +106,18 @@ values change the preview URLs. The packaging version stamps the artifact names
 and manifests and must match both native `CliOptions` declarations and the
 checked-in templates. The workflow passes verified signing outcomes to the
 packager. Local packaging records them as unverified by default.
+
+
+Window captures can include a region using `x`, `y`, `width` and `height`,
+measured from the upper-left of the window in Windows pixels or macOS points.
+The region must fit inside the window. An optional `outline` uses an element ID
+from the latest snapshot. `desktop_batch` can return distinct `snapshot`, `text`,
+and `dialog` views from one accessibility read. `desktop_file_dialog` reports
+recognized native dialog markers and whether the scan was truncated. Use the
+existing accessibility tools to interact with a dialog. `desktop_list_processes`
+returns IDs, application identifiers and window counts for available visible windows.
+
+`desktop_shortcut` supports `find` and `select-all` in the focused window.
+Set `OAOS_MCP_ALLOW_CLIPBOARD=1` for the standalone helper to enable
+`desktop_clipboard`. Clipboard access supports plain text only, up to 2,000 UTF-16
+code units. A write replaces the clipboard contents.

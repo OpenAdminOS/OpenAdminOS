@@ -143,6 +143,24 @@ var tests = new (string Name, Action Run)[]
         True(Automation.IsTimeout(new COMException("Win32", unchecked((int)0x800705B4))));
         True(!Automation.IsTimeout(new COMException("stale", unchecked((int)0x80040201))));
     }),
+    ("capture, batch, clipboard and shortcut arguments remain bounded", () =>
+    {
+        using var valid = JsonDocument.Parse("""{"windowId":"window","x":0,"y":1,"width":20,"height":10}""");
+        ToolCatalog.Validate("desktop_capture", valid.RootElement);
+        Equal<Rect?>(new Rect(0, 1, 20, 11), DesktopExtras.Region(valid.RootElement));
+        foreach (var (tool, json) in new[]
+        {
+            ("desktop_capture", """{"windowId":"window","x":0,"y":1,"width":20}"""),
+            ("desktop_batch", """{"windowId":"window","reads":["text","text"]}"""),
+            ("desktop_batch", """{"windowId":"window","reads":["snapshot","invoke"]}"""),
+            ("desktop_clipboard", """{"windowId":"window","action":"read","text":"unexpected"}"""),
+            ("desktop_shortcut", """{"windowId":"window","action":"Ctrl+W"}"""),
+        })
+        {
+            using var invalid = JsonDocument.Parse(json);
+            ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate(tool, invalid.RootElement));
+        }
+    }),
     ("window bounds accept negative display coordinates and reject incomplete geometry", () =>
     {
         using var valid = JsonDocument.Parse("""{"windowId":"window","action":"set-bounds","x":-1280,"y":0,"width":1000,"height":700}""");

@@ -64,6 +64,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         {
             case "desktop_list_windows": return new JsonObject { ["windows"] = JsonSerializer.SerializeToNode(Windows.List(), WireJson.Default.WindowArray) };
             case "desktop_list_displays": return WindowManagement.Displays();
+            case "desktop_list_processes": return new JsonObject { ["processes"] = Windows.ListProcesses() };
             case "desktop_list_apps": return new JsonObject { ["apps"] = JsonSerializer.SerializeToNode(Apps.List(), WireJson.Default.AppArray) };
             case "desktop_launch":
                 _ = Windows;
@@ -73,6 +74,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
 
         string id = args.Text("windowId", 80)!;
+        if (name == "desktop_clipboard" && hello.IsStandalone && Environment.GetEnvironmentVariable("OAOS_MCP_ALLOW_CLIPBOARD") != "1")
+            throw new Refusal("clipboard-disabled", "Enable clipboard access explicitly for this standalone client before using the tool.");
         if (name == "desktop_window" && hello.IsStandalone && args.Text("action", 32) == "close" &&
             Environment.GetEnvironmentVariable("OAOS_MCP_ALLOW_WINDOW_CLOSE") != "1")
             throw new Refusal("not-allowed", "Close the window yourself or enable OAOS_MCP_ALLOW_WINDOW_CLOSE for this standalone client.");
@@ -83,7 +86,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Target target;
         try { target = policy.Require(id); }
         catch (Refusal) when (liveCheckClose) { throw Refusal.Invalid(); }
-        if (name == "desktop_window" && !hello.IsStandalone && !string.Equals(expectedImage, target.Image, StringComparison.OrdinalIgnoreCase))
+        if (name is ("desktop_window" or "desktop_shortcut" or "desktop_clipboard") &&
+            !hello.IsStandalone && !string.Equals(expectedImage, target.Image, StringComparison.OrdinalIgnoreCase))
             throw Refusal.Stale();
         if (liveCheckClose && !KeyRules.AllowsLiveCheckClose(hello.LiveCheck, KeyRules.LiveCheckClose, target.Image,
             liveCheckLaunches.Contains((target.Pid, target.ProcessCreated)))) throw Refusal.Invalid();
@@ -105,14 +109,30 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_read_table":
                 try { return ReadTable(target, args.Number("elementId")!.Value); }
                 finally { latest = null; }
+            case "desktop_file_dialog":
+            case "desktop_batch":
+                return ReadViews(target, args, name == "desktop_batch");
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
                 CheckCapture(target);
-                var capture = WindowCapture.Read(target, outline, () => CheckCapture(target));
+                var capture = WindowCapture.Read(target, outline, () => CheckCapture(target), DesktopExtras.Region(args));
                 return JsonSerializer.SerializeToNode(capture, WireJson.Default.Capture);
             case "desktop_focus":
                 Focus(target);
+                return Done();
+            case "desktop_shortcut":
+            case "desktop_clipboard":
+                if (ExplorerView.IsExplorer(target)) throw Refusal.Unavailable();
+                RequireSnapshot(target);
+                if (Uia.Focused() is not { } focused) throw Refusal.Stale();
+                Uia.RequireNonSecure(focused, target);
+                RequireSnapshot(target);
+                events!.RequireInput();
+                latest = null;
+                if (name == "desktop_clipboard")
+                    return DesktopExtras.Clipboard(events!.ClipboardOwner, args.Text("text", DesktopExtras.ClipboardLimit, true));
+                DesktopInput.Shortcut(target.Hwnd, args.Text("action", 16)!);
                 return Done();
             case "desktop_window":
                 string action = args.Text("action", 32)!;
@@ -248,6 +268,46 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             return WindowReads.Text(snapshot["elements"]!.AsArray(), snapshot["truncated"]!.GetValue<bool>(), source);
         }
         finally { latest = null; }
+    }
+
+    private JsonObject ReadViews(Target target, JsonElement args, bool batch)
+    {
+        var snapshot = Snapshot(target, new SnapshotQuery(args, find: false));
+        var elements = snapshot["elements"]!.AsArray();
+        var result = new JsonObject { ["windowId"] = target.Id };
+        foreach (var view in batch ? DesktopExtras.Batch(args) : new[] { "dialog" })
+        {
+            switch (view)
+            {
+                case "text":
+                    result[view] = WindowReads.Text(elements, snapshot["truncated"]!.GetValue<bool>(), "accessibility");
+                    break;
+                case "dialog":
+                    var windowClass = new System.Text.StringBuilder(64);
+                    Win32.GetClassName(target.Hwnd, windowClass, windowClass.Capacity);
+                    result[view] = new JsonObject { ["truncated"] = snapshot["truncated"]!.GetValue<bool>(), ["present"] = windowClass.ToString() == "#32770" &&
+                        latest!.Nodes.Any(node =>
+                        {
+                            node.Node.GetAutomationId(out nint value);
+                            return Com.TakeBstr(value) is "FileNameControlHost" or "1148" or "1152";
+                        }) };
+                    break;
+                case "snapshot":
+                    var published = snapshot.DeepClone();
+                    if (hello.IsStandalone)
+                    {
+                        foreach (var row in published["elements"]!.AsArray().OfType<JsonObject>())
+                        {
+                            row.Remove("itemPath");
+                            row.Remove("explorerNavigation");
+                        }
+                    }
+                    result[view] = published;
+                    break;
+            }
+        }
+        Windows.Require(target.Id);
+        return result;
     }
 
     private JsonObject ReadTable(Target target, int id)

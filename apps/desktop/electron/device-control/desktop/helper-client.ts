@@ -213,6 +213,35 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     if ((tool === "desktop_snapshot" || tool === "desktop_find" || tool === "desktop_wait") && !Array.isArray(data.elements)) {
       throw badProtocol(this.name);
     }
+    if (tool === "desktop_batch" || tool === "desktop_file_dialog") {
+      const readArgs = args as DesktopToolArgs["desktop_batch" | "desktop_file_dialog"];
+      if (data.windowId !== readArgs.windowId) throw badProtocol(this.name);
+      const views = "reads" in readArgs ? readArgs.reads : ["dialog"];
+      if (views.includes("snapshot")) {
+        const snapshot = record(data.snapshot);
+        if (snapshot?.windowId !== readArgs.windowId || !Array.isArray(snapshot.elements) ||
+            typeof snapshot.truncated !== "boolean") throw badProtocol(this.name);
+      }
+      if (views.includes("text")) {
+        const text = record(data.text);
+        if (text?.source !== "accessibility" || typeof text.text !== "string" ||
+            text.text.length > 6_000 || typeof text.truncated !== "boolean") throw badProtocol(this.name);
+      }
+      if (views.includes("dialog")) {
+        const dialog = record(data.dialog);
+        if (typeof dialog?.present !== "boolean" || typeof dialog.truncated !== "boolean") throw badProtocol(this.name);
+      }
+      return Object.fromEntries([["windowId", data.windowId], ...views.map(view => [view, data[view]])]) as DesktopToolResults[K];
+    }
+    if (tool === "desktop_clipboard") {
+      if ((args as DesktopToolArgs["desktop_clipboard"]).action === "read") {
+        const { text, truncated } = data;
+        if (typeof text !== "string" || text.length > 2_000 || typeof truncated !== "boolean") throw badProtocol(this.name);
+        return { text, truncated } as DesktopToolResults[K];
+      }
+      if (data.ok !== true) throw badProtocol(this.name);
+      return { ok: true } as DesktopToolResults[K];
+    }
     if (tool === "desktop_type" && "clearFirst" in args && args.clearFirst === true && data.replaced !== true) {
       throw new DeviceControlRefusal("replacement-unverified", "The helper did not confirm the replacement text. Check the field before trying again.");
     }

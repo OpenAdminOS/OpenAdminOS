@@ -10,6 +10,7 @@ export const desktopTools = [
   "desktop_capture", "desktop_find", "desktop_focus", "desktop_invoke", "desktop_key",
   "desktop_launch", "desktop_list_apps", "desktop_list_displays", "desktop_list_windows", "desktop_read", "desktop_read_table", "desktop_scroll", "desktop_select",
   "desktop_snapshot", "desktop_type", "desktop_wait", "desktop_window",
+  "desktop_batch", "desktop_file_dialog", "desktop_list_processes", "desktop_shortcut", "desktop_clipboard",
 ];
 
 export const initialize = {

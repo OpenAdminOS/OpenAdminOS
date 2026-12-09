@@ -457,6 +457,22 @@ final class HelperTests: XCTestCase {
         }
     }
 
+    func testCaptureBatchClipboardAndShortcutArguments() throws {
+        let region: JSON = ["windowId": "window", "x": 0, "y": 1, "width": 20, "height": 10]
+        _ = try Catalog.validate("desktop_capture", region)
+        XCTAssertEqual(try Capture.region(region), CGRect(x: 0, y: 1, width: 20, height: 10))
+        let invalid: [(String, JSON)] = [
+            ("desktop_capture", ["windowId": "window", "x": 0, "y": 1, "width": 20]),
+            ("desktop_batch", ["windowId": "window", "reads": ["text", "text"]]),
+            ("desktop_batch", ["windowId": "window", "reads": ["snapshot", "invoke"]]),
+            ("desktop_clipboard", ["windowId": "window", "action": "read", "text": "unexpected"]),
+            ("desktop_shortcut", ["windowId": "window", "action": "Command+W"])
+        ]
+        for (tool, args) in invalid {
+            XCTAssertThrowsError(try Catalog.validate(tool, args))
+        }
+    }
+
     func testCaptureDimensionsAndClippedOutline() {
         let size = Capture.dimensions(width: 2000, height: 1000, pointScale: 2)
         XCTAssertEqual(size.0, 1600)

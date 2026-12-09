@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -88,6 +89,20 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHisto
             return result.Count < Limits.WindowCount;
         }, 0);
         return result.ToArray();
+    }
+
+    internal JsonArray ListProcesses()
+    {
+        var result = new JsonArray();
+        foreach (var group in List().Where(window => window.Available && targets.ContainsKey(window.Id)).GroupBy(window => targets[window.Id].Pid))
+        {
+            var first = group.First();
+            result.Add((JsonNode)new JsonObject
+            {
+                ["pid"] = group.Key, ["image"] = Path.GetFileName(first.ProcessImage), ["windowCount"] = group.Count(),
+            });
+        }
+        return result;
     }
 
     internal Target Require(string id)

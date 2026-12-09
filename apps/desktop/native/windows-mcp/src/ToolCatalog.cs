@@ -14,6 +14,14 @@ internal static class ToolCatalog
     {
         ["desktop_list_windows"] = new("List visible top-level windows."),
         ["desktop_list_displays"] = new("List active displays, work areas and scaling."),
+        ["desktop_list_processes"] = new("List process IDs and application identifiers for available visible windows."),
+        ["desktop_batch"] = new("Read up to three distinct views from one fresh window snapshot.", Window,
+            new("reads", "array", Choices: DesktopExtras.BatchReads)),
+        ["desktop_file_dialog"] = new("Inspect the standard file dialog in a listed window.", Window),
+        ["desktop_shortcut"] = new("Send Find or Select All to the focused safe window.", Window,
+            new("action", "string", Choices: DesktopExtras.Shortcuts)),
+        ["desktop_clipboard"] = new("Read or replace plain clipboard text with explicit permission.", Window,
+            new("action", "string", Choices: ["read", "write"]), new("text", "string", true, DesktopExtras.ClipboardLimit)),
         ["desktop_window"] = new("Request a window state or bounds change, or ask the app to close the window.", Window,
             new("action", "string", Choices: WindowManagement.Actions),
             new("x", "integer", true, Minimum: -WindowManagement.CoordinateLimit),
@@ -32,7 +40,9 @@ internal static class ToolCatalog
         ["desktop_read"] = new("Read accessible text, an accessible document, or locally recognized window text.", Window,
             new("parentElementId", "integer", true), new("source", "string", true, Choices: ["accessibility", "article", "ocr"])),
         ["desktop_read_table"] = new("Read cells from an accessible table or grid identified in the latest snapshot.", Window, Element),
-        ["desktop_capture"] = new("Capture a PNG of one window.", Window, new("outline", "integer", true)),
+        ["desktop_capture"] = new("Capture a window or a window-relative region, with an optional element outline.", Window,
+            new("outline", "integer", true), new("x", "integer", true, Minimum: 0), new("y", "integer", true, Minimum: 0),
+            new("width", "integer", true), new("height", "integer", true)),
         ["desktop_focus"] = new("Bring an available window forward.", Window),
         ["desktop_invoke"] = new("Activate the selected enabled element.", Window, Element),
         ["desktop_select"] = new("Select an enabled choice using its accessibility selection control.", Window, Element),
@@ -49,7 +59,8 @@ internal static class ToolCatalog
     internal static IEnumerable<string> Names => Tools.Keys;
 
     internal static bool IsWindowMutation(string name) =>
-        name is "desktop_focus" or "desktop_invoke" or "desktop_select" or "desktop_type" or "desktop_key" or "desktop_scroll" or "desktop_window";
+        name is "desktop_focus" or "desktop_invoke" or "desktop_select" or "desktop_type" or "desktop_key" or "desktop_scroll" or "desktop_window"
+            or "desktop_shortcut" or "desktop_clipboard";
 
     internal static JsonObject List(IReadOnlySet<string>? enabled = null)
     {
@@ -72,7 +83,17 @@ internal static class ToolCatalog
                     if (field.Name == "timeoutMs") property["maximum"] = 3_000;
                 }
                 if (field.Choices is { } choices)
-                    property["enum"] = new JsonArray(choices.Select(choice => (JsonNode?)JsonValue.Create(choice)).ToArray());
+                {
+                    var values = new JsonArray(choices.Select(choice => (JsonNode?)JsonValue.Create(choice)).ToArray());
+                    if (field.Type == "array")
+                    {
+                        property["items"] = new JsonObject { ["type"] = "string", ["enum"] = values };
+                        property["minItems"] = 1;
+                        property["maxItems"] = 3;
+                        property["uniqueItems"] = true;
+                    }
+                    else property["enum"] = values;
+                }
                 properties[field.Name] = property;
                 if (!field.Optional) required.Add((JsonNode?)JsonValue.Create(field.Name));
             }
@@ -107,7 +128,9 @@ internal static class ToolCatalog
             if (!seen.Add(property.Name) || !fields.Any(field => field.Name == property.Name)) throw Refusal.Invalid();
         foreach (var field in fields)
         {
-            if (field.Type == "integer" && name != "desktop_window") args.Number(field.Name, field.Optional);
+            if (field.Type == "array") continue; // The batch parser validates its complete read list.
+            if (field.Type == "integer" && name != "desktop_window" && (name != "desktop_capture" || field.Name == "outline"))
+                args.Number(field.Name, field.Optional);
             else if (field.Type == "integer") continue; // WindowManagement validates all four bounds together.
             else if (field.Type == "boolean")
             {
@@ -124,6 +147,9 @@ internal static class ToolCatalog
             }
         }
         if (name == "desktop_window") WindowManagement.Bounds(args, args.Text("action", 32)!);
+        if (name == "desktop_capture") DesktopExtras.Region(args);
+        if (name == "desktop_batch") DesktopExtras.Batch(args);
+        if (name == "desktop_clipboard") DesktopExtras.ValidateClipboard(args);
         if (name == "desktop_read" && args.Text("source", 16, true) == "ocr" && args.Number("parentElementId", true) is not null)
             throw Refusal.Invalid();
         if (name is "desktop_find" or "desktop_snapshot" or "desktop_wait")
