@@ -353,10 +353,13 @@ final class Desktop: WireDesktop {
         let app = AX.app(target.pid)
         guard let focused = AX.element(app, kAXFocusedUIElementAttribute) else { throw Refusal.stale }
         try AX.requireWithin(focused, root: state.root, pid: target.pid)
+        guard let cached = state.nodes.first(where: { CFEqual($0.node, focused) }) else { throw Refusal.stale }
+        _ = try selected(target, id: cached.id)
         _ = try requireSnapshot(target)
         guard let current = AX.element(app, kAXFocusedUIElementAttribute), CFEqual(current, focused) else {
             throw Refusal.stale
         }
+        try AX.requireWithin(current, root: state.root, pid: target.pid)
         try session.requireInput()
         latest = nil
         if name == "desktop_shortcut" {

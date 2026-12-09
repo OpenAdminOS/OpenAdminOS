@@ -60,7 +60,13 @@ internal static class DesktopExtras
                     var text = Marshal.PtrToStringUni(pointer, count);
                     int end = text.IndexOf('\0');
                     if (end >= 0) text = text[..end];
-                    return new JsonObject { ["text"] = Limits.Cap(text, ClipboardLimit), ["truncated"] = text.Length > ClipboardLimit };
+                    bool truncated = text.Length > ClipboardLimit;
+                    if (truncated)
+                    {
+                        int length = char.IsHighSurrogate(text[ClipboardLimit - 1]) ? ClipboardLimit - 1 : ClipboardLimit;
+                        text = text[..length];
+                    }
+                    return new JsonObject { ["text"] = text, ["truncated"] = truncated };
                 }
                 finally { GlobalUnlock(handle); }
             }

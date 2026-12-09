@@ -17,7 +17,7 @@ internal static class ToolCatalog
         ["desktop_list_processes"] = new("List process IDs and application identifiers for available visible windows."),
         ["desktop_batch"] = new("Read up to three distinct views from one fresh window snapshot.", Window,
             new("reads", "array", Choices: DesktopExtras.BatchReads)),
-        ["desktop_file_dialog"] = new("Inspect the standard file dialog in a listed window.", Window),
+        ["desktop_file_dialog"] = new("Inspect a standard file dialog using the dialog window ID from desktop_list_windows.", Window),
         ["desktop_shortcut"] = new("Send Find or Select All to the focused safe window.", Window,
             new("action", "string", Choices: DesktopExtras.Shortcuts)),
         ["desktop_clipboard"] = new("Read or replace plain clipboard text with explicit permission.", Window,

@@ -290,6 +290,9 @@ test("clipboard reads stay in local Chat and clipboard replacement requires a ty
   assert.ok(!local.sent.some(call => call.name === "desktop_clipboard"));
   local.interaction.decideAction(consent.id, true);
   assert.deepEqual(await read, { text: "Fixture clipboard text", truncated: false });
+  await until(() => local.sent.find(call => call.name === "desktop_clipboard"));
+  const calls = local.sent.filter(call => call.name).map(call => call.name);
+  assert.deepEqual(calls.slice(-3), ["desktop_focus", "desktop_snapshot", "desktop_clipboard"]);
   local.clock.advance();
   const request = { windowId: "company", action: "write", text: "Fixture replacement" };
   const write = local.session.call("desktop_clipboard", request);
@@ -298,6 +301,20 @@ test("clipboard reads stay in local Chat and clipboard replacement requires a ty
   local.interaction.decideAction(confirmation.id, true, "REPLACE CLIPBOARD");
   assert.deepEqual(await write, { ok: true });
   assert.doesNotMatch(JSON.stringify(local.audit), /Fixture clipboard text|Fixture replacement/);
+});
+
+test("a confirmed shortcut stops if the approved window cannot regain focus", async t => {
+  const f = await fixture(t);
+  await f.snapshot();
+  await f.message({ scenario: { focusFails: true } });
+  f.clock.advance();
+  const shortcut = f.session.call("desktop_shortcut", { windowId: "company", action: "find" });
+  const refused = assert.rejects(shortcut, { code: "focus-failed" });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.name, "Find");
+  f.interaction.decideAction(action.id, true);
+  await refused;
+  assert.ok(!f.sent.some(call => call.name === "desktop_shortcut"));
 });
 
 test("wait returns actionable fresh IDs and selection still requires a review", async t => {

@@ -667,9 +667,8 @@ export class DesktopControlSession {
       }, undefined, undefined, waiting, undefined, { tool, action: request.action });
       const current = (await this.callHelper(helper, "desktop_list_windows", {})).find(window => window.id === windowId);
       if (!current?.available || current.elevated || current.processImage !== window.processImage || current.title !== window.title) throw changed();
+      await this.refreshConfirmedTarget(helper, windowId);
       await this.verifyPolicy();
-      this.snapshot = undefined;
-      await this.callHelper(helper, "desktop_snapshot", { windowId });
       return tool === "desktop_shortcut"
         ? this.callHelper(helper, tool, request as DesktopToolArgs["desktop_shortcut"], target.image)
         : this.callHelper(helper, tool, request as DesktopToolArgs["desktop_clipboard"], target.image);

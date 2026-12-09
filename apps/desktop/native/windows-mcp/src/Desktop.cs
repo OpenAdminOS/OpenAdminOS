@@ -128,6 +128,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 if (Uia.Focused() is not { } focused) throw Refusal.Stale();
                 Uia.RequireNonSecure(focused, target);
                 RequireSnapshot(target);
+                if (Uia.Focused() is not { } currentFocus || !Uia.Same(focused, currentFocus)) throw Refusal.Stale();
+                Uia.RequireNonSecure(currentFocus, target);
                 events!.RequireInput();
                 latest = null;
                 if (name == "desktop_clipboard")
@@ -288,6 +290,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                     result[view] = new JsonObject { ["truncated"] = snapshot["truncated"]!.GetValue<bool>(), ["present"] = windowClass.ToString() == "#32770" &&
                         latest!.Nodes.Any(node =>
                         {
+                            if (node.Element.Secure) return false;
                             node.Node.GetAutomationId(out nint value);
                             return Com.TakeBstr(value) is "FileNameControlHost" or "1148" or "1152";
                         }) };

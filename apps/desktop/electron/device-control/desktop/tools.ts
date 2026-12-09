@@ -74,7 +74,7 @@ export const desktopTools = {
   desktop_batch: z.strictObject({ ...window, reads: z.array(z.enum(DESKTOP_BATCH_READS)).min(1).max(3) })
     .refine(({ reads }) => new Set(reads).size === reads.length)
     .describe("Read up to three distinct views from one fresh window snapshot."),
-  desktop_file_dialog: z.strictObject(window).describe("Inspect whether the window exposes a recognized standard file dialog."),
+  desktop_file_dialog: z.strictObject(window).describe("Inspect a standard file dialog using the dialog window ID from desktop_list_windows, or its host window ID for an attached sheet."),
   desktop_shortcut: z.strictObject({ ...window, action: z.enum(["find", "select-all"]) })
     .describe("With admin confirmation, send Find or Select All to the focused window."),
   desktop_clipboard: z.strictObject({ ...window, action: z.enum(["read", "write"]), text: z.string().max(2000).optional() })

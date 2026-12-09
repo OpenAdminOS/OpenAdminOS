@@ -113,8 +113,10 @@ measured from the upper-left of the window in Windows pixels or macOS points.
 The region must fit inside the window. An optional `outline` uses an element ID
 from the latest snapshot. `desktop_batch` can return distinct `snapshot`, `text`,
 and `dialog` views from one accessibility read. `desktop_file_dialog` reports
-recognized native dialog markers and whether the scan was truncated. Use the
-existing accessibility tools to interact with a dialog. `desktop_list_processes`
+recognized native dialog markers and whether the scan was truncated. For a
+separate dialog, pass the dialog's own ID from `desktop_list_windows`. For an
+attached macOS sheet, pass its host window ID. Use a fresh snapshot and the
+existing accessibility tools to interact with the dialog. `desktop_list_processes`
 returns IDs, application identifiers and window counts for available visible windows.
 
 `desktop_shortcut` supports `find` and `select-all` in the focused window.

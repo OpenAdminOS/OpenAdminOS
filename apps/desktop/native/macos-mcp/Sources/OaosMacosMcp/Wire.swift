@@ -179,7 +179,7 @@ enum Catalog {
             ("desktop_list_processes", "List process IDs and application identifiers for available visible windows.", []),
             ("desktop_batch", "Read up to three distinct views from one fresh window snapshot.",
                 [window, Field(name: "reads", listChoices: batchReads)]),
-            ("desktop_file_dialog", "Inspect the standard file dialog in a listed window.", [window]),
+            ("desktop_file_dialog", "Inspect a standard file dialog using its own listed window ID, or the host window ID for an attached sheet.", [window]),
             ("desktop_shortcut", "Send Find or Select All to the focused safe window.", [window, Field(name: "action", choices: shortcuts)]),
             ("desktop_clipboard", "Read or replace plain clipboard text with explicit permission.", [window,
                 Field(name: "action", choices: ["read", "write"]), Field(name: "text", max: clipboardLimit, optional: true)]),
