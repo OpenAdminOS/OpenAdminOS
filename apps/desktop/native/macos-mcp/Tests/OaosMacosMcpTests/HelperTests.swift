@@ -303,7 +303,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 17)
+        XCTAssertEqual(Catalog.tools.count, 22)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
