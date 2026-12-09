@@ -39,11 +39,18 @@ export const desktopTools = {
     match: z.enum(["contains", "exact", "regex"]).optional(), timeoutMs: z.number().int().min(1).max(3_000).optional(),
   }).refine(({ text, match }) => match === undefined || text !== undefined)
     .describe("Find elements by name, value or role in a fresh snapshot. Use a parentElementId from the latest read to limit the search to that subtree."),
+  desktop_wait: z.strictObject({
+    ...window, text: z.string().max(256).optional(), role: z.string().max(80).optional(),
+    condition: z.enum(["present", "absent"]).optional(), timeoutMs: z.number().int().min(1).max(3_000).optional(),
+  }).refine(({ text, role }) => !!(text?.trim() || role?.trim()))
+    .describe("Wait for a name, value or role to appear or disappear from the window. Defaults to present and a two-second timeout."),
   desktop_list_apps: z.strictObject({}).describe("List available Start-menu apps."),
   desktop_focus: z.strictObject(window).describe("Bring an available window forward."),
   desktop_scroll: z.strictObject({ ...window, elementId: elementId.optional(), direction: z.enum(["up", "down", "left", "right"]) }).describe("Scroll the target window or an element."),
   desktop_invoke: z.strictObject(element).describe("Activate the selected enabled element."),
-  desktop_type: z.strictObject({ ...element, text: z.string().max(2000) }).describe("Enter text in a non-secure field."),
+  desktop_select: z.strictObject(element).describe("Select an enabled choice using its accessibility selection control."),
+  desktop_type: z.strictObject({ ...element, text: z.string().max(2000), clearFirst: z.boolean().optional() })
+    .describe("Enter text in a non-secure field. With clearFirst, replace and verify the whole value."),
   desktop_key: z.strictObject({
     ...window, key: z.enum(["Enter", "Tab", "Shift+Tab", "Escape", "Left", "Right", "Up", "Down",
       "Home", "End", "PageUp", "PageDown", "Space", "Delete", "Backspace"]),
@@ -53,7 +60,7 @@ export const desktopTools = {
 
 export type DesktopTool = keyof typeof desktopTools;
 export const DESKTOP_READ_TOOLS: ReadonlySet<DesktopTool> = new Set([
-  "desktop_list_windows", "desktop_list_displays", "desktop_snapshot", "desktop_find", "desktop_list_apps", "desktop_capture",
+  "desktop_list_windows", "desktop_list_displays", "desktop_snapshot", "desktop_find", "desktop_wait", "desktop_list_apps", "desktop_capture",
 ]);
 
 export function desktopToolDefinitions(mode: "read" | "write", captures = false, platform: DeviceControlPlatform = "windows") {

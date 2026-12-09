@@ -10,12 +10,14 @@ struct SnapshotQuery {
     private let role: String?
     private let match: String?
     private let expression: NSRegularExpression?
+    private let wait: Bool
 
     var incremental: Bool { Self.isIncremental(mode) }
 
     private static func isIncremental(_ mode: String?) -> Bool { mode == "auto" || mode == "diff" }
 
-    init(_ args: JSON, find: Bool) throws {
+    init(_ args: JSON, find: Bool, wait: Bool = false) throws {
+        self.wait = wait
         parent = integer(args["parentElementId"])
         depth = integer(args["maxDepth"])
         mode = find ? nil : args["mode"] as? String
@@ -23,10 +25,11 @@ struct SnapshotQuery {
         text = find ? args["text"] as? String : nil
         role = find ? args["role"] as? String : nil
         match = find ? args["match"] as? String : nil
-        let milliseconds = find ? integer(args["timeoutMs"]) ?? (match == "regex" ? 2_000 : nil) : nil
+        let milliseconds = find ? integer(args["timeoutMs"]) ?? (wait || match == "regex" ? 2_000 : nil) : nil
         deadline = milliseconds.map { ProcessInfo.processInfo.systemUptime + Double($0) / 1_000 }
         let incremental = Self.isIncremental(mode)
         guard (depth ?? 0) <= Snapshot.maxDepth, (milliseconds ?? 0) <= 3_000,
+              !wait || [text, role].compactMap({ $0 }).contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
               match == nil || text != nil, baseID == nil || incremental,
               !incremental || (parent == nil && depth == nil) else { throw Refusal.invalid }
         if match == "regex", let text {
@@ -40,7 +43,10 @@ struct SnapshotQuery {
     static let timedOut = Refusal("find-timeout", "The accessibility search timed out. Use a smaller subtree, lower depth or a simpler search.")
 
     func checkTime() throws {
-        if let deadline, ProcessInfo.processInfo.systemUptime >= deadline { throw Self.timedOut }
+        if let deadline, ProcessInfo.processInfo.systemUptime >= deadline {
+            if wait { throw Refusal("wait-timeout", "The requested element state was not confirmed in time. Check the window or take a fresh snapshot before trying again.") }
+            throw Self.timedOut
+        }
     }
 
     func select(_ nodes: [SnapshotNode]) throws -> [JSON] {

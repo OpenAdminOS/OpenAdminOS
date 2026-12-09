@@ -11,6 +11,28 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("wait requires a filter and clearFirst accepts only JSON booleans", () =>
+    {
+        using var valid = JsonDocument.Parse("""{"windowId":"window","elementId":1,"text":"","clearFirst":true}""");
+        ToolCatalog.Validate("desktop_type", valid.RootElement);
+        using var filter = JsonDocument.Parse("""{"windowId":"window","role":"button","condition":"absent","timeoutMs":3000}""");
+        ToolCatalog.Validate("desktop_wait", filter.RootElement);
+        foreach (var (tool, payload) in new[]
+        {
+            ("desktop_wait", """{"windowId":"window","text":" "}"""),
+            ("desktop_type", """{"windowId":"window","elementId":1,"text":"","clearFirst":1}"""),
+            ("desktop_select", """{"windowId":"window"}"""),
+        })
+        {
+            using var invalid = JsonDocument.Parse(payload);
+            try
+            {
+                ToolCatalog.Validate(tool, invalid.RootElement);
+                throw new Exception("Invalid tool arguments accepted.");
+            }
+            catch (Refusal error) { Equal("invalid-arguments", error.Code); }
+        }
+    }),
     ("snapshot diff rebases unchanged IDs and patches changed rows", () =>
     {
         var old = JsonNode.Parse("""[{"id":3,"name":"root"},{"id":4,"parentId":3,"name":"old"},{"id":5,"parentId":3,"name":"removed"}]""")!.AsArray();

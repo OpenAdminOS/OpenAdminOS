@@ -16,12 +16,14 @@ internal sealed class SnapshotQuery
     private readonly string? match;
     private readonly int? timeout;
     private readonly Regex? regex;
+    private readonly bool wait;
     private readonly long started = Stopwatch.GetTimestamp();
 
     internal bool Incremental => Mode is "auto" or "diff";
 
-    internal SnapshotQuery(JsonElement args, bool find)
+    internal SnapshotQuery(JsonElement args, bool find, bool wait = false)
     {
+        this.wait = wait;
         Parent = args.Number("parentElementId", true);
         Depth = args.Number("maxDepth", true);
         if (find)
@@ -29,14 +31,15 @@ internal sealed class SnapshotQuery
             text = args.Text("text", 256, true);
             role = args.Text("role", 80, true);
             match = args.Text("match", 16, true);
-            timeout = args.Number("timeoutMs", true) ?? (match == "regex" ? 2_000 : (int?)null);
+            timeout = args.Number("timeoutMs", true) ?? (wait || match == "regex" ? 2_000 : (int?)null);
         }
         else
         {
             Mode = args.Text("mode", 16, true);
             BaseId = args.Text("baseSnapshotId", 80, true);
         }
-        if (Depth > Limits.ElementDepth || timeout > 3_000 || (match is not null && text is null) ||
+        if (Depth > Limits.ElementDepth || timeout > 3_000 || (wait && string.IsNullOrWhiteSpace(text) && string.IsNullOrWhiteSpace(role)) ||
+            (match is not null && text is null) ||
             (BaseId is not null && !Incremental) || (Incremental && (Parent.HasValue || Depth.HasValue))) throw Refusal.Invalid();
         if (match == "regex")
         {
@@ -75,7 +78,9 @@ internal sealed class SnapshotQuery
         }
     }
 
-    private static Refusal TimedOut() => new("find-timeout", "The accessibility search timed out. Use a smaller subtree, lower depth or a simpler search.");
+    private Refusal TimedOut() => wait
+        ? new("wait-timeout", "The requested element state was not confirmed in time. Check the window or take a fresh snapshot before trying again.")
+        : new("find-timeout", "The accessibility search timed out. Use a smaller subtree, lower depth or a simpler search.");
 }
 
 internal sealed record SnapshotBaseline(string WindowId, string Id, JsonArray Rows)

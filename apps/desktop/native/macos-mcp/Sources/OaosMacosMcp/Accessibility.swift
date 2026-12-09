@@ -230,7 +230,12 @@ struct Snapshot: @unchecked Sendable {
 
         var count: CFIndex = 0
         let key = kAXChildrenAttribute as CFString
-        guard AXUIElementGetAttributeValueCount(node, key, &count) == .success, count > 0 else { return }
+        let status = AXUIElementGetAttributeValueCount(node, key, &count)
+        if status != .success {
+            if status != .attributeUnsupported && status != .noValue { truncated = true }
+            return
+        }
+        guard count > 0 else { return }
         if depth == maxDepth || nodes.count == Self.maxElements {
             truncated = true
             return
@@ -239,7 +244,11 @@ struct Snapshot: @unchecked Sendable {
         if limit < count { truncated = true }
         var children: CFArray?
         guard AXUIElementCopyAttributeValues(node, key, 0, limit, &children) == .success,
-              let children = children as? [AXUIElement] else { return }
+              let children = children as? [AXUIElement] else {
+            truncated = true
+            return
+        }
+        if children.count != limit { truncated = true }
         for child in children {
             if nodes.count == Self.maxElements { truncated = true; break }
             visit(child, parent: id, depth: depth + 1, maxDepth: maxDepth, deadline: deadline, nextID: nextID)

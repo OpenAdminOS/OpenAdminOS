@@ -97,6 +97,8 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             case "desktop_snapshot":
             case "desktop_find":
                 return Snapshot(target, new SnapshotQuery(args, name == "desktop_find"));
+            case "desktop_wait":
+                return Wait(target, new SnapshotQuery(args, find: true, wait: true), args.Text("condition", 16, true) == "absent");
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
@@ -133,7 +135,10 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 if (selected!.Element.ExplorerItem is { IsZip: true }) return BrowseArchive(target, selected, forKey: false);
                 Invoke(target, selected);
                 break;
-            case "desktop_type": result = Type(target, selected!, args.Text("text", Limits.TextLength)!); break;
+            case "desktop_select": Select(target, selected!); break;
+            case "desktop_type":
+                result = Type(target, selected!, args.Text("text", Limits.TextLength)!, args.Get("clearFirst").ValueKind == JsonValueKind.True);
+                break;
             case "desktop_key":
                 var key = args.Text("key", 32)!;
                 var archive = Key(target, key, args.Number("confirmedElementId", true), liveCheckClose);
@@ -149,7 +154,21 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private static JsonObject Done() => new() { ["ok"] = true };
 
-    private JsonNode? Snapshot(Target target, SnapshotQuery query)
+    private JsonObject Wait(Target target, SnapshotQuery query, bool absent)
+    {
+        while (true)
+        {
+            latest = null;
+            query.CheckTime();
+            events!.RequireConnected();
+            var snapshot = Snapshot(Windows.Require(target.Id), query);
+            bool found = snapshot["elements"]!.AsArray().Count > 0;
+            if (absent ? !found && snapshot["truncated"]!.GetValue<bool>() == false : found) return snapshot;
+            Thread.Sleep(100);
+        }
+    }
+
+    private JsonObject Snapshot(Target target, SnapshotQuery query)
     {
         var previous = latest;
         latest = null;
@@ -294,12 +313,26 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
     }
 
-    private JsonObject Type(Target target, SnapshotNode<IElement> selected, string text)
+    private void Select(Target target, SnapshotNode<IElement> selected)
+    {
+        if (ExplorerView.IsExplorer(target) ||
+            Automation.Pattern<ISelectionPattern>(selected.Node, 10010) is not { } choice)
+            throw new Refusal("selection-unsupported", "Choose an enabled item with an accessibility selection control outside File Explorer.");
+        BeforeElementInput(target, selected);
+        latest = null;
+        choice.Select();
+        choice.GetIsSelected(out int isSelected);
+        if (isSelected == 0) throw new Refusal("selection-unverified", "The app did not confirm the selection. Take a fresh snapshot before trying again.");
+    }
+
+    private JsonObject Type(Target target, SnapshotNode<IElement> selected, string text, bool clearFirst)
     {
         if (ExplorerView.IsExplorer(target))
             throw new Refusal("not-allowed", "Enter paths and text yourself in File Explorer.");
         if (text.Any(char.IsControl))
             throw new Refusal("not-allowed", "Use plain text without control characters. Use desktop_key for a supported key.");
+        if (clearFirst && selected.Element.Role is not ("edit" or "document" or "combobox"))
+            throw new Refusal("replacement-unsupported", "Choose a field with a writable accessibility value to replace its text.");
         IElement node = selected.Node;
         var value = Automation.Pattern<IValuePattern>(node, 10002);
         int readOnly = 1;
@@ -310,12 +343,22 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             try
             {
                 BeforeElementInput(target, selected);
+                if (clearFirst) latest = null;
                 value.SetValue(input);
             }
             finally { Marshal.FreeCoTaskMem(input); }
+            if (clearFirst)
+            {
+                Uia.RequireNonSecure(node, target);
+                value.GetCurrentValue(out nint current);
+                if (Com.TakeBstr(current) != text)
+                    throw new Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.");
+                return new JsonObject { ["ok"] = true, ["replaced"] = true };
+            }
             return ValueSetResult(() => GetDocumentRange(node), () => BeforeElementInput(target, selected));
         }
 
+        if (clearFirst) throw new Refusal("replacement-unsupported", "Choose a field with a writable accessibility value to replace its text.");
         node.GetIsKeyboardFocusable(out int focusable);
         if (focusable == 0 || selected.Element.Role is not ("edit" or "document" or "combobox"))
             throw new Refusal("not-allowed", "Select an enabled text field from a fresh snapshot.");

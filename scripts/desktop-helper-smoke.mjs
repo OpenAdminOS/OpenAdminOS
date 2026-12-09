@@ -8,8 +8,8 @@ import { promisify } from "node:util";
 
 export const desktopTools = [
   "desktop_capture", "desktop_find", "desktop_focus", "desktop_invoke", "desktop_key",
-  "desktop_launch", "desktop_list_apps", "desktop_list_displays", "desktop_list_windows", "desktop_scroll", "desktop_snapshot",
-  "desktop_type", "desktop_window",
+  "desktop_launch", "desktop_list_apps", "desktop_list_displays", "desktop_list_windows", "desktop_scroll", "desktop_select",
+  "desktop_snapshot", "desktop_type", "desktop_wait", "desktop_window",
 ];
 
 export const initialize = {

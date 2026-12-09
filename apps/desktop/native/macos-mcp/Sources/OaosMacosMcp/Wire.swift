@@ -120,9 +120,10 @@ struct Field {
     var numeric = false
     var minimum = 1
     var maximum: Int? = nil
+    var logical = false
 
     var schema: JSON {
-        var properties: JSON = ["type": numeric ? "integer" : "string"]
+        var properties: JSON = ["type": logical ? "boolean" : numeric ? "integer" : "string"]
         if numeric { properties["minimum"] = minimum; properties["maximum"] = maximum }
         if max > 0 { properties["maxLength"] = max }
         if let choices { properties["enum"] = choices }
@@ -131,6 +132,7 @@ struct Field {
 
     func accepts(_ value: Any?) -> Bool {
         guard let value else { return optional }
+        if logical { return boolean(value) != nil }
         if numeric {
             guard let number = integer(value) else { return false }
             return number >= minimum && number <= (maximum ?? Int.max)
@@ -177,10 +179,16 @@ enum Catalog {
                 Field(name: "maxDepth", optional: true, numeric: true, maximum: Snapshot.maxDepth),
                 Field(name: "match", optional: true, choices: ["contains", "exact", "regex"]),
                 Field(name: "timeoutMs", optional: true, numeric: true, maximum: 3_000)]),
+            ("desktop_wait", "Wait up to three seconds for a matching accessibility element to appear or disappear.", [window,
+                Field(name: "text", max: 256, optional: true), Field(name: "role", max: 80, optional: true),
+                Field(name: "condition", optional: true, choices: ["present", "absent"]),
+                Field(name: "timeoutMs", optional: true, numeric: true, maximum: 3_000)]),
             ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
             ("desktop_focus", "Bring an available window forward.", [window]),
             ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
-            ("desktop_type", "Enter text in a non-secure field.", [window, element, Field(name: "text", max: 2000)]),
+            ("desktop_select", "Select an enabled choice using its accessibility selection control.", [window, element]),
+            ("desktop_type", "Enter text in a non-secure field. With clearFirst, replace and verify the whole value.", [window, element,
+                Field(name: "text", max: 2000), Field(name: "clearFirst", optional: true, logical: true)]),
             ("desktop_key", "Send one allowed key to the target window.", [window, Field(name: "key", choices: keys.keys.sorted()),
                 Field(name: "confirmedElementId", optional: true, numeric: true)]),
             ("desktop_scroll", "Scroll the target window or an element.", [window, Field(name: "elementId", optional: true, numeric: true), Field(name: "direction", choices: ["up", "down", "left", "right"])]),
@@ -190,7 +198,7 @@ enum Catalog {
     }()
 
     static func isWindowMutation(_ name: String) -> Bool {
-        ["desktop_focus", "desktop_invoke", "desktop_type", "desktop_key", "desktop_scroll", "desktop_window"].contains(name)
+        ["desktop_focus", "desktop_invoke", "desktop_select", "desktop_type", "desktop_key", "desktop_scroll", "desktop_window"].contains(name)
     }
 
     static var list: JSON { list(enabled: nil) }
@@ -228,7 +236,9 @@ enum Catalog {
                       args[field.name] as? String == liveCheckClose)
               }) else { throw Refusal.invalid }
         if name == "desktop_window", let action = args["action"] as? String { _ = try WindowManagement.bounds(args, action: action) }
-        if name == "desktop_find" || name == "desktop_snapshot" { _ = try SnapshotQuery(args, find: name == "desktop_find") }
+        if ["desktop_find", "desktop_snapshot", "desktop_wait"].contains(name) {
+            _ = try SnapshotQuery(args, find: name != "desktop_snapshot", wait: name == "desktop_wait")
+        }
         return (name, args)
     }
 

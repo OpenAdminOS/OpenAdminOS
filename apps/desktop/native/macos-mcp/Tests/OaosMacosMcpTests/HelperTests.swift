@@ -252,7 +252,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 13)
+        XCTAssertEqual(Catalog.tools.count, 15)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
@@ -260,6 +260,11 @@ final class HelperTests: XCTestCase {
         XCTAssertThrowsError(try Catalog.validate("desktop_capture", ["windowId": "1", "outline": true]))
         XCTAssertThrowsError(try Catalog.validate("desktop_list_apps", ["ignored": true]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find", ["windowId": "1"]))
+        XCTAssertNoThrow(try Catalog.validate("desktop_wait", ["windowId": "1", "role": "button", "condition": "absent", "timeoutMs": 3000]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_wait", ["windowId": "1", "text": " "]))
+        XCTAssertNoThrow(try Catalog.validate("desktop_type", ["windowId": "1", "elementId": 1, "text": "", "clearFirst": true]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_type", ["windowId": "1", "elementId": 1, "text": "", "clearFirst": 1]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_select", ["windowId": "1"]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find",
             ["windowId": "1", "parentElementId": 2, "text": "^Save", "match": "regex", "timeoutMs": 1500, "maxDepth": 3]))
         XCTAssertThrowsError(try Catalog.validate("desktop_find", ["windowId": "1", "text": "[", "match": "regex"])) {

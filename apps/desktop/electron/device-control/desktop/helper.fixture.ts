@@ -81,6 +81,7 @@ lines.on("line", (line) => {
           case "desktop_list_displays": result = { coordinateSpace: macos ? "points" : "pixels", displays: [] }; break;
           case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage, shortcutArguments: scenario.shortcutArguments }] }; break;
           case "desktop_find":
+          case "desktop_wait":
           case "desktop_snapshot": {
             snapshotCount++;
             const moved = snapshotCount >= (scenario.moveAfter ?? Infinity);
@@ -119,7 +120,8 @@ lines.on("line", (line) => {
             break;
           default:
             assert.equal(reviewed, false);
-            result = { ok: true };
+            result = name === "desktop_type" && args.clearFirst && !scenario.replacementUnverified
+              ? { ok: true, replaced: true } : { ok: true };
         }
         send({ id: request.id, result: { structuredContent: result } });
         break;
