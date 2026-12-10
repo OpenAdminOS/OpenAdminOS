@@ -971,7 +971,8 @@ test("macOS Marketplace lists desktop control and explains the minimum OS versio
 });
 
 test("standalone macOS setup rejects a translocated helper path", async t => {
-  const appDataDir = await folder(t);
+  const appDataDir = await mkdtemp(join(tmpdir(), "desktop-mcp-path-test-"));
+  t.after(() => rm(appDataDir, { recursive: true, force: true, maxRetries: 5 }));
   for (const translocated of [true, false]) {
     const appPath = join(appDataDir, translocated ? "AppTranslocation" : "Applications", "OpenAdminOS.app");
     const helperDir = join(appPath, "electron", "native", "macos-mcp");
@@ -979,7 +980,8 @@ test("standalone macOS setup rejects a translocated helper path", async t => {
     await mkdir(helperDir, { recursive: true });
     await writeFile(helperPath, "");
     const store = new AppStateStore({
-      filePath: join(appPath, "state.json"), deviceControlPlatform: "darwin", macosVersion: "14.1",
+      filePath: join(appDataDir, translocated ? "translocated.json" : "installed.json"),
+      deviceControlPlatform: "darwin", macosVersion: "14.1",
       tokenStore: { read: async () => "", write: async () => undefined },
       desktopControlEnvironment: { appPath, isPackaged: false, isAppFocused: () => true },
     });
@@ -988,7 +990,7 @@ test("standalone macOS setup rejects a translocated helper path", async t => {
         ? { unavailableReason: "Move OpenAdminOS to Applications, then reopen it and try again." }
         : { helperPath });
     } finally {
-      await store.close();
+      store.close();
     }
   }
 });
