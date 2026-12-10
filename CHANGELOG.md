@@ -4,6 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.

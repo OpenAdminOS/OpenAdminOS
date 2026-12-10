@@ -62,7 +62,7 @@ import {
   registrationKey,
   sanitizeManagedPolicyRecord,
 } from "./managed-policy-state.js";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import {
   acquireTokenSilent,
   auditGraphWritesFetch,
@@ -2969,6 +2969,9 @@ export class AppStateStore {
       return { unavailableReason: "IT policy restricts standalone desktop MCP setup on this device." };
     }
     const helperPath = desktopHelperPath({ ...environment, platform: this.deviceControlPlatform });
+    if (platform === "macos" && helperPath.split(sep).includes("AppTranslocation")) {
+      return { unavailableReason: "Move OpenAdminOS to Applications, then reopen it and try again." };
+    }
     if (!existsSync(helperPath)) {
       return { unavailableReason: "The bundled desktop helper is missing. Install an OpenAdminOS build that includes it." };
     }

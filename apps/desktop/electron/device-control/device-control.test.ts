@@ -970,6 +970,29 @@ test("macOS Marketplace lists desktop control and explains the minimum OS versio
   assert.equal(installed.find(item => item.id === "macos")?.installed, true);
 });
 
+test("standalone macOS setup rejects a translocated helper path", async t => {
+  const appDataDir = await folder(t);
+  for (const translocated of [true, false]) {
+    const appPath = join(appDataDir, translocated ? "AppTranslocation" : "Applications", "OpenAdminOS.app");
+    const helperDir = join(appPath, "electron", "native", "macos-mcp");
+    const helperPath = join(helperDir, "oaos-macos-mcp");
+    await mkdir(helperDir, { recursive: true });
+    await writeFile(helperPath, "");
+    const store = new AppStateStore({
+      filePath: join(appPath, "state.json"), deviceControlPlatform: "darwin", macosVersion: "14.1",
+      tokenStore: { read: async () => "", write: async () => undefined },
+      desktopControlEnvironment: { appPath, isPackaged: false, isAppFocused: () => true },
+    });
+    try {
+      assert.deepEqual(await store.desktopMcpSetupHelper(), translocated
+        ? { unavailableReason: "Move OpenAdminOS to Applications, then reopen it and try again." }
+        : { helperPath });
+    } finally {
+      await store.close();
+    }
+  }
+});
+
 test("the indicator and stop shortcut exist only while a portal session is active", async () => {
   let opened = 0;
   let closed = 0;
