@@ -2997,7 +2997,8 @@ export class AppStateStore {
     const expectedPolicy = policyKey(policy);
     const tenantId = state.activeTenantId;
     const key = JSON.stringify([tenantId, originKey(origin), provider, expectedPolicy]);
-    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform);
+    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform,
+      provider.kind === "local" && origin.kind === "chat");
     const tools = definitions.filter(tool => !isDesktopCaptureTool(tool.name));
     const captureTool = definitions.find(tool => isDesktopCaptureTool(tool.name));
     const eligible = (latest = this.lastReadSnapshot) =>

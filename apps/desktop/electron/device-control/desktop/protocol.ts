@@ -2,7 +2,8 @@ export const DESKTOP_PROTOCOL_VERSION = "2025-06-18";
 export const DESKTOP_EVENT_METHOD = "notifications/oaos/event";
 export const DESKTOP_TOOLS = [
   "desktop_list_windows", "desktop_list_displays", "desktop_window", "desktop_snapshot", "desktop_find", "desktop_capture", "desktop_focus",
-  "desktop_invoke", "desktop_select", "desktop_type", "desktop_wait", "desktop_key", "desktop_scroll", "desktop_list_apps", "desktop_launch",
+  "desktop_invoke", "desktop_select", "desktop_type", "desktop_wait", "desktop_read", "desktop_read_table",
+  "desktop_key", "desktop_scroll", "desktop_list_apps", "desktop_launch",
 ] as const;
 
 export interface DesktopHello {
@@ -110,6 +111,8 @@ export interface DesktopToolArgs {
   desktop_snapshot: WindowArgs & SnapshotScope & { mode?: "full" | "auto" | "diff"; baseSnapshotId?: string };
   desktop_find: WindowArgs & SnapshotScope & { text?: string; role?: string; match?: "contains" | "exact" | "regex"; timeoutMs?: number };
   desktop_wait: WindowArgs & { text?: string; role?: string; condition?: "present" | "absent"; timeoutMs?: number };
+  desktop_read: WindowArgs & { parentElementId?: number; source?: "accessibility" | "article" | "ocr" };
+  desktop_read_table: ElementArgs;
   desktop_capture: WindowArgs & { outline?: number };
   desktop_focus: WindowArgs;
   desktop_invoke: ElementArgs;
@@ -128,6 +131,8 @@ export interface DesktopToolResults {
   desktop_snapshot: DesktopSnapshot;
   desktop_find: DesktopSnapshot;
   desktop_wait: DesktopSnapshot;
+  desktop_read: { source: "accessibility" | "article" | "ocr"; text: string; truncated: boolean };
+  desktop_read_table: { rows: (string | null)[][]; truncated: boolean };
   desktop_capture: DesktopCapture;
   desktop_focus: { ok: true };
   desktop_invoke: DesktopActionResult;

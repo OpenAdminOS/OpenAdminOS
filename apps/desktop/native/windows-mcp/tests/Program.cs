@@ -11,6 +11,26 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("article read contains only its accessible document text and omits secure rows", () =>
+    {
+        var elements = JsonNode.Parse("""[{"id":1,"name":"Toolbar","secure":false},{"id":2,"role":"document","name":"Article","secure":false},{"id":3,"parentId":2,"name":"Body text","secure":false},{"id":4,"parentId":2,"name":"Masked","value":"Hidden","secure":true},{"id":5,"name":"Other window chrome","secure":false}]""")!.AsArray();
+        var result = WindowReads.Text(elements, true, "article");
+        Equal("Article\nBody text", result["text"]!.GetValue<string>());
+        True(result["truncated"]!.GetValue<bool>());
+        using var invalid = JsonDocument.Parse("""{"windowId":"window","source":"ocr","parentElementId":2}""");
+        try { ToolCatalog.Validate("desktop_read", invalid.RootElement); throw new Exception("Scoped OCR accepted."); }
+        catch (Refusal error) { Equal("invalid-arguments", error.Code); }
+    }),
+    ("table output preserves masked cells and caps all dimensions", () =>
+    {
+        var grid = WindowReads.Grid(14, 10, (row, column) => column == 0 ? null : new string('x', 121));
+        var rows = grid["rows"]!.AsArray();
+        Equal(12, rows.Count);
+        Equal(8, rows[0]!.AsArray().Count);
+        True(rows[0]![0] is null);
+        Equal(120, rows[0]![1]!.GetValue<string>().Length);
+        True(grid["truncated"]!.GetValue<bool>());
+    }),
     ("wait tolerates stale reads and checks its deadline before retrying incomplete absence", () =>
     {
         var partial = JsonNode.Parse("""{"elements":[],"truncated":true}""")!.AsObject();

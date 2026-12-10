@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -99,6 +100,11 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 return Snapshot(target, new SnapshotQuery(args, name == "desktop_find"));
             case "desktop_wait":
                 return Wait(target, new SnapshotQuery(args, find: true, wait: true), args.Text("condition", 16, true) == "absent");
+            case "desktop_read":
+                return ReadText(target, args);
+            case "desktop_read_table":
+                try { return ReadTable(target, args.Number("elementId")!.Value); }
+                finally { latest = null; }
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
@@ -215,6 +221,77 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         int sequence = 0;
         var (nodes, truncated) = SnapshotCompactor.Read(new AutomationTree(Uia, target), Uia.Root(target.Hwnd), () => ++sequence);
         DesktopInputPolicy.RequireCaptureSafe(nodes.Any(node => node.Element.Secure), truncated);
+    }
+
+    private JsonObject ReadText(Target target, JsonElement args)
+    {
+        string source = args.Text("source", 16, true) ?? "accessibility";
+        if (source == "ocr")
+        {
+            CheckCapture(target);
+            var capture = WindowCapture.Read(target, null, () => CheckCapture(target));
+            string text;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { text = WindowOcr.Read(capture.Png, timeout.Token).GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is not Refusal)
+            {
+                throw WindowOcr.Unavailable();
+            }
+            events!.RequireConnected();
+            Windows.Require(target.Id);
+            return WindowReads.TextResult(text, source);
+        }
+
+        try
+        {
+            var snapshot = Snapshot(target, new SnapshotQuery(args, find: false));
+            return WindowReads.Text(snapshot["elements"]!.AsArray(), snapshot["truncated"]!.GetValue<bool>(), source);
+        }
+        finally { latest = null; }
+    }
+
+    private JsonObject ReadTable(Target target, int id)
+    {
+        var table = RequireTable();
+        var grid = Automation.Pattern<IGridPattern>(table, 10006) ??
+            throw new Refusal("table-unavailable", "Choose a table or grid that exposes its cells through Windows Accessibility.");
+        grid.GetRowCount(out int rows);
+        grid.GetColumnCount(out int columns);
+        long start = Stopwatch.GetTimestamp();
+        var result = WindowReads.Grid(rows, columns, (row, column) =>
+        {
+            if (Stopwatch.GetElapsedTime(start).TotalSeconds >= 3)
+                throw new Refusal("table-timeout", "The table read timed out. Use an accessibility snapshot or try again.");
+            grid.GetItem(row, column, out nint pointer);
+            if (Com.Wrap<IElement>(pointer) is not { } cell) return null;
+            try
+            {
+                Uia.RequireNonSecure(cell, target);
+                cell.GetName(out nint name);
+                string text = Com.TakeBstr(name);
+                if (Automation.Pattern<IValuePattern>(cell, 10002) is { } pattern)
+                {
+                    Uia.RequireNonSecure(cell, target);
+                    pattern.GetCurrentValue(out nint value);
+                    if (value != 0) text = Com.TakeBstr(value);
+                }
+                Uia.RequireNonSecure(cell, target);
+                return text;
+            }
+            catch (Refusal error) when (error.Code == "secure-field") { return null; }
+        });
+        RequireTable();
+        return result;
+
+        IElement RequireTable()
+        {
+            var selected = RequireElement(target, id, forInput: false);
+            Uia.RequireNonSecure(selected.Node, target);
+            selected.Node.GetName(out nint name);
+            if (Limits.Cap(Com.TakeBstr(name)) != selected.Element.Name ||
+                AutomationTree.ReadRole(selected.Node) != selected.Element.Role) throw Refusal.Stale();
+            return selected.Node;
+        }
     }
 
     private void Focus(Target target)

@@ -51,7 +51,7 @@ const build = spawnSync("dotnet", ["publish", "OaosWindowsMcp.csproj", "-c", "Re
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
-const published = join(project, "bin/Release/net10.0-windows", rid, "publish", binary);
+const published = join(project, "bin/Release/net10.0-windows10.0.19041.0", rid, "publish", binary);
 if (!existsSync(published)) {
   console.error("Windows MCP helper publish did not produce the executable. Check the .NET Native AOT toolchain.");
   process.exit(1);

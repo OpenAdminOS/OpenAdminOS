@@ -193,12 +193,23 @@ export class DesktopMcpHelperClient extends EventEmitter<{
   }
 
   async call<K extends keyof DesktopToolArgs>(tool: K, args: DesktopToolArgs[K], expectedImage?: string): Promise<DesktopToolResults[K]> {
-    const timeout = tool === "desktop_capture" ? this.environment.captureTimeoutMs ?? 15_000 : this.environment.timeoutMs ?? 10_000;
+    const usesCapture = tool === "desktop_capture" || (tool === "desktop_read" && "source" in args && args.source === "ocr");
+    const timeout = usesCapture ? this.environment.captureTimeoutMs ?? 15_000 : this.environment.timeoutMs ?? 10_000;
     const result = record(await this.#request("tools/call", {
       name: tool, arguments: args, _meta: { oaosNonce: this.#nonce, expectedImage },
     }, timeout));
     const data = record(result?.structuredContent);
     if (!data) throw badProtocol(this.name);
+    if (tool === "desktop_read") {
+      const expected = "source" in args ? args.source ?? "accessibility" : "accessibility";
+      if (data.source !== expected || typeof data.text !== "string" || data.text.length > 6_000 ||
+          typeof data.truncated !== "boolean") throw badProtocol(this.name);
+    }
+    if (tool === "desktop_read_table") {
+      if (typeof data.truncated !== "boolean" || !Array.isArray(data.rows) || data.rows.length > 12 ||
+          data.rows.some(row => !Array.isArray(row) || row.length > 8 ||
+            row.some(cell => cell !== null && (typeof cell !== "string" || cell.length > 120)))) throw badProtocol(this.name);
+    }
     if ((tool === "desktop_snapshot" || tool === "desktop_find" || tool === "desktop_wait") && !Array.isArray(data.elements)) {
       throw badProtocol(this.name);
     }

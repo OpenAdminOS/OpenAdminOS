@@ -41,6 +41,25 @@ comparison. Set `match` to `contains` (default), `exact`, or `regex`.
   a non-secure editable field. The helper uses a single native value write and
   verifies the readback. Unsupported controls are refused before input.
 
+## Text, tables and OCR
+
+`desktop_read` reads accessibility text from a listed window or the subtree
+identified by `parentElementId` in the latest snapshot. Use `source: "article"`
+to return the first accessible document inside that scope, including browser
+content when the browser exposes it to accessibility. Use `source: "ocr"` for
+on-device recognition of the window. macOS uses Apple Vision. The portable
+Windows helper uses Tesseract OCR from its default Program Files installation.
+A Windows helper with package identity can also use Windows OCR. OCR
+requires the existing capture permissions and a secure-window check. It
+returns text only. In OpenAdminOS, OCR is available in Chat with a local model
+and shares the image capture limit of one window per 10 seconds and 20 per session.
+Standalone clients receive the text and control where they send it.
+
+`desktop_read_table` takes `windowId` and an `elementId` from the latest
+snapshot. The app must expose a native table or grid. Results contain up to 12
+rows and 8 cells per row. Masked cells return null, and `truncated` indicates
+that data exceeded the read limits.
+
 ## Dry-run artifacts
 
 The manually dispatched **Standalone desktop MCP release dry run** workflow

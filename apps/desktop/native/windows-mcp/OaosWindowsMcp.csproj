@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="RuntimeIdentifiers">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
     <!-- dotnet restore -r sets RuntimeIdentifiers globally. Keep both RIDs in the shared lock file. -->

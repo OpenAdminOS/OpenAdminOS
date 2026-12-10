@@ -169,6 +169,14 @@ internal partial interface IElement
 [GeneratedComInterface, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059")]
 internal partial interface IInvokePattern { void Invoke(); }
 
+[GeneratedComInterface, Guid("414c3cdc-856b-4f5b-8538-3131c6302550")]
+internal partial interface IGridPattern
+{
+    void GetItem(int row, int column, out nint element);
+    void GetRowCount(out int rows);
+    void GetColumnCount(out int columns);
+}
+
 [GeneratedComInterface, Guid("0faef453-9208-43ef-bbb2-3b485177864f")]
 internal partial interface IWindowPattern { void Close(); }
 

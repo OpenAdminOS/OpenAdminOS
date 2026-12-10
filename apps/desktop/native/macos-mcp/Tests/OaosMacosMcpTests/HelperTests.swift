@@ -5,6 +5,19 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testArticleReadContainsOnlyUnmaskedDocumentText() throws {
+        let rows: [JSON] = [
+            ["id": 1, "name": "Toolbar", "secure": false],
+            ["id": 2, "role": "document", "name": "Article", "secure": false],
+            ["id": 3, "parentId": 2, "name": "Body text", "secure": false],
+            ["id": 4, "parentId": 2, "value": "Hidden", "secure": true]
+        ]
+        let result = try WindowReads.text(rows, truncated: true, source: "article")
+        XCTAssertEqual(result["text"] as? String, "Article\nBody text")
+        XCTAssertEqual(result["truncated"] as? Bool, true)
+        XCTAssertThrowsError(try Catalog.validate("desktop_read", ["windowId": "1", "source": "ocr", "parentElementId": 2]))
+    }
+
     @MainActor
     func testWaitToleratesStaleAndRequiresCompleteAbsence() async throws {
         var reads = 0
@@ -290,7 +303,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 15)
+        XCTAssertEqual(Catalog.tools.count, 17)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)

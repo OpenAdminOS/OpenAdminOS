@@ -113,6 +113,14 @@
     {
       "name": "desktop_select",
       "description": "Select a choice using its native accessibility selection control."
+    },
+    {
+      "name": "desktop_read",
+      "description": "Read accessible text, an accessible document, or locally recognized window text."
+    },
+    {
+      "name": "desktop_read_table",
+      "description": "Read cells from an accessible table or grid."
     }
   ]
 }

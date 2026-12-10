@@ -111,6 +111,12 @@ lines.on("line", (line) => {
           case "desktop_capture":
             result = { mimeType: "image/png", width: 1, height: 1, outline: { left: 0, top: 0, right: 1, bottom: 1 }, png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKTUAAAAASUVORK5CYII=" };
             break;
+          case "desktop_read":
+            result = { source: args.source ?? "accessibility", text: "Sample text", truncated: false, png: "fixture-private-pixels" };
+            break;
+          case "desktop_read_table":
+            result = { rows: [["First", null]], truncated: false, path: "fixture-private-path" };
+            break;
           case "desktop_focus":
             if (scenario.focusFails) {
               send({ id: request.id, error: { code: -32000, message: "Focus failed.", data: { code: "focus-failed" } } });
