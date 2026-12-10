@@ -43,6 +43,8 @@ import {
   type ChatInvestigationMode,
   type ChatInvestigationSettings,
   type CompanionLaunchSettings,
+  type DesktopMcpSetupClient,
+  type DesktopMcpSetupStatus,
   type DriftHistoryPruneResult,
   type DriftRetentionSettings,
   type GraphCacheStatus,
@@ -504,6 +506,7 @@ export default function Settings() {
             </SettingsPageSection>
             <SettingsPageSection id="gateway" visible={visibleSectionIds.has("gateway")} query={settingsQuery}>
               <GatewaySection tenants={state.tenants} activeTenantId={state.activeTenantId} />
+              <DesktopMcpClientSetup />
             </SettingsPageSection>
             <SettingsPageSection id="general" visible={visibleSectionIds.has("general")} query={settingsQuery}>
               <GeneralSection />
@@ -2082,6 +2085,79 @@ function ClearLocalDataModal({
         </div>
       </div>
     </Modal>
+  );
+}
+
+function DesktopMcpClientSetup() {
+  const [status, setStatus] = useState<DesktopMcpSetupStatus | null>(null);
+  const [pending, setPending] = useState<DesktopMcpSetupClient | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const api = window.openAdminOS;
+  const permissions = status?.permissions;
+
+  useEffect(() => {
+    let active = true;
+    const request = api?.getDesktopMcpSetupStatus?.();
+    if (!request) {
+      setStatus({ unavailableReason: "Open this section in the desktop app to set up a client." });
+      return;
+    }
+    request.then((result) => {
+      if (active) setStatus(result);
+    }).catch(() => {
+      if (active) {
+        setStatus({ unavailableReason: "Could not check the desktop helper. Reopen Settings and try again." });
+      }
+    });
+    return () => { active = false; };
+  }, [api]);
+
+  async function openClient(client: DesktopMcpSetupClient, label: string) {
+    if (pending || !api?.openDesktopMcpClientSetup) return;
+    setPending(client);
+    setNotice(null);
+    try {
+      const { unavailableReason } = await api.openDesktopMcpClientSetup(client);
+      setNotice(unavailableReason
+        ? { text: unavailableReason, error: true }
+        : { text: `Review the installation in ${label}.`, error: false });
+    } catch {
+      setNotice({ text: `Could not open ${label}. Try again from Settings.`, error: true });
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <SettingRow
+      id="desktop-mcp-client-setup"
+      stacked
+      control={
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            {([["cursor", "Cursor"], ["vscode", "Visual Studio Code"]] as const).map(([client, label]) => (
+              <UiButton
+                key={client}
+                variant="secondary"
+                size="sm"
+                disabled={!status || Boolean(status.unavailableReason) || !api?.openDesktopMcpClientSetup || pending !== null}
+                onClick={() => void openClient(client, label)}
+              >
+                {pending === client ? `Opening ${label}…` : `Add to ${label}`}
+              </UiButton>
+            ))}
+          </div>
+          <p role={notice?.error ? "alert" : "status"} className="text-sm text-[var(--color-text-muted)]">
+            {notice?.text ?? (status ? status.unavailableReason ?? "Uses the bundled helper. Tenant pairing is unnecessary." : "Checking the bundled desktop helper…")}
+          </p>
+          {permissions && (
+            <p className="text-sm text-[var(--color-text-muted)]">
+              Screen Recording is {permissions.screenRecording === "granted" ? "granted" : "not granted"} to {permissions.holder} · Accessibility is {permissions.accessibility === "granted" ? "granted" : "not granted"} to {permissions.holder}. When Visual Studio Code or Cursor starts the helper, macOS checks that app's grants.
+            </p>
+          )}
+        </div>
+      }
+    />
   );
 }
 

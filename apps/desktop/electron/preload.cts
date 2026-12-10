@@ -325,6 +325,8 @@ const api: OpenAdminOSApi = {
   setRetrievalAutoInstall: (enabled: boolean) =>
     ipcRenderer.invoke("openadminos:set-retrieval-auto-install", enabled),
   getGatewayStatus: () => ipcRenderer.invoke("openadminos:get-gateway-status"),
+  getDesktopMcpSetupStatus: () => ipcRenderer.invoke("openadminos:get-desktop-mcp-setup-status"),
+  openDesktopMcpClientSetup: (client) => ipcRenderer.invoke("openadminos:open-desktop-mcp-client-setup", client),
   enableGateway: (input) => ipcRenderer.invoke("openadminos:enable-gateway", input),
   disableGateway: () => ipcRenderer.invoke("openadminos:disable-gateway"),
   pairGatewayClient: (input) =>

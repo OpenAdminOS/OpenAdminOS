@@ -4,6 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
@@ -11,6 +12,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added macOS Screen Recording and Accessibility status to desktop MCP client setup in Settings.
+- Added one-click read-only desktop MCP setup for Cursor and Visual Studio Code in Settings.
 - Added window-region captures, batched accessibility reads, standard file-dialog inspection, visible process inventory, and reviewed shortcuts and clipboard access to the Windows and macOS desktop MCPs.
 
 - Added desktop MCP text and table reads and on-device window OCR on Windows and macOS.

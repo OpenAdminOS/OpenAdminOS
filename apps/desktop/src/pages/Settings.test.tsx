@@ -386,6 +386,21 @@ describe("Settings provider section", () => {
     });
   });
 
+  it("shows macOS permission status even when desktop MCP setup is unavailable", async () => {
+    const bridge = makeMockBridge({
+      getDesktopMcpSetupStatus: async () => ({
+        unavailableReason: "IT policy restricts standalone desktop MCP setup on this device.",
+        permissions: { holder: "OpenAdminOS", screenRecording: "granted", accessibility: "not-granted" },
+      }),
+    });
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/gateway", bridge });
+
+    expect(await screen.findByText(
+      "Screen Recording is granted to OpenAdminOS · Accessibility is not granted to OpenAdminOS. When Visual Studio Code or Cursor starts the helper, macOS checks that app's grants.",
+    )).toBeInTheDocument();
+    expect(screen.getByText("IT policy restricts standalone desktop MCP setup on this device.")).toBeInTheDocument();
+  });
+
   it("says the organization is no longer connected when the gateway cannot bind to it", async () => {
     const user = userEvent.setup();
     const enableGateway = vi.fn(async () => {

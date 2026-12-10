@@ -16,6 +16,7 @@ export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
 export const SETTINGS_SECTIONS_MOVED_TO_CONNECTIONS = ["tenants", "connectors"] as const;
 
 export const SETTINGS_ITEMS = {
+  "desktop-mcp-client-setup": { section: "gateway", title: "Desktop MCP client setup", description: "Give Cursor or Visual Studio Code read-only access to window titles and accessibility text. Your client controls where those results go.", keywords: ["standalone", "stdio", "vs code", "install"] },
   "chat-investigation-mode": { section: "chat", title: "Chat investigation mode", description: "Choose how single-tenant Chat gathers read-only evidence.", keywords: ["agentic", "deterministic", "tools"] },
   "tenant-cache": { section: "data", title: "Tenant cache", description: "Refresh the local Graph data used by Chat.", keywords: ["graph", "refresh", "rows"] },
   "local-reset": { section: "data", title: "Reset OpenAdminOS", description: "Remove all local data and sign-ins, then start again at first run.", keywords: ["reset", "wipe", "uninstall", "remove", "sign out", "keychain", "start over"] },
