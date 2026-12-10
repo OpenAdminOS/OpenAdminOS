@@ -12,6 +12,10 @@ import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
 import { DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { readModelFitContextWindow } from "./model-fit-context.js";
+import { LLAMA_BUILD } from "./machines/llama-release.js";
+import { inspectMachineGguf } from "./machines/gguf.js";
+import { createMachinesCapture } from "./machines/capture.js";
+import { pairingQrDataUrl } from "@openadminos/connector-whatsapp-web";
 import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
 import { supportedChatLocale, type ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
@@ -78,7 +82,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
-import { arch as osArch, release as osRelease, tmpdir } from "node:os";
+import { arch as osArch, networkInterfaces, release as osRelease, tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join, resolve, win32 } from "node:path";
 import { AppStateStore, TENANT_CLOSING_REASON } from "./state.js";
@@ -258,6 +262,8 @@ const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
+const machinesCapture = isScreenshotCaptureLaunch ? process.env.OPENADMINOS_MACHINES_CAPTURE : undefined;
+const machinesFixture = machinesCapture === "after" ? createMachinesCapture() : undefined;
 const captureConsentModel = "claude-sonnet-5";
 const isHardenerSettingsCapture = process.env.OPENADMINOS_HARDENER_SETTINGS_CAPTURE === "1";
 const isHardenerUndoCapture = process.env.OPENADMINOS_HARDENER_UNDO_CAPTURE === "1";
@@ -764,6 +770,14 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (isFirstRunCapture) {
     seedFirstRunCaptureState(userDataDir);
+    return;
+  }
+  if (machinesCapture) {
+    mkdirSync(userDataDir, { recursive: true });
+    writeFileSync(join(userDataDir, "state.json"), JSON.stringify({
+      activeProviderId: "ollama", providerChosenByUser: true,
+      automaticNetworkRequestsEnabled: false, registryInstallCountsEnabled: false,
+    }));
     return;
   }
   mkdirSync(userDataDir, { recursive: true });
@@ -2176,6 +2190,79 @@ async function runScreenshotCapture(): Promise<void> {
 
   window.show();
   window.focus();
+  if (machinesCapture) {
+    window.setContentSize(1440, 900);
+    window.webContents.setZoomFactor(1);
+    await window.webContents.executeJavaScript(`localStorage.setItem("openadminos:appearance:v1", "dark");
+      window.dispatchEvent(new StorageEvent("storage", { key: "openadminos:appearance:v1" }));`);
+  }
+  if (machinesCapture === "before") {
+    await runScreenshotCaptureStep(window, { kind: "route", route: "/settings/providers", waitFor: ["Refresh providers"], reducedMotion: true });
+    await window.webContents.executeJavaScript(`if (innerWidth !== 1440 || innerHeight !== 900) {
+      throw new Error("Unexpected Machines baseline viewport.");
+    } document.activeElement?.blur();`);
+    await writeWindowScreenshot(window, join(screenshotCaptureOutDir, "01-before.png"));
+    app.exit(0);
+    return;
+  }
+  if (machinesFixture) {
+    await runScreenshotCaptureStep(window, {
+      kind: "route", route: "/settings/local-models", waitFor: ["No paired machines"], reducedMotion: true,
+    });
+    const shot = async (slug: string, text: string, click?: string, pool = false) => {
+      await window.webContents.executeJavaScript(`(async () => {
+        const section = document.querySelector("#settings-section-local-models");
+        const until = performance.now() + 10000;
+        const wait = async (predicate) => {
+          while (performance.now() < until) {
+            const value = predicate();
+            if (value) return value;
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          throw new Error("Machine fixture did not reach " + ${JSON.stringify(slug)});
+        };
+        const click = ${JSON.stringify(click ?? null)};
+        if (click) (await wait(() => [...section.querySelectorAll("button:not(:disabled)")].find(button =>
+          button.matches(click) || button.textContent.trim() === click))).click();
+        await wait(() => section.innerText.includes(${JSON.stringify(text)}));
+        if (${JSON.stringify(slug)} === "03-sharing") await (await wait(() => section.querySelector('img[alt="Pairing token QR code"]'))).decode();
+        const panel = [...section.querySelectorAll("h4")].find(node => node.textContent.startsWith("Run a model"));
+        if (${pool} && panel) {
+          const scroll = section.closest(".app-page-body");
+          scroll.scrollBy(0, Math.max(0, panel.parentElement.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom + 20));
+        } else {
+          section.scrollIntoView({ block: "start" });
+        }
+        document.activeElement?.blur();
+        if (innerWidth !== 1440 || innerHeight !== 900) throw new Error("Unexpected Machines capture viewport.");
+      })()`);
+      await writeWindowScreenshot(window, join(screenshotCaptureOutDir, `${slug}.png`));
+    };
+    await shot("02-empty", "No paired machines");
+    await shot("03-sharing", "Create new token", '[role="switch"]');
+    machinesFixture.showWorkers();
+    await window.webContents.executeJavaScript(`(async () => {
+      const section = document.querySelector("#settings-section-local-models");
+      const until = performance.now() + 10000;
+      while (performance.now() < until) {
+        const choices = [...section.querySelectorAll('input[type="checkbox"]')];
+        if (choices.length === 2) {
+          for (const choice of choices) choice.click();
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error("The paired fixture did not show two workers.");
+    })()`);
+    await shot("04-capacity", "74 GB usable across 3 machines");
+    await window.webContents.executeJavaScript(`[...document.querySelector("#settings-section-local-models").querySelectorAll("button")]
+      .find(button => button.textContent.trim() === "Choose GGUF file").click()`);
+    await shot("05-pool-running", "This machine, studio-pc, mac-mini", "Start", true);
+    machinesFixture.dropWorker();
+    await shot("06-worker-dropped", "studio-pc stopped responding", undefined, true);
+    app.exit(0);
+    return;
+  }
   if (isDeviceControlCapture) {
     await captureDeviceControlScreenshots(window, screenshotCaptureOutDir);
     app.exit(0);
@@ -6382,7 +6469,7 @@ async function createWindow({
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
     minWidth: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 680 : isFirstRunCapture
+    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture || machinesCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
@@ -6431,7 +6518,7 @@ async function createWindow({
       nodeIntegration: false,
       sandbox: true,
       devTools: !app.isPackaged,
-      ...((isRedactionCapture || isDeviceControlCapture) ? { backgroundThrottling: false } : {}),
+      ...((isRedactionCapture || isDeviceControlCapture || machinesCapture) ? { backgroundThrottling: false } : {}),
       webviewTag: false,
     },
   });
@@ -8051,25 +8138,50 @@ function registerIpcHandlers() {
     handleTrusted(() => store.refreshRetrievalIndex()),
   );
   ipcMain.handle("openadminos:list-machines", handleTrusted(() => store.machinesService.list()));
+  ipcMain.handle("openadminos:list-machine-addresses", handleTrusted(() =>
+    machinesFixture?.listMachineAddresses() ?? Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
+      (entries ?? []).filter(entry => !entry.internal &&
+        // Link-local IPv6 requires a zone ID that the pairing token cannot carry.
+        !(entry.family === "IPv6" && entry.scopeid > 0),
+      ).map(({ address, family }) => ({ name, address, family })),
+    ).sort((a, b) => a.family.localeCompare(b.family))));
+  ipcMain.handle("openadminos:pick-machine-pool-model", handleTrusted(async event => {
+    if (machinesFixture) return machinesFixture.pickMachinePoolModel();
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      title: "Choose a GGUF model",
+      properties: ["openFile"],
+      filters: [{ name: "GGUF model", extensions: ["gguf"] }],
+    };
+    const result = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options));
+    const path = result.filePaths[0];
+    return result.canceled || !path ? null : inspectMachineGguf(path, true);
+  }));
   ipcMain.handle("openadminos:start-machine-pool", handleTrusted((_event, input: unknown) => {
     if (!isPlainRecord(input) || typeof input.modelPath !== "string" || input.modelPath.length > 32_767 ||
         !Array.isArray(input.machineIds) || input.machineIds.length > 64 ||
         !input.machineIds.every((id: unknown) => typeof id === "string" && /^[0-9a-f-]{36}$/.test(id))) {
       throw new Error("Choose a local GGUF file and paired machines, then try again.");
     }
-    return store.startMachinePool({ modelPath: input.modelPath, machineIds: input.machineIds });
+    return machinesFixture?.startMachinePool() ?? store.startMachinePool({ modelPath: input.modelPath, machineIds: input.machineIds });
   }));
-  ipcMain.handle("openadminos:stop-machine-pool", handleTrusted(() => store.machinePool.stop()));
-  ipcMain.handle("openadminos:get-machine-pool-status", handleTrusted(() => store.machinePool.getStatus()));
-  ipcMain.handle("openadminos:get-machines-status", handleTrusted(() => store.machinesService.status()));
+  ipcMain.handle("openadminos:stop-machine-pool", handleTrusted(() => machinesFixture?.stopMachinePool() ?? store.machinePool.stop()));
+  ipcMain.handle("openadminos:get-machine-pool-status", handleTrusted(() => machinesFixture?.getMachinePoolStatus() ?? store.machinePool.getStatus()));
+  ipcMain.handle("openadminos:get-machines-status", handleTrusted(async () => machinesFixture?.getMachinesStatus() ?? ({
+    ...await store.machinesService.status(), appVersion: app.getVersion(), llamaBuild: LLAMA_BUILD,
+  })));
   ipcMain.handle("openadminos:enable-machine-sharing", handleTrusted((_event, input: unknown) => {
     if (!isPlainRecord(input) || typeof input.host !== "string" || input.host.length > 253) {
       throw new Error("Enter a local network address or hostname, then turn on sharing again.");
     }
-    return store.machinesService.enable(input.host);
+    return machinesFixture?.enableMachineSharing() ?? store.machinesService.enable(input.host);
   }));
-  ipcMain.handle("openadminos:disable-machine-sharing", handleTrusted(() => store.machinesService.disable()));
-  ipcMain.handle("openadminos:create-machine-pairing-token", handleTrusted(() => store.machinesService.issueToken()));
+  ipcMain.handle("openadminos:disable-machine-sharing", handleTrusted(() => machinesFixture?.disableMachineSharing() ?? store.machinesService.disable()));
+  ipcMain.handle("openadminos:create-machine-pairing-token", handleTrusted(async () => {
+    if (machinesFixture) return machinesFixture.createMachinePairingToken();
+    const pairing = await store.machinesService.issueToken();
+    return { ...pairing, qrDataUrl: await pairingQrDataUrl(pairing.token) };
+  }));
   ipcMain.handle("openadminos:add-machine-from-token", handleTrusted((_event, token: unknown) => {
     if (typeof token !== "string" || token.length > 384) {
       throw new Error("Copy a new token from Share this machine, then try again.");

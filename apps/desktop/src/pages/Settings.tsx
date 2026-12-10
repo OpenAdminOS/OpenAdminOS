@@ -103,6 +103,7 @@ import {
 } from "../copy";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
+import { MachinesSettings } from "./MachinesSettings";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
@@ -128,6 +129,7 @@ interface DriftRetentionDraft {
 function settingsSectionIcon(section: SettingsSectionId) {
   switch (section) {
     case "providers": return <IconCloud size={14} />;
+    case "local-models": return <IconHardDrive size={14} />;
     case "data": return <IconHardDrive size={14} />;
     case "chat": return <IconChat size={14} />;
     case "nova": return <IconMicrophone size={14} />;
@@ -493,6 +495,9 @@ export default function Settings() {
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
               />
+            </SettingsPageSection>
+            <SettingsPageSection id="local-models" visible={visibleSectionIds.has("local-models")} query={settingsQuery}>
+              <MachinesSettings policy={state.managedPolicy} />
             </SettingsPageSection>
             <SettingsPageSection id="data" visible={visibleSectionIds.has("data")} query={settingsQuery}>
               <DataSettingsSection />

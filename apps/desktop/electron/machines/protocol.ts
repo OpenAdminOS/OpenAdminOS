@@ -17,7 +17,8 @@ export function localHardware(): MachineHardware {
   return {
     totalMemoryBytes: totalmem(),
     unifiedMemory: platform() === "darwin" && arch() === "arm64",
-    // TODO(ugur): populate GPUs from the local model explorer hardware probe once it lands
+    // TODO(ugur): after PR #325 merges, populate GPUs from its HardwareProfile probe
+    // and use assessModelFit and modelMemoryBudgets for fit and usable memory.
     gpus: [],
   };
 }

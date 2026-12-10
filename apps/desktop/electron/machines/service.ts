@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os";
 import { createServer as createTlsServer, type TlsOptions, type TLSSocket } from "node:tls";
 
 import type { MachineHello, MachinePairingToken, MachineRecord, MachinesStatus } from "@openadminos/agent-sdk";
+import { MACHINE_SHARING_BLOCKED } from "@openadminos/agent-sdk";
 import {
   encodeMachineToken, MACHINE_PING_INTERVAL_MS, MACHINE_PING_MISSES, MACHINE_TOKEN_LIFETIME_MS,
   machineFailureCopy, machineHealth, parseMachineToken, validMachineHost, validMachineSecret,
@@ -25,7 +26,6 @@ const LOOPBACK = "127.0.0.1";
 const HEARTBEAT_TIMEOUT_MS = MACHINE_PING_INTERVAL_MS * MACHINE_PING_MISSES;
 const TOKEN_FAILURE = machineFailureCopy({ kind: "token-expired" });
 const PAIR_FAILURE = "The pairing secret was refused. Copy a new token from Share this machine, then try again.";
-const SHARING_BLOCKED = "Your organization's policy blocks sharing this machine. Ask IT to change the policy before turning on sharing.";
 const MAX_CONNECTIONS = 64;
 const MAX_RECORDS = 64;
 
@@ -170,7 +170,7 @@ export class MachinesService {
   async enable(host: string): Promise<MachinesStatus> {
     await this.start();
     await this.exclusive(async () => {
-      if (!this.host.sharingAllowed()) throw new Error(SHARING_BLOCKED);
+      if (!this.host.sharingAllowed()) throw new Error(MACHINE_SHARING_BLOCKED);
       if (!validMachineHost(host)) throw new Error("Enter a local network address or hostname, then try again.");
       if (this.listener && this.config.share?.host === host) return;
       if (this.listener) throw new Error("Turn off Share this machine before changing its network address.");
@@ -204,7 +204,7 @@ export class MachinesService {
     await this.start();
     return this.exclusive(async () => {
       const now = this.now();
-      if (!this.host.sharingAllowed()) throw new Error(SHARING_BLOCKED);
+      if (!this.host.sharingAllowed()) throw new Error(MACHINE_SHARING_BLOCKED);
       const share = this.config.share;
       if (!this.listener || !share) throw new Error("Turn on Share this machine before creating a pairing token.");
       if (this.config.peers.some(peer => peer.role === "coordinator")) {
