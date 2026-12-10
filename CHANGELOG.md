@@ -5,6 +5,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ## [Unreleased]
 
 - Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
+- Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.

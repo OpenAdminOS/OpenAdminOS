@@ -112,6 +112,8 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
 
   if (!provider.isLocal || !api?.getLocalModelRecommendations || !api.startLocalModelAction || !api.cancelLocalModelAction) return null;
   const { startLocalModelAction, cancelLocalModelAction } = api;
+  const ollamaNotInstalled = provider.status === "not-installed" && !provider.installed;
+  const providerError = error ?? (ollamaNotInstalled ? undefined : snapshot?.ollamaError);
   const hardware = snapshot?.hardware;
   const installed = snapshot?.installed ?? {};
   const measuredDecodeTps = Object.fromEntries(Object.entries(installed).map(([ref, tag]) => [ref, tag.measurement?.decodeTps]));
@@ -166,7 +168,9 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
                   })}>Use in Chat</Button>
               </>
             ) : (
-              <Button size="sm" variant="secondary" onClick={() => void run(() => startLocalModelAction(ref, "download"))}>Download</Button>
+              <Button size="sm" variant="secondary" disabled={ollamaNotInstalled}
+                aria-describedby={ollamaNotInstalled ? "ollama-not-installed" : undefined}
+                onClick={() => void run(() => startLocalModelAction(ref, "download"))}>Download</Button>
             )}
           </div>
         </div>
@@ -188,7 +192,8 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
       </div>
       {hardware ? <DeviceDetails hardware={hardware} /> : checking ? <p role="status">{modelCopy.detecting}</p> : null}
       <p className="my-2 text-[var(--color-text-muted)]">{modelCopy.trust}</p>
-      {error || snapshot?.ollamaError ? <p role="alert" className="mb-2 text-[var(--color-danger)]">{error ?? snapshot?.ollamaError}</p> : null}
+      {ollamaNotInstalled ? <p id="ollama-not-installed" role="alert" className="mb-2 text-[var(--color-danger)]">{modelCopy.ollamaNotInstalled}</p> : null}
+      {providerError ? <p role="alert" className="mb-2 text-[var(--color-danger)]">{providerError}</p> : null}
       {hardware && !recommended.length ? <p className="my-2">{modelCopy.noModels}</p> : null}
       {recommended.length ? <ul>{recommended.map(content)}</ul> : null}
       {other.length ? <><h4 className="my-2 font-medium">{modelCopy.otherModels}</h4><ul>{other.map(content)}</ul></> : null}

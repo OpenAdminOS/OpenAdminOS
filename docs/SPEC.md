@@ -731,6 +731,9 @@ multiplied by 0.7 with a 0.6 to 0.8 range. MoE uses the active parameter ratio
 to approximate weight reads, and CPU offload uses a separate RAM bandwidth
 term with a 0.5 factor.
 
+On Windows, the RAM speed probe gives PowerShell up to 10 seconds for a cold
+start and reports when the command times out.
+
 OpenAdminOS starts downloads through each runtime’s own API. Ollama pulls
 from registry.ollama.ai. After a successful download the desktop rechecks the
 provider, then runs calibration with a fixed synthetic text prompt. Calibration
@@ -740,6 +743,10 @@ digest. Passive speed updates from real use and a managed-policy key,
 `modelDownloads`, are planned for later slices. Existing model selection policy
 applies to Use in Chat. Hardware profiling, model measurements and download
 progress have no telemetry.
+
+A missing Ollama installation leaves the device details and estimates visible.
+Settings disables downloads and shows where to install Ollama and how to
+refresh providers.
 
 #### Prompt size preflight for agent runs (2026-11-19)
 

@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { appleMemoryBandwidth, nvidiaMemoryBandwidth, type HardwareProfile, type HardwareReading } from "@openadminos/agent-sdk";
 
-type Command = (file: string, args: string[]) => Promise<string>;
+type Command = (file: string, args: string[], timeout?: number) => Promise<string>;
 const exec = promisify(execFile);
-const runCommand: Command = async (file, args) =>
-  (await exec(file, args, { timeout: 2_500, windowsHide: true, maxBuffer: 256 * 1024 })).stdout.trim();
+const runCommand: Command = async (file, args, timeout = 2_500) =>
+  (await exec(file, args, { timeout, windowsHide: true, maxBuffer: 256 * 1024 })).stdout.trim();
 
 export interface HardwareProbeInputs {
   platform?: NodeJS.Platform;
@@ -31,9 +31,11 @@ async function read<T>(source: string, input: () => T | Promise<T | undefined> |
     const value = await input();
     if (value !== undefined) return { value, source };
   } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (code === "ENOENT") return { source: `${source} was unavailable.` };
-    if (error && typeof error === "object" && "killed" in error && error.killed) return { source: `${source} timed out.` };
+    const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string } | undefined;
+    if (failure?.code === "ENOENT") return { source: `${source} was unavailable.` };
+    if (failure?.code === "ETIMEDOUT" || failure?.killed || failure?.signal === "SIGTERM") {
+      return { source: `${source} timed out.` };
+    }
   }
   return { source: `${source} did not return a usable reading.` };
 }
@@ -128,7 +130,7 @@ export async function probeHardware(inputs: HardwareProbeInputs = {}): Promise<H
       }) : undefined,
       platform === "win32" ? read("Get-CimInstance Win32_PhysicalMemory (slowest configured transfer rate, up to two channels estimated)", async () =>
         windowsRamBandwidth(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-          "Get-CimInstance Win32_PhysicalMemory | Select-Object ConfiguredClockSpeed | ConvertTo-Json -Compress"]))) : undefined,
+          "Get-CimInstance Win32_PhysicalMemory | Select-Object ConfiguredClockSpeed | ConvertTo-Json -Compress"], 10_000))) : undefined,
     ]);
     if (memory) ramBytes = memory.value ? memory : { ...ramBytes, source: `${memory.source} OS total memory fallback` };
     if (bandwidth) ramBandwidthGBps = bandwidth;

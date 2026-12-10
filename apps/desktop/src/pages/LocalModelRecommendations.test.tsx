@@ -21,6 +21,8 @@ function setup(options: {
   isLocal?: boolean;
   managedPolicy?: ManagedPolicyStatus;
   models?: string[];
+  status?: typeof ollama.status;
+  installed?: boolean;
 } = {}) {
   let listener: ((snapshot: LocalModelSnapshot) => void) | undefined;
   const snapshot = options.snapshot ?? { revision: 1, hardware, activity: {}, installed: {} };
@@ -31,7 +33,10 @@ function setup(options: {
       return () => { listener = undefined; };
     }),
   }, createMockAppState({
-    providers: [{ ...ollama, isLocal: options.isLocal ?? true, models: options.models ?? [], status: "connected" }],
+    providers: [{
+      ...ollama, isLocal: options.isLocal ?? true, models: options.models ?? [],
+      status: options.status ?? "connected", installed: options.installed,
+    }],
     ...(options.managedPolicy ? { managedPolicy: options.managedPolicy } : {}),
   }));
   renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
@@ -75,6 +80,35 @@ describe("local model recommendations in Settings", () => {
     } });
     const view = await card();
     expect(await view.findByText(/8.5 GB unified memory · about 3.8 GB usable for models/)).toBeVisible();
+  });
+
+  it.each([
+    { installed: false, label: "Not installed", message: "Ollama is not installed. Install it from ollama.com/download, then refresh providers." },
+    { installed: true, label: "Installed, not running", message: "Ollama is not responding. Start the Ollama app or run ollama serve, then try again." },
+  ])("keeps recommendations visible when Ollama is $label", async ({ installed, label, message }) => {
+    const { bridge } = setup({
+      status: "not-installed",
+      installed,
+      snapshot: {
+        revision: 1, hardware, activity: {}, installed: {},
+        ollamaError: "Ollama is not responding. Start the Ollama app or run ollama serve, then try again.",
+      },
+    });
+    const view = await card();
+    const row = await modelRow();
+    expect(screen.getByText(label, { exact: true })).toBeVisible();
+    expect(view.getByRole("alert")).toHaveTextContent(message);
+    expect(view.getByText(/Apple M5 · 24 GB unified memory/)).toBeVisible();
+    expect(row.getByText(/tok\/s est/)).toBeVisible();
+    const download = row.getByRole("button", { name: "Download" });
+    if (installed) {
+      expect(download).toBeEnabled();
+    } else {
+      expect(download).toBeDisabled();
+      expect(download).toHaveAccessibleDescription(message);
+      await userEvent.click(download);
+      expect(bridge.startLocalModelAction).not.toHaveBeenCalled();
+    }
   });
 
   it("makes unknown GPU, bandwidth and disk explicit", async () => {

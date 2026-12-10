@@ -13,6 +13,7 @@ export const modelCopy = {
   checking: "Preparing download",
   noModels: "No catalog model meets the recommendation criteria on this device.",
   otherModels: "Other catalog models on this device",
+  ollamaNotInstalled: "Ollama is not installed. Install it from ollama.com/download, then refresh providers.",
   speedUnknown: "Speed unknown on this hardware. Measure it after download.",
   installed: "Installed",
   notRated: "Not rated for admin tasks",

@@ -80,6 +80,38 @@ test("Linux falls back to the home volume and caches the probe until measured ag
   assert.equal(statCalls, 4);
 });
 
+test("Windows RAM bandwidth allows a slow PowerShell cold start", async () => {
+  const coldStartMs = 4_000;
+  const profile = await probeHardware({
+    ...base, platform: "win32",
+    run: async (file, _args, timeout = 2_500) => {
+      if (file !== "powershell.exe") {
+        assert.equal(timeout, 2_500);
+        return "NVIDIA GeForce RTX 4090, 24564";
+      }
+      if (coldStartMs > timeout) throw Object.assign(new Error(), { killed: true });
+      assert.equal(timeout, 10_000);
+      return '[{"ConfiguredClockSpeed":5600},{"ConfiguredClockSpeed":5600}]';
+    },
+  });
+  assert.equal(profile.gpu.kind, "discrete");
+  assert.equal(profile.ramBandwidthGBps.value, 89.6);
+});
+
+for (const failure of [{ killed: true }, { signal: "SIGTERM" }, { code: "ETIMEDOUT" }]) {
+  test(`Windows RAM bandwidth reports a PowerShell timeout with ${Object.keys(failure)[0]}`, async () => {
+    const profile = await probeHardware({
+      ...base, platform: "win32",
+      run: async (file) => {
+        if (file === "powershell.exe") throw Object.assign(new Error(), failure);
+        return "";
+      },
+    });
+    assert.equal(profile.ramBandwidthGBps.value, undefined);
+    assert.match(profile.ramBandwidthGBps.source, /timed out/);
+  });
+}
+
 test("timeout and malformed command output give sourced unknown readings", async () => {
   const profile = await probeHardware({
     ...base, platform: "win32",
