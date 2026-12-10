@@ -1,5 +1,7 @@
+import { access } from "node:fs/promises";
 import { request } from "node:http";
-import { arch, hostname, platform, totalmem } from "node:os";
+import { arch, hostname, networkInterfaces, platform, totalmem } from "node:os";
+import { join } from "node:path";
 
 import type { MachineHardware, MachineHello, MachineModelServer } from "@openadminos/agent-sdk";
 
@@ -30,13 +32,25 @@ function ready(port: number, path: string): Promise<boolean> {
   });
 }
 
-export async function localHello(appVersion: string): Promise<MachineHello> {
+async function localWifi(address: string | undefined): Promise<boolean | undefined> {
+  // TODO(ugur): use a portable interface type once the hardware probe can report it.
+  if (!address || platform() !== "linux") return undefined;
+  const iface = Object.entries(networkInterfaces()).find(([, entries]) =>
+    entries?.some(entry => entry.address === address.replace(/^::ffff:/, "")));
+  if (!iface) return undefined;
+  if (await access(join("/sys/class/net", iface[0], "wireless")).then(() => true, () => false)) return true;
+  // A virtual interface (including a tailnet) cannot report the physical link type.
+  return access(join("/sys/class/net", iface[0], "device")).then(() => false, () => undefined);
+}
+
+export async function localHello(appVersion: string, llamaBuild: string | null = null, address?: string): Promise<MachineHello> {
   const servers = Object.entries(MODEL_TARGETS) as [MachineModelServer, { port: number; path: string }][];
   const checks = await Promise.all(servers.map(async ([name, { port, path }]) =>
     await ready(port, path) ? [name] : []));
+  const wifi = await localWifi(address);
   return {
-    name: hostname().slice(0, 128), os: platform(), appVersion, llamaBuild: null,
-    hardware: localHardware(), readyServers: checks.flat(),
+    name: hostname().slice(0, 128), os: platform(), appVersion, llamaBuild,
+    hardware: localHardware(), readyServers: checks.flat(), ...(wifi !== undefined ? { wifi } : {}),
   };
 }
 
@@ -57,6 +71,7 @@ export function parseHello(value: unknown): MachineHello {
   const hardware = hello?.hardware;
   if (!hello || !label(hello.name) || !label(hello.os) || !label(hello.appVersion) ||
     (hello.llamaBuild !== null && !label(hello.llamaBuild)) ||
+    (hello.wifi !== undefined && typeof hello.wifi !== "boolean") ||
     !hardware || !bytes(hardware.totalMemoryBytes) || typeof hardware.unifiedMemory !== "boolean" ||
     !Array.isArray(hardware.gpus) || hardware.gpus.length > 32 ||
     !hardware.gpus.every(gpu => gpu && label(gpu.name) && bytes(gpu.vramBytes)) ||
@@ -70,5 +85,6 @@ export function parseHello(value: unknown): MachineHello {
       gpus: hardware.gpus.map(({ name, vramBytes }) => ({ name, vramBytes })),
     },
     readyServers: [...hello.readyServers],
+    ...(hello.wifi !== undefined ? { wifi: hello.wifi } : {}),
   };
 }

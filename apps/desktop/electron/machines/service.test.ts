@@ -13,7 +13,7 @@ import { createMachineIdentity, loadMachineIdentity } from "./identity.js";
 import { MachinesService, type MachinesConfig } from "./service.js";
 import { connectMachine, listen, MACHINE_ALPN, PAIRING_ALPN, readFrame, writeFrame } from "./transport.js";
 
-function machine(name: string, opts: { rpc?: number; allowed?: () => boolean } = {}) {
+function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; stopRpc?: () => void } = {}) {
   const identity = createMachineIdentity();
   let time = Date.now();
   let config: MachinesConfig = { peers: [], revoked: [] };
@@ -28,6 +28,7 @@ function machine(name: string, opts: { rpc?: number; allowed?: () => boolean } =
     identity: async () => identity, hello: async () => hello,
     sharingAllowed: opts.allowed ?? (() => true), port: 0,
     now: () => time, rpcPort: () => opts.rpc,
+    ...(opts.rpc ? { startRpc: async () => undefined, stopRpc: opts.stopRpc } : {}),
   });
   return { service, identity, hello, advance: (ms: number) => { time += ms; } };
 }
@@ -113,15 +114,18 @@ test("TLS worker gates application traffic by pin and tokens are single use, exp
 });
 
 test("loopback tunnel forwards bytes, closes on revocation and preserves peer records on restart", { timeout: 18_000 }, async t => {
-  // Use the reserved RPC slot with an app-owned ephemeral port to avoid a fixed-port dependency.
+  // Use an app-owned ephemeral stand-in for the lazily launched RPC child.
+  let connected = 0;
   const endpoint = createServer({ allowHalfOpen: true }, socket => {
+    connected++;
     let chunks = "";
     socket.on("data", chunk => { chunks += chunk.toString(); });
     socket.on("end", () => socket.end(`echo ${chunks}`));
   });
   t.after(() => { endpoint.close(); });
   const rpc = await listen(endpoint, "127.0.0.1", 0);
-  const workerHost = machine("worker", { rpc });
+  let stopped = 0;
+  const workerHost = machine("worker", { rpc, stopRpc: () => { stopped++; } });
   const worker = workerHost.service();
   const coordinatorHost = machine("coordinator");
   const coordinator = coordinatorHost.service();
@@ -148,14 +152,17 @@ test("loopback tunnel forwards bytes, closes on revocation and preserves peer re
   const chunks: Buffer[] = [];
   for await (const chunk of local) chunks.push(chunk);
   assert.equal(Buffer.concat(chunks).toString(), "echo local model bytes");
+  await until(async () => stopped === 1);
 
   const revokedStream = createConnection({ port: tunnel.port, host: "127.0.0.1" });
   t.after(() => revokedStream.destroy());
   await once(revokedStream, "connect");
   const streamClosed = once(revokedStream, "close");
   revokedStream.write("more bytes");
+  await until(async () => connected === 2);
   await restartedWorker.remove(record.id);
   await streamClosed;
+  await until(async () => stopped === 2);
   await until(async () => (await restarted.list()).length === 0);
   await assert.rejects(restarted.openTunnel(record.id, "rpc"), /not paired/);
   const refused = createConnection({ port: tunnel.port, host: "127.0.0.1" });

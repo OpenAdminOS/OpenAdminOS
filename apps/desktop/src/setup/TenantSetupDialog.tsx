@@ -1,3 +1,4 @@
+import { machineTrustDetail } from "@openadminos/agent-sdk";
 import { promptsGoTo } from "../copy";
 import { useMemo, useState } from "react";
 import { Avatar } from "../components/Avatar";
@@ -1196,7 +1197,7 @@ function ProviderStep({
               variant={selected.isLocal ? "local" : "hosted"}
               title={selected.isLocal ? "Local provider selected" : "Hosted provider selected"}
             >
-              {selected.isLocal
+              {selected.id === "machines" ? machineTrustDetail(selected) : selected.isLocal
                 ? "Tenant data and prompts stay on this device while this endpoint remains local."
                 : `${promptsGoTo(selected, true)} after the normal hosted-provider confirmation.`}
             </TrustBanner>

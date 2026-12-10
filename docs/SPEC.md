@@ -3307,6 +3307,8 @@ Rules: no unauthenticated port. llama.cpp and the workers' model servers bind on
 
 Link binds the worker to a selected local interface on TCP 8093. Pairing uses bracketed IPv6 addresses and a separate TLS application protocol. Normal worker handshakes trust only exact enrolled coordinator certificates. Both peers check the fingerprints before accepting control or tunnel frames. Link reserves 2 GiB per machine for the OS and counts discrete GPU memory separately from RAM. It measures round trips on the control channel and checks model readiness with loopback model-list requests. Removal cuts access immediately on the removing machine. The other machine receives the authenticated revocation when the link is available again. A worker that removes its coordinator must be reachable with sharing on to deliver that notice.
 
+Inference pins llama.cpp b13146 for Windows x64 Vulkan, macOS arm64 Metal and Linux x64 Vulkan. It verifies the official archive before extracting it into app data on demand. Your machines is explicitly selected. Routed model IDs use the pair UUID and runtime as the prefix, so renames and duplicate machine names cannot change the destination. The app displays machine names separately. The Preview pool uses the GGUF filename as its display label and waits for the server to report ready. Linux reports Wi-Fi when the worker can identify the physical interface. For unknown interfaces the pool shows the wired-network recommendation and applies the same under-5-ms gate.
+
 ### Desktop renderer security
 
 The Electron renderer runs with `contextIsolation: true`, `nodeIntegration:

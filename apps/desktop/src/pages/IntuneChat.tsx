@@ -1,7 +1,7 @@
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
-import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isRemoteBackedModel, providerForModel, resolveRunModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isRemoteBackedModel, machineTrustDetail, providerForModel, resolveRunModel } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -2910,12 +2910,14 @@ function ComposerPrivacy({ boundary, provider, hasOrganization }: {
   const panelId = useId();
   const { toolHostsNote, ...modelBoundary } = boundary;
   const hosted = modelBoundary.kind === "hosted";
-  const summary = hosted
+  const paired = provider?.id === "machines";
+  const summary = hosted || paired
     ? modelBoundary.label
     : toolHostsNote ? "Local model · Tool queries can leave this device" : "Local model · Processing stays on this device";
   const modelDetail = hosted
     ? hostedComposerSentence(modelBoundary, provider, hasOrganization)
-    : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
+    : paired ? machineTrustDetail(provider)
+      : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
   const locationDetail = hosted && provider ? providerDataLocationDetail(provider) : undefined;
   const detailsLabel = hosted && toolHostsNote ? "Tool & privacy details" : "Privacy details";
 

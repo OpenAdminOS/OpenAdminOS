@@ -11,6 +11,7 @@ const PROVIDERS: Record<ProviderId, true> = {
   "apple-foundation": true,
   "lm-studio": true,
   lemonade: true,
+  machines: true,
   anthropic: true,
   openai: true,
   "azure-openai": true,
@@ -28,7 +29,8 @@ describe("ProviderLogo", () => {
       const { container, unmount } = render(<ProviderLogo provider={id} />);
       const mark = container.querySelector(`[data-provider-logo='${id}']`)!;
       expect(mark, id).toHaveAttribute("data-kind", "logo");
-      expect(mark.querySelector("img")?.getAttribute("src"), id).toBeTruthy();
+      if (id === "machines") expect(mark.querySelector("svg"), id).toBeTruthy();
+      else expect(mark.querySelector("img")?.getAttribute("src"), id).toBeTruthy();
       unmount();
     }
     expect(providerLogoKind("someday-provider")).toBe("neutral");

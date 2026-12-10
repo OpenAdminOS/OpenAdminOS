@@ -102,6 +102,8 @@ Including `ollama` in `allowedProviders` also allows Ollama Cloud models and ali
 
 To keep Ollama and exclude its cloud models, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. Include `defaultModel` in `lock` if you set that list. The lock pins the model name, so keep that name backed by a local model. To exclude Ollama entirely, leave `ollama` out of `allowedProviders`.
 
+Leave `machines` out of `allowedProviders` to block inference on paired machines. Set `allowMachineSharing` to `false` to block this device from serving as a worker.
+
 ### Privacy
 
 Set `"automaticNetworkRequests": "off"` to turn off the requests listed above.

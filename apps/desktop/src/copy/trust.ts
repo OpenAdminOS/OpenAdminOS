@@ -1,4 +1,4 @@
-import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
+import { machineTrustDetail, machineTrustLabel, OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
 
 export interface TrustScope {
   tenantNames: string[];
@@ -12,7 +12,7 @@ export interface TrustAttachments {
 }
 
 export interface TrustCopyInput {
-  provider?: Pick<ProviderSummary, "name" | "isLocal"> & Partial<Pick<ProviderSummary, "id">>;
+  provider?: Pick<ProviderSummary, "name" | "isLocal"> & Partial<Pick<ProviderSummary, "id" | "remoteMachines" | "machinePoolSelected">>;
   /** No organization is active: no tenant context exists to send. */
   noTenant?: boolean;
   model?: string;
@@ -199,6 +199,18 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
     };
   }
 
+  if (input.provider.id === "machines") {
+    const boundary = machineTrustDetail(input.provider);
+    return {
+      strip: machineTrustLabel(input.provider),
+      ...(toolHosts ? { toolHosts } : {}),
+      boundary,
+      confirmTitle: "Process context on your paired machines",
+      confirmBody: boundary,
+      storage: "Chat history and the Graph cache stay on this device.",
+      isLocal: true,
+    };
+  }
   if (input.provider.isLocal && input.noTenant) {
     return {
       strip: toolHosts ? `local model · ${toolHosts.strip}` : `local-only · ${LOCAL_PROMPTS_COPY}`,

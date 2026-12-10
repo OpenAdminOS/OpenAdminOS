@@ -24,6 +24,7 @@ export const PROVIDER_TOOL_NAMES: Readonly<Partial<Record<string, string>>> = {
   ollama: "Ollama",
   "lm-studio": "LM Studio",
   lemonade: "Lemonade",
+  machines: "Your machines",
   "apple-foundation": "Apple Intelligence",
   anthropic: "Claude Code",
   openai: "Codex",

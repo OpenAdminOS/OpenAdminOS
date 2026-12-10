@@ -1,4 +1,4 @@
-import { OLLAMA_CLOUD_NAME, activeModelProvider, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, activeModelProvider, machineTrustLabel, providerModelLabel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { MODEL_CHOICE_COPY, PROVIDER_TOOL_NAMES, promptsGoTo } from "../copy";
 import type { ModelScanOutcome, ModelScanProbe, ProviderId, ProviderSummary } from "../shared/openAdminOS";
 import { isProviderReady, providerCheckFailed } from "../shared/provider-detection";
@@ -42,7 +42,7 @@ export interface ChoiceOption {
   noRetry?: true;
 }
 
-const LOCAL_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation"];
+const LOCAL_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation", "machines"];
 const HOSTED_ORDER: readonly ProviderId[] = ["anthropic", "openai", "copilot", "gemini", "azure-openai"];
 const order = (id: ProviderId) => {
   const local = LOCAL_ORDER.indexOf(id);
@@ -92,7 +92,10 @@ export function optionsFromProbes(
     if (probe.where === "local") {
       const model = outcome && "providerId" in outcome && outcome.providerId === probe.providerId && chosenModel ? chosenModel : probe.models.find(isOpenAdmin8B) ?? probe.models[0];
       if (probe.ready) {
-        options.push({ providerId: probe.providerId, name, where: "local", whereLine: MODEL_CHOICE_COPY.localReady(modelDisplayName(model)), state: MODEL_CHOICE_COPY.ready, action: "open", ...(model ? { model } : {}) });
+        const whereLine = probe.providerId === "machines"
+          ? [model ? providerModelLabel(probe, model) : undefined, probe.facts[0]].filter(Boolean).join(" · ")
+          : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
+        options.push({ providerId: probe.providerId, name, where: "local", whereLine, state: MODEL_CHOICE_COPY.ready, action: "open", ...(model ? { model } : {}) });
       } else if (probe.summary === "Installed, not running" && probe.providerId === "lemonade") {
         // The scan names the command for this OS.
         options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localStartLemonade(probe.facts[0]), state: MODEL_CHOICE_COPY.notRunning, action: "rescan" });
@@ -176,7 +179,8 @@ export function optionsFromProviders(
     if (provider.isLocal) {
       if (ready) {
         const model = resolveProviderDefaultModel(provider, activeModelByProviderId).model;
-        options.push({ providerId: provider.id, name, where: "local", whereLine: MODEL_CHOICE_COPY.localReady(modelDisplayName(model)), state: MODEL_CHOICE_COPY.ready, action: "open", ...(model ? { model } : {}) });
+        const whereLine = provider.id === "machines" ? machineTrustLabel(provider) : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
+        options.push({ providerId: provider.id, name, where: "local", whereLine, state: MODEL_CHOICE_COPY.ready, action: "open", ...(model ? { model } : {}) });
       } else if (provider.status === "connected" && provider.id === "lm-studio") {
         // Running without a loaded model: the scan's recovery.
         options.push({ providerId: "lm-studio", name, where: "local", whereLine: MODEL_CHOICE_COPY.localLoadModel, state: MODEL_CHOICE_COPY.noModel, action: "rescan" });
