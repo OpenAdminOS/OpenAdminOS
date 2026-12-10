@@ -8703,7 +8703,6 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     };
   }
 
-  /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
   async ollamaModelManagementEndpoint(): Promise<string | undefined> {
     this.requireProviderAllowed("ollama");
     return (await this.providerTarget("ollama")).endpoint;
@@ -8730,6 +8729,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (this.scanResultsServed) this.modelScanProviders.set("ollama", summary);
   }
 
+  /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
   async providerDestination(providerId: ProviderId): Promise<string> {
     return (await this.providerTarget(providerId)).destination;
   }

@@ -15,7 +15,6 @@ export const modelCopy = {
   otherModels: "Other catalog models on this device",
   speedUnknown: "Speed unknown on this hardware. Measure it after download.",
   installed: "Installed",
-  noEstimateWithMeasurement: "Bandwidth is unknown, so speed could not be estimated.",
   notRated: "Not rated for admin tasks",
   policyProvider: "IT policy does not allow Ollama in Chat.",
   policyModel: "IT policy sets a different Ollama model.",
@@ -30,16 +29,20 @@ export const modelFitReason: Record<CatalogModelFitReason, string> = {
   memory: "The model exceeds the available memory budget at 16K context.",
   "memory-unknown": "Available model memory could not be determined.",
   "16k": "Fits at 16K context.",
-  "limited-context": "Supports less than the recommended 32K context.",
   headroom: "Less than 15% GPU memory headroom.",
   offload: "Requires CPU memory.",
   slow: "Estimated below 8 tok/s.",
+  "measured-slow": "Measured below 8 tok/s.",
   "speed-unknown": modelCopy.speedUnknown,
   "disk-unknown": "Free disk space could not be read.",
 };
 
 export const gb = (bytes: number) => `${(bytes / MODEL_GB).toLocaleString(undefined, { maximumFractionDigits: 2 })} GB`;
-export const memoryGb = (bytes: number) => `${(bytes / MODEL_GIB).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
+export const diskGb = (bytes: number) => `${(bytes / MODEL_GB).toLocaleString(undefined, { maximumFractionDigits: 0 })} GB`;
+export const memoryGb = (bytes: number) => {
+  const size = bytes / MODEL_GIB;
+  return `${size.toLocaleString(undefined, { maximumFractionDigits: size < 10 ? 1 : 0 })} GB`;
+};
 export const tps = (speed: number) => speed.toLocaleString(undefined, { maximumFractionDigits: speed < 10 ? 1 : 0 });
 
 export function speedExplanation(speed: ModelSpeedEstimate) {

@@ -37,7 +37,9 @@ test("uses the unified-memory working set and discrete GPU and RAM reserves", ()
 });
 
 test("distinguishes context, memory, disk, speed and CPU offload constraints", () => {
-  assert.deepEqual(assessModelFit({ ...qwen, maxContext: 4096 }, q4, profile).reasons, ["context-too-small"]);
+  const tooSmall = assessModelFit({ ...qwen, maxContext: 4096 }, q4, profile);
+  assert.equal(tooSmall.rating, "no");
+  assert.deepEqual(tooSmall.reasons, ["context-too-small"]);
   assert.deepEqual(assessModelFit(qwen, q4, { ...profile, freeDiskBytes: reading(1) }).reasons, ["disk"]);
   assert.equal(assessModelFit(qwen, q4, { ...profile, freeDiskBytes: reading(1) }, true).rating, "well");
   assert.deepEqual(assessModelFit(qwen, q4, { ...profile, ramBytes: reading(4 * MODEL_GIB) }).reasons, ["memory"]);
@@ -50,6 +52,31 @@ test("distinguishes context, memory, disk, speed and CPU offload constraints", (
   assert.equal(unknown.rating, "tight");
   assert.ok(unknown.reasons.includes("speed-unknown"));
   assert.equal(unknown.speed, undefined);
+});
+
+test("reports model context limits without lowering the fit rating", () => {
+  const pinned = assessModelFit(openAdmin, openAdmin.quants[0]!, profile);
+  assert.equal(pinned.rating, "well");
+  assert.equal(pinned.contextLimit, MODEL_MIN_CONTEXT);
+  assert.deepEqual(pinned.reasons, []);
+
+  const limited = assessModelFit({ ...qwen, maxContext: 24_576 }, q4, profile);
+  assert.equal(limited.rating, "well");
+  assert.equal(limited.contextLimit, 24_576);
+  assert.deepEqual(limited.reasons, []);
+});
+
+test("uses measured decode speed in place of a fast, slow, or unknown estimate", () => {
+  const slowMeasurement = assessModelFit(qwen, q4, profile, true, 7.9);
+  assert.equal(slowMeasurement.rating, "tight");
+  assert.deepEqual(slowMeasurement.reasons, ["measured-slow"]);
+
+  for (const bandwidthGBps of [reading(15), { source: "Unknown" }]) {
+    const hardware: HardwareProfile = { ...profile, gpu: { ...profile.gpu, bandwidthGBps } };
+    const fastMeasurement = assessModelFit(qwen, q4, hardware, true, 8);
+    assert.equal(fastMeasurement.rating, "well");
+    assert.deepEqual(fastMeasurement.reasons, []);
+  }
 });
 
 test("estimates dense, MoE, mixed GPU/CPU and CPU-only generation", () => {
@@ -75,7 +102,8 @@ test("picks the largest well-fitting quant and ranks evaluation, native tooling,
   const strict = [entry("no-tools", false, 1e9), entry("slower", true, 4e9), entry("faster", true, 3e9), openAdmin];
   const result = recommendLocalModels(profile, new Set(), strict);
   assert.deepEqual(result.map(({ model }) => model.id), [openAdmin.id, "faster", "slower"]);
-  assert.deepEqual(result[0]!.fit.reasons, ["16k"]);
+  assert.equal(result[0]!.fit.rating, "well");
+  assert.equal(result[0]!.fit.contextLimit, MODEL_MIN_CONTEXT);
   assert.equal(recommendLocalModels(profile).find(({ model }) => model.id === qwen.id)?.quant.name, "Q8_0");
 });
 

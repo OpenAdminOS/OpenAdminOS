@@ -86,15 +86,18 @@ export function bandwidthSpeed(
 }
 
 export type CatalogModelFitReason = "context-too-small" | "disk" | "memory" | "memory-unknown"
-  | "16k" | "limited-context" | "headroom" | "offload" | "slow" | "speed-unknown" | "disk-unknown";
+  | "16k" | "headroom" | "offload" | "slow" | "measured-slow" | "speed-unknown" | "disk-unknown";
 
 export interface ModelFit {
   rating: "well" | "tight" | "no";
   reasons: CatalogModelFitReason[];
+  contextLimit?: number;
   speed?: ModelSpeedEstimate;
 }
 
-export function assessModelFit(model: CatalogModel, quant: ModelQuant, profile: HardwareProfile, installed = false): ModelFit {
+export function assessModelFit(
+  model: CatalogModel, quant: ModelQuant, profile: HardwareProfile, installed = false, measuredDecodeTps?: number,
+): ModelFit {
   const maxContext = Math.min(model.maxContext, model.ollamaContextPin ?? Infinity);
   if (maxContext < MODEL_MIN_CONTEXT) return { rating: "no", reasons: ["context-too-small"] };
   const free = profile.freeDiskBytes.value;
@@ -111,8 +114,8 @@ export function assessModelFit(model: CatalogModel, quant: ModelQuant, profile: 
   if (gpu === undefined || (spill === undefined && need > gpu)) reasons.push("memory-unknown");
   const minOnly = gpu !== undefined && need > gpu && (minimum <= gpu || (spill !== undefined && need > gpu + spill));
   const context = minOnly ? MODEL_MIN_CONTEXT : target;
-  if (context === MODEL_MIN_CONTEXT) reasons.push("16k");
-  else if (context < MODEL_RECOMMENDED_CONTEXT) reasons.push("limited-context");
+  if (minOnly) reasons.push("16k");
+  const contextLimit = !minOnly && target < MODEL_RECOMMENDED_CONTEXT ? target : undefined;
   const load = modelMemoryBytes(model, quant, context);
   if (gpu !== undefined) {
     if (load > gpu) reasons.push("offload");
@@ -123,12 +126,14 @@ export function assessModelFit(model: CatalogModel, quant: ModelQuant, profile: 
   const bytesRead = weightRead + modelKvBytes(model, MODEL_RECOMMENDED_CONTEXT / 2);
   const speed = gpu === undefined ? undefined : bandwidthSpeed(bytesRead, Math.min(1, gpu / load),
     profile.gpu.bandwidthGBps, profile.ramBandwidthGBps, model.paramsActive !== undefined);
-  if (!speed) reasons.push("speed-unknown");
+  if (measuredDecodeTps !== undefined) {
+    if (measuredDecodeTps < 8) reasons.push("measured-slow");
+  } else if (!speed) reasons.push("speed-unknown");
   else if (speed.tps < 8) reasons.push("slow");
   // Unknown disk space is disclosed, with a fresh check before a pull.
   const rating = reasons.length ? "tight" : "well";
   if (!installed && free === undefined) reasons.push("disk-unknown");
-  return { rating, reasons, ...(speed ? { speed } : {}) };
+  return { rating, reasons, ...(contextLimit === undefined ? {} : { contextLimit }), ...(speed ? { speed } : {}) };
 }
 
 export interface ModelRecommendation {
@@ -138,10 +143,13 @@ export interface ModelRecommendation {
 }
 
 export function recommendLocalModels(profile: HardwareProfile, installed: ReadonlySet<string> = new Set(),
-  catalog: readonly CatalogModel[] = localModelCatalog): ModelRecommendation[] {
+  catalog: readonly CatalogModel[] = localModelCatalog,
+  measuredDecodeTps: Readonly<Record<string, number | undefined>> = {}): ModelRecommendation[] {
   const candidates = catalog.flatMap((model) => {
     const choices = model.quants
-      .map((quant) => ({ model, quant, fit: assessModelFit(model, quant, profile, installed.has(quant.ollama)) }))
+      .map((quant) => ({
+        model, quant, fit: assessModelFit(model, quant, profile, installed.has(quant.ollama), measuredDecodeTps[quant.ollama]),
+      }))
       .sort((a, b) => b.quant.bytes - a.quant.bytes);
     const well = choices.find(({ fit }) => fit.rating === "well");
     if (well) return [well];

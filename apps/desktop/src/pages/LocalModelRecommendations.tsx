@@ -4,7 +4,7 @@ import {
   type HardwareProfile, type LocalModelActivity, type LocalModelSnapshot,
   type ManagedPolicyStatus, type ModelRecommendation, type ProviderSummary,
 } from "@openadminos/agent-sdk";
-import { gb, memoryGb, modelCopy, modelFitLabel, modelFitReason, speedExplanation, tps } from "../copy/models";
+import { diskGb, gb, memoryGb, modelCopy, modelFitLabel, modelFitReason, speedExplanation, tps } from "../copy/models";
 import { Button } from "../components/ui";
 
 const fitDot = {
@@ -25,8 +25,8 @@ function DeviceDetails({ hardware }: { hardware: HardwareProfile }) {
       gpu.name ?? "GPU name unknown",
       gpu.memoryBytes.value === undefined ? "VRAM unknown" : `${memoryGb(gpu.memoryBytes.value)} VRAM`,
     ] : []),
-    bytes === undefined ? "Model memory budget unknown" : `about ${gb(bytes)} usable for models`,
-    freeDiskBytes.value === undefined ? "Free disk space unknown" : `${gb(freeDiskBytes.value)} free`,
+    bytes === undefined ? "Model memory budget unknown" : `about ${memoryGb(bytes)} usable for models`,
+    freeDiskBytes.value === undefined ? "Free disk space unknown" : `${diskGb(freeDiskBytes.value)} free`,
   ];
   return (
     <div className="space-y-1 text-[var(--color-text-muted)]">
@@ -114,12 +114,13 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
   const { startLocalModelAction, cancelLocalModelAction } = api;
   const hardware = snapshot?.hardware;
   const installed = snapshot?.installed ?? {};
-  const recommended = hardware ? recommendLocalModels(hardware, new Set(Object.keys(installed))) : [];
+  const measuredDecodeTps = Object.fromEntries(Object.entries(installed).map(([ref, tag]) => [ref, tag.measurement?.decodeTps]));
+  const recommended = hardware ? recommendLocalModels(hardware, new Set(Object.keys(installed)), undefined, measuredDecodeTps) : [];
   const recommendedRefs = new Set(recommended.map(({ quant }) => quant.ollama));
   const other = hardware ? [...new Set([...Object.keys(installed), ...Object.keys(snapshot?.activity ?? {})])].flatMap((ref) => {
     const entry = findCatalogQuant(ref);
     if (!entry || recommendedRefs.has(ref)) return [];
-    return [{ ...entry, fit: assessModelFit(entry.model, entry.quant, hardware, Boolean(installed[ref])) }];
+    return [{ ...entry, fit: assessModelFit(entry.model, entry.quant, hardware, Boolean(installed[ref]), measuredDecodeTps[ref]) }];
   }) : [];
   const locked = managedLockedModel(policy, "ollama");
   const content = ({ model, quant, fit }: ModelRecommendation) => {
@@ -169,8 +170,8 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
             )}
           </div>
         </div>
-        {fit.reasons.length ? <p>{fit.reasons.map((reason) =>
-          measurement && reason === "speed-unknown" ? modelCopy.noEstimateWithMeasurement : modelFitReason[reason]).join(" ")}</p> : null}
+        {fit.contextLimit ? <p>Runs at {fit.contextLimit / 1024}K context, set by the model.</p> : null}
+        {fit.reasons.length ? <p>{fit.reasons.map((reason) => modelFitReason[reason]).join(" ")}</p> : null}
         {tag && disabledReason ? <p id={reasonId}>{disabledReason}</p> : null}
         {activity?.phase === "downloading" ? <DownloadProgress progress={activity.progress} /> : null}
         {activity?.phase === "measuring" ? <p role="status">Measuring generation speed locally.</p> : null}

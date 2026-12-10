@@ -13,7 +13,7 @@ const hardware: HardwareProfile = {
   gpu: { kind: "unified", memoryBytes: memory, bandwidthGBps: { value: 170, source: "Apple technical specifications" } },
   ramBytes: memory,
   ramBandwidthGBps: { value: 170, source: "Apple technical specifications" },
-  freeDiskBytes: { value: 412e9, source: "Filesystem free space (statfs)" },
+  freeDiskBytes: { value: 412.26e9, source: "Filesystem free space (statfs)" },
 };
 
 function setup(options: {
@@ -54,8 +54,11 @@ describe("local model recommendations in Settings", () => {
     const user = userEvent.setup();
     const { bridge } = setup();
     const view = await card();
-    expect(await view.findByText(/Apple M5 · 24 GB unified memory/)).toBeVisible();
-    expect((await modelRow()).getByText(/Q4_K_M.*Apache-2.0/)).toBeVisible();
+    expect(await view.findByText(/Apple M5 · 24 GB unified memory · about 14 GB usable for models · 412 GB free$/)).toBeVisible();
+    const row = await modelRow();
+    expect(row.getByText(/Q4_K_M.*Apache-2.0/)).toBeVisible();
+    expect(row.getByText("Runs well")).toBeVisible();
+    expect(row.getByText("Runs at 16K context, set by the model.")).toBeVisible();
     expect(view.getAllByRole("button", { name: "Download" })).toHaveLength(3);
     expect(view.getByText(/registry.ollama.ai/)).toBeVisible();
     await user.click(view.getByText("How this was measured"));
@@ -63,6 +66,15 @@ describe("local model recommendations in Settings", () => {
     expect(view.getByText(/Apple technical specifications/)).toBeVisible();
     await user.click(view.getByRole("button", { name: "Measure again" }));
     expect(bridge.getLocalModelRecommendations).toHaveBeenLastCalledWith(true);
+  });
+
+  it("shows a decimal for memory and model budgets below 10 GB", async () => {
+    setup({ snapshot: {
+      revision: 1, installed: {}, activity: {},
+      hardware: { ...hardware, ramBytes: { ...memory, value: 8.5 * MODEL_GIB } },
+    } });
+    const view = await card();
+    expect(await view.findByText(/8.5 GB unified memory · about 3.8 GB usable for models/)).toBeVisible();
   });
 
   it("makes unknown GPU, bandwidth and disk explicit", async () => {
@@ -97,7 +109,7 @@ describe("local model recommendations in Settings", () => {
     expect(row.getByRole("button", { name: "Download" })).toBeEnabled();
   });
 
-  it("replaces the estimate after calibration and uses the existing Chat model picker", async () => {
+  it("updates speed and fit after calibration and uses the existing Chat model picker", async () => {
     const user = userEvent.setup();
     const { bridge, publish } = setup({ models: [openAdmin] });
     const row = await modelRow();
@@ -106,9 +118,15 @@ describe("local model recommendations in Settings", () => {
     expect(row.getByRole("status")).toHaveTextContent("Measuring");
     await user.click(row.getByRole("button", { name: "Skip" }));
     expect(bridge.cancelLocalModelAction).toHaveBeenCalledWith(openAdmin);
-    publish({ installed: { [openAdmin]: { name: openAdmin, measurement: { digest: "a", decodeTps: 31, prefillTps: 500 } } } });
+    publish({ installed: { [openAdmin]: { name: openAdmin, measurement: { digest: "a", decodeTps: 7.5, prefillTps: 500 } } } });
     expect(row.getByText("Installed")).toBeVisible();
+    expect(row.getByText("7.5 tok/s measured")).toBeVisible();
+    expect(row.getByText("Tight")).toBeVisible();
+    expect(row.getByText("Measured below 8 tok/s.")).toBeVisible();
+    publish({ installed: { [openAdmin]: { name: openAdmin, measurement: { digest: "a", decodeTps: 31, prefillTps: 500 } } } });
     expect(row.getByText("31 tok/s measured")).toBeVisible();
+    expect(row.getByText("Runs well")).toBeVisible();
+    expect(row.queryByText("Measured below 8 tok/s.")).toBeNull();
     expect(row.queryByText(/tok\/s est/)).toBeNull();
     await user.click(row.getByRole("button", { name: "Measure speed" }));
     expect(bridge.startLocalModelAction).toHaveBeenCalledWith(openAdmin, "measure");
