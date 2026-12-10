@@ -1,37 +1,37 @@
 {
-  "updatedAt": "2026-12-10T00:00:43.539Z",
+  "updatedAt": "2026-12-10T04:00:43.693Z",
   "agents": {
     "find-inactive-devices": {
-      "installs": 40,
-      "installs7d": 2
+      "installs": 41,
+      "installs7d": 3
     },
     "intune-device-posture-auditor": {
       "installs": 15,
       "installs7d": 2
     },
     "offboarding-agent": {
-      "installs": 26,
-      "installs7d": 1
+      "installs": 27,
+      "installs7d": 2
     },
     "compliance-overview": {
-      "installs": 66,
-      "installs7d": 2
+      "installs": 67,
+      "installs7d": 3
     },
     "os-update-posture": {
-      "installs": 29,
-      "installs7d": 2
+      "installs": 30,
+      "installs7d": 3
     },
     "tenant-health-report": {
-      "installs": 42,
-      "installs7d": 1
+      "installs": 43,
+      "installs7d": 2
     },
     "user-license-overview": {
-      "installs": 42,
-      "installs7d": 1
+      "installs": 43,
+      "installs7d": 2
     },
     "conditional-access-explainer": {
-      "installs": 69,
-      "installs7d": 5
+      "installs": 70,
+      "installs7d": 6
     },
     "dormant-app-registrations": {
       "installs": 47,
@@ -46,8 +46,8 @@
       "installs7d": 2
     },
     "sign-in-failure-explainer": {
-      "installs": 31,
-      "installs7d": 1
+      "installs": 32,
+      "installs7d": 2
     },
     "stale-guest-cleanup": {
       "installs": 29,
@@ -58,16 +58,16 @@
       "installs7d": 1
     },
     "team-evidence-review": {
-      "installs": 21,
-      "installs7d": 1
+      "installs": 22,
+      "installs7d": 2
     },
     "team-script-draft": {
-      "installs": 17,
-      "installs7d": 1
+      "installs": 18,
+      "installs7d": 2
     },
     "intune-rbac-auditor": {
-      "installs": 3,
-      "installs7d": 3
+      "installs": 4,
+      "installs7d": 4
     },
     "intune-rbac-hardener": {
       "installs": 1,
