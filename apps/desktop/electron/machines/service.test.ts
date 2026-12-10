@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createConnection, createServer } from "node:net";
+import { test } from "node:test";
+import { connect as connectTls } from "node:tls";
+import { setTimeout as delay } from "node:timers/promises";
+
+import type { MachineHello } from "@openadminos/agent-sdk";
+import { encodeMachineToken, MACHINE_TOKEN_LIFETIME_MS, parseMachineToken } from "@openadminos/runtime";
+
+import { sanitizeMachinesConfig } from "./config.js";
+import { createMachineIdentity, loadMachineIdentity } from "./identity.js";
+import { MachinesService, type MachinesConfig } from "./service.js";
+import { connectMachine, listen, MACHINE_ALPN, PAIRING_ALPN, readFrame, writeFrame } from "./transport.js";
+
+function machine(name: string, opts: { rpc?: number; allowed?: () => boolean } = {}) {
+  const identity = createMachineIdentity();
+  let time = Date.now();
+  let config: MachinesConfig = { peers: [], revoked: [] };
+  const hello: MachineHello = {
+    name, os: "test", appVersion: "0.8.1", llamaBuild: null,
+    hardware: { totalMemoryBytes: 16 * 1024 ** 3, unifiedMemory: false, gpus: [] },
+    readyServers: [],
+  };
+  const service = () => new MachinesService({
+    load: async () => sanitizeMachinesConfig(config),
+    save: async next => { config = next; },
+    identity: async () => identity, hello: async () => hello,
+    sharingAllowed: opts.allowed ?? (() => true), port: 0,
+    now: () => time, rpcPort: () => opts.rpc,
+  });
+  return { service, identity, hello, advance: (ms: number) => { time += ms; } };
+}
+
+async function until(check: () => Promise<boolean>): Promise<void> {
+  const end = Date.now() + 8_000;
+  do {
+    if (await check()) return;
+    await delay(25);
+  } while (Date.now() < end);
+  assert.fail("Machine state did not converge");
+}
+
+test("identity survives reload and is not reset when a stored key is invalid", async () => {
+  let data: string | undefined;
+  const storage = { get: async () => data, set: async (_key: string, value: string) => { data = value; } };
+  const initial = await loadMachineIdentity(storage);
+  assert.equal((await loadMachineIdentity(storage)).fingerprint, initial.fingerprint);
+  data = JSON.stringify({ cert: initial.cert, key: createMachineIdentity().key });
+  await assert.rejects(loadMachineIdentity(storage), /do not match/);
+});
+
+test("TLS worker gates application traffic by pin and tokens are single use, expiring and rate limited", { timeout: 15_000 }, async t => {
+  const workerHost = machine("worker");
+  const worker = workerHost.service();
+  const coordinatorHost = machine("coordinator");
+  const coordinator = coordinatorHost.service();
+  t.after(() => { worker.stop(); coordinator.stop(); });
+  assert.equal((await worker.status()).sharing, false);
+  await worker.enable("127.0.0.1");
+
+  const expired = await worker.issueToken();
+  await assert.rejects(worker.issueToken(), /Wait a few seconds/);
+  workerHost.advance(MACHINE_TOKEN_LIFETIME_MS);
+  await assert.rejects(coordinator.add(expired.token), /expired or was already used/);
+  const token = await worker.issueToken();
+  const address = parseMachineToken(token.token);
+  await assert.rejects(connectMachine(address, createMachineIdentity(), MACHINE_ALPN), /did not answer/);
+  assert.equal((await worker.list()).length, 0);
+
+  const wrongPin = encodeMachineToken({ ...address, certificateFingerprint: "00".repeat(32) });
+  await assert.rejects(coordinator.add(wrongPin), /different identity/);
+  assert.equal((await worker.list()).length, 0);
+  const wrongSecret = encodeMachineToken({ ...address, secret: Buffer.alloc(16, 1).toString("base64url") });
+  await assert.rejects(coordinator.add(wrongSecret), /secret was refused/);
+  assert.equal((await worker.list()).length, 0);
+
+  const paired = await coordinator.add(token.token);
+  await until(async () => (await coordinator.list()).some(peer => peer.status === "online" && peer.rttMs !== undefined));
+  assert.equal((await worker.list())[0]?.name, "coordinator");
+  assert.equal((await coordinator.list())[0]?.hello?.name, "worker");
+  await assert.rejects(connectMachine(address, createMachineIdentity(), PAIRING_ALPN), /expired or was already used/);
+  const stranger = createMachineIdentity();
+  const unpinned = connectTls({
+    host: address.host, port: address.port, cert: stranger.cert, key: stranger.key,
+    rejectUnauthorized: false, minVersion: "TLSv1.3", ALPNProtocols: [MACHINE_ALPN],
+  });
+  t.after(() => unpinned.destroy());
+  let received = 0;
+  const rejected = new Promise<void>(resolve => unpinned.once("close", resolve));
+  unpinned.on("error", () => unpinned.destroy());
+  unpinned.on("data", chunk => { received += chunk.length; });
+  unpinned.once("secureConnect", () => writeFrame(unpinned, { type: "hello", id: paired.id, hello: coordinatorHost.hello }));
+  await rejected;
+  assert.equal(received, 0);
+
+  const denied = await connectMachine(address, coordinatorHost.identity, MACHINE_ALPN);
+  writeFrame(denied, { type: "tunnel", id: paired.id, target: { host: "127.0.0.1", port: 1 } });
+  assert.equal((await readFrame(denied)).type, "target-refused");
+  denied.destroy();
+
+  await coordinator.remove(paired.id);
+  await until(async () => (await worker.list()).length === 0);
+  assert.equal((await coordinator.list()).length, 0);
+  workerHost.advance(60_000);
+  const replacement = await worker.issueToken();
+  const replacementParts = parseMachineToken(replacement.token);
+  const wrongReplacement = encodeMachineToken({ ...replacementParts, secret: Buffer.alloc(16, 2).toString("base64url") });
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await assert.rejects(coordinator.add(wrongReplacement), /secret was refused/);
+  }
+  await assert.rejects(coordinator.add(replacement.token), /Too many pairing attempts/);
+});
+
+test("loopback tunnel forwards bytes, closes on revocation and preserves peer records on restart", { timeout: 18_000 }, async t => {
+  // Use the reserved RPC slot with an app-owned ephemeral port to avoid a fixed-port dependency.
+  const endpoint = createServer({ allowHalfOpen: true }, socket => {
+    let chunks = "";
+    socket.on("data", chunk => { chunks += chunk.toString(); });
+    socket.on("end", () => socket.end(`echo ${chunks}`));
+  });
+  t.after(() => { endpoint.close(); });
+  const rpc = await listen(endpoint, "127.0.0.1", 0);
+  const workerHost = machine("worker", { rpc });
+  const worker = workerHost.service();
+  const coordinatorHost = machine("coordinator");
+  const coordinator = coordinatorHost.service();
+  t.after(() => { worker.stop(); coordinator.stop(); });
+  await worker.enable("127.0.0.1");
+  const { token } = await worker.issueToken();
+  const record = await coordinator.add(token);
+  await until(async () => (await coordinator.list())[0]?.status === "online");
+  worker.stop();
+  coordinator.stop();
+
+  const restartedWorker = workerHost.service();
+  const restarted = coordinatorHost.service();
+  t.after(() => { restartedWorker.stop(); restarted.stop(); });
+  assert.equal((await restartedWorker.status()).sharing, true);
+  await until(async () => (await restarted.list())[0]?.status === "online");
+  assert.equal((await restarted.list())[0]?.id, record.id);
+  const tunnel = await restarted.openTunnel(record.id, "rpc");
+  const local = createConnection({ port: tunnel.port, host: "127.0.0.1" });
+  local.on("error", () => local.destroy());
+  t.after(() => local.destroy());
+  await once(local, "connect");
+  local.end("local model bytes");
+  const chunks: Buffer[] = [];
+  for await (const chunk of local) chunks.push(chunk);
+  assert.equal(Buffer.concat(chunks).toString(), "echo local model bytes");
+
+  const revokedStream = createConnection({ port: tunnel.port, host: "127.0.0.1" });
+  t.after(() => revokedStream.destroy());
+  await once(revokedStream, "connect");
+  const streamClosed = once(revokedStream, "close");
+  revokedStream.write("more bytes");
+  await restartedWorker.remove(record.id);
+  await streamClosed;
+  await until(async () => (await restarted.list()).length === 0);
+  await assert.rejects(restarted.openTunnel(record.id, "rpc"), /not paired/);
+  const refused = createConnection({ port: tunnel.port, host: "127.0.0.1" });
+  await assert.rejects(once(refused, "connect"), { code: "ECONNREFUSED" });
+});
+
+test("managed policy blocks an explicit enable and a saved worker at startup", async t => {
+  let allowed = true;
+  const host = machine("worker", { allowed: () => allowed });
+  const first = host.service();
+  t.after(() => first.stop());
+  await first.enable("127.0.0.1");
+  first.stop();
+  allowed = false;
+  const restarted = host.service();
+  t.after(() => restarted.stop());
+  assert.equal((await restarted.status()).sharingAllowed, false);
+  assert.equal((await restarted.status()).sharing, false);
+  await assert.rejects(restarted.enable("127.0.0.1"), /policy blocks.*Ask IT/);
+});

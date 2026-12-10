@@ -408,12 +408,13 @@ export function parsePolicyFile(
         result.values.defaultModel = node.value.trim();
         result.keys.push(key);
         break;
+      case "allowMachineSharing":
       case "skipFirstRunScan":
         if (node.kind !== "boolean") {
-          issue(`"skipFirstRunScan" must be true or false without quotes, not ${kindName(node)}. It is not applied.`, node, key);
+          issue(`"${key}" must be true or false without quotes, not ${kindName(node)}. It is not applied.`, node, key);
           break;
         }
-        result.values.skipFirstRunScan = node.value;
+        result.values[key] = node.value;
         result.keys.push(key);
         break;
       case "automaticNetworkRequests":

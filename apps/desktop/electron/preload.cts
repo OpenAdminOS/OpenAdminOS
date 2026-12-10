@@ -324,6 +324,13 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-retrieval-auto-install"),
   setRetrievalAutoInstall: (enabled: boolean) =>
     ipcRenderer.invoke("openadminos:set-retrieval-auto-install", enabled),
+  listMachines: () => ipcRenderer.invoke("openadminos:list-machines"),
+  getMachinesStatus: () => ipcRenderer.invoke("openadminos:get-machines-status"),
+  enableMachineSharing: (input) => ipcRenderer.invoke("openadminos:enable-machine-sharing", input),
+  disableMachineSharing: () => ipcRenderer.invoke("openadminos:disable-machine-sharing"),
+  createMachinePairingToken: () => ipcRenderer.invoke("openadminos:create-machine-pairing-token"),
+  addMachineFromToken: (token) => ipcRenderer.invoke("openadminos:add-machine-from-token", token),
+  removeMachine: (id) => ipcRenderer.invoke("openadminos:remove-machine", id),
   getGatewayStatus: () => ipcRenderer.invoke("openadminos:get-gateway-status"),
   enableGateway: (input) => ipcRenderer.invoke("openadminos:enable-gateway", input),
   disableGateway: () => ipcRenderer.invoke("openadminos:disable-gateway"),

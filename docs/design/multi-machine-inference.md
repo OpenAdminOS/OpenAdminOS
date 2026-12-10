@@ -233,9 +233,10 @@ its loopback) through the same tunnel, and this instance sees it as a provider.
 
 - **No unauthenticated port, ever.** `ggml-rpc-server`, `llama-server` and
   the workers' local model servers bind only to loopback. The one network
-  listener is TLS 1.3 with mutual authentication against pinned fingerprints,
-  so an unpaired peer is rejected during the handshake, before any application
-  byte.
+  listener is TLS 1.3. The worker trusts only exact self-signed coordinator
+  leaves during normal TLS negotiation and verifies the fingerprint again
+  before accepting a control or tunnel frame. A separate ALPN protocol accepts
+  a single enrollment frame only while a token is valid.
 - The worker listener is open only while **Share this machine** is on. The
   pairing path is accepted only while a token is unexpired, and is rate-limited.
 - **Least privilege on the worker.** A paired coordinator can do two things:
@@ -327,17 +328,16 @@ count added plus removed lines, tests included. A slice past about twice its
 budget stops for review instead of being pushed.
 
 1. **Link** (`feat(local-models): pair machines over a pinned mutual-TLS
-   link`; base `main`; budget 1,800). A `machines` module in agent-sdk with the
-   types, the pairing token format, pooled capacity, health from pings, the
-   RTT gate, the version check and the layer split preview. Node identity (a
+   link`; base `main`; budget 1,800). Machine types in agent-sdk and the pairing
+   token format, pooled capacity, health from pings, RTT gate, version check and
+   layer split preview in runtime. Node identity (a
    self-signed ECDSA certificate built with `node:crypto`, the private key in
    `safeStorage`), the TLS 1.3 listener with mutual pinning, the pairing
    handshake, the control channel (`hello`, `ping`), and tunnels limited to
-   an allow-list of loopback targets. IPC, the `machines` provider id in the
-   policy schema, and the sharing policy key. No UI.
+   an allow-list of loopback targets. IPC and the sharing policy key. No UI.
 2. **Inference** (`feat(local-models): use models on paired machines and split
    one model with llama.cpp RPC`; base slice 1; budget 1,800). The
-   `machines` provider: routed models from paired machines' Ollama, LM Studio
+   `machines` provider and its policy schema entry: routed models from paired machines' Ollama, LM Studio
    and Lemonade through tunnels, and the split. The split pieces are the pinned
    llama.cpp release manifest with SHA-256, the download and check,
    `ggml-rpc-server -H 127.0.0.1 -c` on workers, and `llama-server --rpc` with

@@ -96,6 +96,8 @@ function valueText(policy: ManagedPolicyStatus, key: Exclude<ManagedPolicySettin
       if (!registration) return "";
       return [registration.label, registration.clientId, registration.tenantId].filter(Boolean).join(" · ");
     }
+    case "allowMachineSharing":
+      return values.allowMachineSharing ? POLICY_COPY.machineSharingAllowed : POLICY_COPY.machineSharingBlocked;
     case "skipFirstRunScan":
       return values.skipFirstRunScan ? POLICY_COPY.yes : POLICY_COPY.no;
     case "automaticNetworkRequests":
@@ -193,8 +195,8 @@ export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) 
               <dd className="min-w-0">
                 <span className="break-words text-[var(--color-text)]">{text}</span>
                 <span className="block text-xs text-[var(--color-text-muted)]">
-                  {policy.locked.includes(key) ? POLICY_COPY.locked : POLICY_COPY.unlocked}
-                  {policy.sources[key] ? ` · ${POLICY_COPY.scope(policy.sources[key]!)}` : ""}
+                  {key !== "allowMachineSharing" ? (policy.locked.includes(key) ? POLICY_COPY.locked : POLICY_COPY.unlocked) : null}
+                  {policy.sources[key] ? `${key === "allowMachineSharing" ? "" : " · "}${POLICY_COPY.scope(policy.sources[key]!)}` : ""}
                 </span>
               </dd>
             </div>

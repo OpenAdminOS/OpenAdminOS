@@ -8050,6 +8050,24 @@ function registerIpcHandlers() {
     "openadminos:refresh-retrieval-index",
     handleTrusted(() => store.refreshRetrievalIndex()),
   );
+  ipcMain.handle("openadminos:list-machines", handleTrusted(() => store.machinesService.list()));
+  ipcMain.handle("openadminos:get-machines-status", handleTrusted(() => store.machinesService.status()));
+  ipcMain.handle("openadminos:enable-machine-sharing", handleTrusted((_event, input: unknown) => {
+    if (!isPlainRecord(input) || typeof input.host !== "string" || input.host.length > 253) {
+      throw new Error("Enter a local network address or hostname, then turn on sharing again.");
+    }
+    return store.machinesService.enable(input.host);
+  }));
+  ipcMain.handle("openadminos:disable-machine-sharing", handleTrusted(() => store.machinesService.disable()));
+  ipcMain.handle("openadminos:create-machine-pairing-token", handleTrusted(() => store.machinesService.issueToken()));
+  ipcMain.handle("openadminos:add-machine-from-token", handleTrusted((_event, token: unknown) => {
+    if (typeof token !== "string" || token.length > 384) {
+      throw new Error("Copy a new token from Share this machine, then try again.");
+    }
+    return store.machinesService.add(token);
+  }));
+  ipcMain.handle("openadminos:remove-machine", handleTrusted((_event, id: unknown) =>
+    store.machinesService.remove(requireBoundedString(id, "machine id", 36))));
   ipcMain.handle(
     "openadminos:get-gateway-status",
     handleTrusted(() => store.getGatewayStatus()),
@@ -9371,6 +9389,9 @@ if (!gotLock) {
     void store.processPendingRunDeliveries();
     debugStartupLog("registered ipc handlers");
     void store.processPendingRunDeliveries();
+    void store.machinesService.start().catch(() => {
+      console.error("[machines] Could not load the saved machine settings. Open Machine Settings to retry.");
+    });
     void store.startGatewayIfEnabled().catch((error) => {
       console.error("[gateway] failed to start on launch", error);
     });

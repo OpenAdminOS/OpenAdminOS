@@ -219,6 +219,7 @@ export function sanitizeManagedPolicyRecord(value: unknown): ManagedPolicyRecord
       ...(typeof registration.label === "string" ? { label: registration.label } : {}),
     };
   }
+  if (typeof rawValues.allowMachineSharing === "boolean") values.allowMachineSharing = rawValues.allowMachineSharing;
   if (typeof rawValues.skipFirstRunScan === "boolean") values.skipFirstRunScan = rawValues.skipFirstRunScan;
   for (const key of ["automaticNetworkRequests", "registryInstallCounts"] as const) {
     const mode = rawValues[key];

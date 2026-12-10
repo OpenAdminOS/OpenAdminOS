@@ -24,6 +24,7 @@ export const MANAGED_POLICY_KEYS = [
   "skipFirstRunScan",
   "automaticNetworkRequests",
   "registryInstallCounts",
+  "allowMachineSharing",
   "novaVoiceModes",
   "novaInstructions",
   "novaCapabilities",
@@ -47,6 +48,7 @@ export const MANAGED_POLICY_SETTING_KEYS = [
   "skipFirstRunScan",
   "automaticNetworkRequests",
   "registryInstallCounts",
+  "allowMachineSharing",
   "novaVoiceModes",
   "novaInstructions",
   "novaCapabilities",
@@ -107,6 +109,8 @@ export interface ManagedPolicyValues {
   // TODO(ugur): Are automaticNetworkRequests and registryInstallCounts the final public policy keys?
   automaticNetworkRequests?: "on" | "off";
   registryInstallCounts?: "on" | "off";
+  /** False blocks sharing regardless of the lock list. True still requires opt-in. */
+  allowMachineSharing?: boolean;
   /** The voice modes Nova may use. Absent allows both; an empty list allows none. */
   novaVoiceModes?: NovaVoiceMode[];
   /** Standing instructions for Nova. Locked, they replace the admin's own; otherwise they are the default. */

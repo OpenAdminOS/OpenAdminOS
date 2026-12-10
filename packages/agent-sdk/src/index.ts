@@ -2,11 +2,13 @@ import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceCont
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
+import type { MachinesBridge } from "./machines.js";
 import type { ManagedPolicyStatus } from "./managed-policy.js";
 
 export * from "./services.js";
 export * from "./organizations.js";
 export * from "./managed-policy.js";
+export * from "./machines.js";
 export * from "./redaction.js";
 export * from "./splashtop.js";
 export * from "./sophos.js";
@@ -3638,7 +3640,7 @@ export interface SupportIssueSubmissionResult {
   issueNumber: number;
 }
 
-export interface OpenAdminOSApi {
+export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   /**
    * The host operating system, normalized to a small union for
    * renderer-side conditional UI (install instructions, keyboard

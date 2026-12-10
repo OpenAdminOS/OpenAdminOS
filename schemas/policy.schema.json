@@ -72,6 +72,10 @@
       "enum": ["on", "off"],
       "description": "Controls aggregate public registry install counts. Counts are paused whenever automaticNetworkRequests is off."
     },
+    "allowMachineSharing": {
+      "type": "boolean",
+      "description": "False blocks Share this machine. True lets the machine owner opt in. Sharing starts off."
+    },
     "novaVoiceModes": {
       "type": "array",
       "description": "The voice modes Nova may use. Without this key both are allowed. An empty list turns Nova voice off.",
@@ -157,7 +161,7 @@
       "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai"]
     },
     "settingKey": {
-      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]
+      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "allowMachineSharing", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]
     }
   }
 }

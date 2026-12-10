@@ -45,6 +45,18 @@ async function load(files: Partial<Record<string, string | Uint8Array>>): Promis
   });
 }
 
+it("applies the machine's boolean sharing restriction over the user setting", async () => {
+  const policy = await load({
+    [MACHINE]: JSON.stringify({ allowMachineSharing: false }),
+    [USER]: JSON.stringify({ allowMachineSharing: true }),
+  });
+  assert.equal(policy?.values.allowMachineSharing, false);
+  assert.equal(policy?.sources.allowMachineSharing, "machine");
+  const invalid = parsePolicyFile("machine", MACHINE, '{"allowMachineSharing":"false"}', catalog);
+  assert.equal(invalid.values.allowMachineSharing, undefined);
+  assert.match(invalid.issues[0]?.message ?? "", /must be true or false without quotes/);
+});
+
 describe("policy file paths", () => {
   it("documents a machine and a user path per OS", () => {
     assert.deepEqual(managedPolicyPaths({ platform: "darwin", env: {}, home: "/Users/admin" }), [
@@ -95,6 +107,7 @@ describe("policy parsing", () => {
         skipFirstRunScan: true,
         automaticNetworkRequests: "off",
         registryInstallCounts: "on",
+        allowMachineSharing: false,
         novaVoiceModes: ["local"],
         novaInstructions: "Answer in short sentences.",
         novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
@@ -116,6 +129,7 @@ describe("policy parsing", () => {
       skipFirstRunScan: true,
       automaticNetworkRequests: "off",
       registryInstallCounts: "on",
+      allowMachineSharing: false,
       novaVoiceModes: ["local"],
       novaInstructions: "Answer in short sentences.",
       novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },

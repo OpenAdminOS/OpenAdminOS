@@ -389,6 +389,10 @@ import { isAllowedTool, McpHost, type McpToolInfo } from "./mcp/host.js";
 import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
 import { GatewayService, type GatewayConfig, type GatewayConfigContext } from "./gateway/service.js";
+import { machineIdentityStorage, loadMachineIdentity } from "./machines/identity.js";
+import { localHello } from "./machines/protocol.js";
+import { sanitizeMachinesConfig } from "./machines/config.js";
+import { MachinesService, type MachinesConfig } from "./machines/service.js";
 import {
   fetchLoopback,
   RetrievalIndex,
@@ -558,6 +562,7 @@ interface PersistedState {
    * and stored nowhere. Off by default.
    */
   gateway?: GatewayConfig;
+  machines?: MachinesConfig;
   deviceControlIntroSeen?: boolean;
   /**
    * Enables experimental MXC-backed code execution for preview script
@@ -1969,6 +1974,7 @@ export class AppStateStore {
   private readonly driftService: DriftService;
   private readonly runService: RunService;
   private readonly gatewayService: GatewayService;
+  readonly machinesService: MachinesService;
   private readonly mcpHost: McpHost;
   /** Counts uninstalls per server, so an install that was connecting meanwhile is not written back. */
   private readonly mcpUninstalls = new Map<string, number>();
@@ -2305,6 +2311,16 @@ export class AppStateStore {
         return host.intelligenceStore;
       },
     });
+    this.machinesService = new MachinesService({
+      load: async () => (await host.read()).machines ?? { peers: [], revoked: [] },
+      save: (machines) => host.serialize(async () => host.write({ ...await host.read(), machines })),
+      identity: () => {
+        if (!this.userDataPath) throw new Error("Machine identity storage is unavailable. Restart OpenAdminOS and try again.");
+        return loadMachineIdentity(machineIdentityStorage(join(this.userDataPath, "machine-identity.bin")));
+      },
+      hello: () => localHello(this.appVersion),
+      sharingAllowed: () => this.managedPolicy?.values.allowMachineSharing !== false,
+    });
     this.gatewayService = new GatewayService({
       readConfig: async () => gatewayConfigOf(await host.read()),
       updateConfig: (change) => host.updateGatewayConfig(change),
@@ -2492,6 +2508,7 @@ export class AppStateStore {
   close(): void {
     this.stopEmbeddingModelDownload();
     this.whatsappWebClientInstance?.dispose();
+    this.machinesService.stop();
     void this.gatewayService.stop();
     void this.mcpHost.closeAll();
     this.officeServiceInstance?.close();
@@ -2683,6 +2700,7 @@ export class AppStateStore {
    * so the next launch can delete the files.
    */
   async shutdown(boundMs: number): Promise<void> {
+    this.machinesService.stop();
     this.whatsappWebClientInstance?.dispose();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -10951,6 +10969,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (typeof parsed.embeddingModelPullError === "string") {
         state.embeddingModelPullError = parsed.embeddingModelPullError;
       }
+      if (parsed.machines !== undefined) state.machines = sanitizeMachinesConfig(parsed.machines);
       if (isPlainRecordValue(parsed.gateway)) {
         const gateway = parsed.gateway as Record<string, unknown>;
         if (

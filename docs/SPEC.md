@@ -3297,13 +3297,15 @@ Design: `docs/design/multi-machine-inference.md`. Admins pair their own machines
 - **D6 Placement**: Settings, Local models, Machines.
 - **D7 Worker**: the same desktop app with Share this machine on. No headless worker yet.
 - **D8 Pairing**: a long single-use token (text or QR) that carries the worker's address, its certificate fingerprint and a 128-bit secret, valid for 10 minutes. The coordinator pins the fingerprint before it sends anything. mDNS discovery comes later and still ends in a token exchange.
-- **D9 Sharing**: off by default and always the machine owner's opt-in. A managed-policy key can block sharing.
+- **D9 Sharing**: off by default and always the machine owner's opt-in. The `allowMachineSharing` managed-policy key can block sharing.
 - **D10 Trust**: paired machines and the pool keep `isLocal: true`. The copy names the machines, e.g. "Local · Pooled across 3 of your machines · Encrypted link". Hard constraint 1 is reworded as below.
 - **D11 Preview**: the split ships labelled Preview, because upstream calls llama.cpp RPC a proof of concept.
 
 Rules: no unauthenticated port. llama.cpp and the workers' model servers bind only to loopback, and the one network listener is TLS 1.3 with mutual authentication against pinned fingerprints. A paired coordinator can only run llama.cpp RPC compute on a worker and call the worker's own local model server, and it cannot run commands or reach other ports. Workers hold no tenant tokens and run no agents.
 
 **Hard constraint 1** becomes: tenant data and LLM prompts never leave the user's machine when a local provider is selected, except to other machines the admin paired with this instance for local inference, over an encrypted, mutually authenticated link. In that case the status strip names those machines. No tenant-content, prompt, run-result, analytics-event, or error-reporting telemetry. When a hosted provider is selected, the UI must honestly state where data goes. The team-service exception in §8b is unchanged. `CLAUDE.md` and `AGENTS.md` change with the implementation.
+
+Link binds the worker to a selected local interface on TCP 8093. Pairing uses bracketed IPv6 addresses and a separate TLS application protocol. Normal worker handshakes trust only exact enrolled coordinator certificates. Both peers check the fingerprints before accepting control or tunnel frames. Link reserves 2 GiB per machine for the OS and counts discrete GPU memory separately from RAM. It measures round trips on the control channel and checks model readiness with loopback model-list requests. Removal cuts access immediately on the removing machine. The other machine receives the authenticated revocation when the link is available again. A worker that removes its coordinator must be reachable with sharing on to deliver that notice.
 
 ### Desktop renderer security
 
