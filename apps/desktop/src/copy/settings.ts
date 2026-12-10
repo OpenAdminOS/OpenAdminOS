@@ -1,5 +1,6 @@
 export const SETTINGS_SECTIONS = [
   { id: "providers", title: "Providers", description: "Choose where answers are generated.", keywords: ["llm", "model", "ollama", "anthropic", "openai", "local", "hosted"] },
+  { id: "local-models", title: "Local models", description: "Pair machines and manage pooled inference.", keywords: ["machines", "share", "pairing", "worker", "gguf", "llama", "pool"] },
   { id: "data", title: "Data", description: "Prepare and retain local tenant data.", keywords: ["cache", "preload", "refresh", "resources", "retention"] },
   { id: "chat", title: "Chat", description: "Configure investigation and local learning behavior.", keywords: ["conversation", "investigation", "learning"] },
   { id: "nova", title: "Nova", description: "Set Nova's voice, standing instructions, abilities, shortcuts, notes and follow-ups.", keywords: ["voice", "assistant", "instructions", "preferences", "shortcuts", "abilities", "notes", "memory", "follow-ups", "greeting"] },

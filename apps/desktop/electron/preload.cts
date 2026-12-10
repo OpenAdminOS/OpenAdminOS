@@ -325,6 +325,8 @@ const api: OpenAdminOSApi = {
   setRetrievalAutoInstall: (enabled: boolean) =>
     ipcRenderer.invoke("openadminos:set-retrieval-auto-install", enabled),
   listMachines: () => ipcRenderer.invoke("openadminos:list-machines"),
+  listMachineAddresses: () => ipcRenderer.invoke("openadminos:list-machine-addresses"),
+  pickMachinePoolModel: () => ipcRenderer.invoke("openadminos:pick-machine-pool-model"),
   startMachinePool: (input) => ipcRenderer.invoke("openadminos:start-machine-pool", input),
   stopMachinePool: () => ipcRenderer.invoke("openadminos:stop-machine-pool"),
   getMachinePoolStatus: () => ipcRenderer.invoke("openadminos:get-machine-pool-status"),

@@ -3309,6 +3309,8 @@ Link binds the worker to a selected local interface on TCP 8093. Pairing uses br
 
 Inference pins llama.cpp b13146 for Windows x64 Vulkan, macOS arm64 Metal and Linux x64 Vulkan. It verifies the official archive before extracting it into app data on demand. Your machines is explicitly selected. Routed model IDs use the pair UUID and runtime as the prefix, so renames and duplicate machine names cannot change the destination. The app displays machine names separately. The Preview pool uses the GGUF filename as its display label and waits for the server to report ready. Linux reports Wi-Fi when the worker can identify the physical interface. For unknown interfaces the pool shows the wired-network recommendation and applies the same under-5-ms gate.
 
+The Machines page appears in a dedicated Local models section beside Providers. The network address picker lists non-loopback addresses, IPv4 first. The Preview pool picks one local GGUF file through the system dialog. The capacity bar compares usable memory with reported memory for this device and selected online workers. Before starting, the page compares the file size with usable capacity and displays an estimated layer split. When the layer count is unavailable in the file header, it shows estimated percentages. llama.cpp determines the actual allocation at load. Model catalog fit remains a follow-up to the local model explorer.
+
 ### Desktop renderer security
 
 The Electron renderer runs with `contextIsolation: true`, `nodeIntegration:

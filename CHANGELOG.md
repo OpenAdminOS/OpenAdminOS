@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Added a dev screenshot of the trust strip for the Your machines pool.
+- Added Machines under Settings → Local models for pairing, checking link health and capacity, and starting or stopping a Preview GGUF pool.
 - Added Your machines as a local provider for routed models and Preview GGUF pools over encrypted links to paired machines.
 - Added the desktop foundation for pairing machines for local inference over pinned TLS, with loopback model tunnels, link health and a policy to block sharing.
 - Added the design and decisions for using paired machines for local inference: route to a model on another machine, or split one model across machines with llama.cpp RPC (`docs/design/multi-machine-inference.md`).
