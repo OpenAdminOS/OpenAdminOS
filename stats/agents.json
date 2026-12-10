@@ -1,9 +1,9 @@
 {
-  "updatedAt": "2026-12-10T04:00:43.693Z",
+  "updatedAt": "2026-12-10T10:00:43.597Z",
   "agents": {
     "find-inactive-devices": {
-      "installs": 41,
-      "installs7d": 3
+      "installs": 42,
+      "installs7d": 4
     },
     "intune-device-posture-auditor": {
       "installs": 15,
@@ -34,8 +34,8 @@
       "installs7d": 6
     },
     "dormant-app-registrations": {
-      "installs": 47,
-      "installs7d": 2
+      "installs": 48,
+      "installs7d": 3
     },
     "risky-sign-in-triage": {
       "installs": 28,
