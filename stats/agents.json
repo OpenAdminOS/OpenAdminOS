@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-10T10:00:43.597Z",
+  "updatedAt": "2026-12-10T14:00:43.730Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 42,
@@ -14,8 +14,8 @@
       "installs7d": 2
     },
     "compliance-overview": {
-      "installs": 67,
-      "installs7d": 3
+      "installs": 68,
+      "installs7d": 4
     },
     "os-update-posture": {
       "installs": 30,
@@ -26,36 +26,36 @@
       "installs7d": 2
     },
     "user-license-overview": {
-      "installs": 43,
-      "installs7d": 2
-    },
-    "conditional-access-explainer": {
-      "installs": 70,
-      "installs7d": 6
-    },
-    "dormant-app-registrations": {
-      "installs": 48,
+      "installs": 44,
       "installs7d": 3
     },
+    "conditional-access-explainer": {
+      "installs": 71,
+      "installs7d": 7
+    },
+    "dormant-app-registrations": {
+      "installs": 49,
+      "installs7d": 4
+    },
     "risky-sign-in-triage": {
-      "installs": 28,
-      "installs7d": 1
+      "installs": 29,
+      "installs7d": 2
     },
     "secure-score-prioritizer": {
       "installs": 35,
       "installs7d": 2
     },
     "sign-in-failure-explainer": {
-      "installs": 32,
-      "installs7d": 2
+      "installs": 33,
+      "installs7d": 3
     },
     "stale-guest-cleanup": {
       "installs": 29,
       "installs7d": 1
     },
     "tenant-change-audit": {
-      "installs": 25,
-      "installs7d": 1
+      "installs": 26,
+      "installs7d": 2
     },
     "team-evidence-review": {
       "installs": 22,
