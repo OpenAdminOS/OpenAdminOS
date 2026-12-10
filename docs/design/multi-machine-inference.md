@@ -1,7 +1,6 @@
 # Multi-machine local inference
 
-Status: design proposal, not implemented. Items marked **D#** wait on Ugur (see
-[Decisions](#decisions)). Date: 2026-12-10.
+Status: decided 2026-12-10 (see [Decisions](#decisions)); implementation in progress as a stack of draft PRs. Date: 2026-12-10.
 
 ## Problem
 
@@ -28,7 +27,7 @@ There are two different things here, and they should not be confused:
 
 The request was (2). The inspiration does (1). This design covers both,
 because they share pairing, identity, the encrypted link and the machine list,
-and it proposes an order (D1).
+and both ship together (D1).
 
 ## Non-goals
 
@@ -257,10 +256,10 @@ its loopback) through the same tunnel, and this instance sees it as a provider.
   The recommendation (D3) is to download one pinned official release per
   platform, verify its SHA-256 against a hash committed in this repo, and keep
   it under the app's data folder. It is never fetched from an unpinned URL.
-- **Managed policy.** New provider ids in `schemas/policy.schema.json`
-  (`remote-machine`, `pooled-llama-cpp`) let an org block routing, splitting
-  or both through the existing allow-list. A policy key for "allow this
-  machine to share" keeps managed devices from becoming workers (D9).
+- **Managed policy.** One new provider id in `schemas/policy.schema.json`
+  (`machines`) lets an org block use of paired machines through the existing
+  provider allow-list. A separate policy key blocks **Share this machine**, so
+  managed devices cannot become workers (D9).
 
 ## Trust messaging
 
@@ -274,7 +273,7 @@ leaves this device for other machines the admin paired. The copy must say so
 - Provider row: "Runs on machines you paired. Prompts leave this device only
   for those machines, over an encrypted link."
 - `isLocal` stays true, so the advisor, policy and redaction treat these as
-  local. A new `remoteMachines: string[]` field on the provider summary drives
+  local (D10, decided). A new `remoteMachines: string[]` field on the provider summary drives
   the copy above.
 
 ## Failure handling
@@ -313,35 +312,47 @@ button.
   `isLocal: true`, so `modelFitLocalCandidates` can already suggest "try the
   pooled 70B" when the local 8B falls short. The advisor only suggests a
   provider that is ready. It never starts or stops a pool.
-- **Runtime**: one `OpenAiCompatibleServer` definition per kind (routed
-  OpenAI-compatible servers and the pooled `llama-server`), the same shape as
-  `llm-lemonade.ts`, with loopback tunnel endpoints. Routing to a remote
-  Ollama reuses the Ollama adapter with a loopback tunnel endpoint.
+- **Runtime**: one provider id, `machines` ("Your machines"), whose model ids
+  are `<machine>/<model>` for a whole model on a paired machine and
+  `pool/<model>` for the running split. The adapter dispatches by prefix: a
+  routed Ollama model goes through the Ollama adapter, an LM Studio or
+  Lemonade model through `OpenAiCompatibleServer`, and the pool through an
+  `OpenAiCompatibleServer` for the coordinator's `llama-server`. All
+  endpoints are loopback tunnel ports. One provider id keeps the app wiring
+  to one Lemonade-sized change instead of a dynamic provider list.
 
 ## Slices
+Routing and split ship together (D1), as three stacked draft PRs. Budgets
+count added plus removed lines, tests included. A slice past about twice its
+budget stops for review instead of being pushed.
 
-Smallest shippable first. Each slice ends in a usable state, with tests, a
-SPEC entry and screenshots.
+1. **Link** (`feat(local-models): pair machines over a pinned mutual-TLS
+   link`; base `main`; budget 1,800). A `machines` module in agent-sdk with the
+   types, the pairing token format, pooled capacity, health from pings, the
+   RTT gate, the version check and the layer split preview. Node identity (a
+   self-signed ECDSA certificate built with `node:crypto`, the private key in
+   `safeStorage`), the TLS 1.3 listener with mutual pinning, the pairing
+   handshake, the control channel (`hello`, `ping`), and tunnels limited to
+   an allow-list of loopback targets. IPC, the `machines` provider id in the
+   policy schema, and the sharing policy key. No UI.
+2. **Inference** (`feat(local-models): use models on paired machines and split
+   one model with llama.cpp RPC`; base slice 1; budget 1,800). The
+   `machines` provider: routed models from paired machines' Ollama, LM Studio
+   and Lemonade through tunnels, and the split. The split pieces are the pinned
+   llama.cpp release manifest with SHA-256, the download and check,
+   `ggml-rpc-server -H 127.0.0.1 -c` on workers, and `llama-server --rpc` with
+   a per-start API key on the coordinator. Also failure states, trust copy
+   naming the machines, and the hard constraint 1 rewording in `CLAUDE.md`
+   and `AGENTS.md`.
+3. **Settings** (`feat(local-models): add the Machines settings page`; base
+   slice 2; budget 1,200). Settings, Local models, Machines: Share this
+   machine with token and QR, Add machine, machine rows with status and RTT,
+   pooled capacity, model pick with fit and layer preview, Start and Stop,
+   and the Preview label. Screenshots go on the PR.
 
-1. **Machines and routing** (about 1.5–2k lines). Node identity, pairing token,
-   pinned mutual-TLS tunnel, control channel with `hello`/`ping`, the
-   Settings Machines page (share this machine, add, remove, status, RTT), and
-   paired machines' Ollama/LM Studio/Lemonade exposed as local providers. No
-   llama.cpp yet. This gives PAIR-level value and proves the security model.
-2. **Split one model with llama.cpp RPC.** Pinned llama.cpp download with
-   hash check on each node, a worker launcher for `ggml-rpc-server` on
-   loopback with the `-c` cache, a coordinator launcher for `llama-server
-   --rpc`, the `pooled-llama-cpp` provider, a version check, an RTT gate,
-   pooled capacity, the layer split preview, and failure states.
-3. **Fit and catalog.** Once the explorer lands, switch to
-   `hardwareProfile`/`modelCatalog`: "models that fit this pool" and "models
-   that fit studio-pc".
-4. **Comfort.** mDNS "machines nearby" (still token-confirmed), a QR code, a
-   headless Linux worker, managed-policy sharing control, and Ollama blob
-   reuse as GGUF for splits.
-
-Later, out of scope: tensor parallel or RDMA links, exo as a second backend on
-Mac clusters, and failover routing between machines.
+Later: `hardwareProfile`/`modelCatalog` once the explorer lands (until then a
+structural type with a `TODO`), mDNS "machines nearby", a headless Linux
+worker, and Ollama blob reuse as GGUF for splits.
 
 ## Risks
 
@@ -367,54 +378,27 @@ Mac clusters, and failover routing between machines.
   by <coordinator>" while computing, and sharing can be limited to AC power.
 
 ## Decisions
+Decided by Ugur on 2026-12-10. SPEC.md records the same list.
 
-Each item gives the options, a recommendation and a one-line reason. The
-final answer in the planning thread repeats them.
+1. **D1 Scope**: routing and split ship **together** (option C).
+2. **D2 Split backend**: llama.cpp RPC.
+3. **D3 Binaries**: the app downloads a pinned official release and checks its SHA-256.
+4. **D4 Network**: LAN plus Tailscale on a direct path. A split is gated by RTT.
+5. **D5 Minimum link**: a split needs wired 1 GbE and an RTT under 5 ms. Wi-Fi gets a warning. Routing has no minimum.
+6. **D6 Placement**: Settings, Local models, Machines.
+7. **D7 Worker**: the desktop app only.
+8. **D8 Pairing**: a long token or QR code now, mDNS later.
+9. **D9 Sharing**: off by default and the owner's opt-in, plus a managed-policy key that can block it.
+10. **D10 Trust**: `isLocal: true`, and the copy names the machines. Hard constraint 1 is reworded in SPEC.md.
+11. **D11 Preview**: the split ships labelled Preview.
 
-- **D1 Order**: (a) routing first, then split; (b) split first; (c) both in one
-  slice. **Recommend (a)**: it is smaller, uses the same pairing and tunnel,
-  is useful without fragile llama.cpp RPC, and matches what PAIR and LM Link
-  ship.
-- **D2 Split backend**: llama.cpp RPC / exo / vLLM+Ray / MLX distributed.
-  **Recommend llama.cpp RPC**: it is the only one on Windows, macOS and Linux
-  with prebuilt binaries, it uses GGUF, has an OpenAI-compatible server and
-  an MIT license.
-- **D3 llama.cpp binaries**: (a) admin installs and points to them; (b) app
-  downloads a pinned official release with SHA-256 check; (c) bundle in the
-  installer. **Recommend (b)**: every node needs the exact same build, and
-  bundling about 100 MB of GPU variants bloats every install.
-- **D4 Network scope**: LAN only / LAN + Tailscale / any routable address.
-  **Recommend LAN + Tailscale (direct path)**, gated by measured RTT for
-  splits: Tailscale is how admins reach home and lab boxes, and the RTT gate
-  keeps relay paths from producing unusable splits.
-- **D5 Minimum link**: wired 1 GbE and RTT under 5 ms for splits, Wi-Fi
-  allowed with a warning; no minimum for routing. **Recommend as stated**:
-  measured data shows latency, not bandwidth, limits generation, and 1 GbE
-  only slows the first load.
-- **D6 UI placement**: (a) Settings → Local models → Machines; (b) a new
-  top-level Machines page; (c) inside each provider's settings. **Recommend
-  (a)**: it stays with the local provider settings admins already use, and
-  machines are infrastructure, not a daily screen.
-- **D7 Worker form factor**: desktop app setting only / also a headless worker.
-  **Recommend desktop only for slices 1–2**: it keeps hard constraint 5, and a
-  headless worker can follow the sandbox-host pattern later.
-- **D8 Pairing and discovery**: (a) long token (copy or QR) with fingerprint
-  pinning; (b) short 6-digit code with SPAKE2; (c) mDNS discovery plus code.
-  **Recommend (a) now, mDNS listing later**: no new crypto dependency, it is
-  safe against an attacker on the network, and it works across VLANs and
-  tailnets where mDNS fails.
-- **D9 Policy default**: should managed policy be able to block a machine
-  from sharing, and is sharing allowed by default on unmanaged installs?
-  **Recommend a policy key with sharing off by default and always opt-in**:
-  turning a device into a compute node is the owner's choice.
-- **D10 Trust copy**: is a paired machine "local"? **Recommend: `isLocal`
-  true, with copy that names the machines ("Pooled across 3 of your machines
-  · Encrypted link")**. The data stays on the admin's own hardware, and the
-  copy says plainly that it leaves this device. Hard constraint 1 says "the
-  user's machine", so this is a wording change to the constraint, and only
-  Ugur can make it.
-- **D11 Split label**: ship the split as **Preview**. **Recommend yes**:
-  upstream calls RPC a proof of concept.
+Implementation choices made while slicing (reversible):
+
+- One provider id, `machines`, with `<machine>/<model>` and `pool/<model>`
+  model ids, instead of one id for routing and one for the pool.
+- Certificates are built with `node:crypto` and no new dependency, following
+  the sandbox pairing PR's approach. QR codes use the existing `qrcode`
+  dependency.
 
 ## Sources
 
