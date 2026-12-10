@@ -3638,6 +3638,8 @@ export interface SupportIssueSubmissionResult {
   issueNumber: number;
 }
 
+export type DesktopMcpSetupClient = "cursor" | "vscode";
+
 export interface OpenAdminOSApi {
   /**
    * The host operating system, normalized to a small union for
@@ -3821,6 +3823,8 @@ export interface OpenAdminOSApi {
   startBaselineRollback?(input: StartBaselineRollbackInput): Promise<RunRecord>;
   getFleetDriftStatus?(input: FleetDriftStatusInput): Promise<FleetDriftStatusResult>;
   getGatewayStatus?(): Promise<GatewayPublicStatus>;
+  getDesktopMcpSetupStatus?(): Promise<{ unavailableReason?: string }>;
+  openDesktopMcpClientSetup?(client: DesktopMcpSetupClient): Promise<{ unavailableReason?: string }>;
   enableGateway?(input: {
     boundTenantId: string;
     port?: number;

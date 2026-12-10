@@ -11,6 +11,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added one-click read-only desktop MCP setup for Cursor and Visual Studio Code in Settings.
 - Added window-region captures, batched accessibility reads, standard file-dialog inspection, visible process inventory, and reviewed shortcuts and clipboard access to the Windows and macOS desktop MCPs.
 
 - Added desktop MCP text and table reads and on-device window OCR on Windows and macOS.

@@ -1,5 +1,6 @@
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
+import { desktopMcpInstallUrl } from "./device-control/desktop/client-setup.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
 import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
@@ -7279,6 +7280,26 @@ function registerStorelessIpcHandlers(): void {
 }
 
 function registerIpcHandlers() {
+  ipcMain.handle("openadminos:get-desktop-mcp-setup-status", handleTrusted(async () => {
+    const setup = await store.desktopMcpSetupHelper();
+    return "unavailableReason" in setup ? setup : {};
+  }));
+  ipcMain.handle("openadminos:open-desktop-mcp-client-setup", handleTrusted(async (_event, client: unknown) => {
+    if (client !== "cursor" && client !== "vscode") throw new Error("Choose Cursor or Visual Studio Code.");
+    const setup = await store.desktopMcpSetupHelper();
+    if ("unavailableReason" in setup) return setup;
+    const name = client === "cursor" ? "Cursor" : "Visual Studio Code";
+    const url = desktopMcpInstallUrl(client, setup.helperPath);
+    try {
+      if (!app.getApplicationNameForProtocol(url)) {
+        return { unavailableReason: `${name} isn't registered to open setup links. Install it and try again.` };
+      }
+      await shell.openExternal(url);
+      return {};
+    } catch {
+      return { unavailableReason: `Could not open ${name}. Install it and try again.` };
+    }
+  }));
   ipcMain.handle(
     "openadminos:get-companion-snapshot",
     handleTrusted(() => getCompanionSnapshot()),
