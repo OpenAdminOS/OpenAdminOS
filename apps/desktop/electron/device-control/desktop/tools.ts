@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { DeviceControlPlatform } from "../policy.js";
-import { DESKTOP_WINDOW_ACTIONS, type DesktopToolArgs } from "./protocol.js";
+import { DESKTOP_BATCH_READS, DESKTOP_WINDOW_ACTIONS, type DesktopToolArgs } from "./protocol.js";
 
 export const DESKTOP_ROUTING = "Use desktop tools only for questions about this device or when the admin asks to work in a desktop app. Prefer Graph and the cache for tenant questions.";
 export function isDesktopCaptureTool(tool: string): boolean {
@@ -30,7 +30,13 @@ export const desktopTools = {
     const geometry = [x, y, width, height];
     return action === "set-bounds" ? geometry.every(value => value !== undefined) : geometry.every(value => value === undefined);
   }).describe("Request a window state or bounds change, or ask the app to close the window. Set-bounds requires x, y, width and height in the units from desktop_list_displays."),
-  desktop_capture: z.strictObject(window).describe("Capture one window as an image. Hosted models need the admin to share each capture."),
+  desktop_capture: z.strictObject({
+    ...window, outline: elementId.optional(),
+    x: coordinate.unwrap().min(0).optional(), y: coordinate.unwrap().min(0).optional(), width: dimension, height: dimension,
+  }).refine(({ x, y, width, height }) => {
+    const geometry = [x, y, width, height];
+    return geometry.every(value => value === undefined) || geometry.every(value => value !== undefined);
+  }).describe("Capture one window or a window-relative region as an image. A region requires x, y, width and height in display units. Hosted models need the admin to share each capture."),
   desktop_snapshot: z.strictObject({
     ...window, ...snapshotScope, mode: z.enum(["full", "auto", "diff"]).optional(), baseSnapshotId: z.string().max(80).optional(),
   }).refine(({ parentElementId, maxDepth, mode, baseSnapshotId }) => {
@@ -64,12 +70,22 @@ export const desktopTools = {
       "Home", "End", "PageUp", "PageDown", "Space", "Delete", "Backspace"]),
   }).describe("Send one allowed key to the target window."),
   desktop_launch: z.strictObject({ appId: z.string().max(512) }).describe("Launch an available Start-menu app."),
+  desktop_list_processes: z.strictObject({}).describe("List process IDs and application identifiers for available visible windows."),
+  desktop_batch: z.strictObject({ ...window, reads: z.array(z.enum(DESKTOP_BATCH_READS)).min(1).max(3) })
+    .refine(({ reads }) => new Set(reads).size === reads.length)
+    .describe("Read up to three distinct views from one fresh window snapshot."),
+  desktop_file_dialog: z.strictObject(window).describe("Inspect a standard file dialog using the dialog window ID from desktop_list_windows, or its host window ID for an attached sheet."),
+  desktop_shortcut: z.strictObject({ ...window, action: z.enum(["find", "select-all"]) })
+    .describe("With admin confirmation, send Find or Select All to the focused window."),
+  desktop_clipboard: z.strictObject({ ...window, action: z.enum(["read", "write"]), text: z.string().max(2000).optional() })
+    .refine(({ action, text }) => (action === "write") === (text !== undefined) && !text?.includes("\0"))
+    .describe("With admin confirmation, read or replace plain clipboard text. Reading is available only in local Chat."),
 } satisfies { [K in keyof DesktopToolArgs]: z.ZodType<DesktopToolArgs[K]> };
 
 export type DesktopTool = keyof typeof desktopTools;
 export const DESKTOP_READ_TOOLS: ReadonlySet<DesktopTool> = new Set([
   "desktop_list_windows", "desktop_list_displays", "desktop_snapshot", "desktop_find", "desktop_wait", "desktop_read",
-  "desktop_read_table", "desktop_list_apps", "desktop_capture",
+  "desktop_read_table", "desktop_list_apps", "desktop_capture", "desktop_list_processes", "desktop_batch", "desktop_file_dialog",
 ]);
 
 export function desktopToolDefinitions(mode: "read" | "write", captures = false, platform: DeviceControlPlatform = "windows", localOcr = false) {

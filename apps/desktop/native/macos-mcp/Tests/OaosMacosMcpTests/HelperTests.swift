@@ -303,7 +303,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 17)
+        XCTAssertEqual(Catalog.tools.count, 22)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
@@ -454,6 +454,22 @@ final class HelperTests: XCTestCase {
         }
         XCTAssertThrowsError(try DesktopInputPolicy.requireCaptureSafe(secure: false, truncated: true)) {
             XCTAssertEqual(($0 as? Refusal)?.code, "capture-truncated")
+        }
+    }
+
+    func testCaptureBatchClipboardAndShortcutArguments() throws {
+        let region: JSON = ["windowId": "window", "x": 0, "y": 1, "width": 20, "height": 10]
+        _ = try Catalog.validate("desktop_capture", region)
+        XCTAssertEqual(try Capture.region(region), CGRect(x: 0, y: 1, width: 20, height: 10))
+        let invalid: [(String, JSON)] = [
+            ("desktop_capture", ["windowId": "window", "x": 0, "y": 1, "width": 20]),
+            ("desktop_batch", ["windowId": "window", "reads": ["text", "text"]]),
+            ("desktop_batch", ["windowId": "window", "reads": ["snapshot", "invoke"]]),
+            ("desktop_clipboard", ["windowId": "window", "action": "read", "text": "unexpected"]),
+            ("desktop_shortcut", ["windowId": "window", "action": "Command+W"])
+        ]
+        for (tool, args) in invalid {
+            XCTAssertThrowsError(try Catalog.validate(tool, args))
         }
     }
 

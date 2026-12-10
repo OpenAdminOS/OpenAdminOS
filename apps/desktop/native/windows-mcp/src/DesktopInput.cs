@@ -18,6 +18,12 @@ internal static class DesktopInput
         else Send(hwnd, [down, up]);
     }
 
+    internal static void Shortcut(nint hwnd, string action)
+    {
+        ushort key = action switch { "find" => 0x46, "select-all" => 0x41, _ => throw Refusal.Invalid() };
+        Send(hwnd, [Keyboard(0x11, 0, 0), Keyboard(key, 0, 0), Keyboard(key, 0, KeyUp), Keyboard(0x11, 0, KeyUp)]);
+    }
+
     internal static void CloseLiveCheckWindow(Automation automation, nint hwnd) =>
         CloseLiveCheckWindow(() =>
         {

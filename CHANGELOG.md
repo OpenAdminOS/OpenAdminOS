@@ -11,6 +11,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added window-region captures, batched accessibility reads, standard file-dialog inspection, visible process inventory, and reviewed shortcuts and clipboard access to the Windows and macOS desktop MCPs.
+
 - Added desktop MCP text and table reads and on-device window OCR on Windows and macOS.
 - Added bounded desktop waits, native selection and verified text replacement on Windows and macOS.
 - Added incremental desktop MCP snapshots and scoped accessibility searches with exact and regex matching on Windows and macOS.

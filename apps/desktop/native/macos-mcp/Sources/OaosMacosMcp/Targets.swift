@@ -97,6 +97,18 @@ final class Windows {
         return result
     }
 
+    func listProcesses() -> [JSON] {
+        let identities = list().compactMap { row -> WindowIdentity? in
+            guard row["available"] as? Bool == true,
+                  let key = row["id"] as? String, let id = CGWindowID(key) else { return nil }
+            return listed[id]
+        }
+        return Dictionary(grouping: identities, by: \.pid).sorted { $0.key < $1.key }.compactMap { pid, windows in
+            guard let first = windows.first else { return nil }
+            return ["pid": Int(pid), "image": first.bundle, "windowCount": windows.count]
+        }
+    }
+
     func track() -> Bool {
         guard let windows = rows([.optionAll, .excludeDesktopElements]) else { return false }
         retireMissing(from: windows)

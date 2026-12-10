@@ -3,6 +3,7 @@ export const DESKTOP_EVENT_METHOD = "notifications/oaos/event";
 export const DESKTOP_TOOLS = [
   "desktop_list_windows", "desktop_list_displays", "desktop_window", "desktop_snapshot", "desktop_find", "desktop_capture", "desktop_focus",
   "desktop_invoke", "desktop_select", "desktop_type", "desktop_wait", "desktop_read", "desktop_read_table",
+  "desktop_batch", "desktop_file_dialog", "desktop_list_processes", "desktop_shortcut", "desktop_clipboard",
   "desktop_key", "desktop_scroll", "desktop_list_apps", "desktop_launch",
 ] as const;
 
@@ -104,6 +105,11 @@ type WindowOperation = WindowArgs & {
   height?: number;
 };
 
+export const DESKTOP_BATCH_READS = ["snapshot", "text", "dialog"] as const;
+export type DesktopBatchRead = typeof DESKTOP_BATCH_READS[number];
+type WindowText = { source: "accessibility" | "article" | "ocr"; text: string; truncated: boolean };
+type DialogPresence = { present: boolean; truncated: boolean };
+
 export interface DesktopToolArgs {
   desktop_list_windows: Record<string, never>;
   desktop_list_displays: Record<string, never>;
@@ -113,7 +119,12 @@ export interface DesktopToolArgs {
   desktop_wait: WindowArgs & { text?: string; role?: string; condition?: "present" | "absent"; timeoutMs?: number };
   desktop_read: WindowArgs & { parentElementId?: number; source?: "accessibility" | "article" | "ocr" };
   desktop_read_table: ElementArgs;
-  desktop_capture: WindowArgs & { outline?: number };
+  desktop_capture: WindowArgs & { outline?: number; x?: number; y?: number; width?: number; height?: number };
+  desktop_list_processes: Record<string, never>;
+  desktop_batch: WindowArgs & { reads: DesktopBatchRead[] };
+  desktop_file_dialog: WindowArgs;
+  desktop_shortcut: WindowArgs & { action: "find" | "select-all" };
+  desktop_clipboard: WindowArgs & { action: "read" | "write"; text?: string };
   desktop_focus: WindowArgs;
   desktop_invoke: ElementArgs;
   desktop_select: ElementArgs;
@@ -131,9 +142,14 @@ export interface DesktopToolResults {
   desktop_snapshot: DesktopSnapshot;
   desktop_find: DesktopSnapshot;
   desktop_wait: DesktopSnapshot;
-  desktop_read: { source: "accessibility" | "article" | "ocr"; text: string; truncated: boolean };
+  desktop_read: WindowText;
   desktop_read_table: { rows: (string | null)[][]; truncated: boolean };
   desktop_capture: DesktopCapture;
+  desktop_list_processes: { processes: { pid: number; image: string; windowCount: number }[] };
+  desktop_batch: WindowArgs & { snapshot?: DesktopSnapshot; text?: WindowText; dialog?: DialogPresence };
+  desktop_file_dialog: WindowArgs & { dialog: DialogPresence };
+  desktop_shortcut: { ok: true };
+  desktop_clipboard: { text: string; truncated: boolean } | { ok: true };
   desktop_focus: { ok: true };
   desktop_invoke: DesktopActionResult;
   desktop_select: { ok: true };

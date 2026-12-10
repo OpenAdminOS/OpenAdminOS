@@ -92,6 +92,7 @@ final class Desktop: WireDesktop {
         if attachOverlay, name != "desktop_focus" { try session.requireInput() }
         switch name {
         case "desktop_list_windows": return ["windows": windows.list()]
+        case "desktop_list_processes": return ["processes": windows.listProcesses()]
         case "desktop_list_displays": return try WindowManagement.displays()
         case "desktop_list_apps": return ["apps": applications.list()]
         case "desktop_launch":
@@ -112,6 +113,9 @@ final class Desktop: WireDesktop {
         }
 
         guard let key = args["windowId"] as? String else { throw Refusal.invalid }
+        if standalone, name == "desktop_clipboard", ProcessInfo.processInfo.environment["OAOS_MCP_ALLOW_CLIPBOARD"] != "1" {
+            throw Refusal("clipboard-disabled", "Enable clipboard access explicitly for this standalone client before using the tool.")
+        }
         let windowAction = name == "desktop_window" ? args["action"] as? String : nil
         let restoring = windowAction == "restore"
         if standalone, windowAction == "close", ProcessInfo.processInfo.environment["OAOS_MCP_ALLOW_WINDOW_CLOSE"] != "1" {
@@ -124,7 +128,8 @@ final class Desktop: WireDesktop {
         } catch is Refusal where liveCheckClose {
             throw Refusal.invalid
         }
-        if windowAction != nil, !standalone, expectedImage != target.identity.bundle { throw Refusal.stale }
+        if ["desktop_window", "desktop_shortcut", "desktop_clipboard"].contains(name),
+           !standalone, expectedImage != target.identity.bundle { throw Refusal.stale }
         if liveCheckClose {
             let launchedHere = liveCheckLaunches[target.pid].map { $0 == target.identity.launched } ?? false
             guard Catalog.allowsLiveCheckClose(Catalog.liveCheckClose, liveCheck: liveCheck,
@@ -143,6 +148,10 @@ final class Desktop: WireDesktop {
             return try await wait(target, query: SnapshotQuery(args, find: true, wait: true), absent: args["condition"] as? String == "absent")
         case "desktop_read":
             return try await readText(target, args: args)
+        case "desktop_batch", "desktop_file_dialog":
+            return try await readViews(target, reads: args["reads"] as? [String] ?? ["dialog"])
+        case "desktop_shortcut", "desktop_clipboard":
+            return try focusedAction(name, target: target, args: args)
         case "desktop_read_table":
             defer { latest = nil }
             guard let id = integer(args["elementId"]), let state = latest else { throw Refusal.stale }
@@ -160,7 +169,7 @@ final class Desktop: WireDesktop {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 outline = try selected(target, id: id, forInput: false).bounds
             }
-            return try await Capture.read(target, element: outline) { try self.checkCapture(target) }
+            return try await Capture.read(target, element: outline, region: Capture.region(args)) { try self.checkCapture(target) }
         case "desktop_focus":
             try await focus(target)
         case "desktop_window":
@@ -309,6 +318,66 @@ final class Desktop: WireDesktop {
             }
         }
         return result
+    }
+
+    private func readViews(_ target: DesktopWindow, reads: [String]) async throws -> JSON {
+        let snapshot = try await snapshot(target, query: SnapshotQuery([:], find: false))
+        guard let elements = snapshot["elements"] as? [JSON],
+              let state = latest else { throw Refusal.stale }
+        let truncated = snapshot["truncated"] as? Bool ?? true
+        var result: JSON = ["windowId": target.key]
+        if reads.contains("snapshot") {
+            let publicRows = standalone ? elements.map { row in
+                row.filter { $0.key != "itemPath" && $0.key != "explorerNavigation" }
+            } : elements
+            result["snapshot"] = ["windowId": target.key, "truncated": truncated, "elements": publicRows] as JSON
+        }
+        if reads.contains("text") {
+            result["text"] = try WindowReads.text(elements, truncated: truncated, source: "accessibility")
+        }
+        if reads.contains("dialog") {
+            let found = state.nodes.contains { node in
+                guard !node.secure else { return false }
+                let identifier = AX.string(node.node, kAXIdentifierAttribute)
+                return identifier == "NSOpenPanel" || identifier == "NSSavePanel"
+            }
+            result["dialog"] = ["present": found, "truncated": truncated]
+        }
+        try revalidate(target)
+        return result
+    }
+
+    private func focusedAction(_ name: String, target: DesktopWindow, args: JSON) throws -> JSON {
+        guard !target.isFinder else { throw Refusal.unavailable }
+        let state = try requireSnapshot(target)
+        let app = AX.app(target.pid)
+        guard let focused = AX.element(app, kAXFocusedUIElementAttribute) else { throw Refusal.stale }
+        try AX.requireWithin(focused, root: state.root, pid: target.pid)
+        guard let cached = state.nodes.first(where: { CFEqual($0.node, focused) }) else { throw Refusal.stale }
+        _ = try selected(target, id: cached.id)
+        _ = try requireSnapshot(target)
+        guard let current = AX.element(app, kAXFocusedUIElementAttribute), CFEqual(current, focused) else {
+            throw Refusal.stale
+        }
+        try AX.requireWithin(current, root: state.root, pid: target.pid)
+        try session.requireInput()
+        latest = nil
+        if name == "desktop_shortcut" {
+            try session.key(args["action"] as? String == "find" ? 3 : 0, modifiers: .maskCommand, pid: target.pid)
+            return ["ok": true]
+        }
+
+        let clipboard = NSPasteboard.general
+        if let replacement = args["text"] as? String {
+            clipboard.clearContents()
+            guard clipboard.setString(replacement, forType: .string) else {
+                throw Refusal("clipboard-unavailable", "macOS did not complete the clipboard request. Check the clipboard before trying again.")
+            }
+            return ["ok": true]
+        }
+        let text = clipboard.string(forType: .string) ?? ""
+        return ["text": String(decoding: text.utf16.prefix(Catalog.clipboardLimit), as: UTF16.self),
+                "truncated": text.utf16.count > Catalog.clipboardLimit]
     }
 
     private func requireSnapshot(_ target: DesktopWindow) throws -> Snapshot {

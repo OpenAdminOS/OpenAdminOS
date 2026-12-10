@@ -80,6 +80,16 @@ lines.on("line", (line) => {
           }
           case "desktop_list_displays": result = { coordinateSpace: macos ? "points" : "pixels", displays: [] }; break;
           case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage, shortcutArguments: scenario.shortcutArguments }] }; break;
+          case "desktop_list_processes":
+            result = { processes: [{ pid: 123, image: first.processImage, windowCount: 2 }] }; break;
+          case "desktop_clipboard":
+            assert.equal(reviewed, false);
+            result = args.action === "read" ? { text: "Fixture clipboard text", truncated: false } : { ok: true };
+            break;
+          case "desktop_file_dialog":
+            result = { windowId: args.windowId, dialog: { present: false, truncated: false } };
+            break;
+          case "desktop_batch":
           case "desktop_find":
           case "desktop_wait":
           case "desktop_snapshot": {
@@ -98,6 +108,13 @@ lines.on("line", (line) => {
               states: { enabled: true, focused: false }, ...extra,
             }))];
             result = { windowId: args.windowId, elements, truncated: scenario.truncated ?? false };
+            if (name === "desktop_batch") {
+              const snapshot = result;
+              result = { windowId: args.windowId };
+              if (args.reads.includes("snapshot")) result.snapshot = snapshot;
+              if (args.reads.includes("text")) result.text = { source: "accessibility", text: "Sample text", truncated: false };
+              if (args.reads.includes("dialog")) result.dialog = { present: false, truncated: false };
+            }
             if (args.mode === "auto" || args.mode === "diff") {
               result.snapshotId = "snapshot-" + snapshotCount;
               if (args.baseSnapshotId) result.diff = {
