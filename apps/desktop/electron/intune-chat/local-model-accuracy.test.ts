@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import type { RunLlmApi } from "@openadminos/agent-sdk";
+import type { HostedProviderChatConsent, ProviderSummary, RunLlmApi } from "@openadminos/agent-sdk";
 
 import { AppStateStore } from "../state.js";
 import type { IntelligenceSqliteStore } from "./sqlite-store.js";
@@ -74,7 +74,7 @@ after(() => {
   }
 });
 
-async function withHarness(run: (harness: Harness) => Promise<void>, options: { model?: string; timestampLocale?: ChatDateTimeLocale } = {}): Promise<void> {
+async function withHarness(run: (harness: Harness) => Promise<void>, options: { model?: string; timestampLocale?: ChatDateTimeLocale; providers?: ProviderSummary[] } = {}): Promise<void> {
   const model = options.model ?? "openadminos/openadmin-8b";
   const dir = await mkdtemp(join(tmpdir(), "openadminos-local-accuracy-"));
   const statePath = join(dir, "state.json");
@@ -113,6 +113,7 @@ async function withHarness(run: (harness: Harness) => Promise<void>, options: { 
       request: async (request) => { graphPaths.push(request.path); return { value: [] }; },
     }),
     llmFactory: () => llm,
+    ...(options.providers ? { providerListFactory: () => options.providers! } : {}),
   });
   try {
     const cache = (store as unknown as { requireIntelligenceStore(): IntelligenceSqliteStore }).requireIntelligenceStore();
@@ -1129,6 +1130,58 @@ async function withMockOllamaTags(run: () => Promise<void>): Promise<string[]> {
 }
 
 describe("Model fit after a local model failure (PR #213 with #215)", () => {
+  it("offers another model on the first no-evidence fallback and audits a fresh hosted acceptance", async () => {
+    const localModel = "openadminos/openadmin-8b";
+    const hostedModel = "contoso-hosted";
+    await withMockOllamaTags(() => withHarness(async ({ store, cache, reply }) => {
+      await store.setChatInvestigationMode("always-agentic");
+      reply(() => final("There are 3 managed devices."));
+      const input = { content: Q1, refreshIfStale: false };
+      const { conversation, assistantMessage } = await store.streamIntuneChatMessage(input, () => {});
+      assert.equal(assistantMessage.status, "completed");
+      assertQ1(assistantMessage.content);
+      assert.equal(assistantMessage.modelFit?.reason, "no-evidence");
+      const offerId = assistantMessage.modelFit?.offerId;
+      assert.ok(offerId);
+      assert.deepEqual((await store.getIntuneChatMessages(conversation.id)).at(-1)?.modelFit, {
+        reason: "no-evidence", providerId: "ollama", model: localModel,
+      });
+
+      const destination = await store.providerDestination("anthropic");
+      const resend = {
+        ...input,
+        conversationId: conversation.id,
+        modelOverride: { offerId, providerId: "anthropic" as const, model: hostedModel, destination },
+      };
+      const consent: HostedProviderChatConsent = {
+        tenantId: tenant.id, providerId: "anthropic", model: hostedModel, acknowledgedAt: new Date().toISOString(),
+      };
+      for (const hostedProviderConsent of [
+        undefined,
+        consent,
+        { ...consent, modelFitOfferId: offerId, remember: true },
+        { ...consent, modelFitOfferId: offerId, acknowledgedAt: new Date(Date.now() - 60_000).toISOString() },
+      ]) {
+        await assert.rejects(store.streamIntuneChatMessage({ ...resend, hostedProviderConsent }, () => {}), /needs your approval for this request/);
+      }
+      assert.equal(cache.listHostedProviderConsentAuditEvents().length, 0);
+
+      await store.streamIntuneChatMessage({ ...resend, hostedProviderConsent: { ...consent, modelFitOfferId: offerId } }, () => {});
+      const events = cache.listHostedProviderConsentAuditEvents();
+      assert.equal(events.length, 1);
+      assert.deepEqual(events[0]?.payload, {
+        tenantIds: [tenant.id], providerId: "anthropic", providerName: "Claude Code", model: hostedModel,
+        acknowledgedAt: consent.acknowledgedAt, remember: false,
+        trigger: "model-fit", modelFitReason: "no-evidence", failedProviderId: "ollama", failedModel: localModel,
+      });
+    }, {
+      providers: [
+        { id: "ollama", name: "Ollama", description: "", isLocal: true, status: "connected", models: [localModel] },
+        { id: "anthropic", name: "Claude Code", description: "", isLocal: false, status: "connected", models: [hostedModel], cli: { state: "ready" } },
+      ],
+    }));
+  });
+
   it("offers a provider when the 8B model's context is too small, with the numbers", async () => {
     await withMockOllamaTags(() => withHarness(async ({ store, reply }) => {
       // The loop overflows the 16k context, as the Ollama adapter reports it.
@@ -1196,13 +1249,15 @@ describe("Model fit after a local model failure (PR #213 with #215)", () => {
     }));
   });
 
-  it("offers a provider once the 8B model has failed the tool loop repeatedly, and not after one malformed answer", async () => {
+  it("offers after a malformed answer and keeps the repeated-failure offer when the loop is skipped", async () => {
     await withMockOllamaTags(() => withHarness(async ({ store, reply }) => {
       reply(({ loop }) => (loop ? '```json\n{"tool": "query_ca\n```' : "Deterministic answer."));
       const first = (await store.streamIntuneChatMessage({ content: "Which of our devices need attention?", refreshIfStale: false }, () => {})).assistantMessage;
       assert.match(first.content, /^The local model did not return a valid tool request\./);
-      assert.equal(first.modelFit, undefined);
-      await store.streamIntuneChatMessage({ content: "Which of our devices need attention?", refreshIfStale: false }, () => {});
+      assert.equal(first.modelFit?.reason, "malformed");
+      assert.ok(first.modelFit?.offerId);
+      const second = (await store.streamIntuneChatMessage({ content: "Which of our devices need attention?", refreshIfStale: false }, () => {})).assistantMessage;
+      assert.equal(second.modelFit?.reason, "malformed");
       // Two failed answers: Chat stops trying the tool loop on this model and offers the alternatives with its answer.
       const third = (await store.streamIntuneChatMessage({ content: "Which of our devices need attention?", refreshIfStale: false }, () => {})).assistantMessage;
       assert.equal(third.status, "failed");

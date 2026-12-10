@@ -31,7 +31,7 @@ const conversation: IntuneChatConversation = {
 };
 
 /** The first send fails for its size on the local model; a send with an override answers on the chosen provider. */
-function fitBridge(state = createMockAppState(), failedModel = "llama3.1") {
+function fitBridge(state = createMockAppState(), failedModel = "llama3.1", reason: "context-too-small" | "no-evidence" = "context-too-small") {
   let saved: IntuneChatMessage[] = [];
   let count = 0;
   return makeMockBridge(
@@ -56,10 +56,16 @@ function fitBridge(state = createMockAppState(), failedModel = "llama3.1") {
               error: "Ollama context size too small",
               modelFit: { reason: "context-too-small", providerId: "ollama", model: failedModel, neededTokens: 40652, limitTokens: 16384, offerId: `fit_${count}`, offerExpiresAt: Date.now() + 15 * 60_000 },
             };
+        if (!override && reason === "no-evidence") {
+          assistantMessage.status = "completed";
+          assistantMessage.content = "Contoso has 412 managed devices.";
+          delete assistantMessage.error;
+          assistantMessage.modelFit = { reason, providerId: "ollama", model: failedModel, offerId: `fit_${count}`, offerExpiresAt: Date.now() + 15 * 60_000 };
+        }
         saved = [...saved, userMessage, assistantMessage];
         const cacheStatus: GraphCacheStatus = { tenantId, resources: [] };
         const result: SendIntuneChatMessageResult = { conversation, userMessage, assistantMessage, cacheStatus };
-        if (override) onEvent({ type: "completed", result });
+        if (assistantMessage.status === "completed") onEvent({ type: "completed", result });
         else onEvent({ type: "failed", result, error: assistantMessage.error! });
         return result;
       }),
@@ -83,6 +89,28 @@ afterEach(() => window.localStorage.clear());
 describe("IntuneChat model fit (mockup 36)", () => {
   it("names Apple Foundation's one model by the provider, not its internal id", () => {
     expect(modelFitModelName({ providerId: "apple-foundation", model: "system-language-model" })).toBe("Apple Intelligence");
+  });
+
+  it("offers another model alongside a cached answer and keeps the reason on reload", async () => {
+    const bridge = fitBridge(createMockAppState(), "llama3.1", "no-evidence");
+    const user = userEvent.setup();
+    const chat = renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.click(await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel }));
+    await user.paste(QUESTION);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const title = "llama3.1 answered without checking tenant data";
+    const notice = await screen.findByRole("region", { name: title });
+    expect(screen.getByText("Contoso has 412 managed devices.")).toBeInTheDocument();
+    expect(within(notice).getByText("Chat answered from cached data.")).toBeInTheDocument();
+    expect(within(notice).getByText("Ask this again with")).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Run with Codex" })).toBeInTheDocument();
+
+    chat.unmount();
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: `/chat/${conversation.id}`, bridge });
+    const reason = await screen.findByText("Chat answered from cached data.");
+    expect(reason.closest("[data-model-fit-reason]")).toHaveTextContent(title);
+    expect(screen.queryByRole("button", { name: "Run with Codex" })).toBeNull();
   });
 
   it("shows the notice with the numbers and each hosted provider's location label, with nothing preselected", async () => {

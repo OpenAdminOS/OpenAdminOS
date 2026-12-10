@@ -264,6 +264,8 @@ const isHardenerUndoCapture = process.env.OPENADMINOS_HARDENER_UNDO_CAPTURE === 
 const isHardenerUndoBeforeCapture = process.env.OPENADMINOS_HARDENER_UNDO_BEFORE === "1";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
+const isModelFitCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_MODEL_FIT_CAPTURE === "1";
+const modelFitCaptureAnswer = JSON.stringify({ final: true, answer: "There are 12 managed devices." });
 const redactionCaptureModel = "contoso-hosted-fixture";
 const screenshotCaptureUserData =
   process.env.OPENADMINOS_SCREENSHOT_CAPTURE_USER_DATA;
@@ -273,9 +275,9 @@ const isLandingCapture =
   isScreenshotCaptureLaunch && process.env.OPENADMINOS_LANDING_CAPTURE === "1";
 const isFirstRunCapture =
   isScreenshotCaptureLaunch && process.env.OPENADMINOS_FIRST_RUN_CAPTURE === "1";
-const smokeModelName = isLandingCapture ? "gpt-oss:20b" : "test-smoke-local-model";
-const screenshotModelName = isLandingCapture
-  ? "gpt-oss:20b"
+const smokeModelName = isLandingCapture ? "gpt-oss:20b" : isModelFitCapture ? "qwen3:8b" : "test-smoke-local-model";
+const screenshotModelName = isLandingCapture || isModelFitCapture
+  ? smokeModelName
   : "screenshot-local-model-with-a-deliberately-long-identifier";
 const screenshotCaptureOutDir = !app.isPackaged
   ? process.env.OPENADMINOS_SCREENSHOT_OUT_DIR
@@ -835,12 +837,12 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
     JSON.stringify(
       {
         activeProviderId: isRedactionCapture ? "anthropic" : "ollama",
-        ...((isRedactionCapture || isRbacCapture || isDeviceControlCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
+        ...((isRedactionCapture || isRbacCapture || isDeviceControlCapture || isModelFitCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
-        installedAgents: isDeviceControlCapture ? [] : installedAgents,
-        runs: isDeviceControlCapture ? [] : rbacRuns ?? [
+        installedAgents: isDeviceControlCapture || isModelFitCapture ? [] : installedAgents,
+        runs: isDeviceControlCapture || isModelFitCapture ? [] : rbacRuns ?? [
           {
             id: "screenshot-write-run",
             agentSlug: "offboarding-agent",
@@ -860,7 +862,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isDeviceControlCapture ? "Demo workspace" : isHardenerSettingsCapture ? "Contoso Lab" : isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            displayName: isDeviceControlCapture ? "Demo workspace" : isHardenerSettingsCapture ? "Contoso Lab" : isWebsiteCapture || isRbacCapture || isModelFitCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
             username: isDeviceControlCapture ? "admin@demo.invalid" : isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
@@ -1154,6 +1156,7 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     available: true,
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isModelFitCapture) return { text: modelFitCaptureAnswer, model: smokeModelName };
       if (isRedactionCapture) return { text: redactionAnswer(options.prompt), model: redactionCaptureModel };
       if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
       return {
@@ -1162,6 +1165,10 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isModelFitCapture) {
+        yield { delta: modelFitCaptureAnswer, accumulated: modelFitCaptureAnswer, done: true, model: smokeModelName };
+        return;
+      }
       if (isRedactionCapture) {
         const text = redactionAnswer(options.prompt);
         yield { delta: text, accumulated: text, done: true, model: redactionCaptureModel };
@@ -1213,10 +1220,12 @@ function createIntuneChatSmokeProviders(): ProviderSummary[] {
             ? "Running on http://localhost:11434"
             : isRedactionCapture ? "Hosted provider fixture for screenshot capture."
             : "Deterministic local provider fixture for Electron smoke tests.",
-          models: [isRedactionCapture ? redactionCaptureModel : smokeModelName],
+          models: isModelFitCapture ? [smokeModelName, "qwen3:4b"] : [isRedactionCapture ? redactionCaptureModel : smokeModelName],
           defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
         }
-      : isDeviceControlCapture && provider.id === "anthropic"
+      : isModelFitCapture && provider.id === "anthropic"
+        ? { ...provider, status: "connected", models: ["contoso-hosted-fixture"], defaultModel: "contoso-hosted-fixture", cli: { state: "ready" } }
+        : isDeviceControlCapture && provider.id === "anthropic"
         ? { ...provider, status: "connected", models: [captureConsentModel], defaultModel: captureConsentModel }
         : { ...provider },
   );
@@ -2164,6 +2173,63 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
   }
 }
 
+async function captureModelFitScreenshots(window: BrowserWindow): Promise<void> {
+  const question = "Which managed devices are not compliant?";
+  const composer = 'textarea[role="combobox"]';
+  window.setContentSize(1440, 900);
+  await store.setChatInvestigationMode("always-agentic");
+  await store.refreshGraphCache({ resources: ["managedDevices"] });
+  await runScreenshotCaptureStep(window, {
+    kind: "route", route: "/chat", waitFor: ["Contoso"], selector: composer, reducedMotion: true,
+  });
+  await window.webContents.executeJavaScript(`(() => {
+    const input = document.querySelector(${JSON.stringify(composer)});
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(question)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  const route = await window.webContents.executeJavaScript(`(async () => {
+    const send = document.querySelector('button[aria-label="Send"]');
+    if (!send || send.disabled) throw new Error("Chat could not send the fixture question.");
+    send.click();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (location.hash.startsWith("#/chat/")) return location.hash.slice(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Chat did not open the fixture conversation.");
+  })()`);
+  const baseline = process.env.OPENADMINOS_MODEL_FIT_CAPTURE_BASELINE === "1";
+  const answer = "Counted from the Intune device cache";
+  await runScreenshotCaptureStep(window, {
+    kind: "route", route, waitFor: [answer, ...(baseline ? [] : ["Ask this again with"])], reducedMotion: true,
+  });
+  const state = await window.webContents.executeJavaScript('[innerWidth, innerHeight, Boolean(document.querySelector("[data-model-fit]"))]');
+  if (state[0] !== 1440 || state[1] !== 900 || state[2] === baseline) {
+    throw new Error(`Model fit capture has an unexpected size or offer state: ${JSON.stringify(state)}.`);
+  }
+  const scrollToAnswer = () => window.webContents.executeJavaScript(`(() => {
+    const transcript = document.querySelector('[role="log"][aria-label="Conversation"]');
+    transcript.scrollTo({ top: transcript.scrollHeight, behavior: "instant" });
+  })()`);
+  await scrollToAnswer();
+  await captureScreenshotPng(window, baseline ? "app/chat-cached-fallback.png" : "app/chat-model-fit-offer.png");
+  if (baseline) return;
+
+  await window.webContents.executeJavaScript(`(async () => {
+    const hosted = [...document.querySelectorAll("[data-model-fit] button")]
+      .find(button => button.textContent.includes("Run with Claude Code"));
+    if (!hosted) throw new Error("Chat did not offer the hosted fixture.");
+    hosted.click();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const dialog = document.querySelector('[role="dialog"]');
+      if (dialog?.textContent.includes("Asked for every request. Nothing is remembered.")) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Chat did not open the per-request confirmation.");
+  })()`);
+  await scrollToAnswer();
+  await captureScreenshotPng(window, "app/chat-model-fit-confirmation.png");
+}
+
 async function runScreenshotCapture(): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (!screenshotCaptureOutDir) {
@@ -2185,6 +2251,11 @@ async function runScreenshotCapture(): Promise<void> {
     const capture = isHardenerUndoCapture ? captureHardenerUndoScreenshots
       : isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots;
     await capture(window, screenshotCaptureOutDir);
+    app.exit(0);
+    return;
+  }
+  if (isModelFitCapture) {
+    await withOfficeSmokeOllama(smokeModelName, () => captureModelFitScreenshots(window));
     app.exit(0);
     return;
   }
@@ -6382,7 +6453,7 @@ async function createWindow({
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
     minWidth: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 680 : isFirstRunCapture
+    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture || isModelFitCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
