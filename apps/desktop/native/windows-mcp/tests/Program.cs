@@ -47,6 +47,15 @@ var tests = new (string Name, Action Run)[]
         }
         catch (Refusal error) { Equal("invalid-regex", error.Code); }
     }),
+    ("snapshot and find accept omitted optional enum values", () =>
+    {
+        using var snapshot = JsonDocument.Parse("""{"windowId":"window"}""");
+        ToolCatalog.Validate("desktop_snapshot", snapshot.RootElement);
+        using var find = JsonDocument.Parse("""{"windowId":"window","role":"document"}""");
+        ToolCatalog.Validate("desktop_find", find.RootElement);
+        using var invalid = JsonDocument.Parse("""{"windowId":"window","mode":"bad"}""");
+        ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate("desktop_snapshot", invalid.RootElement));
+    }),
     ("native accessibility timeout codes are distinguished from stale elements", () =>
     {
         True(Automation.IsTimeout(new TimeoutException()));

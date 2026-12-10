@@ -104,7 +104,7 @@ internal static class ToolCatalog
             else
             {
                 string? value = args.Text(field.Name, field.Max > 0 ? field.Max : 32, field.Optional);
-                if (field.Choices is { } choices && !choices.Contains(value) &&
+                if (value is not null && field.Choices is { } choices && !choices.Contains(value) &&
                     !(liveCheck && name == "desktop_key" && field.Name == "key" && value == KeyRules.LiveCheckClose))
                     throw Refusal.Invalid();
             }
