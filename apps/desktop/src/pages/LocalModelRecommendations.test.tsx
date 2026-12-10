@@ -143,6 +143,25 @@ describe("local model recommendations in Settings", () => {
     expect(row.getByRole("button", { name: "Download" })).toBeEnabled();
   });
 
+  it("shows the kept size and resumes a paused Ollama download", async () => {
+    const user = userEvent.setup();
+    const { bridge, publish } = setup();
+    const row = await modelRow();
+
+    publish({ activity: { [openAdmin]: { phase: "paused", keptBytes: 830e6 } } });
+    expect(row.getByRole("status")).toHaveTextContent("Paused · 0.83 GB kept so the download can resume");
+    expect(row.queryByRole("button", { name: "Download" })).toBeNull();
+    expect(row.queryByRole("button", { name: "Delete" })).toBeNull();
+    await user.click(row.getByRole("button", { name: "Resume" }));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith(openAdmin, "download");
+
+    publish({ activity: { [openAdmin]: { phase: "downloading", progress: { completed: 830e6, total: 4.37e9 } } } });
+    expect(row.getByRole("progressbar")).toHaveValue(830e6);
+    expect(row.getByText("18% · 0.83 GB / 4.37 GB")).toBeVisible();
+    expect(row.queryByRole("status")).toBeNull();
+    expect(row.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
   it("updates speed and fit after calibration and uses the existing Chat model picker", async () => {
     const user = userEvent.setup();
     const { bridge, publish } = setup({ models: [openAdmin] });

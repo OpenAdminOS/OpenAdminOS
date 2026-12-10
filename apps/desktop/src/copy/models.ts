@@ -11,6 +11,8 @@ export const modelCopy = {
   cpuBudget: "Estimated model budget from system RAM with 6 GB reserved.",
   unknownGpu: "GPU memory could not be read. Recommendations assume CPU only.",
   checking: "Preparing download",
+  pausedDownload: (keptBytes: number) => `Paused · ${gb(keptBytes)} kept so the download can resume`,
+  resumeDownload: "Resume",
   noModels: "No catalog model meets the recommendation criteria on this device.",
   otherModels: "Other catalog models on this device",
   ollamaNotInstalled: "Ollama is not installed. Install it from ollama.com/download, then refresh providers.",

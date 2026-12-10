@@ -12,6 +12,7 @@ export function ollamaSpeedKey(name: string, digest: string): string {
 
 export type LocalModelActivity =
   | { phase: "downloading"; progress?: { completed: number; total: number; bytesPerSecond?: number } }
+  | { phase: "paused"; keptBytes: number }
   | { phase: "measuring"; automatic: boolean }
   | { phase: "error"; message: string };
 

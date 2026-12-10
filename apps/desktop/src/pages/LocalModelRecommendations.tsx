@@ -130,6 +130,7 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
     const tag = installed[ref];
     const measurement = tag?.measurement;
     const activity = snapshot?.activity[ref];
+    const paused = !tag && activity?.phase === "paused" ? activity : undefined;
     const policyReason = !managedProviderAllowed(policy, "ollama") || policy?.values.allowedProviders?.includes("ollama") === false ? modelCopy.policyProvider
       : locked && locked !== tag?.name ? modelCopy.policyModel : undefined;
     const disabledReason = policyReason ?? (!provider.models.includes(tag?.name ?? "") ? modelCopy.providerMissingModel : undefined);
@@ -170,7 +171,7 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
             ) : (
               <Button size="sm" variant="secondary" disabled={ollamaNotInstalled}
                 aria-describedby={ollamaNotInstalled ? "ollama-not-installed" : undefined}
-                onClick={() => void run(() => startLocalModelAction(ref, "download"))}>Download</Button>
+                onClick={() => void run(() => startLocalModelAction(ref, "download"))}>{paused ? modelCopy.resumeDownload : "Download"}</Button>
             )}
           </div>
         </div>
@@ -178,6 +179,7 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
         {fit.reasons.length ? <p>{fit.reasons.map((reason) => modelFitReason[reason]).join(" ")}</p> : null}
         {tag && disabledReason ? <p id={reasonId}>{disabledReason}</p> : null}
         {activity?.phase === "downloading" ? <DownloadProgress progress={activity.progress} /> : null}
+        {paused ? <p role="status">{modelCopy.pausedDownload(paused.keptBytes)}</p> : null}
         {activity?.phase === "measuring" ? <p role="status">Measuring generation speed locally.</p> : null}
         {activity?.phase === "error" ? <p role="alert" className="text-[var(--color-danger)]">{activity.message}</p> : null}
       </li>

@@ -95,6 +95,10 @@ export class LocalModelManagement {
     const controller = new AbortController();
     this.jobs.set(ref, controller);
     const signal = controller.signal;
+    const finish = (state?: LocalModelActivity) => {
+      this.jobs.delete(ref);
+      this.activity(ref, state);
+    };
     this.activity(ref, action === "download" ? { phase: "downloading" } : { phase: "measuring", automatic: false });
     void (async () => {
       const endpoint = await this.endpoint();
@@ -109,7 +113,9 @@ export class LocalModelManagement {
             throw new Error(`The download needs ${gb(entry.quant.downloadBytes)} GB and ${gb(disk.value)} GB is free. Free space on the Ollama models volume and try again.`);
           }
           signal.throwIfAborted();
-          await pullOllamaModel(fetchLoopback, endpoint, ref, signal, (progress) => this.activity(ref, { phase: "downloading", progress }));
+          await pullOllamaModel(fetchLoopback, endpoint, ref, signal, (progress) => {
+            if (!signal.aborted) this.activity(ref, { phase: "downloading", progress });
+          });
         }
         this.activity(ref, { phase: "measuring", automatic: true });
         // Refresh the provider list even when the admin skips calibration.
@@ -137,11 +143,17 @@ export class LocalModelManagement {
       await this.host.saveSpeed(tag.name, { ...speed, digest: tag.digest });
       await this.tags(endpoint, signal);
     })().then(
-      () => this.activity(ref),
-      (error: unknown) => this.activity(ref, signal.aborted ? undefined : {
-        phase: "error", message: error instanceof Error ? error.message : "Check Ollama and try again.",
-      }),
-    ).finally(() => this.jobs.delete(ref));
+      () => finish(),
+      (error: unknown) => {
+        if (signal.aborted) {
+          const activity = this.snapshot.activity[ref];
+          const keptBytes = activity?.phase === "downloading" ? activity.progress?.completed ?? 0 : 0;
+          finish(keptBytes > 0 ? { phase: "paused", keptBytes } : undefined);
+        } else {
+          finish({ phase: "error", message: error instanceof Error ? error.message : "Check Ollama and try again." });
+        }
+      },
+    );
   }
 
   cancel(ref: string) {
