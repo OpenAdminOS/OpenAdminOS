@@ -10,7 +10,7 @@ import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
-import { DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, machineTrustLabel, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { readModelFitContextWindow } from "./model-fit-context.js";
 import { LLAMA_BUILD } from "./machines/llama-release.js";
 import { inspectMachineGguf } from "./machines/gguf.js";
@@ -1217,6 +1217,8 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
 }
 
 function createIntuneChatSmokeProviders(): ProviderSummary[] {
+  const pool = machinesFixture?.getMachinePoolStatus();
+  const poolModel = pool?.state === "running" && pool.model ? `pool/${pool.model}` : undefined;
   return providerCatalog.map((provider) =>
     provider.id === (isRedactionCapture ? "anthropic" : "ollama")
       ? {
@@ -1232,6 +1234,14 @@ function createIntuneChatSmokeProviders(): ProviderSummary[] {
         }
       : isDeviceControlCapture && provider.id === "anthropic"
         ? { ...provider, status: "connected", models: [captureConsentModel], defaultModel: captureConsentModel }
+        : provider.id === "machines" && pool && poolModel
+          ? {
+              ...provider,
+              status: "connected",
+              models: [poolModel],
+              modelLabels: { [poolModel]: `${pool.model} · Pooled (Preview)` },
+              remoteMachinesByModel: { [poolModel]: pool.machineNames },
+            }
         : { ...provider },
   );
 }
@@ -2260,6 +2270,23 @@ async function runScreenshotCapture(): Promise<void> {
     await shot("05-pool-running", "This machine, studio-pc, mac-mini", "Start", true);
     machinesFixture.dropWorker();
     await shot("06-worker-dropped", "studio-pc stopped responding", undefined, true);
+
+    const pool = machinesFixture.startMachinePool();
+    await store.setActiveProviderAndModel("machines", `pool/${pool.model}`);
+    window.webContents.send("openadminos:app-state-changed", { reason: "machines-capture-provider-changed" });
+    const trustLabel = machineTrustLabel({ remoteMachines: pool.machineNames, machinePoolSelected: true });
+    await runScreenshotCaptureStep(window, {
+      kind: "route", route: "/chat", waitFor: [trustLabel], reducedMotion: true,
+    });
+    await window.webContents.executeJavaScript(`(() => {
+      const strip = document.querySelector("header [role='status'] span.truncate");
+      if (innerWidth !== 1440 || innerHeight !== 900 || !strip?.textContent.includes(${JSON.stringify(trustLabel)}) ||
+          strip.scrollWidth > strip.clientWidth) {
+        throw new Error("The paired-machine trust strip did not fit in the Machines capture.");
+      }
+      document.activeElement?.blur();
+    })()`);
+    await writeWindowScreenshot(window, join(screenshotCaptureOutDir, "07-trust-strip.png"));
     app.exit(0);
     return;
   }

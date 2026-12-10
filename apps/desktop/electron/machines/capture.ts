@@ -42,11 +42,14 @@ export function createMachinesCapture() {
       return { token, expiresAt: new Date(Date.now() + 600_000).toISOString(), qrDataUrl: await pairingQrDataUrl(token) };
     },
     showWorkers: () => { sharing = false; paired = true; },
-    startMachinePool: () => (pool = {
-      state: "running", preview: true, model: "example-32b-q4",
-      machineIds: workers.map(worker => worker.id), machineNames: workers.map(worker => worker.name),
-      warnings: ["mac-mini is on Wi-Fi. Connect it by cable if the split model is slow or drops."],
-    }),
+    startMachinePool: () => {
+      dropped = false;
+      return (pool = {
+        state: "running", preview: true, model: "example-32b-q4",
+        machineIds: workers.map(worker => worker.id), machineNames: workers.map(worker => worker.name),
+        warnings: ["mac-mini is on Wi-Fi. Connect it by cable if the split model is slow or drops."],
+      });
+    },
     stopMachinePool: () => (pool = idle),
     getMachinePoolStatus: () => pool,
     dropWorker: () => {
