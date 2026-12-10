@@ -169,6 +169,15 @@ describe("managed policy: providers", () => {
     }
   });
 
+  it("refuses access to Ollama model management when policy excludes Ollama", async () => {
+    const fixture = await makeFixture({ policy: await policyOf({ allowedProviders: ["lm-studio"] }) });
+    try {
+      await assert.rejects(fixture.store.ollamaModelManagementEndpoint(), ManagedPolicyError);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it("offers Ollama Cloud aliases under the allowlist and requires hosted Chat consent", async (t) => {
     const alias = "cloud-writer:latest";
     const local = "writer:latest";

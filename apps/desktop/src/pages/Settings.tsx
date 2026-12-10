@@ -100,6 +100,7 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
+import { LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
@@ -180,6 +181,7 @@ export default function Settings() {
   );
   const {
     state,
+    loading,
     setActiveProvider,
     setActiveModel,
     setRegistrySource,
@@ -488,6 +490,7 @@ export default function Settings() {
                 providers={state.providers}
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
+                showLocalModels={!loading}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
@@ -582,6 +585,7 @@ function ProvidersSection({
   providers,
   activeProviderId,
   activeModelByProviderId,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -590,6 +594,7 @@ function ProvidersSection({
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -618,6 +623,7 @@ function ProvidersSection({
             provider={provider}
             activeProviderId={activeProviderId}
             activeModel={activeModelByProviderId?.[provider.id]}
+            showLocalModels={showLocalModels}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -633,6 +639,7 @@ function ProviderRow({
   provider,
   activeProviderId,
   activeModel,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -641,6 +648,7 @@ function ProviderRow({
   provider: ProviderSummary;
   activeProviderId: ProviderId;
   activeModel: string | undefined;
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -820,6 +828,10 @@ function ProviderRow({
             <div className="mt-4"><AzureOpenAIConfigForm onSaved={onRefresh} /></div>
           ) : null}
         </div>
+      ) : null}
+      {showLocalModels && provider.id === "ollama" && provider.isLocal ? (
+        <LocalModelRecommendations provider={provider} policy={policy} activeProvider={isActive}
+          onSetProvider={() => onSetActiveProvider(provider.id)} onSetModel={(model) => onSetActiveModel(provider.id, model)} />
       ) : null}
     </div>
   );
