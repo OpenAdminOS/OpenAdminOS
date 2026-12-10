@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { desktopMcpInstallUrl } from "./client-setup.js";
+import { desktopMcpInstallUrl, desktopMcpSetupPermissions } from "./client-setup.js";
+
+test("desktop MCP setup reports each permission and its holder", () => {
+  assert.deepEqual(desktopMcpSetupPermissions("OpenAdminOS", true, false), {
+    holder: "OpenAdminOS",
+    screenRecording: "granted",
+    accessibility: "not-granted",
+  });
+  assert.deepEqual(desktopMcpSetupPermissions("OpenAdminOS", false, true), {
+    holder: "OpenAdminOS",
+    screenRecording: "not-granted",
+    accessibility: "granted",
+  });
+});
 
 test("client install links preserve the helper path and only request read-only tools", () => {
   const command = String.raw`C:\Programme\OpenAdminOS Geräte\oaos-windows-mcp.exe`;

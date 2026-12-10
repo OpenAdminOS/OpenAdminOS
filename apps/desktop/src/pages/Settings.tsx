@@ -44,6 +44,7 @@ import {
   type ChatInvestigationSettings,
   type CompanionLaunchSettings,
   type DesktopMcpSetupClient,
+  type DesktopMcpSetupStatus,
   type DriftHistoryPruneResult,
   type DriftRetentionSettings,
   type GraphCacheStatus,
@@ -2088,10 +2089,11 @@ function ClearLocalDataModal({
 }
 
 function DesktopMcpClientSetup() {
-  const [status, setStatus] = useState<{ unavailableReason?: string } | null>(null);
+  const [status, setStatus] = useState<DesktopMcpSetupStatus | null>(null);
   const [pending, setPending] = useState<DesktopMcpSetupClient | null>(null);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const api = window.openAdminOS;
+  const permissions = status?.permissions;
 
   useEffect(() => {
     let active = true;
@@ -2148,6 +2150,11 @@ function DesktopMcpClientSetup() {
           <p role={notice?.error ? "alert" : "status"} className="text-sm text-[var(--color-text-muted)]">
             {notice?.text ?? (status ? status.unavailableReason ?? "Uses the bundled helper. Tenant pairing is unnecessary." : "Checking the bundled desktop helper…")}
           </p>
+          {permissions && (
+            <p className="text-sm text-[var(--color-text-muted)]">
+              Screen Recording is {permissions.screenRecording === "granted" ? "granted" : "not granted"} to {permissions.holder} · Accessibility is {permissions.accessibility === "granted" ? "granted" : "not granted"} to {permissions.holder}. When Visual Studio Code or Cursor starts the helper, macOS checks that app's grants.
+            </p>
+          )}
         </div>
       }
     />

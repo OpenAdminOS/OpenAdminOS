@@ -1,6 +1,18 @@
-import type { DesktopMcpSetupClient } from "@openadminos/agent-sdk";
+import type { DesktopMcpSetupClient, DesktopMcpSetupStatus } from "@openadminos/agent-sdk";
 
 const serverName = "oaos-desktop";
+
+export function desktopMcpSetupPermissions(
+  holder: string,
+  screenRecordingGranted: boolean,
+  accessibilityGranted: boolean,
+): NonNullable<DesktopMcpSetupStatus["permissions"]> {
+  return {
+    holder,
+    screenRecording: screenRecordingGranted ? "granted" : "not-granted",
+    accessibility: accessibilityGranted ? "granted" : "not-granted",
+  };
+}
 
 export function desktopMcpInstallUrl(client: DesktopMcpSetupClient, helperPath: string): string {
   const config = {

@@ -1,6 +1,6 @@
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
-import { desktopMcpInstallUrl } from "./device-control/desktop/client-setup.js";
+import { desktopMcpInstallUrl, desktopMcpSetupPermissions } from "./device-control/desktop/client-setup.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
 import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
@@ -7282,7 +7282,16 @@ function registerStorelessIpcHandlers(): void {
 function registerIpcHandlers() {
   ipcMain.handle("openadminos:get-desktop-mcp-setup-status", handleTrusted(async () => {
     const setup = await store.desktopMcpSetupHelper();
-    return "unavailableReason" in setup ? setup : {};
+    const status = "unavailableReason" in setup ? setup : {};
+    if (process.platform !== "darwin") return status;
+    return {
+      ...status,
+      permissions: desktopMcpSetupPermissions(
+        app.getName(),
+        systemPreferences.getMediaAccessStatus("screen") === "granted",
+        systemPreferences.isTrustedAccessibilityClient(false),
+      ),
+    };
   }));
   ipcMain.handle("openadminos:open-desktop-mcp-client-setup", handleTrusted(async (_event, client: unknown) => {
     if (client !== "cursor" && client !== "vscode") throw new Error("Choose Cursor or Visual Studio Code.");
