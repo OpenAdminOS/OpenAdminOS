@@ -212,7 +212,7 @@ test("wait returns actionable fresh IDs and selection still requires a review", 
   const approval = await until(() => f.interaction.approvals.list()[0]);
   f.interaction.approvals.decide(approval.id, true);
   assert.equal((await wait as { elements: { id: number }[] }).elements[0]?.id, 1);
-  assert.deepEqual(f.sent.find(call => call.name === "desktop_wait")?.args, query);
+  assert.deepEqual((await until(() => f.sent.find(call => call.name === "desktop_wait"))).args, query);
   f.clock.advance();
   const select = f.session.call("desktop_select", { windowId: "company", elementId: 1 });
   const pending = await until(() => f.interaction.actions.list()[0]);
@@ -220,7 +220,7 @@ test("wait returns actionable fresh IDs and selection still requires a review", 
   assert.ok(!f.sent.some(call => call.name === "desktop_select"));
   f.interaction.decideAction(pending.id, true);
   assert.deepEqual(await select, { ok: true });
-  assert.equal(f.sent.find(call => call.name === "desktop_select")?.args?.elementId, 3);
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_select"))).args?.elementId, 3);
   assert.ok(f.audit.some(event => event.details.tool === "desktop_select" && event.details.outcome === "confirmed"));
 });
 
@@ -236,7 +236,7 @@ test("clearFirst asks for replacement and requires confirmation from the native 
   assert.ok(!f.sent.some(call => call.name === "desktop_type"));
   f.interaction.decideAction(action.id, true);
   await refused;
-  assert.equal(f.sent.find(call => call.name === "desktop_type")?.args?.clearFirst, true);
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_type"))).args?.clearFirst, true);
 });
 
 for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] as const) {
