@@ -3037,9 +3037,8 @@ adapter's "LM Studio context length too small" message (PR #219), Ollama's HTTP 
   verified cached answer when the structured matcher can supply one. The
   result carries the offer ("Ask this again with"). A
   context overflow concerns the current request and does not count towards
-  disabling tool use on later questions. A `thinking-only` loop failure does the same; repeated malformed or unfinished
-  loop answers give the repeated-failure offer once the failure memory takes the
-  model off the loop. The issue names the model the turn ran on, the adapter's
+  disabling tool use on later questions. A `thinking-only` loop failure does the same.
+  The issue names the model the turn ran on, the adapter's
   own default when the provider list names none. A typed runtime failure, where `kind`, `code` or `reason`
   carries `context-too-small` with needed and limit numbers, on the error, on
   its `failure` record or through `cause`, is read by its shape, and a run's
@@ -3048,8 +3047,12 @@ adapter's "LM Studio context length too small" message (PR #219), Ollama's HTTP 
 - The investigation failed on this local model often enough that Chat stops
   trying it (the in-memory repeated-failure counter). Chat explains why the
   model was skipped and carries the offer. When the investigation loop reports
-  a finer `failureReason` with its fallback (`context-too-small` or
-  `thinking-only`, from the local model accuracy work), that reason is used.
+  a more specific reason that qualifies, the offer uses that reason.
+- The model answered without checking tenant data (`no-evidence`), returned
+  an invalid tool request (`malformed`), or described a lookup without
+  finishing it (`unfinished`). Chat carries the offer on that same turn. If
+  Chat can answer from cached data, the offer says "Ask this again with".
+  These signals apply to Chat sends without voice or a scope override.
 - A thinking-only answer from the Chat loop or Ollama's typed
   reasoning-without-answer failure on an agent run. The run records the
   `thinking-only` fit reason, including when Ollama stops without an answer
@@ -3065,8 +3068,8 @@ price). Hosted means a hosted service (a vendor CLI or Azure OpenAI): an
 Ollama, LM Studio or Lemonade server outside this device is not offered and
 the host refuses it, because its location is not stated and its adapter
 follows redirects. The notice also offers up to two installed local models.
-A reasoning-only failure can offer any other on-device model, regardless of
-parameter count or context window. For a context overflow, local choices must
+A reasoning-only failure or one of the three investigation fallbacks can offer
+any other on-device model, regardless of parameter count or context window. For a context overflow, local choices must
 have at least the same parameter count when the failed model's count is known and report a context
 window at least as large as the request's known token count. This includes
 a 1,024-token answer margin when llama.cpp reports only the prompt size.
@@ -3124,8 +3127,10 @@ not remote-backed (Ollama marks those with `remote_host` or `remote_model` in
 the offer was made, for that model, and not a remembered one. Choices also
 follow a managed model lock. The usual consent check (age, tenant, model,
 workspace selection) and `buildLlm`'s policy check then apply as for any
-hosted send, the consent is audited, and the offer is claimed once the
-request is cleared to send: the claim is synchronous and re-reads the
+hosted send. The local `hosted-provider.consent` event for a model fit send
+records `trigger: "model-fit"`, `modelFitReason`, `failedProviderId`, and
+`failedModel` when known. No model fit telemetry leaves the device. The
+offer is claimed once the request is cleared to send: the claim is synchronous and re-reads the
 conversation, so of two concurrent sends only one gets it. A larger local model tried for one request that fails too
 gets a new offer that still names the active model as the one it stands in
 for. The override changes nothing persistent: the next send uses the active
@@ -3144,7 +3149,7 @@ helper also reserves room for the answer, so a prompt below the total reads
 "uses about N of the M tokens <model> supports, which leaves too little room
 for an answer."
 
-A failed answer keeps its reason in history: after a reload or a switch of
+A failed or fallback answer keeps its reason in history: after a reload or a switch of
 conversation, its bubble shows the notice's title and why line, without the
 choices, which belong to the live request only.
 
@@ -3236,6 +3241,20 @@ runs keep their own review in Agent Team.
 
 Open questions (TODO(ugur) in code): a "remember for this conversation"
 option and whether hosted rows should show a cost estimate.
+
+##### Model advisor decisions (2026-12-10)
+
+1. The default is to show an offer. An opt-in to automatic routing may come later.
+2. In v1, each hosted step requires its own click. An admin opt-in for a conversation may come later.
+3. Offer every ready, allowed provider. Preselect none.
+4. When IT policy keeps prompts on the device, say so and offer local alternatives and Split.
+5. Redaction follows the organization setting. It is on by default and can be turned off per organization. IT can enforce it.
+6. Disclose routing in the notice and in the per-request confirmation. A later slice adds a lasting "Sent off this device" badge on routed answers.
+7. Detection is deterministic and runs on the device.
+8. A later slice adds a preflight offer before sending, with "Try on <model> anyway".
+9. An agent run can be rerun in full on another model. Individual steps stay with the run's model.
+10. A later slice adds "Ask another model" only on fallback or failed answers.
+11. The UI has no feature name. Internally it stays "model fit".
 
 #### Agents as skills
 
