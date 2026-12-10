@@ -422,7 +422,7 @@ Concrete providers, required for v1 unless marked optional:
 
 Current implementation note: OpenAI support is delivered through the user's
 locally installed Codex CLI (`codex`) rather than a stored OpenAI API key.
-OpenAdminOS probes the CLI and `~/.codex/auth.json`, then invokes
+OpenAdminOS probes the CLI and its configured authentication, then invokes
 `codex exec --ephemeral --skip-git-repo-check -s read-only` for agent LLM
 steps from a temporary directory with a minimal allowlisted environment: path,
 home, proxy, certificate, temp, locale, and `CODEX_HOME`. It does not pass the
@@ -825,8 +825,12 @@ to the package's Node entry point, or directly to Claude Code's native
 It does not execute shell startup files or inherit additional secrets. Claude's
 configuration directory remains unset unless explicitly configured: forcing even
 its default directory selects a different macOS Keychain credential namespace.
-Codex readiness uses `codex login status`, not the presence of `auth.json`, so
-CLI-managed credential storage and signed-out states are handled consistently.
+Codex readiness uses `codex login status` for OpenAI and custom providers that
+require OpenAI authentication. A custom provider selected in the Codex config
+or its active profile can use its own credentials and displays “Connected via”
+with the configured provider name or ID. Completions load that provider from
+a private temporary Codex home, keeping its credentials out of command arguments
+and excluding the user's tools and instructions.
 A Windows batch launcher is always resolved to its official Node entry point;
 one that cannot be resolved is refused with a designed message rather than being
 handed to `spawn`, which would throw a synchronous `spawn EINVAL`. Provider
@@ -4436,8 +4440,9 @@ Empty model drafts fail with a recovery action; nonempty generated scripts remai
 unexecuted and unvalidated until separately reviewed. Reopening
 an unchanged finding for a rehearsal must not be presented as newly detected drift.
 
-Codex app completions keep the existing authentication home and explicitly selected
-credential backend, while ignoring terminal-user configuration and execpolicy rules.
+Codex app completions using OpenAI keep the existing authentication home and
+explicitly selected credential backend. All completions ignore terminal-user
+tools, instructions and execpolicy rules.
 They disable project instructions, skill instructions, hooks, plugins, apps, shell,
 browser/computer tools, web search and subagents. Unsupported isolation flags fail
 with an instruction to update Codex CLI. This prevents a global terminal setup from
