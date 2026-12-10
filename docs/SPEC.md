@@ -712,6 +712,35 @@ deterministic counts/findings. If the prompt still exceeds the on-device
 context window, the provider fails with explicit recovery copy instead of a
 generic model error.
 
+#### Local model recommendations (2026-12-10)
+
+Settings > Providers shows a **Recommended for this device** card for Ollama
+when its endpoint is on this device. Local model recommendations v1 covers
+Ollama and LM Studio. LM Studio lands in the stacked follow-up PR, and the card
+moves to Settings > Models in slice 2. v1 uses a bundled, curated catalog.
+Signed remote catalog refresh is planned. Open search is outside v1.
+
+Suitability combines tool calling, context, and generation speed. The minimum
+context is 16,384 tokens, and the recommendation target is 32,768. A runtime
+context pin remains binding, including the 16,384-token pin for OpenAdmin 8B.
+The fit estimate compares weight bytes, the f16 KV cache, and runtime overhead
+with the estimated device budget. Hardware and storage readings show their
+sources and disclose unknown values. GPU speed is estimated as memory bandwidth
+divided by weight bytes read plus KV bytes at half the recommended context,
+multiplied by 0.7 with a 0.6 to 0.8 range. MoE uses the active parameter ratio
+to approximate weight reads, and CPU offload uses a separate RAM bandwidth
+term with a 0.5 factor.
+
+OpenAdminOS starts downloads through each runtime’s own API. Ollama pulls
+from registry.ollama.ai. After a successful download the desktop rechecks the
+provider, then runs calibration with a fixed synthetic text prompt. Calibration
+can be skipped or cancelled.
+A locally saved measured rate replaces the estimate for the installed model
+digest. Passive speed updates from real use and a managed-policy key,
+`modelDownloads`, are planned for later slices. Existing model selection policy
+applies to Use in Chat. Hardware profiling, model measurements and download
+progress have no telemetry.
+
 #### Prompt size preflight for agent runs (2026-11-19)
 
 Every LLM call in an agent run is size-checked before anything is sent.
