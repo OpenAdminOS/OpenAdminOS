@@ -1,25 +1,34 @@
+import type { LocalModelRuntime } from "./model-catalog.js";
 import type { HardwareProfile } from "./hardware-profile.js";
 
 export interface LocalModelSpeedMeasurement {
   digest: string;
   decodeTps: number;
-  prefillTps: number;
+  prefillTps?: number;
 }
 
 export function ollamaSpeedKey(name: string, digest: string): string {
   return JSON.stringify([name, digest]);
 }
 
+export function lmStudioSpeedKey(key: string, fingerprint: string): string {
+  return JSON.stringify(["lm-studio", key, fingerprint]);
+}
+
 export type LocalModelActivity =
-  | { phase: "downloading"; progress?: { completed: number; total: number; bytesPerSecond?: number } }
+  | { phase: "downloading"; progress?: { completed: number; total: number; bytesPerSecond?: number; paused?: boolean; estimatedCompletion?: string } }
   | { phase: "paused"; keptBytes: number }
+  | { phase: "loading" }
+  | { phase: "polling-stopped" }
   | { phase: "measuring"; automatic: boolean }
   | { phase: "error"; message: string };
 
 export interface LocalModelSnapshot {
   revision: number;
+  runtime?: LocalModelRuntime;
   hardware?: HardwareProfile;
   ollamaError?: string | undefined;
-  installed: Record<string, { name: string; measurement?: LocalModelSpeedMeasurement }>;
+  lmStudioError?: string | undefined;
+  installed: Record<string, { name: string; contextLength?: number; measurement?: LocalModelSpeedMeasurement }>;
   activity: Record<string, LocalModelActivity>;
 }

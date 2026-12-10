@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import {
-  assessModelFit, findCatalogQuant, managedLockedModel, managedProviderAllowed, modelMemoryBudgets, recommendLocalModels,
-  type HardwareProfile, type LocalModelActivity, type LocalModelSnapshot,
-  type ManagedPolicyStatus, type ModelRecommendation, type ProviderSummary,
+  assessModelFit, catalogQuantRef, findCatalogQuant, localModelCatalog, MODEL_MIN_CONTEXT, managedLockedModel, managedProviderAllowed, modelMemoryBudgets, recommendLocalModels,
+  type HardwareProfile, type LocalModelActivity, type LocalModelSnapshot, type LocalModelRuntime,
+  type ManagedPolicyStatus, type ModelRecommendation, type ProviderId, type ProviderSummary,
 } from "@openadminos/agent-sdk";
 import { diskGb, gb, memoryGb, modelCopy, modelFitLabel, modelFitReason, speedExplanation, tps } from "../copy/models";
 import { Button } from "../components/ui";
@@ -50,10 +50,11 @@ function DeviceDetails({ hardware }: { hardware: HardwareProfile }) {
 }
 
 function DownloadProgress({ progress }: { progress: Extract<LocalModelActivity, { phase: "downloading" }>["progress"] }) {
-  if (!progress?.total) return <p role="status">{modelCopy.checking}</p>;
+  if (!progress?.total) return <p role="status">{progress?.paused ? "Download paused in LM Studio." : modelCopy.checking}</p>;
   const percent = Math.floor(progress.completed / progress.total * 100);
   return (
     <div>
+      {progress.paused ? <p role="status">Download paused in LM Studio.</p> : null}
       <progress className="block h-1 w-full accent-[var(--color-accent)]" aria-label="Download progress" value={progress.completed} max={progress.total} />
       <p className="mt-1 tabular-nums">
         {percent}% · {gb(progress.completed)} / {gb(progress.total)}
@@ -63,85 +64,134 @@ function DownloadProgress({ progress }: { progress: Extract<LocalModelActivity, 
   );
 }
 
-interface Props {
-  provider: ProviderSummary;
-  policy: ManagedPolicyStatus | undefined;
-  activeProvider: boolean;
-  onSetProvider: () => Promise<void>;
-  onSetModel: (model: string) => Promise<void>;
+export function isLocalModelProvider(provider: ProviderSummary): boolean {
+  return provider.isLocal && (provider.id === "ollama" || (provider.id === "lm-studio" && runtimeAvailable(provider)));
 }
 
-export function LocalModelRecommendations({ provider, policy, activeProvider, onSetProvider, onSetModel }: Props) {
+function runtimeAvailable(provider: ProviderSummary) {
+  return provider.installed === true || provider.status === "connected" || provider.status === "available";
+}
+
+interface Props {
+  provider: ProviderSummary;
+  providers: ProviderSummary[];
+  policy: ManagedPolicyStatus | undefined;
+  activeProviderId: ProviderId;
+  onSetProvider: (runtime: LocalModelRuntime) => Promise<void>;
+  onSetModel: (runtime: LocalModelRuntime, model: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
+}
+
+export function LocalModelRecommendations({ provider, providers, ...props }: Props) {
+  const selectorId = useId();
+  const [selected, setSelected] = useState(provider.id);
+  const available = providers.filter(runtimeAvailable);
+  const target = available.find(({ id }) => id === selected) ?? provider;
+  const selector = available.length > 1 ? (
+    <label htmlFor={selectorId} className="flex items-center gap-2">
+      Runtime
+      <select id={selectorId} value={target.id} onChange={(event) => setSelected(event.target.value as ProviderId)}
+        className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1">
+        {available.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </label>
+  ) : null;
+  if (!window.openAdminOS?.getLocalModelRecommendations) return null;
+  return (
+    <section aria-label={modelCopy.title} className="mx-5 mb-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)]/30 px-4 py-3 text-xs text-[var(--color-text-soft)]">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium text-[var(--color-text)]">{modelCopy.title}</h3>
+        {selector}
+      </div>
+      <RuntimeRecommendations key={target.id} provider={target} {...props} />
+    </section>
+  );
+}
+
+function RuntimeRecommendations({ provider, policy, activeProviderId, onSetProvider, onSetModel, onRefresh }: Omit<Props, "providers">) {
+  const runtime = provider.id === "lm-studio" ? "lm-studio" : "ollama";
+  const lmStudio = runtime === "lm-studio";
+  const running = !lmStudio || provider.status === "connected" || provider.status === "available";
+  const rowId = useId();
   const api = window.openAdminOS;
   const [snapshot, setSnapshot] = useState<LocalModelSnapshot>();
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string>();
+  const [starting, setStarting] = useState(false);
   const receive = useCallback((next: LocalModelSnapshot) => {
+    if ((next.runtime ?? "ollama") !== runtime) return;
     setSnapshot((previous) => !previous || next.revision >= previous.revision ? next : previous);
-  }, []);
+  }, [runtime]);
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setError(undefined);
     try {
       await action();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Check Ollama and try again.");
+      setError(failure instanceof Error ? failure.message : `Check ${provider.name} and try again.`);
     }
-  }, []);
+  }, [provider.name]);
+  const readSnapshot = useCallback((refresh?: boolean) => lmStudio
+    ? api?.getLocalModelRecommendations?.(refresh, runtime)
+    : api?.getLocalModelRecommendations?.(refresh), [api, lmStudio, runtime]);
   const read = useCallback((refresh = false) => run(async () => {
     setChecking(true);
     try {
-      const next = await api?.getLocalModelRecommendations?.(refresh);
+      const next = await readSnapshot(refresh);
       if (next) receive(next);
     } finally {
       setChecking(false);
     }
-  }), [api, receive, run]);
+  }), [readSnapshot, receive, run]);
 
   useEffect(() => {
-    if (!provider.isLocal || !api?.getLocalModelRecommendations) return;
+    if (!provider.isLocal || !running || !api?.getLocalModelRecommendations) return;
     const unsubscribe = api.onLocalModelChange?.(receive);
     void read();
-    // Refresh the installed digest while this card is open, including after an external pull.
+    // Refresh installed models while this card is open, including after an external pull.
     const interval = setInterval(() => {
-      void api.getLocalModelRecommendations?.().then((next) => {
+      void readSnapshot()?.then((next) => {
         if (next) receive(next);
-      }).catch(() => setError("Ollama's installed model list could not be refreshed. Select Measure again to retry."));
+      }).catch(() => setError(`${provider.name}'s installed model list could not be refreshed. Select Measure again to retry.`));
     }, 20_000);
     return () => { clearInterval(interval); unsubscribe?.(); };
-  }, [api, provider.isLocal, read, receive]);
+  }, [api, provider.isLocal, provider.name, running, read, readSnapshot, receive]);
 
   if (!provider.isLocal || !api?.getLocalModelRecommendations || !api.startLocalModelAction || !api.cancelLocalModelAction) return null;
   const { startLocalModelAction, cancelLocalModelAction } = api;
-  const ollamaNotInstalled = provider.status === "not-installed" && !provider.installed;
-  const providerError = error ?? (ollamaNotInstalled ? undefined : snapshot?.ollamaError);
-  const hardware = snapshot?.hardware;
+  const ollamaNotInstalled = !lmStudio && provider.status === "not-installed" && !provider.installed;
+  const installationReasonId = `${rowId}-ollama-not-installed`;
+  const start = (ref: string, action: "download" | "measure") => run(() => lmStudio
+    ? startLocalModelAction(ref, action, runtime) : startLocalModelAction(ref, action));
+  const cancel = (ref: string) => run(() => lmStudio ? cancelLocalModelAction(ref, runtime) : cancelLocalModelAction(ref));
+  const hardware = running ? snapshot?.hardware : undefined;
   const installed = snapshot?.installed ?? {};
   const measuredDecodeTps = Object.fromEntries(Object.entries(installed).map(([ref, tag]) => [ref, tag.measurement?.decodeTps]));
-  const recommended = hardware ? recommendLocalModels(hardware, new Set(Object.keys(installed)), undefined, measuredDecodeTps) : [];
-  const recommendedRefs = new Set(recommended.map(({ quant }) => quant.ollama));
+  const recommended = hardware ? recommendLocalModels(hardware, new Set(Object.keys(installed)), localModelCatalog, runtime, measuredDecodeTps) : [];
+  const recommendedRefs = new Set(recommended.map(({ quant }) => catalogQuantRef(quant, runtime)));
   const other = hardware ? [...new Set([...Object.keys(installed), ...Object.keys(snapshot?.activity ?? {})])].flatMap((ref) => {
-    const entry = findCatalogQuant(ref);
-    if (!entry || recommendedRefs.has(ref)) return [];
-    return [{ ...entry, fit: assessModelFit(entry.model, entry.quant, hardware, Boolean(installed[ref]), measuredDecodeTps[ref]) }];
+    const entry = findCatalogQuant(ref, runtime);
+    if (!entry || recommendedRefs.has(ref) || (entry.quant.format === "mlx" && !hardware.appleSilicon)) return [];
+    return [{ ...entry, fit: assessModelFit(entry.model, entry.quant, hardware, Boolean(installed[ref]), runtime, measuredDecodeTps[ref]) }];
   }) : [];
-  const locked = managedLockedModel(policy, "ollama");
+  const locked = managedLockedModel(policy, runtime);
   const content = ({ model, quant, fit }: ModelRecommendation) => {
-    const ref = quant.ollama;
+    const ref = catalogQuantRef(quant, runtime)!;
     const tag = installed[ref];
     const measurement = tag?.measurement;
     const activity = snapshot?.activity[ref];
-    const paused = !tag && activity?.phase === "paused" ? activity : undefined;
-    const policyReason = !managedProviderAllowed(policy, "ollama") || policy?.values.allowedProviders?.includes("ollama") === false ? modelCopy.policyProvider
-      : locked && locked !== tag?.name ? modelCopy.policyModel : undefined;
-    const disabledReason = policyReason ?? (!provider.models.includes(tag?.name ?? "") ? modelCopy.providerMissingModel : undefined);
-    const reasonId = `ollama-use-${ref}`;
+    const paused = !lmStudio && !tag && activity?.phase === "paused" ? activity : undefined;
+    const policyReason = !managedProviderAllowed(policy, runtime) || policy?.values.allowedProviders?.includes(runtime) === false
+      ? `IT policy does not allow ${provider.name} in Chat.`
+      : locked && locked !== tag?.name ? `IT policy sets a different ${provider.name} model.` : undefined;
+    const disabledReason = policyReason ?? (!lmStudio && !provider.models.includes(tag?.name ?? "") ? modelCopy.providerMissingModel : undefined);
+    const reasonId = `${rowId}-${encodeURIComponent(ref)}`;
     return (
       <li key={ref} className="grid gap-1.5 border-t border-[var(--color-border-soft)] py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-[220px] flex-1">
             <div className="font-medium text-[var(--color-text)]">{model.displayName}</div>
             <p className="tabular-nums">
-              {model.paramsTotal / 1e9}B{model.paramsActive ? ` · ${model.paramsActive / 1e9}B active` : ""} · {quant.name} · {gb(quant.downloadBytes)} · {model.licence.spdx}
+              {model.paramsTotal / 1e9}B{model.paramsActive ? ` · ${model.paramsActive / 1e9}B active` : ""} · {provider.name} · {quant.format === "mlx" ? "MLX" : "GGUF"} · {quant.name} · {gb(quant.downloadBytes)} · {model.licence.spdx}
             </p>
             <p>{model.toolCalling.evalPassRate !== undefined
               ? <span title={model.toolCalling.evalSuite}>{Math.round(model.toolCalling.evalPassRate * 100)}% on OpenAdminOS admin tasks</span>
@@ -149,34 +199,47 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={pill}><span className={`size-1.5 rounded-full ${fitDot[fit.rating]}`} />{modelFitLabel[fit.rating]}</span>
-            {measurement ? <span className={pill} title={`${tps(measurement.prefillTps)} tok/s measured while processing the prompt`}>{tps(measurement.decodeTps)} tok/s measured</span>
+            {measurement ? <span className={pill} title={measurement.prefillTps ? `${tps(measurement.prefillTps)} tok/s measured while processing the prompt` : undefined}>{tps(measurement.decodeTps)} tok/s measured</span>
               : fit.speed ? <span className={pill} tabIndex={0} title={speedExplanation(fit.speed)} aria-label={`Approximately ${tps(fit.speed.tps)} tokens per second. ${speedExplanation(fit.speed)}`}>≈{tps(fit.speed.tps)} tok/s est.</span>
                 : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {activity?.phase === "downloading" || activity?.phase === "measuring" ? (
-              <Button size="sm" variant="ghost" onClick={() => void run(() => cancelLocalModelAction(ref))}>
-                {activity.phase === "measuring" && activity.automatic ? "Skip" : "Cancel"}
+              <Button size="sm" variant="ghost" onClick={() => void cancel(ref)}>
+                {activity.phase === "measuring" && activity.automatic ? "Skip" : lmStudio && activity.phase === "downloading" ? "Stop tracking" : "Cancel"}
               </Button>
-            ) : tag ? (
+            ) : activity?.phase === "loading" ? null : tag ? (
               <>
                 <span>{modelCopy.installed}</span>
-                <Button size="sm" variant="ghost" onClick={() => void run(() => startLocalModelAction(ref, "measure"))}>Measure speed</Button>
-                <Button size="sm" variant="secondary" disabled={Boolean(disabledReason)} aria-describedby={disabledReason ? reasonId : undefined}
-                  onClick={() => void run(async () => {
-                    if (!activeProvider) await onSetProvider();
-                    await onSetModel(tag.name);
-                  })}>Use in Chat</Button>
+                {lmStudio && tag.contextLength === undefined ? (
+                  <Button size="sm" variant="secondary" onClick={() => void start(ref, "download")}>Load in LM Studio</Button>
+                ) : (
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => void start(ref, "measure")}>Measure speed</Button>
+                    <Button size="sm" variant="secondary" disabled={Boolean(disabledReason)} aria-describedby={disabledReason ? reasonId : undefined}
+                      onClick={() => void run(async () => {
+                        if (activeProviderId !== runtime) await onSetProvider(runtime);
+                        await onSetModel(runtime, tag.name);
+                      })}>Use in Chat</Button>
+                  </>
+                )}
               </>
+            ) : activity?.phase === "polling-stopped" ? (
+              <Button size="sm" variant="secondary" onClick={() => void read()}>Check download</Button>
             ) : (
               <Button size="sm" variant="secondary" disabled={ollamaNotInstalled}
-                aria-describedby={ollamaNotInstalled ? "ollama-not-installed" : undefined}
-                onClick={() => void run(() => startLocalModelAction(ref, "download"))}>{paused ? modelCopy.resumeDownload : "Download"}</Button>
+                aria-describedby={ollamaNotInstalled ? installationReasonId : undefined}
+                onClick={() => void start(ref, "download")}>{paused ? modelCopy.resumeDownload : "Download"}</Button>
             )}
           </div>
         </div>
         {fit.contextLimit ? <p>Runs at {fit.contextLimit / 1024}K context, set by the model.</p> : null}
         {fit.reasons.length ? <p>{fit.reasons.map((reason) => modelFitReason[reason]).join(" ")}</p> : null}
+        {tag?.contextLength !== undefined ? <p>Loaded context · {tag.contextLength.toLocaleString("en-US")} tokens</p> : null}
+        {tag?.contextLength !== undefined && tag.contextLength < MODEL_MIN_CONTEXT ? <p>{modelCopy.lmStudioSmallContext}</p> : null}
+        {!tag && activity?.phase === "polling-stopped" ? <p role="status">{modelCopy.lmStudioStopped}</p> : null}
+        {activity?.phase === "loading" ? <p role="status">Loading the model in LM Studio.</p> : null}
+        {activity?.phase === "downloading" && lmStudio ? <p>Stopping tracking leaves the download running in LM Studio.</p> : null}
         {tag && disabledReason ? <p id={reasonId}>{disabledReason}</p> : null}
         {activity?.phase === "downloading" ? <DownloadProgress progress={activity.progress} /> : null}
         {paused ? <p role="status">{modelCopy.pausedDownload(paused.keptBytes)}</p> : null}
@@ -186,19 +249,35 @@ export function LocalModelRecommendations({ provider, policy, activeProvider, on
     );
   };
 
+  const startRuntime = () => run(async () => {
+    setStarting(true);
+    try {
+      const result = await api.startLocalRuntime?.("lm-studio");
+      if (!result?.started) throw new Error(result?.message ?? "Start the server in LM Studio's Developer tab, then try again.");
+      await onRefresh();
+    } finally { setStarting(false); }
+  });
+  const providerError = lmStudio ? snapshot?.lmStudioError : snapshot?.ollamaError;
+  const visibleError = error ?? (ollamaNotInstalled ? undefined : providerError);
+
   return (
-    <section aria-label={modelCopy.title} className="mx-5 mb-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)]/30 px-4 py-3 text-xs text-[var(--color-text-soft)]">
-      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium text-[var(--color-text)]">{modelCopy.title}</h3>
-        <Button size="sm" variant="ghost" disabled={checking} onClick={() => void read(true)}>{modelCopy.retry}</Button>
+    <>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          {hardware ? <DeviceDetails hardware={hardware} /> : checking ? <p role="status">{lmStudio ? modelCopy.lmStudioDetecting : modelCopy.detecting}</p> : null}
+        </div>
+        {running ? <Button size="sm" variant="ghost" disabled={checking} onClick={() => void read(true)}>{modelCopy.retry}</Button> : (
+          <Button size="sm" variant="secondary" disabled={starting} onClick={() => void startRuntime()}>
+            {starting ? "Starting LM Studio" : "Start LM Studio"}
+          </Button>
+        )}
       </div>
-      {hardware ? <DeviceDetails hardware={hardware} /> : checking ? <p role="status">{modelCopy.detecting}</p> : null}
-      <p className="my-2 text-[var(--color-text-muted)]">{modelCopy.trust}</p>
-      {ollamaNotInstalled ? <p id="ollama-not-installed" role="alert" className="mb-2 text-[var(--color-danger)]">{modelCopy.ollamaNotInstalled}</p> : null}
-      {providerError ? <p role="alert" className="mb-2 text-[var(--color-danger)]">{providerError}</p> : null}
+      <p className="my-2 text-[var(--color-text-muted)]">{lmStudio ? modelCopy.lmStudioTrust : modelCopy.trust}</p>
+      {ollamaNotInstalled ? <p id={installationReasonId} role="alert" className="mb-2 text-[var(--color-danger)]">{modelCopy.ollamaNotInstalled}</p> : null}
+      {visibleError ? <p role="alert" className="mb-2 text-[var(--color-danger)]">{visibleError}</p> : null}
       {hardware && !recommended.length ? <p className="my-2">{modelCopy.noModels}</p> : null}
       {recommended.length ? <ul>{recommended.map(content)}</ul> : null}
       {other.length ? <><h4 className="my-2 font-medium">{modelCopy.otherModels}</h4><ul>{other.map(content)}</ul></> : null}
-    </section>
+    </>
   );
 }

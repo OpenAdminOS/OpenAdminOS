@@ -1,11 +1,20 @@
 import type { HardwareProfile } from "./hardware-profile.js";
 
+export type LocalModelRuntime = "ollama" | "lm-studio";
+
+export interface LmStudioModelRef {
+  model: string;
+  quantization?: string;
+}
+
 export interface ModelQuant {
-  name: "Q4_K_M" | "Q8_0" | "MXFP4";
+  name: "Q4_K_M" | "Q8_0" | "MXFP4" | "4-bit" | "MXFP4/Q8";
   bytes: number;
   downloadBytes: number;
-  ollama: string;
-  manifestDigest: string;
+  ollama?: string;
+  manifestDigest?: string;
+  lmStudio?: LmStudioModelRef;
+  format?: "gguf" | "mlx";
 }
 
 export interface CatalogModel {
@@ -20,14 +29,15 @@ export interface CatalogModel {
   slidingWindow?: { tokens: number; layers: readonly number[] };
   maxContext: number;
   ollamaContextPin?: number;
+  lmStudioKey?: string;
   licence: { spdx: string; osi: boolean };
   toolCalling: { nativeTemplate: boolean; evalPassRate?: number; evalSuite?: string };
   quants: readonly ModelQuant[];
   sources: readonly string[];
 }
 
-export { localModelCatalog, findCatalogQuant } from "./model-catalog-data.js";
-import { localModelCatalog } from "./model-catalog-data.js";
+export { localModelCatalog, findCatalogQuant, catalogQuantRef } from "./model-catalog-data.js";
+import { localModelCatalog, catalogQuantRef } from "./model-catalog-data.js";
 
 export const MODEL_GB = 1e9;
 export const MODEL_GIB = 1024 ** 3;
@@ -96,9 +106,11 @@ export interface ModelFit {
 }
 
 export function assessModelFit(
-  model: CatalogModel, quant: ModelQuant, profile: HardwareProfile, installed = false, measuredDecodeTps?: number,
+  model: CatalogModel, quant: ModelQuant, profile: HardwareProfile, installed = false,
+  runtime: LocalModelRuntime = "ollama", measuredDecodeTps?: number,
 ): ModelFit {
-  const maxContext = Math.min(model.maxContext, model.ollamaContextPin ?? Infinity);
+  const pin = runtime === "ollama" ? model.ollamaContextPin : undefined;
+  const maxContext = Math.min(model.maxContext, pin ?? Infinity);
   if (maxContext < MODEL_MIN_CONTEXT) return { rating: "no", reasons: ["context-too-small"] };
   const free = profile.freeDiskBytes.value;
   if (!installed && free !== undefined && quant.downloadBytes > free) return { rating: "no", reasons: ["disk"] };
@@ -143,23 +155,26 @@ export interface ModelRecommendation {
 }
 
 export function recommendLocalModels(profile: HardwareProfile, installed: ReadonlySet<string> = new Set(),
-  catalog: readonly CatalogModel[] = localModelCatalog,
+  catalog: readonly CatalogModel[] = localModelCatalog, runtime: LocalModelRuntime = "ollama",
   measuredDecodeTps: Readonly<Record<string, number | undefined>> = {}): ModelRecommendation[] {
   const candidates = catalog.flatMap((model) => {
     const choices = model.quants
-      .map((quant) => ({
-        model, quant, fit: assessModelFit(model, quant, profile, installed.has(quant.ollama), measuredDecodeTps[quant.ollama]),
-      }))
-      .sort((a, b) => b.quant.bytes - a.quant.bytes);
+      .flatMap((quant) => {
+        const ref = catalogQuantRef(quant, runtime);
+        if (!ref || (quant.format === "mlx" && !profile.appleSilicon)) return [];
+        return [{ model, quant, fit: assessModelFit(model, quant, profile, installed.has(ref), runtime, measuredDecodeTps[ref]) }];
+      })
+      .sort((a, b) => Number(b.quant.format === "mlx") - Number(a.quant.format === "mlx") || b.quant.bytes - a.quant.bytes);
     const well = choices.find(({ fit }) => fit.rating === "well");
     if (well) return [well];
-    const openAdmin = model.id === "openadminos/openadmin-8b"
+    const tight = runtime === "lm-studio" || model.id === "openadminos/openadmin-8b"
       ? choices.find(({ fit }) => fit.rating === "tight" && !fit.reasons.includes("memory-unknown"))
       : undefined;
-    return openAdmin ? [openAdmin] : [];
+    return tight ? [tight] : [];
   });
   return candidates.sort((a, b) =>
-    (b.model.toolCalling.evalPassRate ?? -1) - (a.model.toolCalling.evalPassRate ?? -1)
+    (runtime === "lm-studio" ? Number(b.fit.rating === "well") - Number(a.fit.rating === "well") : 0)
+    || (b.model.toolCalling.evalPassRate ?? -1) - (a.model.toolCalling.evalPassRate ?? -1)
     || Number(b.model.toolCalling.nativeTemplate) - Number(a.model.toolCalling.nativeTemplate)
     || (b.fit.speed?.tps ?? 0) - (a.fit.speed?.tps ?? 0)).slice(0, 3);
 }

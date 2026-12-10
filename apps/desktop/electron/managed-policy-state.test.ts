@@ -172,7 +172,7 @@ describe("managed policy: providers", () => {
   it("refuses access to Ollama model management when policy excludes Ollama", async () => {
     const fixture = await makeFixture({ policy: await policyOf({ allowedProviders: ["lm-studio"] }) });
     try {
-      await assert.rejects(fixture.store.ollamaModelManagementEndpoint(), ManagedPolicyError);
+      await assert.rejects(fixture.store.localModelManagementEndpoint(), ManagedPolicyError);
     } finally {
       await fixture.close();
     }

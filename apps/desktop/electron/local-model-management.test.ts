@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { test, type TestContext } from "node:test";
-import { ollamaSpeedKey, type LocalModelSnapshot, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
-import { LocalModelManagement, currentModelSpeed } from "./local-model-management.js";
+import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelSnapshot, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
+import { LocalModelManagement, currentModelSpeed, lmStudioFingerprint } from "./local-model-management.js";
 
 const ref = "openadminos/openadmin-8b:latest";
 const speed = { digest: "a", decodeTps: 31, prefillTps: 125 };
@@ -133,4 +133,22 @@ test("checks free disk before asking Ollama to pull", { timeout: 5000 }, async (
   assert.ok(activity?.phase === "error");
   assert.match(activity.message, /needs 5.20 GB and 1.00 GB is free/);
   assert.deepEqual(calls, []);
+});
+
+
+test("LM Studio measurements are keyed by runtime, model, size and format", () => {
+  const name = "qwen/qwen3-4b";
+  const model = { size_bytes: 2_497_280_256, format: "gguf" } as const;
+  const fingerprint = lmStudioFingerprint(model);
+  const measured = { digest: fingerprint, decodeTps: 42 };
+  const speeds = new Map([[lmStudioSpeedKey(name, fingerprint), measured]]);
+  const read = (key: string, sizeAndFormat: Parameters<typeof lmStudioFingerprint>[0]) => {
+    const revision = lmStudioFingerprint(sizeAndFormat);
+    return currentModelSpeed(revision, speeds.get(lmStudioSpeedKey(key, revision)));
+  };
+  assert.equal(read(name, model), measured);
+  assert.equal(read(name, { ...model, size_bytes: model.size_bytes + 1 }), undefined);
+  assert.equal(read(name, { ...model, format: "mlx" }), undefined);
+  assert.equal(read("other-model", model), undefined);
+  assert.equal(speeds.get(ollamaSpeedKey(name, fingerprint)), undefined);
 });

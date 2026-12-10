@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  assessModelFit, bandwidthSpeed, localModelCatalog, modelKvBytes, modelMemoryBudgets,
+  assessModelFit, bandwidthSpeed, catalogQuantRef, localModelCatalog, modelKvBytes, modelMemoryBudgets,
   modelMemoryBytes, recommendLocalModels, MODEL_GB, MODEL_GIB, MODEL_MIN_CONTEXT, MODEL_RECOMMENDED_CONTEXT,
   type CatalogModel, type ModelQuant,
 } from "../src/model-catalog.js";
@@ -67,13 +67,13 @@ test("reports model context limits without lowering the fit rating", () => {
 });
 
 test("uses measured decode speed in place of a fast, slow, or unknown estimate", () => {
-  const slowMeasurement = assessModelFit(qwen, q4, profile, true, 7.9);
+  const slowMeasurement = assessModelFit(qwen, q4, profile, true, "ollama", 7.9);
   assert.equal(slowMeasurement.rating, "tight");
   assert.deepEqual(slowMeasurement.reasons, ["measured-slow"]);
 
   for (const bandwidthGBps of [reading(15), { source: "Unknown" }]) {
     const hardware: HardwareProfile = { ...profile, gpu: { ...profile.gpu, bandwidthGBps } };
-    const fastMeasurement = assessModelFit(qwen, q4, hardware, true, 8);
+    const fastMeasurement = assessModelFit(qwen, q4, hardware, true, "ollama", 8);
     assert.equal(fastMeasurement.rating, "well");
     assert.deepEqual(fastMeasurement.reasons, []);
   }
@@ -108,18 +108,32 @@ test("picks the largest well-fitting quant and ranks evaluation, native tooling,
 });
 
 test("catalog entries have unique refs, verified source URLs and at least one four-bit-or-better quant", () => {
-  const refs = localModelCatalog.flatMap(({ quants }) => quants.map(({ ollama }) => ollama));
-  assert.equal(new Set(refs).size, refs.length);
+  for (const runtime of ["ollama", "lm-studio"] as const) {
+    const refs = localModelCatalog.flatMap(({ quants }) => quants.flatMap(quant => catalogQuantRef(quant, runtime) ?? []));
+    assert.equal(new Set(refs).size, refs.length);
+  }
   assert.equal(localModelCatalog.filter((model) => model.toolCalling.evalPassRate !== undefined).length, 1);
   for (const model of localModelCatalog) {
     assert.ok(model.sources.length >= 2 && model.sources.every((url) => new URL(url).protocol === "https:"));
     assert.ok(model.quants.some((q) => ["Q4_K_M", "MXFP4", "Q8_0"].includes(q.name)));
     for (const quant of model.quants) {
-      assert.match(quant.manifestDigest, /^[a-f0-9]{64}$/);
+      if (quant.ollama) assert.match(quant.manifestDigest ?? "", /^[a-f0-9]{64}$/);
       assert.ok(quant.downloadBytes >= quant.bytes && quant.bytes > 1e9);
     }
     const layers = model.slidingWindow?.layers ?? [];
     assert.equal(new Set(layers).size, layers.length);
     assert.ok(layers.every((layer) => layer >= 0 && layer < model.nLayers));
+  }
+});
+
+
+test("LM Studio offers MLX only on Apple Silicon and keeps Ollama recommendations on GGUF", () => {
+  const apple = { ...profile, appleSilicon: true };
+  for (const [hardware, runtime, format] of [
+    [apple, "lm-studio", "mlx"], [profile, "lm-studio", "gguf"], [apple, "ollama", "gguf"],
+  ] as const) {
+    const [recommendation] = recommendLocalModels(hardware, new Set(), [qwen], runtime);
+    assert.ok(recommendation);
+    assert.equal(recommendation.quant.format ?? "gguf", format);
   }
 });

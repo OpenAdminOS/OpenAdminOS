@@ -72,14 +72,14 @@ function windowsRamBandwidth(text: string): number | undefined {
   return Math.min(...speeds as number[]) * 8 * Math.min(modules.length, 2) / 1000;
 }
 
-async function freeDisk(inputs: HardwareProbeInputs): Promise<HardwareReading<number>> {
+async function freeDisk(inputs: HardwareProbeInputs, lmStudio = false): Promise<HardwareReading<number>> {
   const home = inputs.home ?? homedir();
-  const dir = inputs.modelDir ?? (process.env.OLLAMA_MODELS || join(home, ".ollama", "models"));
+  const dir = inputs.modelDir ?? (lmStudio ? join(home, ".lmstudio", "models") : process.env.OLLAMA_MODELS || join(home, ".ollama", "models"));
   const available = inputs.availableDisk ?? (async (path) => {
     const { bavail, bsize } = await statfs(path);
     return bavail * bsize;
   });
-  const result = await read("Filesystem free space (statfs) on the Ollama models volume", () => available(dir));
+  const result = await read(`Filesystem free space (statfs) on the ${lmStudio ? "LM Studio" : "Ollama"} models volume`, () => available(dir));
   if (result.value !== undefined) return result;
   return read(`${result.source} Home volume fallback (statfs)`, () => available(home));
 }
@@ -93,6 +93,7 @@ export async function probeHardware(inputs: HardwareProbeInputs = {}): Promise<H
   let gpu = unknownGpu("GPU memory is unknown on this hardware.");
   let cpu = await read("OS CPU details", osCpu);
   let ramBytes = await read("OS total memory", osRam);
+  let appleSilicon = false;
   let ramBandwidthGBps: HardwareReading<number> = { source: "RAM transfer rate is unknown. A dual-channel assumption alone cannot determine bandwidth." };
   if (platform === "darwin") {
     const [arm, brand, memory] = await Promise.all([
@@ -105,6 +106,7 @@ export async function probeHardware(inputs: HardwareProbeInputs = {}): Promise<H
     if (memory.value) ramBytes = memory;
     else ramBytes = { ...ramBytes, source: `${memory.source} OS total memory fallback` };
     if (arm.value?.trim() === "1" || (inputs.arch ?? process.arch) === "arm64") {
+      appleSilicon = true;
       const [cores, product] = await Promise.all([
         read("system_profiler SPDisplaysDataType", async () =>
           appleGpuCores(await run("system_profiler", ["SPDisplaysDataType", "-json"]))),
@@ -142,7 +144,7 @@ export async function probeHardware(inputs: HardwareProbeInputs = {}): Promise<H
       };
     } else gpu = unknownGpu(nvidia.source);
   }
-  return { cpu, ramBytes, gpu, ramBandwidthGBps, freeDiskBytes: await disk };
+  return { cpu, ramBytes, gpu, ramBandwidthGBps, freeDiskBytes: await disk, ...(appleSilicon ? { appleSilicon } : {}) };
 }
 
 export function createHardwareProbe(inputs?: HardwareProbeInputs) {
@@ -152,3 +154,5 @@ export function createHardwareProbe(inputs?: HardwareProbeInputs) {
 
 export const readModelHardware = createHardwareProbe();
 export const readOllamaDisk = () => freeDisk({});
+
+export const readLmStudioDisk = (inputs: HardwareProbeInputs = {}) => freeDisk(inputs, true);

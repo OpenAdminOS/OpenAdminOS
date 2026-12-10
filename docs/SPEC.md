@@ -714,11 +714,12 @@ generic model error.
 
 #### Local model recommendations (2026-12-10)
 
-Settings > Providers shows a **Recommended for this device** card for Ollama
-when its endpoint is on this device. Local model recommendations v1 covers
-Ollama and LM Studio. LM Studio lands in the stacked follow-up PR, and the card
-moves to Settings > Models in slice 2. v1 uses a bundled, curated catalog.
-Signed remote catalog refresh is planned. Open search is outside v1.
+Settings > Providers shows **Recommended for this device** cards for Ollama and
+LM Studio when their endpoints are on this device. The LM Studio card requires
+the runtime to be installed or its server to be running. When both runtimes are
+available, the cards offer a runtime selector. Each card starts on its provider.
+The cards move to Settings > Models in slice 2. v1 uses a bundled, curated
+catalog. Signed remote catalog refresh is planned. Open search is outside v1.
 
 Suitability combines tool calling, context, and generation speed. The minimum
 context is 16,384 tokens, and the recommendation target is 32,768. A runtime
@@ -734,12 +735,23 @@ term with a 0.5 factor.
 On Windows, the RAM speed probe gives PowerShell up to 10 seconds for a cold
 start and reports when the command times out.
 
-OpenAdminOS starts downloads through each runtime’s own API. Ollama pulls
-from registry.ollama.ai. After a successful download the desktop rechecks the
-provider, then runs calibration with a fixed synthetic text prompt. Calibration
-can be skipped or cancelled.
-A locally saved measured rate replaces the estimate for the installed model
-digest. Passive speed updates from real use and a managed-policy key,
+OpenAdminOS starts downloads through each runtime's own API. Ollama pulls
+from registry.ollama.ai. LM Studio downloads through its local REST API and
+reports progress through polled job status. Its REST API offers no cancel or
+delete. Stop tracking ends polling while LM Studio continues the download.
+LM Studio offers MLX builds on Apple Silicon and GGUF builds on other hardware.
+When LM Studio is installed and stopped, its card offers to start the server.
+
+After LM Studio downloads a model, OpenAdminOS loads it only if no instance
+is loaded. It requests 32,768 tokens for a model rated Runs well and 16,384
+otherwise, capped by the model's reported maximum context. If an instance is
+already loaded, the card shows its current context and gives reload instructions
+when it is below 16,384 tokens.
+
+After a successful download the desktop rechecks the provider, then runs local
+calibration with a fixed synthetic text prompt. Calibration can be skipped or
+cancelled. A locally saved measured rate replaces the estimate for the installed
+Ollama digest or LM Studio model key, file size, and format. Passive speed updates from real use and a managed-policy key,
 `modelDownloads`, are planned for later slices. Existing model selection policy
 applies to Use in Chat. Hardware profiling, model measurements and download
 progress have no telemetry.
