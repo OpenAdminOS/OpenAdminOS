@@ -144,8 +144,7 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
           signal: opts.signal,
         });
       } finally {
-        if (opts.images?.length) await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
-        else await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+        await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
       }
     },
   };
@@ -173,15 +172,16 @@ export async function probeCodexLlm(
   }
 
   const version = parseVersion(versionResult.stdout || versionResult.stderr);
-  const authResult = await runProcess({
+  const { provider } = await readCodexProviderConfig(homePath);
+  const authResult = !provider || provider.requiresOpenaiAuth ? await runProcess({
     binaryPath: binaryProbe.binaryPath,
     args: ["login", "status"],
     timeoutMs: 5_000,
     ownGroup: true,
     ...(options.signal ? { signal: options.signal } : {}),
     env: { CODEX_HOME: homePath },
-  });
-  if (authResult.exitCode !== 0) {
+  }) : undefined;
+  if (authResult && authResult.exitCode !== 0) {
     const failure = new CodexCliError(describeCodexFailure({
       ...authResult,
       stdout: authResult.stdout || (authResult.exitCode === 1 && !authResult.stderr ? "Not logged in." : ""),
@@ -207,7 +207,9 @@ export async function probeCodexLlm(
     authPath,
     models: modelMetadata.models,
     ...(modelMetadata.defaultModel ? { defaultModel: modelMetadata.defaultModel } : {}),
-    detail: version ? `Codex CLI ${version}` : "Codex CLI is installed and authenticated.",
+    detail: provider
+      ? `Connected via ${provider.name}`
+      : version ? `Codex CLI ${version}` : "Codex CLI is installed and authenticated.",
   };
 }
 
@@ -361,12 +363,28 @@ async function* runCodexExecStream(input: {
   limits: CliWatchdogLimits;
   signal?: AbortSignal;
 }): AsyncIterable<LlmStreamChunk> {
-  const authStore = await readCodexAuthStore(input.homePath);
+  const { authStore, provider } = await readCodexProviderConfig(input.homePath);
+  let homePath = input.homePath;
+  if (provider) {
+    // Use a private, per-request home so credentials stay out of argv and
+    // Codex loads only the selected provider, without the user's tools or instructions.
+    homePath = await mkdtemp(join(input.cwd, "home-"));
+    await writeFile(join(homePath, "config.toml"), provider.config, { mode: 0o600 });
+    if (provider.requiresOpenaiAuth) {
+      const auth = await readFile(join(input.homePath, "auth.json")).catch(missingCodexFile);
+      if (auth) await writeFile(join(homePath, "auth.json"), auth, { mode: 0o600 });
+    }
+  }
+  const env = createCodexProcessEnv({ overrides: { CODEX_HOME: homePath } });
+  if (provider?.envKey && !Object.hasOwn(env, provider.envKey)) {
+    const value = process.env[provider.envKey];
+    if (value) env[provider.envKey] = value;
+  }
   const args = [
     "exec",
     // Keep existing authentication, but do not import terminal-user agents,
     // MCP servers, plugins or hooks into an app-owned completion.
-    "--ignore-user-config",
+    ...(provider ? [] : ["--ignore-user-config"]),
     "--ignore-rules",
     ...(authStore ? ['--config', `cli_auth_credentials_store="${authStore}"`] : []),
     "--ephemeral",
@@ -410,7 +428,7 @@ async function* runCodexExecStream(input: {
   ];
   const spawned = cliSpawn(input.binaryPath, args, {
     cwd: input.cwd,
-    env: createCodexProcessEnv({ overrides: { CODEX_HOME: input.homePath } }),
+    env,
     stdio: ["pipe", "pipe", "pipe"],
   });
   if (spawned.error) {
@@ -551,17 +569,53 @@ async function* runCodexExecStream(input: {
     // A consumer that stops reading early leaves no CLI behind.
     if (!closed) {
       child.kill("SIGKILL");
-      if (input.imagePaths.length) await closePromise;
+      if (provider || input.imagePaths.length) await closePromise;
     }
   }
 }
 
-/** Preserve the sign-in backend without loading user tools or instructions. */
-async function readCodexAuthStore(homePath: string): Promise<string | undefined> {
-  try {
-    const root = (await readFile(join(homePath, 'config.toml'), 'utf8')).split(/^\s*\[/m)[0] ?? '';
-    return root.match(/^\s*cli_auth_credentials_store\s*=\s*["'](file|keyring|auto|ephemeral)["']/m)?.[1];
-  } catch { return undefined; }
+function missingCodexFile(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
+
+async function readCodexProviderConfig(homePath: string) {
+  const config = await readFile(join(homePath, "config.toml"), "utf8").catch(missingCodexFile) ?? "";
+  const [root = "", ...tables] = ("\n" + config).split(/(?=^[ \t]*\[\[?[^\r\n\]]+\]\]?[ \t]*(?:#.*)?\r?$)/m);
+  const authStore = root.match(/^[ \t]*cli_auth_credentials_store\s*=\s*["'](file|keyring|auto|ephemeral)["']/m)?.[1];
+  const profileName = codexConfigString(root, "profile");
+  const profile = profileName ? tables.find((table) => {
+    const path = codexTablePath(table, "profiles");
+    return path?.[0] === profileName && path[1] === "";
+  }) : undefined;
+  const id = codexConfigString(profile ?? "", "model_provider") ??
+    codexConfigString(root, "model_provider") ?? "openai";
+  if (id === "openai") return { authStore };
+
+  const providerTables = tables.filter((table) => codexTablePath(table, "model_providers")?.[0] === id);
+  const provider = providerTables.find((table) => codexTablePath(table, "model_providers")?.[1] === "") ?? "";
+  return {
+    authStore,
+    provider: {
+      name: codexConfigString(provider, "name") ?? id,
+      requiresOpenaiAuth: /^[ \t]*requires_openai_auth[ \t]*=[ \t]*true[ \t]*(?:#.*)?\r?$/m.test(provider),
+      envKey: codexConfigString(provider, "env_key"),
+      config: `model_provider = ${JSON.stringify(id)}\n${providerTables.join("")}`,
+    },
+  };
+}
+
+function codexConfigString(section: string, key: string): string | undefined {
+  const match = section.match(new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)')`, "m"));
+  return match?.[1] ?? match?.[2];
+}
+
+function codexTablePath(section: string, table: string): [string, string] | undefined {
+  const match = section.match(new RegExp(`^[ \\t]*\\[\\s*${table}\\s*\\.\\s*(?:"([^"]+)"|'([^']+)'|([\\w-]+))([^\\]\\r\\n]*)\\]`));
+  if (!match) return undefined;
+  const [, basic, literal, bare, suffix = ""] = match;
+  const key = basic ?? literal ?? bare;
+  return key ? [key, suffix.trim()] : undefined;
 }
 
 function parseCodexJsonLine(line: string): unknown | undefined {

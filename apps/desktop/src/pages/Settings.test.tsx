@@ -189,6 +189,18 @@ describe("Settings provider section", () => {
     await waitFor(() => expect(bridge.setActiveModel).toHaveBeenCalledWith("copilot", "fusion-standard"));
   });
 
+  it("names the custom Codex model provider in the connected details", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({}, createMockAppState({
+      activeProviderId: "ollama",
+      providers: [{ ...provider("openai"), status: "connected", detail: "Connected via CLIProxyAPI",
+        cli: { state: "ready", version: "0.175.0", binaryPath: "/example/bin/codex" } }],
+    }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
+    await user.click(await screen.findByRole("button", { name: /^Show details for / }));
+    expect(screen.getByText("Connected via CLIProxyAPI")).toBeInTheDocument();
+  });
+
   it("requires a real Gemini test and shows CLI diagnostics before activation", async () => {
     const user = userEvent.setup();
     const bridge = makeMockBridge({
