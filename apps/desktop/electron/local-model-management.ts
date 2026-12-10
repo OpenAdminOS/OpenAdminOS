@@ -40,7 +40,8 @@ function installedLmStudioQuant(entry: { model: CatalogModel; quant: ModelQuant 
     const quantization = model.quantization?.name;
     const byRepo = key === repo || key.startsWith(`${repo}/`);
     const knownSize = model.size_bytes === quant.bytes || model.size_bytes === quant.downloadBytes;
-    const byName = knownSize && (name === stem || name === `${stem}-${ref.quantization?.toLowerCase()}`);
+    const byName = knownSize && (name === stem || name === `${stem}-${ref.quantization?.toLowerCase()}`
+      || (quant.format === "mlx" && name === stem.replace(/-\d+bit$/, "")));
     const byCatalogKey = key === catalog.lmStudioKey && (quant.format !== "mlx" || knownSize);
     return (byRepo || byName || byCatalogKey) && (!ref.quantization
       || (quantization !== undefined && quantization !== null && normalize(quantization) === normalize(ref.quantization)));

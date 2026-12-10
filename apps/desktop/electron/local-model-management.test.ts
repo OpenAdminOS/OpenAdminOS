@@ -136,6 +136,40 @@ test("checks free disk before asking Ollama to pull", { timeout: 5000 }, async (
 });
 
 
+test("LM Studio matches an MLX model listed without its bit suffix when the size matches", { timeout: 5000 }, async (t) => {
+  const ref = "https://huggingface.co/lmstudio-community/Qwen3-4B-MLX-4bit";
+  const model = {
+    type: "llm",
+    publisher: "lmstudio-community",
+    key: "qwen3-4b-mlx",
+    quantization: { name: "4bit", bits_per_weight: 4 },
+    size_bytes: 2_278_970_157,
+    loaded_instances: [],
+    max_context_length: 40960,
+    format: "mlx",
+  };
+  const server = createServer((request, response) => {
+    if (request.url !== "/api/v1/models") return response.writeHead(404).end();
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ models: [model] }));
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  const service = new LocalModelManagement({
+    endpoint: async () => `http://127.0.0.1:${address.port}`,
+    readSpeeds: async () => ({}),
+    saveSpeed: async () => {},
+    recheckProvider: async () => {},
+    changed: () => {},
+  }, async () => ({ value: 10e9, source: "Fixture" }), "lm-studio");
+  assert.equal((await service.get(false))?.installed[ref]?.name, model.key);
+  model.size_bytes += 1;
+  assert.deepEqual((await service.get(false))?.installed, {});
+});
+
 test("LM Studio measurements are keyed by runtime, model, size and format", () => {
   const name = "qwen/qwen3-4b";
   const model = { size_bytes: 2_497_280_256, format: "gguf" } as const;
