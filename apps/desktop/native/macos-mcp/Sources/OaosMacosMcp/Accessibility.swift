@@ -25,6 +25,10 @@ enum AX {
 
     static func string(_ node: AXUIElement, _ key: String) -> String? { attribute(node, key) as? String }
 
+    static func valueText(_ value: CFTypeRef?) -> String? {
+        value as? String ?? (value as? NSNumber)?.stringValue
+    }
+
     static func flag(_ node: AXUIElement, _ key: String) -> Bool? { boolean(attribute(node, key)) }
 
     static func bounds(_ node: AXUIElement) -> CGRect? {
@@ -207,7 +211,7 @@ struct Snapshot: @unchecked Sendable {
         let secure = AX.secure(node)
         let role = AX.role(node)
         let rawValue = secure ? nil : AX.attribute(node, kAXValueAttribute)
-        let value = rawValue as? String ?? (rawValue as? NSNumber)?.stringValue
+        let value = AX.valueText(rawValue)
         var states: JSON = [
             "enabled": AX.flag(node, kAXEnabledAttribute) ?? true,
             "focused": AX.flag(node, kAXFocusedAttribute) ?? false
@@ -230,7 +234,12 @@ struct Snapshot: @unchecked Sendable {
 
         var count: CFIndex = 0
         let key = kAXChildrenAttribute as CFString
-        guard AXUIElementGetAttributeValueCount(node, key, &count) == .success, count > 0 else { return }
+        let status = AXUIElementGetAttributeValueCount(node, key, &count)
+        if status != .success {
+            if status != .attributeUnsupported && status != .noValue { truncated = true }
+            return
+        }
+        guard count > 0 else { return }
         if depth == maxDepth || nodes.count == Self.maxElements {
             truncated = true
             return
@@ -239,7 +248,11 @@ struct Snapshot: @unchecked Sendable {
         if limit < count { truncated = true }
         var children: CFArray?
         guard AXUIElementCopyAttributeValues(node, key, 0, limit, &children) == .success,
-              let children = children as? [AXUIElement] else { return }
+              let children = children as? [AXUIElement] else {
+            truncated = true
+            return
+        }
+        if children.count != limit { truncated = true }
         for child in children {
             if nodes.count == Self.maxElements { truncated = true; break }
             visit(child, parent: id, depth: depth + 1, maxDepth: maxDepth, deadline: deadline, nextID: nextID)

@@ -27,6 +27,20 @@ comparison. Set `match` to `contains` (default), `exact`, or `regex`.
 `timeoutMs` sets a search budget of 1–3,000 ms. Regex searches default to a
 2,000 ms budget.
 
+## Wait, select and replace text
+
+- `desktop_wait` takes `windowId` and at least one of `text` or `role`.
+  It defaults to `condition: "present"` and a 2,000 ms budget. Use
+  `condition: "absent"` to wait for no matches, and `timeoutMs` for a budget
+  from 1 to 3,000 ms. Absence requires a complete read. A successful response
+  uses the snapshot shape and includes fresh IDs for any matches.
+- `desktop_select` takes a `windowId` and an `elementId` from the latest
+  read. It uses the app's accessibility selection control, reports success
+  only if the app confirms selection and excludes File Explorer and Finder.
+- `desktop_type` accepts `clearFirst: true` to replace the entire value of
+  a non-secure editable field. The helper uses a single native value write and
+  verifies the readback. Unsupported controls are refused before input.
+
 ## Dry-run artifacts
 
 The manually dispatched **Standalone desktop MCP release dry run** workflow

@@ -5,6 +5,44 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    @MainActor
+    func testWaitToleratesStaleAndRequiresCompleteAbsence() async throws {
+        var reads = 0
+        var pauses = 0
+        let absent = try await SnapshotQuery.waitFor(absent: true, checkTime: {}) {
+            reads += 1
+            if reads == 1 { throw Refusal.stale }
+            return ["elements": [] as [JSON], "truncated": reads == 2]
+        } pause: { pauses += 1 }
+        XCTAssertEqual(pauses, 2)
+        XCTAssertEqual(absent["truncated"] as? Bool, false)
+        let found = try await SnapshotQuery.waitFor(absent: false, checkTime: {}) {
+            ["elements": [["id": 7]] as [JSON], "truncated": true]
+        } pause: { XCTFail("Unexpected retry") }
+        XCTAssertEqual((found["elements"] as? [JSON])?.count, 1)
+        do {
+            _ = try await SnapshotQuery.waitFor(absent: true, checkTime: {
+                if pauses == 3 { throw Refusal("wait-timeout", "test deadline") }
+            }) {
+                ["elements": [] as [JSON], "truncated": true]
+            } pause: { pauses += 1 }
+            XCTFail("Incomplete absence succeeded")
+        } catch let refusal as Refusal {
+            XCTAssertEqual(refusal.code, "wait-timeout")
+        }
+    }
+
+    func testSelectionAndReplacementRequirePositiveReadback() throws {
+        XCTAssertNoThrow(try Desktop.verifySelection(true))
+        XCTAssertThrowsError(try Desktop.verifySelection(false)) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "selection-unverified")
+        }
+        XCTAssertNoThrow(try Desktop.verifyReplacement(AX.valueText(NSNumber(value: 42)), "42"))
+        XCTAssertThrowsError(try Desktop.verifyReplacement("app value", "App value")) {
+            XCTAssertEqual(($0 as? Refusal)?.code, "replacement-unverified")
+        }
+    }
+
     func testCLIOptionsValidateFlagsAndPreferCLIValues() throws {
         let environment = [
             "OAOS_MCP_TOOLS": "Desktop_List_Windows, desktop_capture",
@@ -252,7 +290,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 13)
+        XCTAssertEqual(Catalog.tools.count, 15)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
@@ -260,6 +298,11 @@ final class HelperTests: XCTestCase {
         XCTAssertThrowsError(try Catalog.validate("desktop_capture", ["windowId": "1", "outline": true]))
         XCTAssertThrowsError(try Catalog.validate("desktop_list_apps", ["ignored": true]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find", ["windowId": "1"]))
+        XCTAssertNoThrow(try Catalog.validate("desktop_wait", ["windowId": "1", "role": "button", "condition": "absent", "timeoutMs": 3000]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_wait", ["windowId": "1", "text": " "]))
+        XCTAssertNoThrow(try Catalog.validate("desktop_type", ["windowId": "1", "elementId": 1, "text": "", "clearFirst": true]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_type", ["windowId": "1", "elementId": 1, "text": "", "clearFirst": 1]))
+        XCTAssertThrowsError(try Catalog.validate("desktop_select", ["windowId": "1"]))
         XCTAssertNoThrow(try Catalog.validate("desktop_find",
             ["windowId": "1", "parentElementId": 2, "text": "^Save", "match": "regex", "timeoutMs": 1500, "maxDepth": 3]))
         XCTAssertThrowsError(try Catalog.validate("desktop_find", ["windowId": "1", "text": "[", "match": "regex"])) {

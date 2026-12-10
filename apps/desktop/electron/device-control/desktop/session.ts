@@ -428,6 +428,7 @@ export class DesktopControlSession {
   private async confirm(
     helper: DesktopHelper & PermissionHelper, action: Action, snapshot?: DesktopSnapshot, element?: DesktopElement,
     waiting?: (message: string) => void, windowOperation?: DesktopToolArgs["desktop_window"],
+    reviewedSelection = false,
   ): Promise<void> {
     // Batch form confirmation will need a separate review flow.
     let screenshotSha256: string | undefined;
@@ -468,7 +469,7 @@ export class DesktopControlSession {
     action.mcp = this.mcp;
     this.ensureActive();
     const details = {
-      tool: windowOperation ? "desktop_window" : action.verb,
+      tool: windowOperation ? "desktop_window" : reviewedSelection ? "desktop_select" : action.verb,
       elementRole: element?.role, elementName: element?.secure ? "Secure field" : element?.name,
       app: action.target, screenshotSha256, windowOperation,
     };
@@ -621,10 +622,10 @@ export class DesktopControlSession {
       return this.callHelper(helper, tool, operation, target.image);
     }
     if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
-    if (tool === "desktop_snapshot" || tool === "desktop_find") {
+    if (tool === "desktop_snapshot" || tool === "desktop_find" || tool === "desktop_wait") {
       this.snapshot = undefined;
       // The public tool schema has already checked the arguments for this branch.
-      const query = args as DesktopToolArgs["desktop_snapshot"] | DesktopToolArgs["desktop_find"];
+      const query = args as DesktopToolArgs["desktop_snapshot" | "desktop_find" | "desktop_wait"];
       const snapshot = this.snapshot = await this.callHelper(helper, tool, query);
       const toPublicElement = ({ itemPath, explorerNavigation, ...element }: DesktopElement) => element;
       const { elements, diff, ...metadata } = snapshot;
@@ -675,11 +676,15 @@ export class DesktopControlSession {
 
     const snapshot = keySnapshot ?? this.snapshot;
     if (!snapshot || snapshot.windowId !== windowId) throw stale();
-    if (tool === "desktop_invoke" || tool === "desktop_type" || (tool === "desktop_key" && confirmsKey)) {
+    if (tool === "desktop_invoke" || tool === "desktop_select" || tool === "desktop_type" || (tool === "desktop_key" && confirmsKey)) {
       const element = requireElement("elementId" in args
         ? snapshot.elements.find(candidate => candidate.id === args.elementId)
         : unique(snapshot.elements.filter(candidate => candidate.states.focused)), this.mcp.name);
       const text = "text" in args ? args.text : undefined;
+      const clearFirst = tool === "desktop_type" && "clearFirst" in args ? args.clearFirst : undefined;
+      if (tool === "desktop_select" && isFileManager(target, this.mcp.id)) {
+        throw new DeviceControlRefusal("selection-unsupported", "Select file manager items yourself.");
+      }
       if (tool === "desktop_type" && (isFileManager(target, this.mcp.id) || /\p{Cc}/u.test(text ?? ""))) {
         throw new DeviceControlRefusal("not-allowed", `Enter this text yourself. ${this.mcp.name} accepts plain text in supported app fields.`);
       }
@@ -693,9 +698,12 @@ export class DesktopControlSession {
       const defaultButtons = key === "Enter" ? defaults(full) : [];
       await this.confirm(helper, {
         sessionId: this.id, ...originFields(this.options.origin), surface: "desktop", target,
-        verb: tool, role: element.role, name: element.name, fileName: element.fileName, fileType: element.itemType,
+        verb: tool === "desktop_select" ? "desktop_invoke" : tool, role: element.role,
+        name: tool === "desktop_select" ? `Select ${element.name || element.role}` :
+          clearFirst ? `${element.name || element.role} (replace existing text)` : element.name,
+        fileName: element.fileName, fileType: element.itemType,
         text, key, requiresTypedPhrase: phrase !== undefined, typedPhrase: phrase,
-      }, full, outlined, waiting);
+      }, full, outlined, waiting, undefined, tool === "desktop_select");
       const fresh = await this.refreshConfirmedTarget(helper, windowId);
       const match = unique(fresh.elements.filter(candidate => sameElement(element, candidate)));
       if (!match || match.secure || !match.states.enabled ||
@@ -714,7 +722,10 @@ export class DesktopControlSession {
         if (tool === "desktop_key" && key) return await this.callHelper(helper, tool, {
           windowId, key, ...(navigationKey ? { confirmedElementId: match.id } : {}),
         });
-        if (tool === "desktop_type" && text !== undefined) return await this.callHelper(helper, tool, { windowId, elementId: match.id, text });
+        if (tool === "desktop_type" && text !== undefined) {
+          return await this.callHelper(helper, tool, { windowId, elementId: match.id, text, clearFirst });
+        }
+        if (tool === "desktop_select") return await this.callHelper(helper, tool, { windowId, elementId: match.id });
         return await this.callHelper(helper, "desktop_invoke", { windowId, elementId: match.id });
       } catch (error) {
         if (error instanceof DeviceControlRefusal && ["stale-element", "not-found", "secure-field"].includes(error.code)) throw changed();

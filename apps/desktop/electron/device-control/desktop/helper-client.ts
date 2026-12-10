@@ -199,8 +199,11 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     }, timeout));
     const data = record(result?.structuredContent);
     if (!data) throw badProtocol(this.name);
-    if ((tool === "desktop_snapshot" || tool === "desktop_find") && !Array.isArray(data.elements)) {
+    if ((tool === "desktop_snapshot" || tool === "desktop_find" || tool === "desktop_wait") && !Array.isArray(data.elements)) {
       throw badProtocol(this.name);
+    }
+    if (tool === "desktop_type" && "clearFirst" in args && args.clearFirst === true && data.replaced !== true) {
+      throw new DeviceControlRefusal("replacement-unverified", "The helper did not confirm the replacement text. Check the field before trying again.");
     }
     if (tool === "desktop_list_windows" || tool === "desktop_list_apps") {
       const items = data[tool === "desktop_list_windows" ? "windows" : "apps"];

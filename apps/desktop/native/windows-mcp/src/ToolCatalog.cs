@@ -26,10 +26,15 @@ internal static class ToolCatalog
             new("text", "string", true, 256), new("role", "string", true, 80),
             new("parentElementId", "integer", true), new("maxDepth", "integer", true),
             new("match", "string", true, Choices: ["contains", "exact", "regex"]), new("timeoutMs", "integer", true)),
+        ["desktop_wait"] = new("Wait up to three seconds for a matching accessibility element to appear or disappear.", Window,
+            new("text", "string", true, 256), new("role", "string", true, 80),
+            new("condition", "string", true, Choices: ["present", "absent"]), new("timeoutMs", "integer", true)),
         ["desktop_capture"] = new("Capture a PNG of one window.", Window, new("outline", "integer", true)),
         ["desktop_focus"] = new("Bring an available window forward.", Window),
         ["desktop_invoke"] = new("Activate the selected enabled element.", Window, Element),
-        ["desktop_type"] = new("Enter text in a non-secure field.", Window, Element, new("text", "string", Max: Limits.TextLength)),
+        ["desktop_select"] = new("Select an enabled choice using its accessibility selection control.", Window, Element),
+        ["desktop_type"] = new("Enter text in a non-secure field. With clearFirst, replace and verify the whole value.", Window, Element,
+            new("text", "string", Max: Limits.TextLength), new("clearFirst", "boolean", true)),
         ["desktop_key"] = new("Send one allowed key to the target window.", Window,
             new("key", "string", Choices: KeyRules.Keys.Keys.ToArray()), new("confirmedElementId", "integer", true)),
         ["desktop_scroll"] = new("Scroll the target window or an element.", Window, Element with { Optional = true },
@@ -41,7 +46,7 @@ internal static class ToolCatalog
     internal static IEnumerable<string> Names => Tools.Keys;
 
     internal static bool IsWindowMutation(string name) =>
-        name is "desktop_focus" or "desktop_invoke" or "desktop_type" or "desktop_key" or "desktop_scroll" or "desktop_window";
+        name is "desktop_focus" or "desktop_invoke" or "desktop_select" or "desktop_type" or "desktop_key" or "desktop_scroll" or "desktop_window";
 
     internal static JsonObject List(IReadOnlySet<string>? enabled = null)
     {
@@ -101,6 +106,12 @@ internal static class ToolCatalog
         {
             if (field.Type == "integer" && name != "desktop_window") args.Number(field.Name, field.Optional);
             else if (field.Type == "integer") continue; // WindowManagement validates all four bounds together.
+            else if (field.Type == "boolean")
+            {
+                var kind = args.Get(field.Name).ValueKind;
+                if (kind is not (JsonValueKind.True or JsonValueKind.False) &&
+                    !(field.Optional && kind == JsonValueKind.Undefined)) throw Refusal.Invalid();
+            }
             else
             {
                 string? value = args.Text(field.Name, field.Max > 0 ? field.Max : 32, field.Optional);
@@ -110,7 +121,8 @@ internal static class ToolCatalog
             }
         }
         if (name == "desktop_window") WindowManagement.Bounds(args, args.Text("action", 32)!);
-        if (name is "desktop_find" or "desktop_snapshot") _ = new SnapshotQuery(args, name == "desktop_find");
+        if (name is "desktop_find" or "desktop_snapshot" or "desktop_wait")
+            _ = new SnapshotQuery(args, find: name != "desktop_snapshot", wait: name == "desktop_wait");
     }
 }
 

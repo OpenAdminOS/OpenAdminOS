@@ -137,9 +137,9 @@ test("desktop eligibility requires Windows, install, helper, policy and release 
   assert.equal(mode, "read");
   assert.deepEqual(desktopToolDefinitions(mode!).map(tool => tool.name), [
     "mcp__windows__desktop_list_windows", "mcp__windows__desktop_list_displays", "mcp__windows__desktop_snapshot",
-    "mcp__windows__desktop_find", "mcp__windows__desktop_list_apps",
+    "mcp__windows__desktop_find", "mcp__windows__desktop_wait", "mcp__windows__desktop_list_apps",
   ]);
-  assert.equal(desktopToolDefinitions("write").length, 12);
+  assert.equal(desktopToolDefinitions("write").length, 14);
   assert.ok(desktopToolDefinitions("write").every(tool => !tool.name.endsWith("capture")));
 });
 
@@ -200,7 +200,43 @@ test("desktop snapshot diffs omit private paths and rich find forwards its scope
 test("desktop read mode refuses writes in the core", async t => {
   const f = await fixture(t, "read");
   await assert.rejects(f.session.call("desktop_focus", { windowId: "company" }), { code: "read-only" });
+  await assert.rejects(f.session.call("desktop_select", { windowId: "company", elementId: 1 }), { code: "read-only" });
   assert.deepEqual(f.sent, []);
+});
+
+test("wait returns actionable fresh IDs and selection still requires a review", async t => {
+  const f = await fixture(t);
+  const query = { windowId: "company", text: "Choice", role: "list-item", timeoutMs: 1800 };
+  await f.message({ scenario: { role: "list-item", name: "Choice" } });
+  const wait = f.session.call("desktop_wait", query);
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  assert.equal((await wait as { elements: { id: number }[] }).elements[0]?.id, 1);
+  assert.deepEqual((await until(() => f.sent.find(call => call.name === "desktop_wait"))).args, query);
+  f.clock.advance();
+  const select = f.session.call("desktop_select", { windowId: "company", elementId: 1 });
+  const pending = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(pending.name, "Select Choice");
+  assert.ok(!f.sent.some(call => call.name === "desktop_select"));
+  f.interaction.decideAction(pending.id, true);
+  assert.deepEqual(await select, { ok: true });
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_select"))).args?.elementId, 3);
+  assert.ok(f.audit.some(event => event.details.tool === "desktop_select" && event.details.outcome === "confirmed"));
+});
+
+test("clearFirst asks for replacement and requires confirmation from the native helper", async t => {
+  const f = await fixture(t);
+  await f.message({ scenario: { role: "edit", replacementUnverified: true } });
+  await f.snapshot();
+  f.clock.advance();
+  const type = f.session.call("desktop_type", { windowId: "company", elementId: 1, text: "Replacement", clearFirst: true });
+  const refused = assert.rejects(type, { code: "replacement-unverified" });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.match(action.name ?? "", /replace existing text/);
+  assert.ok(!f.sent.some(call => call.name === "desktop_type"));
+  f.interaction.decideAction(action.id, true);
+  await refused;
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_type"))).args?.clearFirst, true);
 });
 
 for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] as const) {
@@ -586,7 +622,7 @@ test("macOS eligibility checks its version, install, helper, policy and release 
   assert.equal(eligibleDesktopMode({ ...input, policy: { macosMcp: { desktop: "read" } } }), "read");
   assert.deepEqual(desktopToolDefinitions("read", true, "macos").map(tool => tool.name), [
     "mcp__macos__desktop_list_windows", "mcp__macos__desktop_list_displays", "mcp__macos__desktop_capture", "mcp__macos__desktop_snapshot",
-    "mcp__macos__desktop_find", "mcp__macos__desktop_list_apps",
+    "mcp__macos__desktop_find", "mcp__macos__desktop_wait", "mcp__macos__desktop_list_apps",
   ]);
   assert.equal(permitsDesktopCapture(hostedProvider, { macosMcp: { hostedCaptures: "off" } }, "macos"), false);
   assert.equal(permitsDesktopCapture(hostedProvider, { windowsMcp: { hostedCaptures: "off" } }, "macos"), true);

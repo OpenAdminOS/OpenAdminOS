@@ -11,6 +11,65 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("wait tolerates stale reads and checks its deadline before retrying incomplete absence", () =>
+    {
+        var partial = JsonNode.Parse("""{"elements":[],"truncated":true}""")!.AsObject();
+        var absent = JsonNode.Parse("""{"elements":[],"truncated":false}""")!.AsObject();
+        var found = JsonNode.Parse("""{"elements":[{"id":7}],"truncated":true}""")!.AsObject();
+        int reads = 0, pauses = 0;
+        var result = SnapshotQuery.WaitFor(true, () => { }, () => ++reads switch
+        {
+            1 => throw Refusal.Stale(),
+            2 => partial,
+            _ => absent,
+        }, () => pauses++);
+        True(ReferenceEquals(absent, result));
+        Equal(2, pauses);
+        True(ReferenceEquals(found, SnapshotQuery.WaitFor(false, () => { }, () => found, () => throw new Exception("Unexpected retry."))));
+        try
+        {
+            SnapshotQuery.WaitFor(true, () => { if (pauses == 3) throw new Refusal("wait-timeout", "test deadline"); },
+                () => partial, () => pauses++);
+            throw new Exception("Incomplete absence succeeded.");
+        }
+        catch (Refusal error) { Equal("wait-timeout", error.Code); }
+    }),
+    ("selection and whole-value replacement require positive readback", () =>
+    {
+        Desktop.VerifySelection(true);
+        Desktop.VerifyReplacement("", "");
+        foreach (var (code, verify) in new (string, Action)[]
+        {
+            ("selection-unverified", () => Desktop.VerifySelection(false)),
+            ("replacement-unverified", () => Desktop.VerifyReplacement("app value", "App value")),
+        })
+        {
+            try { verify(); throw new Exception("Unverified write accepted."); }
+            catch (Refusal error) { Equal(code, error.Code); }
+        }
+    }),
+    ("wait requires a filter and clearFirst accepts only JSON booleans", () =>
+    {
+        using var valid = JsonDocument.Parse("""{"windowId":"window","elementId":1,"text":"","clearFirst":true}""");
+        ToolCatalog.Validate("desktop_type", valid.RootElement);
+        using var filter = JsonDocument.Parse("""{"windowId":"window","role":"button","condition":"absent","timeoutMs":3000}""");
+        ToolCatalog.Validate("desktop_wait", filter.RootElement);
+        foreach (var (tool, payload) in new[]
+        {
+            ("desktop_wait", """{"windowId":"window","text":" "}"""),
+            ("desktop_type", """{"windowId":"window","elementId":1,"text":"","clearFirst":1}"""),
+            ("desktop_select", """{"windowId":"window"}"""),
+        })
+        {
+            using var invalid = JsonDocument.Parse(payload);
+            try
+            {
+                ToolCatalog.Validate(tool, invalid.RootElement);
+                throw new Exception("Invalid tool arguments accepted.");
+            }
+            catch (Refusal error) { Equal("invalid-arguments", error.Code); }
+        }
+    }),
     ("snapshot diff rebases unchanged IDs and patches changed rows", () =>
     {
         var old = JsonNode.Parse("""[{"id":3,"name":"root"},{"id":4,"parentId":3,"name":"old"},{"id":5,"parentId":3,"name":"removed"}]""")!.AsArray();
@@ -503,6 +562,7 @@ var tests = new (string Name, Action Run)[]
         var (shallow, hitDepth) = SnapshotCompactor.Read(new FakeTree(), root, () => ++id, maxDepth: 1);
         Equal("root,first,secure", string.Join(',', shallow.Select(node => node.Element.Name)));
         True(hitDepth);
+        True(SnapshotCompactor.Read(new FakeTree { Incomplete = true }, root, () => ++id).Truncated);
     }),
     ("Explorer allows folders, regular files and executable files", () =>
     {
@@ -732,6 +792,7 @@ internal sealed record FakeNode(string Name, FakeNode? Child = null, FakeNode? S
 
 internal sealed class FakeTree : ITreeSource<FakeNode>
 {
+    public bool Incomplete { get; init; }
     public Element Read(FakeNode node, int id, int? parentId) =>
         new(id, parentId, node.Role, node.Name, node.Secure ? null : "sample", new(true, false, null, null, null),
             default, node.Secure, node.ExplorerItem?.Name, node.ExplorerItem?.Extension) { ExplorerItem = node.ExplorerItem };

@@ -137,6 +137,8 @@ final class Desktop: WireDesktop {
         switch name {
         case "desktop_snapshot", "desktop_find":
             return try await snapshot(target, query: SnapshotQuery(args, find: name == "desktop_find"))
+        case "desktop_wait":
+            return try await wait(target, query: SnapshotQuery(args, find: true, wait: true), absent: args["condition"] as? String == "absent")
         case "desktop_capture":
             var outline: CGRect?
             if let id = integer(args["outline"]) {
@@ -204,6 +206,16 @@ final class Desktop: WireDesktop {
             try session.requireInput()
         }
         throw Refusal("focus-failed", "macOS kept another window in front. Bring the target forward yourself, then take a snapshot.")
+    }
+
+    private func wait(_ target: DesktopWindow, query: SnapshotQuery, absent: Bool) async throws -> JSON {
+        latest = nil
+        return try await SnapshotQuery.waitFor(absent: absent, checkTime: query.checkTime) {
+            try await snapshot(windows.require(target.key), query: query)
+        } pause: {
+            latest = nil
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     private func snapshot(_ target: DesktopWindow, query: SnapshotQuery) async throws -> JSON {
@@ -310,7 +322,10 @@ final class Desktop: WireDesktop {
             try invoke(node, target: target)
         case "desktop_type":
             guard let node, let text = args["text"] as? String else { throw Refusal.invalid }
-            return try type(text, into: node, target: target)
+            return try type(text, into: node, target: target, clearFirst: boolean(args["clearFirst"]) == true)
+        case "desktop_select":
+            guard let node else { throw Refusal.invalid }
+            try select(node, target: target)
         case "desktop_key":
             guard let key = args["key"] as? String else { throw Refusal.invalid }
             return try sendKey(key, target: target, state: state, confirmedElementID: integer(args["confirmedElementId"]))
@@ -340,7 +355,32 @@ final class Desktop: WireDesktop {
         throw Refusal("not-allowed", "Choose an enabled element with an available action from a fresh snapshot.")
     }
 
-    private func type(_ text: String, into node: SnapshotNode, target: DesktopWindow) throws -> JSON {
+    private func select(_ node: SnapshotNode, target: DesktopWindow) throws {
+        let attribute = kAXSelectedAttribute as CFString
+        var settable = DarwinBoolean(false)
+        guard !target.isFinder, AXUIElementIsAttributeSettable(node.node, attribute, &settable) == .success, settable.boolValue else {
+            throw Refusal("selection-unsupported", "Choose an enabled item with an accessibility selection control outside Finder.")
+        }
+        _ = try requireSnapshot(target)
+        _ = try selected(target, id: node.id)
+        latest = nil
+        let status = AXUIElementSetAttributeValue(node.node, attribute, kCFBooleanTrue)
+        try Self.verifySelection(status == .success && AX.flag(node.node, kAXSelectedAttribute) == true)
+    }
+
+    nonisolated static func verifySelection(_ selected: Bool) throws {
+        guard selected else {
+            throw Refusal("selection-unverified", "The app did not confirm the selection. Take a fresh snapshot before trying again.")
+        }
+    }
+
+    nonisolated static func verifyReplacement(_ actual: String?, _ expected: String) throws {
+        guard let actual, actual.utf16.elementsEqual(expected.utf16) else {
+            throw Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.")
+        }
+    }
+
+    private func type(_ text: String, into node: SnapshotNode, target: DesktopWindow, clearFirst: Bool) throws -> JSON {
         guard ["edit", "document", "combobox"].contains(node.role),
               text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) == false else {
             throw Refusal("not-allowed", "Choose a text field and use plain text without control characters.")
@@ -349,13 +389,20 @@ final class Desktop: WireDesktop {
         if AXUIElementIsAttributeSettable(node.node, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue {
             _ = try requireSnapshot(target)
             _ = try selected(target, id: node.id)
+            if clearFirst { latest = nil }
             guard AXUIElementSetAttributeValue(node.node, kAXValueAttribute as CFString, text as CFString) == .success else {
                 throw Refusal.unavailable
+            }
+            if clearFirst {
+                try AX.requireWithin(node.node, root: AX.matchingWindow(AX.app(target.pid), target: target), pid: target.pid)
+                try Self.verifyReplacement(AX.valueText(AX.attribute(node.node, kAXValueAttribute)), text)
+                return ["ok": true, "replaced": true]
             }
             let caret = moveCaretToEnd(of: text, in: node, target: target)
             return ["ok": true, "caret": caret ? "end" : "unchanged"]
         }
 
+        if clearFirst { throw Refusal("replacement-unsupported", "Choose a field with a writable accessibility value to replace its text.") }
         _ = try requireSnapshot(target)
         _ = try selected(target, id: node.id)
         let app = AX.app(target.pid)
