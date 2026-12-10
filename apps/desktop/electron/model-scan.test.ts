@@ -311,8 +311,10 @@ describe("starting a local runtime from the scan", () => {
 
   it("uses the Ollama app on macOS, ollama serve elsewhere, and lms server start for LM Studio", async () => {
     assert.deepEqual(await runtimeLaunch("ollama", { PATH: "" }, "darwin", present(["/Applications/Ollama.app"])), { command: "open", args: ["-a", "Ollama"], display: "open -a Ollama" });
-    assert.deepEqual(await runtimeLaunch("ollama", { PATH: "/opt/bin" }, "linux", present(["/opt/bin/ollama"])), { command: "/opt/bin/ollama", args: ["serve"], display: "ollama serve" });
-    assert.deepEqual(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present(["/home/a/.lmstudio/bin/lms"])), { command: "/home/a/.lmstudio/bin/lms", args: ["server", "start"], display: "lms server start" });
+    const ollama = join("/opt/bin", "ollama");
+    const lms = join("/home/a", ".lmstudio", "bin", "lms");
+    assert.deepEqual(await runtimeLaunch("ollama", { PATH: "/opt/bin" }, "linux", present([ollama])), { command: ollama, args: ["serve"], display: "ollama serve" });
+    assert.deepEqual(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present([lms])), { command: lms, args: ["server", "start"], display: "lms server start" });
     assert.equal(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present([])), undefined);
   });
 
@@ -1614,3 +1616,20 @@ async function exists(path: string): Promise<boolean> {
     return false;
   }
 }
+it("paired machines are offered without replacing the active provider", async () => {
+  const provider: ProviderSummary = {
+    ...catalog("machines"), status: "connected", models: ["pool/model-70b"],
+    remoteMachines: ["studio-pc"], modelLabels: { "pool/model-70b": "model-70b · Pooled (Preview)" },
+  };
+  const [check] = buildModelScanChecks({
+    catalog: [catalog("machines")],
+    check: (id, signal, timeoutMs) => scanProviderCheck(catalog(id), { signal, timeoutMs, machines: async () => provider }),
+  });
+  const probe = await check!.run(AbortSignal.timeout(1_000), 1_000);
+  assert.equal(probe.ready, true);
+  assert.equal(probe.where, "local");
+  assert.match(probe.facts[0]!, /studio-pc/);
+  assert.deepEqual(scanOutcome([provider], { activeProviderId: "ollama", providerChosenByUser: false }), {
+    kind: "local-available", providerId: "machines", model: "pool/model-70b", selectedProviderId: "ollama",
+  });
+});

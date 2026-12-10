@@ -35,6 +35,7 @@ import {
   DEFAULT_RUN_HISTORY_RETENTION_KEEP_DAYS,
   DEFAULT_RUN_HISTORY_RETENTION_KEEP_LAST_RUNS,
   providerModelLabel,
+  machineTrustLabel,
   resolveProviderDefaultModel,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   type AuditLogExportFormat,
@@ -666,7 +667,8 @@ function ProviderRow({
   const cliLabel = provider.cli ? ({ ready: "Connected", "check-required": "Test required", "not-installed": "Not installed", "signed-out": "Signed out", "access-denied": "Access denied", "unsupported-version": "Update required", "request-failed": "Request failed" } as const)[provider.cli.state] : undefined;
   // A hosted provider names where its prompts go, like every other surface.
   const modelProvider = providerForModel(provider, effectiveModel);
-  const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
+  const kind = modelProvider.id === "machines" ? machineTrustLabel(modelProvider)
+    : modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
   const status = testing
     ? { label: "Checking", tone: "info" as const }
     : !implemented
@@ -681,7 +683,7 @@ function ProviderRow({
             ? { label: cliLabel ?? "Error", tone: "danger" as const }
             : provider.installed
               ? { label: "Installed, not running", tone: "neutral" as const }
-              : { label: "Not installed", tone: "neutral" as const };
+              : { label: provider.id === "machines" ? "No model ready" : "Not installed", tone: "neutral" as const };
 
   const handleTest = async () => {
     setTesting(true);
@@ -745,7 +747,7 @@ function ProviderRow({
         <div className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-raised)]/30 px-5 py-4">
           <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{modelProvider.name === OLLAMA_CLOUD_NAME ? `${promptsGoTo(modelProvider)}.` : provider.description}</p>
           {/* The check's own recovery: how to start an installed runtime, or why the check failed. */}
-          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error") ? (
+          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && (provider.installed || provider.id === "machines")) || provider.status === "error") ? (
             <p className="mt-2 max-w-[720px] text-sm leading-5 text-[var(--color-text)]">{provider.detail}</p>
           ) : null}
           {provider.cli && implemented ? (

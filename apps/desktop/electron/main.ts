@@ -8051,6 +8051,16 @@ function registerIpcHandlers() {
     handleTrusted(() => store.refreshRetrievalIndex()),
   );
   ipcMain.handle("openadminos:list-machines", handleTrusted(() => store.machinesService.list()));
+  ipcMain.handle("openadminos:start-machine-pool", handleTrusted((_event, input: unknown) => {
+    if (!isPlainRecord(input) || typeof input.modelPath !== "string" || input.modelPath.length > 32_767 ||
+        !Array.isArray(input.machineIds) || input.machineIds.length > 64 ||
+        !input.machineIds.every((id: unknown) => typeof id === "string" && /^[0-9a-f-]{36}$/.test(id))) {
+      throw new Error("Choose a local GGUF file and paired machines, then try again.");
+    }
+    return store.startMachinePool({ modelPath: input.modelPath, machineIds: input.machineIds });
+  }));
+  ipcMain.handle("openadminos:stop-machine-pool", handleTrusted(() => store.machinePool.stop()));
+  ipcMain.handle("openadminos:get-machine-pool-status", handleTrusted(() => store.machinePool.getStatus()));
   ipcMain.handle("openadminos:get-machines-status", handleTrusted(() => store.machinesService.status()));
   ipcMain.handle("openadminos:enable-machine-sharing", handleTrusted((_event, input: unknown) => {
     if (!isPlainRecord(input) || typeof input.host !== "string" || input.host.length > 253) {

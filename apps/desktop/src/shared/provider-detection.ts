@@ -36,7 +36,7 @@ export function isProviderReady(provider: ProviderSummary | undefined): boolean 
   // "available" before any check has run.
   // LM Studio counts only with a loaded model and Lemonade only with a
   // downloaded chat model: a running server with none cannot answer.
-  if ((provider.id === "ollama" || provider.id === "azure-openai" || provider.id === "lm-studio" || provider.id === "lemonade") && provider.models.length === 0) {
+  if ((provider.id === "ollama" || provider.id === "azure-openai" || provider.id === "lm-studio" || provider.id === "lemonade" || provider.id === "machines") && provider.models.length === 0) {
     return false;
   }
   return (

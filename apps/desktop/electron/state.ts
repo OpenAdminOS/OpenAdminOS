@@ -78,6 +78,7 @@ import {
   createAppleFoundationLlm,
   createLmStudioLlm,
   createLemonadeLlm,
+  createMachinesLlm,
   classifyLemonadeEndpoint,
   resolveLemonadeEndpoint,
   DEFAULT_AUTHORITY,
@@ -296,6 +297,7 @@ import {
   type ModelScanProbe,
   type ModelScanResult,
   type ProviderSummary,
+  type StartMachinePoolInput,
   type InvalidAgentManifest,
   type RegistryAgentSummary,
   type TenantTierProbeWarning,
@@ -390,7 +392,11 @@ import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
 import { GatewayService, type GatewayConfig, type GatewayConfigContext } from "./gateway/service.js";
 import { machineIdentityStorage, loadMachineIdentity } from "./machines/identity.js";
-import { localHello } from "./machines/protocol.js";
+import { LlamaWorker } from "./machines/llama-process.js";
+import { LLAMA_BUILD, LlamaRelease } from "./machines/llama-release.js";
+import { MachinePool } from "./machines/pool.js";
+import { localHardware, localHello } from "./machines/protocol.js";
+import { MachinesProvider } from "./machines/provider.js";
 import { sanitizeMachinesConfig } from "./machines/config.js";
 import { MachinesService, type MachinesConfig } from "./machines/service.js";
 import {
@@ -1975,6 +1981,9 @@ export class AppStateStore {
   private readonly runService: RunService;
   private readonly gatewayService: GatewayService;
   readonly machinesService: MachinesService;
+  readonly machinePool: MachinePool;
+  private readonly machinesProvider: MachinesProvider;
+  private readonly llamaRelease: LlamaRelease;
   private readonly mcpHost: McpHost;
   /** Counts uninstalls per server, so an install that was connecting meanwhile is not written back. */
   private readonly mcpUninstalls = new Map<string, number>();
@@ -2311,6 +2320,9 @@ export class AppStateStore {
         return host.intelligenceStore;
       },
     });
+    this.llamaRelease = new LlamaRelease(this.userDataPath);
+    const llamaCache = join(this.userDataPath ?? dirname(this.filePath), "llama.cpp", "cache");
+    const worker = new LlamaWorker(this.llamaRelease, join(llamaCache, "rpc"));
     this.machinesService = new MachinesService({
       load: async () => (await host.read()).machines ?? { peers: [], revoked: [] },
       save: (machines) => host.serialize(async () => host.write({ ...await host.read(), machines })),
@@ -2318,9 +2330,17 @@ export class AppStateStore {
         if (!this.userDataPath) throw new Error("Machine identity storage is unavailable. Restart OpenAdminOS and try again.");
         return loadMachineIdentity(machineIdentityStorage(join(this.userDataPath, "machine-identity.bin")));
       },
-      hello: () => localHello(this.appVersion),
+      hello: address => localHello(this.appVersion, this.userDataPath ? LLAMA_BUILD : null, address),
       sharingAllowed: () => this.managedPolicy?.values.allowMachineSharing !== false,
+      rpcPort: worker.rpcPort,
+      startRpc: worker.start,
+      stopRpc: worker.stop,
+      workerOffline: (id, name) => this.machinePool.workerOffline(id, name),
+      workersChanged: () => this.emitStateChanged("machine-providers-changed"),
     });
+    this.machinePool = new MachinePool(this.machinesService, this.llamaRelease, this.appVersion, localHardware, llamaCache,
+      () => this.emitStateChanged("machine-pool-changed"));
+    this.machinesProvider = new MachinesProvider(this.machinesService, this.machinePool);
     this.gatewayService = new GatewayService({
       readConfig: async () => gatewayConfigOf(await host.read()),
       updateConfig: (change) => host.updateGatewayConfig(change),
@@ -2508,7 +2528,9 @@ export class AppStateStore {
   close(): void {
     this.stopEmbeddingModelDownload();
     this.whatsappWebClientInstance?.dispose();
+    this.machinePool.stop();
     this.machinesService.stop();
+    this.llamaRelease.stop();
     void this.gatewayService.stop();
     void this.mcpHost.closeAll();
     this.officeServiceInstance?.close();
@@ -2700,7 +2722,9 @@ export class AppStateStore {
    * so the next launch can delete the files.
    */
   async shutdown(boundMs: number): Promise<void> {
+    this.machinePool.stop();
     this.machinesService.stop();
+    this.llamaRelease.stop();
     this.whatsappWebClientInstance?.dispose();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -5001,24 +5025,33 @@ export class AppStateStore {
     return applyManagedPolicyToProviders(await this.detectProviders(), this.managedPolicy);
   }
 
+  startMachinePool(input: StartMachinePoolInput) {
+    this.requireProviderAllowed("machines");
+    return this.machinePool.start(input);
+  }
+
   private async detectProviders(): Promise<ProviderSummary[]> {
     // While the first-launch scan is pending, nothing detects providers
     // except the scan itself, which is bounded and local only. Every caller
     // (app state, Office, the menu bar, schedulers, validators, the Chat
     // preview) gets the scan's own results, or "not checked".
-    // After the first run, listing keeps serving them for the session: a
-    // provider is checked in full only when the admin acts on it (selects
-    // or tests it), and all of them when the admin refreshes providers.
-    if (this.scanResultsServed || (await this.read()).firstRunScan === "pending") {
-      return providerCatalog.map(
-        (provider) =>
-          this.modelScanProviders.get(provider.id) ?? {
-            ...provider,
-            status: "not-checked",
-            detail: "Not checked yet. The first-launch scan checks it.",
-            models: [],
-          },
-      );
+    // After first run, listing serves the scan results until an explicit
+    // refresh. Paired machines are checked live because workers and pools
+    // can go offline independently of an app action.
+    const persisted = await this.read();
+    if (this.scanResultsServed || persisted.firstRunScan === "pending") {
+      return Promise.all(providerCatalog.map(async (provider) => {
+        if (provider.id === "machines" && !this.providerListFactory && persisted.firstRunScan !== "pending" &&
+            managedProviderAllowed(this.managedPolicy, "machines")) {
+          return this.checkProviderEntry(provider, undefined, undefined);
+        }
+        return this.modelScanProviders.get(provider.id) ?? {
+          ...provider,
+          status: "not-checked",
+          detail: "Not checked yet. The first-launch scan checks it.",
+          models: [],
+        };
+      }));
     }
     if (this.providerListFactory) {
       return this.providerListFactory();
@@ -5131,6 +5164,8 @@ export class AppStateStore {
       if (provider.id === "apple-foundation") return await checkAppleFoundation(provider);
       if (provider.id === "lm-studio") return await checkLmStudio(provider, local);
       if (provider.id === "lemonade") return await checkLemonade(provider, local);
+      if (provider.id === "machines") return managedProviderAllowed(this.managedPolicy, "machines")
+        ? await this.machinesProvider.check() : provider;
       if (provider.id === "anthropic") return await checkClaudeCode(provider);
       if (provider.id === "openai") return await checkCodex(provider);
       if (provider.id === "copilot" || provider.id === "gemini") return await checkAdditionalCli(provider);
@@ -5194,6 +5229,7 @@ export class AppStateStore {
           signal,
           timeoutMs,
           azure: async () => checkAzureOpenAI(entry, await this.getAzureOpenAIConfig()),
+          machines: async () => this.machinesProvider.check(signal),
         });
         found.set(providerId, summary);
         return offer(summary);
@@ -8475,6 +8511,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           signal,
           timeoutMs: MODEL_SCAN_TIMEOUT_MS,
           azure: async () => checkAzureOpenAI(entry, await this.getAzureOpenAIConfig()),
+          machines: async () => this.machinesProvider.check(signal),
         });
       }
     } catch (error) {
@@ -8990,6 +9027,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       throw new Error(`Unknown provider: ${String(id)}`);
     }
     this.requireProviderAllowed(id);
+    const pairedModel = id === "machines"
+      ? (await this.listProviders()).find(provider => provider.id === id)?.models[0]
+      : undefined;
 
     await this.serialize(async () => {
       const persisted = await this.read();
@@ -8998,6 +9038,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ...rest,
         activeProviderId: id,
         providerChosenByUser: true,
+        ...(pairedModel && !persisted.activeModelByProviderId?.[id]
+          ? { activeModelByProviderId: { ...persisted.activeModelByProviderId, [id]: pairedModel } } : {}),
       });
     });
     // Selecting a provider is an explicit action on it: it is checked in full.
@@ -9014,7 +9056,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (typeof model !== "string" || !model.trim()) throw new Error("A model name is required.");
     const provider = (await this.listProviders()).find((entry) => entry.id === id);
     if (!provider) throw new Error(`Provider not found: ${id}`);
-    if (provider.models.length > 0 && !provider.models.includes(model)) {
+    if ((provider.id === "machines" || provider.models.length > 0) && !provider.models.includes(model)) {
       throw new Error(`${provider.name} does not list ${model}. Scan again, then choose a model it lists.`);
     }
     await this.serialize(async () => {
@@ -10404,7 +10446,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // below, so only the check above applies to it. Production adapters
       // must be built in the branches below, not through a factory like this.
       const base = await this.llmFactory(providerId, model);
-      const local = providerId === "apple-foundation" ||
+      const local = providerId === "apple-foundation" || providerId === "machines" ||
         (providerId === "ollama" && classifyOllamaEndpoint(resolveOllamaEndpoint()).isLocal && !isOllamaCloudModel(model ?? base.defaultModel ?? "")) ||
         (providerId === "lm-studio" && classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal) ||
         (providerId === "lemonade" && classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal);
@@ -10412,6 +10454,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     }
     const providers = await this.listProviders();
     const provider = providers.find((entry) => entry.id === providerId);
+    if (providerId === "machines") {
+      const selected = model ?? lockedModel ?? provider?.defaultModel ?? provider?.models[0];
+      return protect(createMachinesLlm(selected, async id => {
+        if (lockedModel && id !== lockedModel) throw new ManagedPolicyError(modelLockedMessage(lockedModel, "Your machines"));
+        return this.machinesProvider.route(id);
+      }, directFetch), true);
+    }
     const providerReady =
       provider?.status === "connected" ||
       (provider?.id === "azure-openai" && provider.status === "available");

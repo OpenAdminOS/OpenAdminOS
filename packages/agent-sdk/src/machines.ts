@@ -16,6 +16,7 @@ export interface MachineHello {
   llamaBuild: string | null;
   hardware: MachineHardware;
   readyServers: MachineModelServer[];
+  wifi?: boolean;
 }
 
 export interface MachineRecord {
@@ -70,4 +71,22 @@ export interface MachinesBridge {
   createMachinePairingToken(): Promise<MachinePairingToken>;
   addMachineFromToken(token: string): Promise<MachineRecord>;
   removeMachine(id: string): Promise<MachinesStatus>;
+  startMachinePool(input: StartMachinePoolInput): Promise<MachinePoolStatus>;
+  stopMachinePool(): Promise<MachinePoolStatus>;
+  getMachinePoolStatus(): Promise<MachinePoolStatus>;
+}
+
+export interface StartMachinePoolInput {
+  modelPath: string;
+  machineIds: string[];
+}
+
+export interface MachinePoolStatus {
+  state: "stopped" | "starting" | "running" | "error";
+  preview: true;
+  model?: string;
+  machineIds: string[];
+  machineNames: string[];
+  warnings: string[];
+  error?: string;
 }

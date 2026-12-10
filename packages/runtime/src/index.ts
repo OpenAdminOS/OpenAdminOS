@@ -82,6 +82,7 @@ export {
   classifyOllamaEndpoint,
   beginOllamaModelRead,
   createOllamaLlm,
+  isRemoteOllamaTag,
   isReasoningWithoutAnswerError,
   noopLlm,
   reasoningWithoutAnswerInChain,
@@ -1583,3 +1584,4 @@ export * from "./redaction.js";
 export * from "./canonical-egress.js";
 export * from "./redaction-stopwords.js";
 export * from "./machines.js";
+export * from "./llm-machines.js";

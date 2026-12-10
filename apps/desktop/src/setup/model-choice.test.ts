@@ -1,11 +1,29 @@
+import { deriveTrustState, providerCatalog, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { describe, expect, it } from "vitest";
 
 import type { ModelScanProbe, ProviderId, ProviderSummary } from "../shared/openAdminOS";
 import { mockProviders } from "../test/test-utils";
+import { modelFitLocalCandidates } from "../shared/model-fit";
 import { actionLabel, actionNote, optionsFromProbes, optionsFromProviders, preselect } from "./model-choice";
 
 const probe = (providerId: ProviderId, where: "local" | "hosted", rest: Partial<ModelScanProbe> = {}): ModelScanProbe => ({
   providerId, name: providerId, where, target: providerId, state: "found", summary: "Signed in", facts: [], ready: true, models: [], ...rest,
+});
+
+it("offers routed and pooled models as local candidates and names the selected machine destination", () => {
+  const routed = "worker-id~ollama/owner/model-14b:latest";
+  const pooled = "pool/model-70b";
+  const provider: ProviderSummary = {
+    ...providerCatalog.find(entry => entry.id === "machines")!,
+    status: "connected", models: [routed, pooled], remoteMachines: ["studio/pc", "worker"],
+    remoteMachinesByModel: { [routed]: ["studio/pc"], [pooled]: ["studio/pc", "worker"] },
+  };
+  expect(optionsFromProviders([provider], { machines: routed })[0]?.whereLine).toBe("Local · Runs on studio/pc · Encrypted link");
+  expect(optionsFromProviders([provider], { machines: pooled })[0]?.whereLine).toBe("Local · Pooled across 3 of your machines · Encrypted link");
+  expect(deriveTrustState({ provider, model: pooled }).detail).toContain("studio/pc, worker");
+  expect(modelFitLocalCandidates({ reason: "thinking-only", providerId: "ollama", model: "model-8b" }, [provider])
+    .map(candidate => candidate.model)).toEqual([routed, pooled]);
+  expect(resolveProviderDefaultModel({ ...provider, models: [routed] }, { machines: pooled }).model).toBe(pooled);
 });
 
 describe("the choice of what answers in Chat (design round, B)", () => {
