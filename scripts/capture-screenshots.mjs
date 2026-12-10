@@ -16,11 +16,12 @@ const userDataDir = await mkdtemp(join(tmpdir(), "openadminos-screenshot-capture
 // dark, realistic display values) into docs/screenshots/landing.
 const landing = process.argv.includes("--landing");
 const redaction = process.argv.includes("--redaction");
+const modelFit = process.argv.includes("--model-fit");
 // --rbac captures the audit and hardener, including typed review and the Roles refusal.
 // On Linux, use xvfb-run -a -s "-screen 0 1600x2400x24".
 const rbac = process.argv.includes("--rbac");
 const deviceControl = process.argv.includes("--device-control");
-const outDir = resolve(root, deviceControl ? "docs/screenshots/device-control" : rbac ? process.env.OPENADMINOS_RBAC_CAPTURE_OUT_DIR ?? "docs/screenshots/rbac" : redaction
+const outDir = resolve(root, modelFit ? process.env.OPENADMINOS_MODEL_FIT_CAPTURE_OUT_DIR ?? join(tmpdir(), "oaos-model-fit-shots", "after") : deviceControl ? "docs/screenshots/device-control" : rbac ? process.env.OPENADMINOS_RBAC_CAPTURE_OUT_DIR ?? "docs/screenshots/rbac" : redaction
   ? process.env.OPENADMINOS_REDACTION_CAPTURE_OUT_DIR ?? "docs/screenshots/redaction"
   : landing ? "docs/screenshots/landing" : "docs/screenshots");
 let renderer;
@@ -48,8 +49,8 @@ try {
   // The landing set renders a 2560 x 1600 window, so it must run on the Xvfb
   // display with room for the window frame (xvfb-run -s "-screen 0 2880x1800x24").
   // Force X11 so a Wayland session cannot clamp it to its own screen size.
-  if ((landing || redaction || rbac || deviceControl) && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
-  if ((redaction || rbac || deviceControl) && process.platform === "linux") electronArgs.push("--disable-gpu");
+  if ((landing || redaction || rbac || deviceControl || modelFit) && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
+  if ((redaction || rbac || deviceControl || modelFit) && process.platform === "linux") electronArgs.push("--disable-gpu");
   electron = spawn(resolve(root, "node_modules/.bin/electron"), electronArgs, {
     cwd: root,
     env: {
@@ -61,6 +62,7 @@ try {
       ...(deviceControl ? { OPENADMINOS_DEVICE_CONTROL_CAPTURE: "1" } : {}),
       ...(rbac ? { OPENADMINOS_RBAC_CAPTURE: "1" } : {}),
       ...(redaction ? { OPENADMINOS_REDACTION_CAPTURE: "1" } : {}),
+      ...(modelFit ? { OPENADMINOS_MODEL_FIT_CAPTURE: "1" } : {}),
       ...(landing
         ? { OPENADMINOS_WEBSITE_CAPTURE: "1", OPENADMINOS_LANDING_CAPTURE: "1" }
         : {}),
