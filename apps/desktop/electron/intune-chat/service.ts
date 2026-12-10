@@ -196,7 +196,7 @@ import {
   type DocsIndexPassage,
 } from "./chat-steps.js";
 import { TenantValueIndex } from "./tenant-values.js";
-import { chatModelFitFailure, guardModelFitLlm, loopFailureIssue, ModelFitOffers, ModelOverrideError, repeatedFailureIssue, resolveChatTurnProvider } from "./model-fit.js";
+import { chatModelFitFailure, guardModelFitLlm, loopFailureIssue, ModelFitOffers, ModelOverrideError, repeatedFailureIssue, resolveChatTurnProvider, type ModelFitOffer } from "./model-fit.js";
 import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 
 type WorkspacePromptContextPayload = {
@@ -882,6 +882,7 @@ export class IntuneChatService {
     remember?: boolean;
     scope: "single-tenant-chat" | "multi-tenant-chat";
     workspaceContext?: WorkspacePromptContextSummary;
+    modelFitOffer?: Pick<ModelFitOffer, "reason" | "failed">;
   }): void {
     const primaryTenantId = input.tenantIds[0];
     const store = this.host.intelligenceStore;
@@ -897,6 +898,12 @@ export class IntuneChatService {
         ...(input.model ? { model: input.model } : {}),
         acknowledgedAt: input.acknowledgedAt,
         remember: input.remember === true,
+        ...(input.modelFitOffer ? {
+          trigger: "model-fit",
+          modelFitReason: input.modelFitOffer.reason,
+          failedProviderId: input.modelFitOffer.failed.providerId,
+          ...(input.modelFitOffer.failed.model ? { failedModel: input.modelFitOffer.failed.model } : {}),
+        } : {}),
         ...(input.workspaceContext
           ? { workspaceContext: input.workspaceContext }
           : {}),
@@ -2863,6 +2870,7 @@ export class IntuneChatService {
         acknowledgedAt: input.hostedProviderConsent.acknowledgedAt,
         remember: input.hostedProviderConsent.remember,
         scope: "single-tenant-chat",
+        ...(fitOffer ? { modelFitOffer: fitOffer } : {}),
         ...(workspaceContext?.summary
           ? { workspaceContext: workspaceContext.summary }
           : {}),
@@ -3603,10 +3611,8 @@ export class IntuneChatService {
                 assistantContent = assistantError;
                 emitDelta(assistantContent);
               } else {
-                // The local model could not do this request (a prompt too large for its context, a
-                // reasoning-only reply), or failed the investigation often enough that Chat stops trying
-                // it: the answer carries the model fit offer. Nothing goes elsewhere unless
-                // the admin chooses it.
+                // Prefer this turn's failure when it qualifies for a model fit offer.
+                // Otherwise keep the offer for a model that failed repeatedly.
                 if (!options.voice && !options.scope) modelFit = loopFailureIssue(agentic, provider, fitModel) ?? (agentic.reason !== "context-limit" && agentic.reason !== "provider-unavailable" && agenticModelHasFailedRepeatedly(providerId, fitModel) ? repeatedFailureIssue(provider, fitModel) : undefined);
                 if ((!options.voice && provider.isLocal) || roadmapQuestion) {
                   computed = provider.isLocal && !roadmapQuestion && !accessBlock.deferred && answerPlan?.sources.kind !== "docs" && structured && planned.resources.includes(structured.resource)

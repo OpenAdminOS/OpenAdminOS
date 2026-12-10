@@ -257,10 +257,8 @@ export function chatModelFitFailure(
 }
 
 /**
- * A finer reason the investigation loop reports when it falls back to cached
- * data (`failureReason`, from the local model accuracy work): a prompt that
- * did not fit, or a reply that was reasoning only. Read by its shape, so it
- * applies once that loop reports it.
+ * A reason the investigation loop reports when the local model could not
+ * complete the request. Read by its shape so the offer can use the loop result.
  */
 export function loopFailureIssue(
   result: object,
@@ -269,8 +267,11 @@ export function loopFailureIssue(
 ): ModelFitIssue | undefined {
   if (!isOnDeviceModel(provider, model)) return undefined;
   const failureReason = (result as { failureReason?: unknown }).failureReason;
-  const reason = failureReason === "context-too-small" || failureReason === "thinking-only" ? failureReason : undefined;
-  if (!reason) return undefined;
+  if (
+    failureReason !== "context-too-small" && failureReason !== "thinking-only" &&
+    failureReason !== "no-evidence" && failureReason !== "malformed" && failureReason !== "unfinished"
+  ) return undefined;
+  const reason = failureReason;
   // The loop keeps the provider's error as `failureDetail`; its numbers go into the notice.
   const detail = (result as { failureDetail?: unknown }).failureDetail;
   const fromDetail = reason === "context-too-small" && detail !== undefined

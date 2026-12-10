@@ -74,7 +74,7 @@ export function ModelFitNotice({
       </h2>
       {/* Announced when the notice replaces the error, so a screen reader hears why and that choices follow. */}
       <span role="status" className="sr-only">{announced}</span>
-      {reasoningOnlyRun ? null : <p className="mt-1 text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(issue, model, surface)}</p>}
+      {reasoningOnlyRun ? null : <p className="mt-1 text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(issue, model, surface, answered)}</p>}
       {answered ? null : <p className="mt-1 text-xs text-[var(--color-text-muted)]">{MODEL_FIT_COPY.nothingSent}</p>}
       {rows.length > 0 ? (
         <>
@@ -91,7 +91,7 @@ export function ModelFitNotice({
                     {choice.isLocal ? (
                       <>
                         <div className="text-xs text-[var(--color-success)]">{MODEL_FIT_COPY.localWhere(choice.providerName)}</div>
-                        {issue.reason === "thinking-only" ? null : <div className="text-xs text-[var(--color-text-muted)]">{MODEL_FIT_COPY.localNote(surface, modelSizeBillions(issue.model) !== undefined, choice.contextWindow)}</div>}
+                        {issue.reason === "context-too-small" || issue.reason === "repeated-failure" ? <div className="text-xs text-[var(--color-text-muted)]">{MODEL_FIT_COPY.localNote(surface, modelSizeBillions(issue.model) !== undefined, choice.contextWindow)}</div> : null}
                         {/* A model on this device needs no accept step, so its button sends straight away. */}
                         {surface === "chat" ? <span className="sr-only">{MODEL_FIT_COPY.localSendsNow}</span> : null}
                       </>

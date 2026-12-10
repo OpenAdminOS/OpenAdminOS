@@ -1617,7 +1617,7 @@ export interface IntuneChatMessage {
  * its context window, the investigation failed on it repeatedly, or it spent
  * its whole answer budget on reasoning.
  */
-export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only";
+export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only" | "no-evidence" | "malformed" | "unfinished";
 
 export interface ModelFitIssue {
   reason: ModelFitReason;
