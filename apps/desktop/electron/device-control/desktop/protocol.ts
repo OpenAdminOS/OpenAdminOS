@@ -70,7 +70,18 @@ export interface DesktopElement {
   fileKind?: "folder" | "file" | "shortcut" | "alias" | "symlink";
 }
 
-export interface DesktopSnapshot { windowId: string; elements: DesktopElement[]; truncated: boolean }
+export interface DesktopSnapshot {
+  windowId: string;
+  elements: DesktopElement[];
+  truncated: boolean;
+  snapshotId?: string;
+  diff?: {
+    baseSnapshotId: string;
+    idOffset: number;
+    elementCount: number;
+    patches: { index: number; element: DesktopElement }[];
+  };
+}
 export interface DesktopCapture { mimeType: "image/png"; png: string; width: number; height: number; outline?: DesktopBounds | null }
 export interface DesktopApp { appId: string; name: string; image?: string; shortcutArguments?: boolean }
 type DesktopActionResult = { ok: true; archiveEntries?: string[]; truncated?: boolean };
@@ -81,6 +92,7 @@ export type DesktopKey =
   | "Home" | "End" | "PageUp" | "PageDown" | "Space" | "Delete" | "Backspace";
 
 type WindowArgs = { windowId: string };
+type SnapshotScope = { parentElementId?: number; maxDepth?: number };
 type ElementArgs = WindowArgs & { elementId: number };
 export const DESKTOP_WINDOW_ACTIONS = ["minimize", "maximize", "restore", "set-bounds", "close"] as const;
 type WindowOperation = WindowArgs & {
@@ -95,8 +107,8 @@ export interface DesktopToolArgs {
   desktop_list_windows: Record<string, never>;
   desktop_list_displays: Record<string, never>;
   desktop_window: WindowOperation;
-  desktop_snapshot: WindowArgs;
-  desktop_find: WindowArgs & { text?: string; role?: string };
+  desktop_snapshot: WindowArgs & SnapshotScope & { mode?: "full" | "auto" | "diff"; baseSnapshotId?: string };
+  desktop_find: WindowArgs & SnapshotScope & { text?: string; role?: string; match?: "contains" | "exact" | "regex"; timeoutMs?: number };
   desktop_capture: WindowArgs & { outline?: number };
   desktop_focus: WindowArgs;
   desktop_invoke: ElementArgs;

@@ -17,6 +17,7 @@ final class Desktop: WireDesktop {
     private let liveCheck: Bool
     private var liveCheckLaunches: [pid_t: Date] = [:]
     private var latest: Snapshot?
+    private var baseline: SnapshotBaseline?
     private var elementSequence = 0
 
     init(hello: Hello, emit: @escaping (String, String?) -> Void) {
@@ -135,7 +136,7 @@ final class Desktop: WireDesktop {
         }
         switch name {
         case "desktop_snapshot", "desktop_find":
-            return try await snapshot(target, text: args["text"] as? String, role: args["role"] as? String)
+            return try await snapshot(target, query: SnapshotQuery(args, find: name == "desktop_find"))
         case "desktop_capture":
             var outline: CGRect?
             if let id = integer(args["outline"]) {
@@ -205,28 +206,60 @@ final class Desktop: WireDesktop {
         throw Refusal("focus-failed", "macOS kept another window in front. Bring the target forward yourself, then take a snapshot.")
     }
 
-    private func snapshot(_ target: DesktopWindow, text: String?, role: String?) async throws -> JSON {
+    private func snapshot(_ target: DesktopWindow, query: SnapshotQuery) async throws -> JSON {
+        let prior = latest
         latest = nil
+        let parent: AXUIElement?
+        if let parentID = query.parent {
+            guard let prior, prior.target.id == target.id, prior.target.identity == target.identity,
+                  let node = prior.nodes.first(where: { $0.id == parentID && !$0.secure }) else { throw Refusal.stale }
+            parent = node.node
+        } else {
+            parent = nil
+        }
         let app = AX.app(target.pid)
         let root = try AX.matchingWindow(app, target: target)
         let generation = frontmost(target, root: root, app: app) ? session.foregroundGeneration : nil
+        if let parent { try AX.requireWithin(parent, root: root, pid: target.pid) }
         let first = elementSequence
         elementSequence += Snapshot.maxElements
-        let request = Snapshot(target: target, root: root, foregroundGeneration: generation)
+        let request = Snapshot(target: target, root: root, foregroundGeneration: generation, scope: parent)
+        let deadline = query.deadline
+        let maxDepth = query.depth ?? Snapshot.maxDepth
         let state = await Task.detached {
             var sequence = first
             var state = request
-            state.read {
+            state.read(deadline: deadline, maxDepth: maxDepth) {
                 sequence += 1
                 return sequence
             }
             return state
         }.value
+        try query.checkTime()
         try revalidate(target)
         let current = try AX.matchingWindow(app, target: target)
         guard CFEqual(current, root) else { throw Refusal.stale }
+        if let parent { try AX.requireWithin(parent, root: root, pid: target.pid) }
+        let rows = try query.select(state.nodes)
         latest = state
-        return ["windowId": target.key, "elements": state.filtered(text: text, role: role), "truncated": state.truncated]
+        var result: JSON = ["windowId": target.key, "elements": rows, "truncated": state.truncated]
+        guard query.incremental else { return result }
+
+        let snapshotID = UUID().uuidString.lowercased()
+        let diff = query.baseID.flatMap { baseID in
+            baseline?.windowID == target.key ? baseline?.diff(baseID: baseID, current: rows) : nil
+        }
+        baseline = SnapshotBaseline(windowID: target.key, id: snapshotID, rows: rows)
+        result["snapshotId"] = snapshotID
+        if let diff {
+            let diffSize = (try? JSONSerialization.data(withJSONObject: diff).count) ?? Int.max
+            let rowsSize = (try? JSONSerialization.data(withJSONObject: rows).count) ?? 0
+            if query.mode == "diff" || diffSize < rowsSize {
+                result["diff"] = diff
+                if standalone { result.removeValue(forKey: "elements") }
+            }
+        }
+        return result
     }
 
     private func requireSnapshot(_ target: DesktopWindow) throws -> Snapshot {

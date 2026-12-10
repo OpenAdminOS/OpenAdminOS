@@ -11,6 +11,51 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("snapshot diff rebases unchanged IDs and patches changed rows", () =>
+    {
+        var old = JsonNode.Parse("""[{"id":3,"name":"root"},{"id":4,"parentId":3,"name":"old"},{"id":5,"parentId":3,"name":"removed"}]""")!.AsArray();
+        var current = JsonNode.Parse("""[{"id":10,"name":"root"},{"id":11,"parentId":10,"name":"new"}]""")!.AsArray();
+        var baseline = new SnapshotBaseline("window", "base", old);
+        True(baseline.Diff("unknown", current) is null);
+        var diff = baseline.Diff("base", current)!;
+        Equal(7, diff["idOffset"]!.GetValue<int>());
+        Equal(2, diff["elementCount"]!.GetValue<int>());
+        var patch = diff["patches"]!.AsArray().Single()!;
+        Equal(1, patch["index"]!.GetValue<int>());
+        True(JsonNode.DeepEquals(patch["element"], current[1]));
+    }),
+    ("rich find rejects invalid combinations and matches regex without changing element IDs", () =>
+    {
+        using var args = JsonDocument.Parse("""{"windowId":"window","text":"^Save [a-z]+$","match":"regex","timeoutMs":1000}""");
+        ToolCatalog.Validate("desktop_find", args.RootElement);
+        var query = new SnapshotQuery(args.RootElement, true);
+        var states = new States(true, false, null, null, null);
+        var button = new Element(41, null, "button", "Save changes", null, states, default, false, null, null);
+        Equal(41, query.Select([button, button with { Id = 42, Name = "Save" }]).Single().Id);
+        using var incompatible = JsonDocument.Parse("""{"windowId":"window","mode":"auto","maxDepth":2}""");
+        try
+        {
+            ToolCatalog.Validate("desktop_snapshot", incompatible.RootElement);
+            throw new Exception("Incompatible options accepted.");
+        }
+        catch (Refusal error) { Equal("invalid-arguments", error.Code); }
+        using var malformed = JsonDocument.Parse("""{"windowId":"window","text":"[","match":"regex"}""");
+        try
+        {
+            ToolCatalog.Validate("desktop_find", malformed.RootElement);
+            throw new Exception("Malformed regex accepted.");
+        }
+        catch (Refusal error) { Equal("invalid-regex", error.Code); }
+    }),
+    ("snapshot and find accept omitted optional enum values", () =>
+    {
+        using var snapshot = JsonDocument.Parse("""{"windowId":"window"}""");
+        ToolCatalog.Validate("desktop_snapshot", snapshot.RootElement);
+        using var find = JsonDocument.Parse("""{"windowId":"window","role":"document"}""");
+        ToolCatalog.Validate("desktop_find", find.RootElement);
+        using var invalid = JsonDocument.Parse("""{"windowId":"window","mode":"bad"}""");
+        ExpectRefusal("invalid-arguments", () => ToolCatalog.Validate("desktop_snapshot", invalid.RootElement));
+    }),
     ("native accessibility timeout codes are distinguished from stale elements", () =>
     {
         True(Automation.IsTimeout(new TimeoutException()));

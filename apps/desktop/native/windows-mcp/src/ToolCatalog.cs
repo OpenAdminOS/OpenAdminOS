@@ -19,9 +19,13 @@ internal static class ToolCatalog
             new("x", "integer", true, Minimum: -WindowManagement.CoordinateLimit),
             new("y", "integer", true, Minimum: -WindowManagement.CoordinateLimit),
             new("width", "integer", true), new("height", "integer", true)),
-        ["desktop_snapshot"] = new("Read the accessibility tree of one window.", Window),
+        ["desktop_snapshot"] = new("Read the accessibility tree of one window, optionally using an earlier snapshot as a diff base.",
+            Window, new("parentElementId", "integer", true), new("maxDepth", "integer", true),
+            new("mode", "string", true, Choices: ["full", "auto", "diff"]), new("baseSnapshotId", "string", true, 80)),
         ["desktop_find"] = new("Find elements in a fresh snapshot.", Window,
-            new("text", "string", true, 256), new("role", "string", true, 80)),
+            new("text", "string", true, 256), new("role", "string", true, 80),
+            new("parentElementId", "integer", true), new("maxDepth", "integer", true),
+            new("match", "string", true, Choices: ["contains", "exact", "regex"]), new("timeoutMs", "integer", true)),
         ["desktop_capture"] = new("Capture a PNG of one window.", Window, new("outline", "integer", true)),
         ["desktop_focus"] = new("Bring an available window forward.", Window),
         ["desktop_invoke"] = new("Activate the selected enabled element.", Window, Element),
@@ -56,6 +60,8 @@ internal static class ToolCatalog
                 {
                     property["minimum"] = field.Minimum;
                     if (name == "desktop_window") property["maximum"] = WindowManagement.CoordinateLimit;
+                    if (field.Name == "maxDepth") property["maximum"] = Limits.ElementDepth;
+                    if (field.Name == "timeoutMs") property["maximum"] = 3_000;
                 }
                 if (field.Choices is { } choices)
                     property["enum"] = new JsonArray(choices.Select(choice => (JsonNode?)JsonValue.Create(choice)).ToArray());
@@ -98,12 +104,13 @@ internal static class ToolCatalog
             else
             {
                 string? value = args.Text(field.Name, field.Max > 0 ? field.Max : 32, field.Optional);
-                if (field.Choices is { } choices && !choices.Contains(value) &&
+                if (value is not null && field.Choices is { } choices && !choices.Contains(value) &&
                     !(liveCheck && name == "desktop_key" && field.Name == "key" && value == KeyRules.LiveCheckClose))
                     throw Refusal.Invalid();
             }
         }
         if (name == "desktop_window") WindowManagement.Bounds(args, args.Text("action", 32)!);
+        if (name is "desktop_find" or "desktop_snapshot") _ = new SnapshotQuery(args, name == "desktop_find");
     }
 }
 

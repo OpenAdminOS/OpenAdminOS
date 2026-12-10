@@ -199,6 +199,9 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     }, timeout));
     const data = record(result?.structuredContent);
     if (!data) throw badProtocol(this.name);
+    if ((tool === "desktop_snapshot" || tool === "desktop_find") && !Array.isArray(data.elements)) {
+      throw badProtocol(this.name);
+    }
     if (tool === "desktop_list_windows" || tool === "desktop_list_apps") {
       const items = data[tool === "desktop_list_windows" ? "windows" : "apps"];
       if (!Array.isArray(items)) throw badProtocol(this.name);

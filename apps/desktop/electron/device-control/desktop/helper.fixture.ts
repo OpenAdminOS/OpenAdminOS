@@ -97,6 +97,14 @@ lines.on("line", (line) => {
               states: { enabled: true, focused: false }, ...extra,
             }))];
             result = { windowId: args.windowId, elements, truncated: scenario.truncated ?? false };
+            if (args.mode === "auto" || args.mode === "diff") {
+              result.snapshotId = "snapshot-" + snapshotCount;
+              if (args.baseSnapshotId) result.diff = {
+                baseSnapshotId: args.baseSnapshotId, idOffset: 1, elementCount: elements.length,
+                patches: [{ index: 0, element: { ...element, itemPath: "fixture-private-path", explorerNavigation: true } }],
+              };
+              if (scenario.diffWithoutElements) delete result.elements;
+            }
             break;
           }
           case "desktop_capture":

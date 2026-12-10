@@ -126,8 +126,8 @@ The parent sends `notifications/oaos/overlay` with `params.windowId` to show the
 | Tool | Arguments | Structured content |
 | --- | --- | --- |
 | `desktop_list_windows` | None | `{windows}` with ID, title, optional app name, process image, elevation, bounds and availability. |
-| `desktop_snapshot` | `windowId` | `{windowId, elements, truncated}` with up to 160 elements. IDs become stale after the next snapshot or successful action. |
-| `desktop_find` | `windowId`, optional `text`, `role` | Fresh snapshot filtered by name or value substring and exact role, case-insensitive. |
+| `desktop_snapshot` | `windowId`, optional `mode`, `baseSnapshotId`, `parentElementId`, `maxDepth` | Full tree by default. See [snapshots and find](../../../../packaging/desktop-mcp/README.md#snapshots-and-find) for incremental and scoped reads. |
+| `desktop_find` | `windowId`, optional `text`, `role`, `match`, `parentElementId`, `maxDepth`, `timeoutMs` | Fresh snapshot filtered to matching elements. |
 | `desktop_capture` | `windowId`, optional numeric `outline` | `{mimeType: "image/png", png, width, height}` with optional outline bounds and at most 1,600 pixels on the long edge. |
 | `desktop_focus` | `windowId` | `{ok: true}`. |
 | `desktop_invoke` | `windowId`, `elementId` | `{ok: true}`. |

@@ -4,12 +4,14 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
 
 ### Added
 
+- Added incremental desktop MCP snapshots and scoped accessibility searches with exact and regex matching on Windows and macOS.
 - Added display inventory and reviewed window operations to Windows and macOS MCP, plus Windows accessibility timeouts and disconnect handling.
 - Added standalone MCP support, tool filters, optional audit logging, and browser support for the Windows and macOS desktop helpers.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.

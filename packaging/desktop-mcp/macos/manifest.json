@@ -68,11 +68,11 @@
     },
     {
       "name": "desktop_snapshot",
-      "description": "Read the accessibility tree of one window."
+      "description": "Read the accessibility tree of one window with optional scoped or incremental output."
     },
     {
       "name": "desktop_find",
-      "description": "Find elements in a fresh snapshot."
+      "description": "Find elements in a fresh snapshot using role and text filters, optionally within a subtree."
     },
     {
       "name": "desktop_capture",

@@ -167,8 +167,16 @@ enum Catalog {
                 Field(name: "y", optional: true, numeric: true, minimum: -WindowManagement.coordinateLimit, maximum: WindowManagement.coordinateLimit),
                 Field(name: "width", optional: true, numeric: true, maximum: WindowManagement.coordinateLimit),
                 Field(name: "height", optional: true, numeric: true, maximum: WindowManagement.coordinateLimit)]),
-            ("desktop_snapshot", "Read the accessibility tree of one window.", [window]),
-            ("desktop_find", "Find elements in a fresh snapshot.", [window, Field(name: "text", max: 256, optional: true), Field(name: "role", max: 80, optional: true)]),
+            ("desktop_snapshot", "Read the accessibility tree of one window, optionally using an earlier snapshot as a diff base.", [window,
+                Field(name: "parentElementId", optional: true, numeric: true),
+                Field(name: "maxDepth", optional: true, numeric: true, maximum: Snapshot.maxDepth),
+                Field(name: "mode", optional: true, choices: ["full", "auto", "diff"]),
+                Field(name: "baseSnapshotId", max: 80, optional: true)]),
+            ("desktop_find", "Find elements in a fresh snapshot.", [window, Field(name: "text", max: 256, optional: true),
+                Field(name: "role", max: 80, optional: true), Field(name: "parentElementId", optional: true, numeric: true),
+                Field(name: "maxDepth", optional: true, numeric: true, maximum: Snapshot.maxDepth),
+                Field(name: "match", optional: true, choices: ["contains", "exact", "regex"]),
+                Field(name: "timeoutMs", optional: true, numeric: true, maximum: 3_000)]),
             ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
             ("desktop_focus", "Bring an available window forward.", [window]),
             ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
@@ -220,6 +228,7 @@ enum Catalog {
                       args[field.name] as? String == liveCheckClose)
               }) else { throw Refusal.invalid }
         if name == "desktop_window", let action = args["action"] as? String { _ = try WindowManagement.bounds(args, action: action) }
+        if name == "desktop_find" || name == "desktop_snapshot" { _ = try SnapshotQuery(args, find: name == "desktop_find") }
         return (name, args)
     }
 

@@ -623,11 +623,16 @@ export class DesktopControlSession {
     if (tool === "desktop_capture") return this.capture(helper, windowId, target, waiting, attach);
     if (tool === "desktop_snapshot" || tool === "desktop_find") {
       this.snapshot = undefined;
-      const query = tool === "desktop_find" ? {
-        windowId, text: "text" in args ? args.text : undefined, role: "role" in args ? args.role : undefined,
-      } : { windowId };
+      // The public tool schema has already checked the arguments for this branch.
+      const query = args as DesktopToolArgs["desktop_snapshot"] | DesktopToolArgs["desktop_find"];
       const snapshot = this.snapshot = await this.callHelper(helper, tool, query);
-      return { ...snapshot, elements: snapshot.elements.map(({ itemPath, explorerNavigation, ...element }) => element) };
+      const toPublicElement = ({ itemPath, explorerNavigation, ...element }: DesktopElement) => element;
+      const { elements, diff, ...metadata } = snapshot;
+      if (diff) return {
+        ...metadata,
+        diff: { ...diff, patches: diff.patches.map(({ index, element }) => ({ index, element: toPublicElement(element) })) },
+      };
+      return { ...metadata, elements: elements.map(toPublicElement) };
     }
     const navigationKey = key !== undefined && navigationKeys.has(key);
     const keySnapshot = navigationKey || key === "Enter" || key === "Space" || editingKey
