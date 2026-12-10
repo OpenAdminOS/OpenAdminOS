@@ -1613,9 +1613,10 @@ export interface IntuneChatMessage {
 }
 
 /**
- * Why the local model is a poor fit for a request: the prompt does not fit
- * its context window, the investigation failed on it repeatedly, or it spent
- * its whole answer budget on reasoning.
+ * The local model can be a poor fit if the prompt exceeds its context window,
+ * the investigation fails repeatedly, or it spends its whole answer budget on reasoning.
+ * It may also answer without checking tenant data, return an invalid tool request,
+ * or describe a lookup without finishing it.
  */
 export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only" | "no-evidence" | "malformed" | "unfinished";
 
