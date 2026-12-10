@@ -3250,7 +3250,7 @@ option and whether hosted rows should show a cost estimate.
 4. When IT policy keeps prompts on the device, say so and offer local alternatives and Split.
 5. Redaction follows the organization setting. It is on by default and can be turned off per organization. IT can enforce it.
 6. Disclose routing in the notice and in the per-request confirmation. A later slice adds a lasting "Sent off this device" badge on routed answers.
-7. Detection is deterministic and runs on the device.
+7. Detection is deterministic and runs on the device. It never uses a hosted model.
 8. A later slice adds a preflight offer before sending, with "Try on <model> anyway".
 9. An agent run can be rerun in full on another model. Individual steps stay with the run's model.
 10. A later slice adds "Ask another model" only on fallback or failed answers.
