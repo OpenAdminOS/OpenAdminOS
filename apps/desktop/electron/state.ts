@@ -1,3 +1,4 @@
+import { ollamaSpeedKey, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
@@ -480,6 +481,7 @@ export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
 interface PersistedState {
+  localModelSpeeds?: { ollama: Record<string, LocalModelSpeedMeasurement> };
   redaction?: RedactionPreferences;
   activeProviderId: ProviderId;
   /**
@@ -8701,6 +8703,32 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     };
   }
 
+  async ollamaModelManagementEndpoint(): Promise<string | undefined> {
+    this.requireProviderAllowed("ollama");
+    return (await this.providerTarget("ollama")).endpoint;
+  }
+
+  async getOllamaModelSpeeds(): Promise<Record<string, LocalModelSpeedMeasurement>> {
+    return (await this.read()).localModelSpeeds?.ollama ?? {};
+  }
+
+  async saveOllamaModelSpeed(name: string, speed: LocalModelSpeedMeasurement): Promise<void> {
+    await this.serialize(async () => {
+      const state = await this.read();
+      const key = ollamaSpeedKey(name, speed.digest);
+      const existing = Object.entries(state.localModelSpeeds?.ollama ?? {}).filter(([entry]) => entry !== key).slice(-127);
+      const ollama = Object.fromEntries([...existing, [key, speed]]);
+      await this.write({ ...state, localModelSpeeds: { ollama } });
+    });
+  }
+
+  async recheckOllamaAfterPull(): Promise<void> {
+    const entry = providerCatalog.find((provider) => provider.id === "ollama");
+    if (!entry) return;
+    const summary = await this.checkProviderEntry(entry, undefined, undefined, { localOnly: true });
+    if (this.scanResultsServed) this.modelScanProviders.set("ollama", summary);
+  }
+
   /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
   async providerDestination(providerId: ProviderId): Promise<string> {
     return (await this.providerTarget(providerId)).destination;
@@ -11002,6 +11030,15 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         } catch {
           // Ignore invalid legacy state. New writes validate before persistence.
         }
+      }
+      const rawSpeeds = parsed.localModelSpeeds?.ollama;
+      if (rawSpeeds && typeof rawSpeeds === "object" && !Array.isArray(rawSpeeds)) {
+        const speeds = Object.entries(rawSpeeds).slice(-128).filter(([key, speed]) =>
+          key.length > 0 && key.length <= 512 && typeof speed?.digest === "string"
+          && speed.digest.length > 0 && speed.digest.length <= 128
+          && Number.isFinite(speed.decodeTps) && speed.decodeTps > 0
+          && Number.isFinite(speed.prefillTps) && speed.prefillTps > 0);
+        state.localModelSpeeds = { ollama: Object.fromEntries(speeds) };
       }
       const rawActiveModels = (parsed as { activeModelByProviderId?: unknown })
         .activeModelByProviderId;

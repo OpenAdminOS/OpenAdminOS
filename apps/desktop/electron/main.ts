@@ -1,3 +1,4 @@
+import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
@@ -7514,6 +7515,27 @@ function registerIpcHandlers() {
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const localModels = new LocalModelManagement({
+    endpoint: () => store.ollamaModelManagementEndpoint(),
+    readSpeeds: () => store.getOllamaModelSpeeds(),
+    saveSpeed: (name, speed) => store.saveOllamaModelSpeed(name, speed),
+    recheckProvider: async () => {
+      await store.recheckOllamaAfterPull();
+      sendNovaWindowEvent(mainWindow, "ollama-model-pulled");
+    },
+    changed: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:local-model-change", snapshot);
+    },
+  });
+  ipcMain.handle("openadminos:get-local-model-recommendations",
+    handleTrusted((_event, refresh: unknown) => localModels.get(refresh === true)));
+  ipcMain.handle("openadminos:start-local-model-action",
+    handleTrusted((_event, ref: unknown, action: unknown) => {
+      if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
+      localModels.start(requireBoundedString(ref, "catalog model", 256), action);
+    }));
+  ipcMain.handle("openadminos:cancel-local-model-action",
+    handleTrusted((_event, ref: unknown) => localModels.cancel(requireBoundedString(ref, "catalog model", 256))));
   ipcMain.handle(
     "openadminos:get-model-fit-context-window",
     handleTrusted(async (_event, providerId: unknown, model: unknown) => {
