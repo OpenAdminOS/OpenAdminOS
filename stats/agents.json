@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-11T09:00:43.525Z",
+  "updatedAt": "2026-12-11T20:00:43.089Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 42,
@@ -14,8 +14,8 @@
       "installs7d": 3
     },
     "compliance-overview": {
-      "installs": 69,
-      "installs7d": 5
+      "installs": 70,
+      "installs7d": 6
     },
     "os-update-posture": {
       "installs": 30,
@@ -46,8 +46,8 @@
       "installs7d": 3
     },
     "sign-in-failure-explainer": {
-      "installs": 33,
-      "installs7d": 3
+      "installs": 34,
+      "installs7d": 4
     },
     "stale-guest-cleanup": {
       "installs": 29,
