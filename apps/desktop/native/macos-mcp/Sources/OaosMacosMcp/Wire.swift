@@ -105,8 +105,15 @@ struct Field {
     var choices: [String]? = nil
     var numeric = false
     var coordinate = false
+    var captureRect = false
 
     var schema: JSON {
+        if captureRect {
+            return ["type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+                    "properties": ["x": ["type": "number"], "y": ["type": "number"],
+                                   "width": ["type": "number", "exclusiveMinimum": 0],
+                                   "height": ["type": "number", "exclusiveMinimum": 0]]]
+        }
         if coordinate { return ["type": "number", "minimum": -999_999, "maximum": 999_999] }
         var properties: JSON = ["type": numeric ? "integer" : "string"]
         if numeric { properties["minimum"] = 1 }
@@ -117,6 +124,7 @@ struct Field {
 
     func accepts(_ value: Any?) -> Bool {
         guard let value else { return optional }
+        if captureRect { return Capture.requestedRect(value) != nil }
         if coordinate { return finiteNumber(value).map { abs($0) <= 999_999 } ?? false }
         if numeric { return (integer(value) ?? 0) > 0 }
         guard let text = boundedText(value, max > 0 ? max : 32) else { return false }
@@ -148,7 +156,8 @@ enum Catalog {
             ("desktop_get_selection", "Read selected text from the focused element.", [Field(name: "windowId", max: 80, optional: true)]),
             ("desktop_snapshot", "Read the accessibility tree of one window.", [window]),
             ("desktop_find", "Find elements in a fresh snapshot.", [window, Field(name: "text", max: 256, optional: true), Field(name: "role", max: 80, optional: true)]),
-            ("desktop_capture", "Capture a PNG of one window.", [window, Field(name: "outline", optional: true, numeric: true)]),
+            ("desktop_capture", "Capture a PNG of one window or a rectangle within it.",
+                [window, Field(name: "outline", optional: true, numeric: true), Field(name: "rect", optional: true, captureRect: true)]),
             ("desktop_focus", "Bring an available window forward.", [window]),
             ("desktop_invoke", "Activate the selected enabled element.", [window, element]),
             ("desktop_type", "Enter text in a non-secure field.", [window, element, Field(name: "text", max: 2000)]),

@@ -97,7 +97,7 @@ final class Desktop {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 outline = try selected(target, id: id, forInput: false).bounds
             }
-            return try await Capture.read(target, element: outline) {
+            return try await Capture.read(target, element: outline, crop: Capture.requestedRect(args["rect"])) {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 try self.revalidate(target)
                 let root = try AX.matchingWindow(AX.app(target.pid), target: target)
