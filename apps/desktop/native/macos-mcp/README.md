@@ -56,11 +56,52 @@ Window IDs are decimal `CGWindowID` strings. The helper describes layer-zero win
 
 The helper uses window position, size and the published title when available to match a Quartz window to a unique Accessibility window. It omits secure field names and values. Input requires a current foreground snapshot, except for bringing a window forward and launching a listed app. Finder file items use live Accessibility URLs or absolute filenames and local metadata. Unresolved items require manual input. Scripts, aliases and symlinks are refused. Folders and regular files are available for the host to review. The host owns typed approval for installers and executables. Finder typing, Delete and Backspace require manual input.
 
-The frame follows the target and the Stop pill accepts clicks. The helper checks HID idle counters every 100 ms and uses private event sources for its own input. It has no Input Monitoring permission requirement. A lock, target closure, physical input during an active target, or Stop pauses native input for the rest of the session. Review mode suppresses input and physical input reports during a local approval.
+The frame follows the target and the Stop pill accepts clicks. The helper checks HID idle counters every 100 ms and uses private event sources for its own input. It has no Input Monitoring permission requirement. A lock, target closure, physical input during an active target, or Stop pauses native input for the rest of the host session. Review mode suppresses input and physical input reports during a local approval.
 
-## Stdio protocol
+Browsers are available by default. IT can still block a browser by adding its bundle ID. Terminals, scripting hosts, System Settings, security and consent UI, IDEs, password managers, and OpenAdminOS remain blocked.
 
-Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello:
+## Standalone MCP mode
+
+Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
+
+In Claude Code, run the following command with the actual binary path.
+
+```sh
+claude mcp add --transport stdio oaos-desktop -- "/absolute/path/to/oaos-macos-mcp" --tools desktop_list_windows,desktop_snapshot,desktop_find
+```
+
+For Claude Desktop, add this entry to `~/Library/Application Support/Claude/claude_desktop_config.json`. For Cursor, use `.cursor/mcp.json` in your project or `~/.cursor/mcp.json` for all projects. Restart the client after editing its configuration.
+
+```json
+{
+  "mcpServers": {
+    "oaos-desktop": {
+      "command": "/absolute/path/to/oaos-macos-mcp",
+      "args": ["--tools", "desktop_list_windows,desktop_snapshot,desktop_find"]
+    }
+  }
+}
+```
+
+| Argument | Behavior |
+| --- | --- |
+| `serve` | Optional first argument. |
+| `--tools <csv>` | Allow only the listed tools. Falls back to `OAOS_MCP_TOOLS`. |
+| `--exclude-tools <csv>` | Remove the listed tools after applying the allowlist. Falls back to `OAOS_MCP_EXCLUDE_TOOLS`. |
+| `--audit-log <path>` | Append one JSON line per call, including an outcome and a SHA-256 hash for captures. Falls back to `OAOS_MCP_AUDIT_LOG`. |
+| `--version` or `-v` | Print the helper version and exit. |
+| `--help` or `-h` | Print usage and exit. |
+| `--host` | Require the OpenAdminOS hello and nonce. Uses host policy and rejects standalone flags. |
+
+Tool filter names are case-insensitive. Command-line values take precedence over their environment defaults. Audit logs omit typed text, window titles, accessibility elements, and image bytes. If the helper cannot write the configured audit log, it reports an error and blocks further tool calls.
+
+The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client apps so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows use the same safeguards, including secure-field refusal; note that downloads opened inside browser UI are not gated by Finder's executable block. Open installers and executables manually.
+
+For a standalone client, grant Accessibility and Screen Recording to the responsible app shown in System Settings.
+
+## OpenAdminOS host protocol
+
+OpenAdminOS starts the helper with `--host`. Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello:
 
 ```json
 {"oaos":"hello","nonce":"<32 random bytes, unpadded base64url>","blockedApps":["com.example.app"],"parentPid":1234}

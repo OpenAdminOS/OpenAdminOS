@@ -140,7 +140,8 @@ export async function startFakeDesktopHelper(mode: string, packaged = false, pla
     ...fakeDesktopOptions, isPackaged: packaged, blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps,
   }, {
     platform, resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
-    spawn: (path, env) => {
+    spawn: (path, env, helperArgs) => {
+      assert.deepEqual(helperArgs, ["--host"]);
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));

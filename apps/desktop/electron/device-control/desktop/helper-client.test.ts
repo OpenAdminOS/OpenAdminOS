@@ -8,7 +8,7 @@ import { DESKTOP_TOOLS } from "./protocol.js";
 import { fakeDesktopOptions as options, startFakeDesktopHelper as start } from "./helper.fixture.js";
 
 
-test("sends hello and nonce, initializes, maps tool errors and reports events without key data", async () => {
+test("starts with --host, authenticates with a nonce and reports refusals and events", async () => {
   const { helper } = await start("normal", true);
   try {
     assert.deepEqual(helper.tools.map((tool) => tool.name), DESKTOP_TOOLS);

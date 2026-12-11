@@ -9,7 +9,195 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
-    ("hello is required", () => Equal("hello-required", Error(Messages(initialize).Single()))),
+    ("strict host requires hello, default mode accepts standalone initialize", () =>
+    {
+        Equal("hello-required", Error(StandaloneMessages(new CliOptions(RequireHost: true), new FakeDesktop(),
+            initialize, hello, initialize).Single()));
+        Equal("not-initialized", Error(Messages(list).Single()));
+        Equal("0.1.0", Messages(initialize).Single()["result"]?["serverInfo"]?["version"]?.GetValue<string>());
+    }),
+    ("CLI options parse flags, validate names and prefer CLI values", () =>
+    {
+        var env = new Dictionary<string, string>
+        {
+            ["OAOS_MCP_TOOLS"] = "Desktop_List_Windows, desktop_capture",
+            ["OAOS_MCP_EXCLUDE_TOOLS"] = "DESKTOP_CAPTURE",
+            ["OAOS_MCP_AUDIT_LOG"] = "audit.jsonl"
+        };
+        string? ReadEnv(string name) => env.GetValueOrDefault(name);
+        var defaults = CliOptions.Parse([], ReadEnv);
+        True(defaults.EnabledTools!.SetEquals(["desktop_list_windows"]));
+        Equal("audit.jsonl", defaults.AuditLogPath);
+        var cli = CliOptions.Parse(["serve", "--tools", "DESKTOP_CAPTURE, Desktop_Find",
+            "--exclude-tools", "desktop_find", "--audit-log", "other.jsonl"], ReadEnv);
+        True(cli.EnabledTools!.SetEquals(["desktop_capture"]));
+        Equal("other.jsonl", cli.AuditLogPath);
+        var blank = CliOptions.Parse([], name => name == "OAOS_MCP_TOOLS" ? "   " : null);
+        Equal(ToolCatalog.Names.Count(), blank.EnabledTools!.Count);
+        True(CliOptions.Usage.Contains("OAOS_MCP_TOOLS"));
+        True(CliOptions.Parse(["--host"], ReadEnv).RequireHost);
+        True(CliOptions.Parse(["serve", "-v"], ReadEnv).ShowVersion);
+        True(CliOptions.Parse(["--version"], ReadEnv).ShowVersion);
+        True(CliOptions.Parse(["-h"], ReadEnv).ShowHelp);
+        True(CliOptions.Parse(["--help"], ReadEnv).ShowHelp);
+        foreach (var args in new string[][] { ["--bogus"], ["--tools"], ["--host", "--audit-log", "audit.jsonl"],
+            ["--tools", "unknown"], ["--exclude-tools", "unknown"] })
+        {
+            try { CliOptions.Parse(args, ReadEnv); }
+            catch (ArgumentException error)
+            {
+                if (args.Contains("unknown")) True(error.Message.Contains("desktop_list_windows"));
+                continue;
+            }
+            throw new Exception("Invalid CLI options were accepted.");
+        }
+    }),
+    ("standalone negotiates versions, accepts ping, and lists filtered tools with annotations", () =>
+    {
+        foreach (string version in new[] { "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "unsupported" })
+        {
+            var options = new CliOptions(EnabledTools: new HashSet<string> { "desktop_list_windows" });
+            string init = $$$"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"{{{version}}}"}}""";
+            var replies = StandaloneMessages(options, new FakeDesktop(), init, initialized,
+                """{"jsonrpc":"2.0","method":"notifications/cancelled"}""",
+                """{"jsonrpc":"2.0","method":"notifications/oaos/stop"}""",
+                """{"jsonrpc":"2.0","id":"ping","method":"ping"}""", list);
+            Equal(3, replies.Length);
+            var result = replies[0]["result"]!;
+            Equal(version == "unsupported" ? "2025-06-18" : version, result["protocolVersion"]!.GetValue<string>());
+            True(result["capabilities"]?["logging"] is JsonObject);
+            True(result["instructions"]!.GetValue<string>().Contains("desktop_focus"));
+            Equal("ping", replies[1]["id"]!.GetValue<string>());
+            Equal(0, replies[1]["result"]!.AsObject().Count);
+            var tool = replies[2]["result"]!["tools"]!.AsArray().Single()!;
+            Equal("desktop_list_windows", tool["name"]!.GetValue<string>());
+            var hints = tool["annotations"]!.AsObject();
+            Equal(4, hints.Count);
+            True(hints["readOnlyHint"]!.GetValue<bool>());
+            True(!hints["destructiveHint"]!.GetValue<bool>());
+        }
+    }),
+    ("standalone validates calls, sends image content and standard safety notifications", () =>
+    {
+        const string capture = """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_capture","arguments":{"windowId":"window"}}}""";
+        const string type = """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_type","arguments":{"windowId":"window","elementId":1,"text":"fixture"}}}""";
+        const string invalid = """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"desktop_capture","arguments":{}}}""";
+        const string filtered = """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"desktop_list_apps"}}""";
+        const string review = """{"jsonrpc":"2.0","id":7,"method":"oaos/review-pending"}""";
+        const string secondInit = """{"jsonrpc":"2.0","id":8,"method":"initialize"}""";
+        const string setBadLevel = """{"jsonrpc":"2.0","id":9,"method":"logging/setLevel","params":{"level":"verbose"}}""";
+        const string setErrorLevel = """{"jsonrpc":"2.0","id":10,"method":"logging/setLevel","params":{"level":"error"}}""";
+        using var output = new StringWriter();
+        var desktop = new FakeDesktop();
+        var options = new CliOptions(EnabledTools: new HashSet<string> { "desktop_capture", "desktop_type" });
+        var protocol = new Protocol(new StringReader(string.Join('\n', initialize, initialized, capture, type, invalid, filtered, review, secondInit, setBadLevel) + "\n"),
+            output, connection =>
+            {
+                True(connection.IsStandalone);
+                Equal(0, connection.ParentPid);
+                Equal("", connection.Nonce);
+                True(!connection.LiveCheck && connection.BlockedApps.Length == 0);
+                return desktop;
+            }, options);
+        protocol.Run();
+        foreach (string kind in new[] { "real-input", "overlay-stop", "session-locked", "target-closed" }) protocol.Event(kind);
+        var replies = ParseMessages(output);
+        var result = replies[1]["result"]!;
+        var image = result["content"]![0]!;
+        Equal("image", image["type"]!.GetValue<string>());
+        Equal("image/png", image["mimeType"]!.GetValue<string>());
+        Equal(FakeDesktop.Png, image["data"]!.GetValue<string>());
+        Equal("Captured window (1x2 PNG).", result["content"]![1]!["text"]!.GetValue<string>());
+        True(result["structuredContent"]!["png"] is null);
+        Equal(1, result["structuredContent"]!["width"]!.GetValue<int>());
+        True(replies[2]["result"]!["isError"]!.GetValue<bool>());
+        True(replies[2]["result"]!["content"]![0]!["text"]!.GetValue<string>().Contains("(secure-field)"));
+        Equal("invalid-arguments", Error(replies[3]));
+        Equal(-32602, replies[3]["error"]!["code"]!.GetValue<int>());
+        Equal("unknown-tool", Error(replies[4]));
+        Equal(-32602, replies[4]["error"]!["code"]!.GetValue<int>());
+        Equal(-32601, replies[5]["error"]!["code"]!.GetValue<int>());
+        Equal("already-initialized", Error(replies[6]));
+        Equal(-32600, replies[6]["error"]!["code"]!.GetValue<int>());
+        Equal("invalid-arguments", Error(replies[7]));
+        Equal(-32602, replies[7]["error"]!["code"]!.GetValue<int>());
+        Equal(2, desktop.Calls);
+        Equal(12, replies.Length);
+        foreach (var warning in replies.Skip(8))
+        {
+            Equal("notifications/message", warning["method"]!.GetValue<string>());
+            Equal("warning", warning["params"]!["level"]!.GetValue<string>());
+            Equal("oaos-windows-mcp", warning["params"]!["logger"]!.GetValue<string>());
+        }
+
+        using var suppressedOutput = new StringWriter();
+        var suppressed = new Protocol(new StringReader(string.Join('\n', initialize, initialized, setErrorLevel) + "\n"),
+            suppressedOutput, _ => new FakeDesktop(), options);
+        suppressed.Run();
+        suppressed.Event("real-input");
+        var suppressedReplies = ParseMessages(suppressedOutput);
+        Equal(2, suppressedReplies.Length);
+        Equal(0, suppressedReplies[1]["result"]!.AsObject().Count);
+    }),
+    ("host captures remain text-only and keep structured content", () =>
+    {
+        const string capture = $$$$"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_capture","arguments":{"windowId":"window"},"_meta":{"oaosNonce":"{{{{nonce}}}}"}}}""";
+        var result = Messages(hello, initialize, initialized, capture)[1]["result"]!;
+        var text = result["content"]!.AsArray().Single()!;
+        Equal("text", text["type"]!.GetValue<string>());
+        Equal("Window captured as PNG.", text["text"]!.GetValue<string>());
+        Equal(FakeDesktop.Png, result["structuredContent"]!["png"]!.GetValue<string>());
+    }),
+    ("standalone audit logs outcomes and capture hashes, and refuses calls when the log cannot open", () =>
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "nested", "audit.jsonl");
+            var desktop = new FakeDesktop();
+            const string type = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_type","arguments":{"windowId":"11111111111111111111111111111111","elementId":1,"text":"private-fixture"}}}""";
+            const string capture = """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_capture","arguments":{"windowId":"11111111111111111111111111111111"}}}""";
+            const string invalid = """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_capture","arguments":{}}}""";
+            StandaloneMessages(new CliOptions(AuditLogPath: path), desktop, initialize, initialized, type, capture, invalid);
+            string audit = File.ReadAllText(path);
+            True(audit.EndsWith('\n') && !audit.Contains("private-fixture") && !audit.Contains(FakeDesktop.Png));
+            var entries = File.ReadAllLines(path).Select(line => JsonNode.Parse(line)!).ToArray();
+            Equal(3, entries.Length);
+            Equal("desktop_type", entries[0]["tool"]!.GetValue<string>());
+            Equal("standalone", entries[0]["mode"]!.GetValue<string>());
+            Equal("secure-field", entries[0]["code"]!.GetValue<string>());
+            True(!entries[0]["ok"]!.GetValue<bool>());
+            True(entries[1]["ok"]!.GetValue<bool>());
+            Equal("11111111111111111111111111111111", entries[1]["windowId"]!.GetValue<string>());
+            Equal("039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+                entries[1]["captureSha256"]!.GetValue<string>());
+            Equal("invalid-arguments", entries[2]["code"]!.GetValue<string>());
+
+            var refused = new FakeDesktop();
+            var replies = StandaloneMessages(new CliOptions(AuditLogPath: directory.FullName), refused,
+                initialize, initialized, capture);
+            Equal("audit-log-unavailable", Error(replies[1]));
+            Equal(0, refused.Calls);
+        }
+        finally { directory.Delete(recursive: true); }
+    }),
+    ("standalone ancestry blocks ancestor MCP clients, stops at Explorer, and still allows tracked launches", () =>
+    {
+        // explorer(100) -> client(200) -> wrapper(250) -> helper(300) -> launched(400); client child dialog(210) -> client(200); unrelated(500) -> explorer(100)
+        var parents = new Dictionary<uint, uint>
+        {
+            [100] = 0, [200] = 100, [210] = 200, [250] = 200, [300] = 250, [400] = 300, [401] = 300, [500] = 100
+        };
+        var ancestors = WindowPolicy.StandaloneAncestors(300, parents, pid => pid == 100 ? "explorer.exe" : "app.exe");
+        True(ancestors.SetEquals([250u, 200u]));
+        True(WindowPolicy.IsBlockedByAncestry(200, parents, _ => 1, 300, 0, [], ancestors));
+        True(WindowPolicy.IsBlockedByAncestry(210, parents, _ => 1, 300, 0, [], ancestors));
+        True(WindowPolicy.IsBlockedByAncestry(250, parents, _ => 1, 300, 0, [], ancestors));
+        True(WindowPolicy.IsBlockedByAncestry(401, parents, _ => 1, 300, 0, [], ancestors));
+        True(!WindowPolicy.IsBlockedByAncestry(400, parents, _ => 1, 300, 0, [(400u, 1L)], ancestors));
+        True(!WindowPolicy.IsBlockedByAncestry(100, parents, _ => 1, 300, 0, [], ancestors));
+        True(!WindowPolicy.IsBlockedByAncestry(500, parents, _ => 1, 300, 0, [], ancestors));
+    }),
     ("live check requires both opt-ins and the exact launch target and key", () =>
     {
         const string key = "Alt+F4";
@@ -156,8 +344,13 @@ var tests = new (string Name, Action Run)[]
     ("built-in and additive blocks", () =>
     {
         var block = new BlockList(["Custom.EXE", "mmc.exe"]);
-        foreach (string image in new[] { "MmC.ExE", "pwsh.exe", "CHROME.EXE", "msedge.exe", "custom.exe", "VIVALDI.exe" })
+        foreach (string image in new[] { "MmC.ExE", "pwsh.exe", "KeePass.exe", "custom.exe", "consent.exe", "OpenAdminOS.exe" })
             True(block.Image(image));
+        foreach (string browser in new[] { "CHROME.EXE", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "VIVALDI.exe", "iexplore.exe" })
+        {
+            True(!block.Image(browser));
+            True(new BlockList([browser]).Image(browser));
+        }
         foreach (string windowClass in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "#32770" })
             True(block.Window("EXPLORER.exe", windowClass, null));
         True(block.Window("explorer.exe", "CabinetWClass", "::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
@@ -371,8 +564,18 @@ static JsonNode[] Messages(params string[] lines)
 {
     using var output = new StringWriter();
     new Protocol(new StringReader(string.Join('\n', lines) + "\n"), output, _ => new FakeDesktop()).Run();
-    return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!).ToArray();
+    return ParseMessages(output);
 }
+
+static JsonNode[] StandaloneMessages(CliOptions options, FakeDesktop desktop, params string[] lines)
+{
+    using var output = new StringWriter();
+    new Protocol(new StringReader(string.Join('\n', lines) + "\n"), output, _ => desktop, options).Run();
+    return ParseMessages(output);
+}
+
+static JsonNode[] ParseMessages(StringWriter output) =>
+    output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!).ToArray();
 
 static string? Error(JsonNode message) => message["error"]?["data"]?["code"]?.GetValue<string>();
 
@@ -438,12 +641,15 @@ internal sealed class FakeTextRange(bool failSelect = false) : ITextRange
 
 internal sealed class FakeDesktop : IDesktop
 {
+    internal const string Png = "AQID";
     internal bool Disposed { get; private set; }
     internal int Calls { get; private set; }
 
     public JsonNode Call(string name, System.Text.Json.JsonElement args, string? expectedImage = null)
     {
         Calls++;
+        if (name == "desktop_type") throw Refusal.Secure();
+        if (name == "desktop_capture") return new JsonObject { ["png"] = Png, ["width"] = 1, ["height"] = 2 };
         return new JsonObject { ["ok"] = true };
     }
 

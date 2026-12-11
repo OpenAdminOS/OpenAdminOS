@@ -65,6 +65,19 @@ struct Hello {
     let blockedApps: [String]
     let parentPid: Int32
     let liveCheck: Bool
+    let standalone: Bool
+
+    static func standaloneConnection() -> Self {
+        Self()
+    }
+
+    private init() {
+        nonce = ""
+        blockedApps = []
+        parentPid = 0
+        liveCheck = false
+        standalone = true
+    }
 
     init(_ json: JSON, liveCheckEnvironment: String? = ProcessInfo.processInfo.environment["OAOS_LIVE_CHECK"]) throws {
         guard json["oaos"] as? String == "hello", let nonce = json["nonce"] as? String,
@@ -77,6 +90,7 @@ struct Hello {
         self.blockedApps = blocked
         self.parentPid = Int32(pid)
         self.liveCheck = liveCheckEnvironment == "1" && boolean(json["liveCheck"]) == true
+        self.standalone = false
     }
 
     static func validNonce(_ nonce: String) -> Bool {
@@ -155,9 +169,23 @@ enum Catalog {
         ]
     }()
 
-    static var list: JSON {
-        let schemas: [JSON] = tools.map { name, description, fields in
-            ["name": name, "description": description, "inputSchema": [
+    static func isWindowMutation(_ name: String) -> Bool {
+        ["desktop_focus", "desktop_invoke", "desktop_type", "desktop_key", "desktop_scroll"].contains(name)
+    }
+
+    static var list: JSON { list(enabled: nil) }
+
+    static func list(enabled: Set<String>?) -> JSON {
+        let schemas: [JSON] = tools.compactMap { name, description, fields in
+            guard enabled?.contains(name) != false else { return nil }
+            let readOnly = !isWindowMutation(name) && name != "desktop_launch"
+            let annotations = [
+                "readOnlyHint": readOnly,
+                "destructiveHint": !readOnly && !["desktop_focus", "desktop_scroll", "desktop_launch"].contains(name),
+                "idempotentHint": readOnly || name == "desktop_focus",
+                "openWorldHint": true
+            ]
+            return ["name": name, "description": description, "annotations": annotations, "inputSchema": [
                 "type": "object",
                 "properties": Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.schema) }),
                 "required": fields.filter { $0.optional == false }.map(\.name),
@@ -182,7 +210,17 @@ enum Catalog {
         return (name, args)
     }
 
-    static func toolResult(_ name: String, data: JSON) throws -> JSON {
+    static func toolResult(_ name: String, data: JSON, standalone: Bool = false) throws -> JSON {
+        if standalone, name == "desktop_capture", let png = data["png"] as? String,
+           let width = integer(data["width"]), let height = integer(data["height"]) {
+            let content = [
+                ["type": "image", "data": png, "mimeType": "image/png"],
+                ["type": "text", "text": "Captured window (\(width)x\(height) PNG)."]
+            ]
+            var metadata = data
+            metadata.removeValue(forKey: "png")
+            return ["content": content, "structuredContent": metadata]
+        }
         let content: String
         if name == "desktop_capture" {
             content = "Window captured as PNG."

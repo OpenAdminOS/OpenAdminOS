@@ -48,9 +48,46 @@ In live-check mode, the close key closes the launched window through UI Automati
 
 The script writes `live-check-windows-<timestamp>.json` and a matching Markdown summary to the current directory. The reports contain versions, step timings, outcomes and refusal codes. Window text, capture bytes and user names are excluded. This check is run by hand and is never part of CI. Ugur reviews a full pass from both platforms before a platform is added to `VERIFIED_DESKTOP_CONTROL_PLATFORMS`.
 
-## Stdio protocol
+## Standalone MCP mode
 
-Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello, before JSON-RPC requests:
+Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
+
+In Claude Code, run the following command with the actual binary path.
+
+```sh
+claude mcp add --transport stdio oaos-desktop -- "C:\Tools\oaos-windows-mcp.exe" --tools desktop_list_windows,desktop_snapshot,desktop_find
+```
+
+For Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.json`. For Cursor, use `.cursor/mcp.json` in your project or `~/.cursor/mcp.json` for all projects. Restart the client after editing its configuration.
+
+```json
+{
+  "mcpServers": {
+    "oaos-desktop": {
+      "command": "C:\\Tools\\oaos-windows-mcp.exe",
+      "args": ["--tools", "desktop_list_windows,desktop_snapshot,desktop_find"]
+    }
+  }
+}
+```
+
+| Argument | Behavior |
+| --- | --- |
+| `serve` | Optional first argument. |
+| `--tools <csv>` | Allow only the listed tools. Falls back to `OAOS_MCP_TOOLS`. |
+| `--exclude-tools <csv>` | Remove the listed tools after applying the allowlist. Falls back to `OAOS_MCP_EXCLUDE_TOOLS`. |
+| `--audit-log <path>` | Append one JSON line per call, including an outcome and a SHA-256 hash for captures. Falls back to `OAOS_MCP_AUDIT_LOG`. |
+| `--version` or `-v` | Print the helper version and exit. |
+| `--help` or `-h` | Print usage and exit. |
+| `--host` | Require the OpenAdminOS hello and nonce. Uses host policy and rejects standalone flags. |
+
+Tool filter names are case-insensitive. Command-line values take precedence over their environment defaults. Audit logs omit typed text, window titles, accessibility elements, and image bytes. If the helper cannot write the configured audit log, it reports an error and blocks further tool calls.
+
+The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client processes so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows use the same safeguards, including secure-field refusal; note that downloads opened inside browser UI are not gated by File Explorer's executable block. Open installers and executables manually.
+
+## OpenAdminOS host protocol
+
+OpenAdminOS starts the helper with `--host`. Each line is a UTF-8 JSON object. The first line is an OpenAdminOS hello, before JSON-RPC requests:
 
 ```json
 {"oaos":"hello","nonce":"<32 random bytes, unpadded base64url>","blockedApps":["sample.exe"],"parentPid":1234}
@@ -68,7 +105,7 @@ The parent can show the frame and pill with `notifications/oaos/overlay` and `pa
 | `overlay-stop` | None. |
 | `log` | `level: "error"`, stable `code`, and recovery `message`. |
 
-Physical input outside OpenAdminOS is reported once when it interrupts an overlay target. Without an overlay target, reports are limited to once per 500 ms. The helper suspends input during a local review and ignores review input and input while OpenAdminOS has focus. Mouse motion under 3 pixels is ignored. Injected input is ignored by both hooks. The frame follows the target. The pill sits on the target monitor and pressing Stop removes the overlay and suspends input. Physical input with an active target, lock, and target closure also suspend subsequent input for this helper instance.
+Physical input outside OpenAdminOS is reported once when it interrupts an overlay target. Without an overlay target, reports are limited to once per 500 ms. The helper suspends input during a local review and ignores review input and input while OpenAdminOS has focus. Mouse motion under 3 pixels is ignored. Injected input is ignored by both hooks. The frame follows the target. The pill sits on the target monitor and pressing Stop removes the overlay and suspends input. Physical input with an active target, lock, and target closure also suspend subsequent input for the rest of the host session.
 
 ## Tools and results
 
@@ -94,7 +131,7 @@ Capture uses `PrintWindow` with `PW_RENDERFULLCONTENT`, then scales the window-o
 
 ## Refusals
 
-The block list covers shells, scripting hosts, administration consoles, security and consent windows, browsers, and OpenAdminOS and its descendants, with an exception to the ancestry rule only for apps this helper started with `desktop_launch` and their descendants. The parent's list can add process image names. Blocked and elevated windows appear as “Not available”. A failed process or token query makes the target unavailable. The helper will never ask for elevation.
+The block list covers shells, scripting hosts, administration consoles, security and consent windows, IDEs, password managers, and OpenAdminOS and its descendants, with an exception to the ancestry rule only for apps this helper started with `desktop_launch` and their descendants. Browsers are available by default. IT can still block a browser by adding its process image name. Blocked and elevated windows appear as “Not available”. A failed process or token query makes the target unavailable. The helper will never ask for elevation.
 
 For input, bring the window forward, take a fresh snapshot, and use the element ID from that snapshot. The helper checks window identity, foreground, and element bounds before acting. It refuses password fields, covered targets for pointer fallbacks, and keys with physically held modifiers. Input is restricted to Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete, and Backspace. Type accepts plain text. File Explorer opens resolved folders, allowlisted documents, and allowlisted images with host approval. For ZIPs, the helper lists entries without extracting them. The host requires typed confirmation for executables and installers. The helper checks names and types against the active Shell view even when extensions are hidden. It refuses scripts, shortcuts and unresolved items. Enter and Space require one focused item that passes the same check. Delete and Backspace require manual input. Explorer typing also requires manual input because the Search and Address controls expose the same edit ID and class. The helper has no shell, file, registry, process-control, or clipboard tools.
 

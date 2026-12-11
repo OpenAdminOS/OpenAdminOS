@@ -68,6 +68,8 @@ final class Overlay: NSObject {
 
     private func area(_ rect: CGRect) -> CGFloat { rect.isNull ? 0 : rect.width * rect.height }
 
+    var isVisible: Bool { frame?.isVisible == true && pill?.isVisible == true }
+
     var pointerOverStop: Bool {
         guard let pill, pill.isVisible else { return false }
         return pill.frame.contains(NSEvent.mouseLocation)

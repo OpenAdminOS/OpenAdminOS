@@ -31,13 +31,16 @@ final class Session {
 
     private let windows: Windows
     private let parentPid: pid_t
+    private let standalone: Bool
+    private let clientPids: Set<pid_t>
+    private let clientBundles: Set<String>
     private let emit: (String, String?) -> Void
     private let overlay = Overlay()
     private var target: DesktopWindow?
     private var timer: Timer?
     private var locked = false
     private var reviewing = false
-    private var suspended = false
+    private var pauseReason: String?
     private var foregroundPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
     private(set) var foregroundGeneration = 0
     private var idle = IdleTracker<CGEventType>()
@@ -45,9 +48,14 @@ final class Session {
     private var lastPointer = CGEvent(source: nil)?.location
     private let source = CGEventSource(stateID: .privateState)
 
-    init(windows: Windows, parentPid: pid_t, emit: @escaping (String, String?) -> Void) {
+    init(windows: Windows, parentPid: pid_t, standalone: Bool,
+         clientPids: Set<pid_t> = [], clientBundles: Set<String> = [],
+         emit: @escaping (String, String?) -> Void) {
         self.windows = windows
         self.parentPid = parentPid
+        self.standalone = standalone
+        self.clientPids = clientPids
+        self.clientBundles = clientBundles
         self.emit = emit
     }
 
@@ -55,6 +63,11 @@ final class Session {
         let center = DistributedNotificationCenter.default()
         center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.lock() }
+        }
+        if standalone {
+            center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.locked = false }
+            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
@@ -81,25 +94,46 @@ final class Session {
 
     func setOverlay(_ window: DesktopWindow?) throws {
         guard let window else { clearOverlay(); return }
-        guard suspended == false, restrictedSession() == false, NSScreen.screens.isEmpty == false else {
+        if standalone { try requireInput() }
+        guard pauseReason == nil, restrictedSession() == false, NSScreen.screens.isEmpty == false else {
             throw Refusal("overlay-unavailable", "Unlock macOS and start a desktop control session from the interactive desktop.")
         }
         target = window
         overlay.show(around: window.bounds) { [weak self] in self?.suspend("overlay-stop") }
+        if standalone, !overlay.isVisible {
+            clearOverlay()
+            throw Refusal("overlay-unavailable", "macOS could not show the control indicator. Use the interactive desktop and try again.")
+        }
     }
 
     func requireInput() throws {
         pollInput()
-        guard restrictedSession() == false, reviewing == false, suspended == false else {
+        if standalone, pauseReason != nil || restrictedSession() { throw inputPaused() }
+        guard restrictedSession() == false, reviewing == false, pauseReason == nil else {
             throw Refusal("not-allowed", "Input is paused. Finish the review or start a new desktop control session.")
         }
     }
 
-    private func restrictedSession() -> Bool {
-        guard locked == false, let session = CGSessionCopyCurrentDictionary() as? JSON,
-              session[kCGSessionOnConsoleKey] as? Bool == true,
-              session["CGSSessionScreenIsLocked"] as? Bool != true else { return true }
-        return false
+    func resumeStandalone() throws {
+        guard standalone else { return }
+        guard unlockedConsole() else { throw inputPaused() }
+        locked = false
+        if pauseReason != nil {
+            pollInput()
+            pauseReason = nil
+        }
+    }
+
+    private func inputPaused() -> Refusal {
+        Refusal("input-paused", "Desktop input is paused (\(pauseReason ?? "session-locked")). " +
+                "Unlock macOS if needed and confirm with the user before calling desktop_focus to resume.")
+    }
+
+    private func restrictedSession() -> Bool { locked || !unlockedConsole() }
+
+    private func unlockedConsole() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? JSON else { return false }
+        return session[kCGSessionOnConsoleKey] as? Bool == true && session["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
     private func tick() {
@@ -135,7 +169,7 @@ final class Session {
     }
 
     private func suspend(_ type: String, value: String? = nil) {
-        suspended = true
+        pauseReason = type
         clearOverlay()
         emit(type, value)
     }
@@ -154,13 +188,21 @@ final class Session {
             if device == nil || name == "keyboard" { device = name }
         }
         lastPointer = pointer
-        guard let device, reviewing == false, suspended == false, restrictedSession() == false,
-              let frontmost = NSWorkspace.shared.frontmostApplication,
-              frontmost.processIdentifier != parentPid, frontmost.processIdentifier != getpid(),
-              frontmost.bundleIdentifier?.lowercased() != AppPolicy.hostBundle else { return }
+        guard let device, reviewing == false, pauseReason == nil, restrictedSession() == false else { return }
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        if let frontmost {
+            let pid = frontmost.processIdentifier
+            let bundle = frontmost.bundleIdentifier?.lowercased()
+            // Maintainer decision: ignore input while an ancestor MCP client has focus so approval prompts do not pause control.
+            if pid == getpid() || (parentPid != 0 && pid == parentPid) ||
+                (standalone && (clientPids.contains(pid) || bundle.map { clientBundles.contains($0) } == true)) ||
+                (!standalone && bundle == AppPolicy.hostBundle) { return }
+        } else if !standalone {
+            return
+        }
         if target != nil {
             suspend("real-input", value: device)
-        } else if now - lastInput >= 0.5 {
+        } else if !standalone, now - lastInput >= 0.5 {
             lastInput = now
             emit("real-input", device)
         }

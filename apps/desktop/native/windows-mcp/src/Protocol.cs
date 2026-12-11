@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -5,8 +6,10 @@ using System.Text.Json.Nodes;
 
 namespace Oaos.WindowsMcp;
 
-internal sealed record Hello(string Nonce, string[] BlockedApps, int ParentPid, bool LiveCheck)
+internal sealed record Hello(string Nonce, string[] BlockedApps, int ParentPid, bool LiveCheck, bool IsStandalone = false)
 {
+    internal static Hello Standalone() => new("", [], 0, false, IsStandalone: true);
+
     internal static bool LiveCheckEnabled(string? environment, JsonElement flag) =>
         environment == "1" && flag.ValueKind == JsonValueKind.True;
 }
@@ -18,17 +21,26 @@ internal interface IDesktop : IDisposable
     void Overlay(string? windowId);
 }
 
-internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<Hello, IDesktop> start)
+internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<Hello, IDesktop> start, CliOptions? options = null)
 {
     private const int RequestLimit = 64 * 1024;
+    private static readonly Dictionary<string, int> LogLevels = new(StringComparer.Ordinal)
+    {
+        ["debug"] = 0, ["info"] = 1, ["notice"] = 2, ["warning"] = 3,
+        ["error"] = 4, ["critical"] = 5, ["alert"] = 6, ["emergency"] = 7
+    };
     private readonly object outputLock = new();
-    private Hello? hello;
+    private volatile Hello? hello;
+    private readonly CliOptions config = options ?? new CliOptions();
+    private readonly AuditLog? audit = options?.AuditLogPath is { } path ? new AuditLog(path) : null;
+    private bool auditFailed;
+    private int minLogLevel;
     private bool initialized;
-    private bool ready;
+    private volatile bool ready;
     private IDesktop? desktop;
 
-    internal Protocol(TextReader input, TextWriter output, Func<Hello, IDesktop> start)
-        : this(() => ReadLine(input), output, start) { }
+    internal Protocol(TextReader input, TextWriter output, Func<Hello, IDesktop> start, CliOptions? options = null)
+        : this(() => ReadLine(input), output, start, options) { }
 
     internal void Run()
     {
@@ -48,10 +60,14 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                 catch (JsonException)
                 {
                     SendError(id, -32700, "invalid-json", "Send one valid JSON object per line.");
+                    if (hello is null && config.RequireHost) break;
                 }
                 catch (Refusal e)
                 {
-                    SendError(id, e.Code == "unknown-tool" ? -32602 : -32000, e.Code, e.Message);
+                    int code = e.Code == "unknown-tool" || (hello?.IsStandalone == true && e.Code == "invalid-arguments")
+                        ? -32602 : -32000;
+                    SendError(id, code, e.Code, e.Message);
+                    if (hello is null && config.RequireHost) break;
                 }
                 catch (Exception e) when (e is not IOException)
                 {
@@ -81,7 +97,19 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
 
     private bool Handle(JsonElement root, JsonNode? id)
     {
-        if (hello is null)
+        string? method = root.Get("method").AsString();
+        if (hello is null && !config.RequireHost && root.Get("oaos").AsString() != "hello")
+        {
+            if (method != "initialize" || root.Get("jsonrpc").AsString() != "2.0" || id is null)
+            {
+                SendError(id, -32600, "not-initialized", "Send a JSON-RPC 2.0 initialize request first.");
+                return true;
+            }
+            var connection = Hello.Standalone();
+            desktop = start(connection);
+            hello = connection;
+        }
+        else if (hello is null)
         {
             if (root.Get("oaos").AsString() != "hello" || root.Get("nonce").AsString() is not { } nonce ||
                 !ValidNonce(nonce) || !root.Get("parentPid").AsInt(out int parentPid) || parentPid <= 0 ||
@@ -97,7 +125,12 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
             return false;
         }
 
-        string? method = root.Get("method").AsString();
+        if (hello.IsStandalone)
+        {
+            HandleStandalone(root, id, method);
+            return false;
+        }
+
         if (root.Get("jsonrpc").AsString() != "2.0" || method is null)
         {
             SendError(id, -32600, "invalid-request", "Send a JSON-RPC 2.0 request or notification.");
@@ -152,16 +185,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                     var toolArgs = args.Get("arguments");
                     ToolCatalog.Validate(tool, toolArgs, hello.LiveCheck);
                     var data = desktop!.Call(tool, toolArgs, args.Get("_meta").Text("expectedImage", 260, true));
-                    result = new JsonObject
-                    {
-                        ["content"] = new JsonArray(new JsonObject
-                        {
-                            ["type"] = "text",
-                            ["text"] = tool == "desktop_capture" ? "Window captured as PNG." :
-                                data?.ToJsonString(WireJson.Default.Options) ?? "null"
-                        }),
-                        ["structuredContent"] = data
-                    };
+                    result = ToolResult(tool, data, standalone: false);
                     break;
                 default:
                     SendError(id, -32601, "unknown-method", "Use initialize, tools/list or tools/call.");
@@ -170,6 +194,178 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
         }
         Send(new JsonObject { ["id"] = id, ["result"] = result });
         return false;
+    }
+
+    private void HandleStandalone(JsonElement root, JsonNode? id, string? method)
+    {
+        if (root.Get("jsonrpc").AsString() != "2.0" || method is null ||
+            (id is null && root.Get("id").ValueKind != JsonValueKind.Undefined))
+        {
+            SendError(id, -32600, "invalid-request", "Send a JSON-RPC 2.0 request or notification.");
+            return;
+        }
+
+        if (id is null)
+        {
+            if (method == "notifications/initialized" && initialized) ready = true;
+            return;
+        }
+
+        var args = root.Get("params");
+        JsonObject result;
+        switch (method)
+        {
+            case "initialize" when !initialized:
+                initialized = true;
+                string? version = args.Get("protocolVersion").AsString();
+                result = new JsonObject
+                {
+                    ["protocolVersion"] = version is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25"
+                        ? version : "2025-06-18",
+                    ["capabilities"] = new JsonObject { ["tools"] = new JsonObject(), ["logging"] = new JsonObject() },
+                    ["serverInfo"] = new JsonObject { ["name"] = CliOptions.Name, ["version"] = CliOptions.Version },
+                    ["instructions"] = "List windows, take a snapshot or find an element, then act on the target. " +
+                        "Physical input, screen lock, Stop, or a closed target pauses desktop input. " +
+                        "Confirm with the user before calling desktop_focus to resume."
+                };
+                break;
+            case "initialize":
+                SendError(id, -32600, "already-initialized", "The helper is already initialized.");
+                return;
+            case "ping":
+                result = new JsonObject();
+                break;
+            case "logging/setLevel" when ready:
+                if (args.Get("level").AsString() is not { } level || !LogLevels.TryGetValue(level, out int severity))
+                    throw Refusal.Invalid();
+                Volatile.Write(ref minLogLevel, severity);
+                result = new JsonObject();
+                break;
+            case "logging/setLevel":
+                throw new Refusal("not-initialized", "Initialize the helper before setting the log level.");
+            case "tools/list" when ready:
+                result = ToolCatalog.List(config.EnabledTools);
+                break;
+            case "tools/call":
+                result = StandaloneCall(args);
+                break;
+            case "tools/list":
+                throw new Refusal("not-initialized", "Initialize the helper before requesting its tools.");
+            default:
+                SendError(id, -32601, "unknown-method", "Use initialize, ping, logging/setLevel, tools/list or tools/call.");
+                return;
+        }
+        Send(new JsonObject { ["id"] = id, ["result"] = result });
+    }
+
+    private JsonObject StandaloneCall(JsonElement args)
+    {
+        if (auditFailed) throw AuditLog.Unavailable();
+        string? name = args.Get("name").AsString();
+        string tool = name is not null && ToolCatalog.Names.Contains(name) ? name : "unknown";
+        var toolArgs = args.Get("arguments");
+        long started = Stopwatch.GetTimestamp();
+        FileStream? file = null;
+        try { file = audit?.Open(); }
+        catch (Exception e) when (IsAuditError(e))
+        {
+            auditFailed = true;
+            throw AuditLog.Unavailable();
+        }
+
+        JsonNode? data = null;
+        string? code = null;
+        bool validated = false;
+        JsonObject? response = null;
+        try
+        {
+            if (!ready) throw new Refusal("not-initialized", "Initialize the helper before requesting its tools.");
+            if (tool == "unknown" || config.EnabledTools?.Contains(tool) == false)
+                throw new Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.");
+            ToolCatalog.Validate(tool, toolArgs);
+            validated = true;
+            data = desktop!.Call(tool, toolArgs);
+            response = ToolResult(tool, data, standalone: true);
+        }
+        catch (Refusal error)
+        {
+            code = error.Code;
+            if (!validated)
+            {
+                WriteAudit(file, tool, started, default, data, code, throwOnError: true);
+                throw;
+            }
+            response = ToolError(error);
+        }
+        catch (Exception)
+        {
+            var error = Refusal.Unavailable();
+            code = error.Code;
+            response = ToolError(error);
+        }
+
+        if (!WriteAudit(file, tool, started, validated ? toolArgs : default, data, code, throwOnError: false))
+        {
+            response!["isError"] = true;
+            if (response["content"] is JsonArray items)
+                items.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = "The action ran, but the audit log could not be written (audit-log-unavailable). Subsequent calls are blocked until the helper restarts."
+                });
+        }
+        return response!;
+    }
+
+    private bool WriteAudit(FileStream? file, string tool, long started, JsonElement args, JsonNode? data, string? code, bool throwOnError)
+    {
+        if (file is null) return true;
+        try
+        {
+            using (file) AuditLog.Write(file, tool, started, args, data, code);
+            return true;
+        }
+        catch (Exception e) when (IsAuditError(e))
+        {
+            auditFailed = true;
+            if (throwOnError) throw AuditLog.Unavailable();
+            return false;
+        }
+    }
+
+    private static bool IsAuditError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+
+    private static JsonObject ToolError(Refusal error) => new()
+    {
+        ["isError"] = true,
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = $"{error.Message} ({error.Code})" })
+    };
+
+    private static JsonObject ToolResult(string tool, JsonNode? data, bool standalone)
+    {
+        string summary;
+        var content = new JsonArray();
+        JsonNode? structured = data;
+        if (tool == "desktop_capture")
+        {
+            summary = "Window captured as PNG.";
+            if (standalone && data is JsonObject capture && capture["png"]?.GetValue<string>() is { } png)
+            {
+                content.Add((JsonNode)new JsonObject { ["type"] = "image", ["data"] = png, ["mimeType"] = "image/png" });
+                summary = $"Captured window ({capture["width"]}x{capture["height"]} PNG).";
+                var metadata = new JsonObject();
+                foreach (var property in capture)
+                    if (property.Key != "png") metadata[property.Key] = property.Value?.DeepClone();
+                structured = metadata;
+            }
+        }
+        else
+        {
+            summary = data?.ToJsonString(WireJson.Default.Options) ?? "null";
+        }
+        content.Add((JsonNode)new JsonObject { ["type"] = "text", ["text"] = summary });
+        return new JsonObject { ["content"] = content, ["structuredContent"] = structured };
     }
 
     private void RequireNonce(JsonElement args)
@@ -182,6 +378,29 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
 
     internal void Event(string type, string? value = null)
     {
+        if (hello?.IsStandalone == true)
+        {
+            if (!ready || Volatile.Read(ref minLogLevel) > LogLevels["warning"]) return;
+            string? message = type switch
+            {
+                "real-input" => "Physical input paused desktop control.",
+                "overlay-stop" => "Stop paused desktop control.",
+                "session-locked" => "Screen lock paused desktop control.",
+                "target-closed" => "The target window closed and desktop control paused.",
+                _ => null
+            };
+            if (message is not null) Send(new JsonObject
+            {
+                ["method"] = "notifications/message",
+                ["params"] = new JsonObject
+                {
+                    ["level"] = "warning", ["logger"] = CliOptions.Name,
+                    ["data"] = new JsonObject { ["type"] = type, ["message"] = message }
+                }
+            });
+            return;
+        }
+
         var data = new JsonObject { ["type"] = type };
         if (type == "real-input") data["device"] = value;
         if (type == "target-closed") data["windowId"] = value;

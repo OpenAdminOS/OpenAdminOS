@@ -5,6 +5,191 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testCLIOptionsValidateFlagsAndPreferCLIValues() throws {
+        let environment = [
+            "OAOS_MCP_TOOLS": "Desktop_List_Windows, desktop_capture",
+            "OAOS_MCP_EXCLUDE_TOOLS": "DESKTOP_CAPTURE",
+            "OAOS_MCP_AUDIT_LOG": "audit.jsonl"
+        ]
+        let defaults = try CliOptions.parse([], environment: environment)
+        XCTAssertEqual(defaults.enabledTools, ["desktop_list_windows"])
+        XCTAssertEqual(defaults.auditLogPath, "audit.jsonl")
+        let cli = try CliOptions.parse(["serve", "--tools", "DESKTOP_CAPTURE, Desktop_Find",
+                                       "--exclude-tools", "desktop_find", "--audit-log", "other.jsonl"], environment: environment)
+        XCTAssertEqual(cli.enabledTools, ["desktop_capture"])
+        XCTAssertEqual(cli.auditLogPath, "other.jsonl")
+        let blank = try CliOptions.parse([], environment: ["OAOS_MCP_TOOLS": "   "])
+        XCTAssertEqual(blank.enabledTools?.count, Catalog.tools.count)
+        XCTAssertTrue(CliOptions.usage.contains("OAOS_MCP_TOOLS"))
+        XCTAssertTrue(try CliOptions.parse(["--host"], environment: environment).requireHost)
+        XCTAssertTrue(try CliOptions.parse(["serve", "-v"], environment: environment).showVersion)
+        XCTAssertTrue(try CliOptions.parse(["--version"], environment: environment).showVersion)
+        XCTAssertTrue(try CliOptions.parse(["-h"], environment: environment).showHelp)
+        XCTAssertTrue(try CliOptions.parse(["--help"], environment: environment).showHelp)
+        for args in [["--bad"], ["--tools"], ["--host", "--audit-log", "audit.jsonl"],
+                     ["--tools", "unknown"], ["--exclude-tools", "unknown"]] {
+            XCTAssertThrowsError(try CliOptions.parse(args, environment: environment)) {
+                if args.contains("unknown") {
+                    XCTAssertTrue(($0 as? Refusal)?.message.contains("desktop_list_windows") == true)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testStrictHostRequiresHelloAndAutoDetectionPreservesHostProtocol() async throws {
+        let strict = ProtocolFixture(options: CliOptions(requireHost: true))
+        try await strict.send("initialize", id: 1)
+        XCTAssertEqual(strict.errorCode(at: 0), "hello-required")
+        XCTAssertNil(strict.connection)
+
+        let automatic = ProtocolFixture()
+        let hello: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
+                           "parentPid": getppid(), "blockedApps": [String]()]
+        try await automatic.send(hello)
+        try await automatic.send("initialize", id: 1)
+        try await automatic.send("notifications/initialized")
+        try await automatic.send("tools/call", id: 2, ["name": "desktop_list_windows"])
+        try await automatic.send("tools/call", id: 3, [
+            "name": "desktop_capture", "arguments": ["windowId": "1"], "_meta": ["oaosNonce": hello["nonce"]!]
+        ])
+        XCTAssertEqual(automatic.connection?.standalone, false)
+        XCTAssertEqual(automatic.result(at: 0)["protocolVersion"] as? String, "2025-06-18")
+        XCTAssertNotNil(automatic.result(at: 0)["_meta"])
+        XCTAssertEqual(automatic.errorCode(at: 1), "bad-nonce")
+        let capture = automatic.result(at: 2)
+        XCTAssertEqual(capture["content"] as? [[String: String]], [["type": "text", "text": "Window captured as PNG."]])
+        XCTAssertEqual((capture["structuredContent"] as? JSON)?["png"] as? String, ProtocolDesktop.png)
+    }
+
+    @MainActor
+    func testStandaloneNegotiatesVersionsAndListsFilteredTools() async throws {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "unsupported"] {
+            let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_list_windows"]))
+            try await client.initialize(version)
+            try await client.send("notifications/cancelled")
+            try await client.send("notifications/oaos/stop")
+            try await client.send("ping", id: "ping")
+            try await client.send("tools/list", id: 2)
+
+            let result = client.result(at: 0)
+            XCTAssertEqual(result["protocolVersion"] as? String, version == "unsupported" ? "2025-06-18" : version)
+            XCTAssertTrue((result["instructions"] as? String)?.contains("desktop_focus") == true)
+            XCTAssertNotNil((result["capabilities"] as? JSON)?["logging"])
+            XCTAssertEqual((result["serverInfo"] as? JSON)?["version"] as? String, "0.1.0")
+            XCTAssertEqual(client.connection?.parentPid, 0)
+            XCTAssertEqual(client.connection?.nonce, "")
+            XCTAssertEqual(client.connection?.blockedApps, [])
+            XCTAssertEqual(client.connection?.liveCheck, false)
+            XCTAssertEqual(client.connection?.standalone, true)
+            XCTAssertEqual(client.replies.count, 3)
+            XCTAssertEqual(client.replies.dropFirst().first?["id"] as? String, "ping")
+            XCTAssertTrue(client.result(at: 1).isEmpty)
+            let tools = try XCTUnwrap(client.result(at: 2)["tools"] as? [JSON])
+            XCTAssertEqual(tools.compactMap { $0["name"] as? String }, ["desktop_list_windows"])
+            XCTAssertEqual(tools.first?["annotations"] as? [String: Bool],
+                           ["readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true])
+        }
+    }
+
+    @MainActor
+    func testStandaloneCallsUseImagesAndToolErrorsAndSendStandardWarnings() async throws {
+        let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_capture", "desktop_type"]))
+        try await client.initialize()
+        try await client.tool("desktop_capture", id: 2, ["windowId": "1"])
+        try await client.tool("desktop_type", id: 3, ["windowId": "1", "elementId": 1, "text": "fixture"])
+        try await client.tool("desktop_capture", id: 4, [:])
+        try await client.tool("desktop_list_apps", id: 5)
+        try await client.send("oaos/review-pending", id: 6)
+        try await client.send("oaos/permissions", id: 7)
+        try await client.send("initialize", id: 8)
+        try await client.send("logging/setLevel", id: 9, ["level": "verbose"])
+
+        let capture = client.result(at: 1)
+        let content = try XCTUnwrap(capture["content"] as? [[String: String]])
+        XCTAssertEqual(content.first, ["type": "image", "data": ProtocolDesktop.png, "mimeType": "image/png"])
+        XCTAssertEqual(content.last?["text"], "Captured window (1x2 PNG).")
+        XCTAssertNil((capture["structuredContent"] as? JSON)?["png"])
+        XCTAssertEqual((capture["structuredContent"] as? JSON)?["width"] as? Int, 1)
+        let refusal = client.result(at: 2)
+        XCTAssertEqual(refusal["isError"] as? Bool, true)
+        XCTAssertTrue((refusal["content"] as? [[String: String]])?.first?["text"]?.contains("(secure-field)") == true)
+        XCTAssertEqual(client.errorCode(at: 3), "invalid-arguments")
+        XCTAssertEqual(client.error(at: 3)["code"] as? Int, -32602)
+        XCTAssertEqual(client.errorCode(at: 4), "unknown-tool")
+        XCTAssertEqual(client.error(at: 4)["code"] as? Int, -32602)
+        XCTAssertEqual(client.error(at: 5)["code"] as? Int, -32601)
+        XCTAssertEqual(client.error(at: 6)["code"] as? Int, -32601)
+        XCTAssertEqual(client.errorCode(at: 7), "already-initialized")
+        XCTAssertEqual(client.error(at: 7)["code"] as? Int, -32600)
+        XCTAssertEqual(client.errorCode(at: 8), "invalid-arguments")
+        XCTAssertEqual(client.error(at: 8)["code"] as? Int, -32602)
+        XCTAssertEqual(client.desktop.calls, ["desktop_capture", "desktop_type"])
+
+        for type in ["real-input", "overlay-stop", "session-locked", "target-closed"] {
+            client.wire.event(type, nil)
+            XCTAssertEqual(client.replies.last?["method"] as? String, "notifications/message")
+            let params = client.replies.last?["params"] as? JSON
+            XCTAssertEqual(params?["level"] as? String, "warning")
+            XCTAssertEqual(params?["logger"] as? String, "oaos-macos-mcp")
+            XCTAssertEqual((params?["data"] as? JSON)?["type"] as? String, type)
+        }
+
+        try await client.send("logging/setLevel", id: 10, ["level": "error"])
+        let countAfterSetLevel = client.replies.count
+        XCTAssertTrue(client.result(at: countAfterSetLevel - 1).isEmpty)
+        client.wire.event("real-input", nil)
+        XCTAssertEqual(client.replies.count, countAfterSetLevel)
+    }
+
+    @MainActor
+    func testStandaloneAncestorsCollectClientBundlesAndStopAtFinder() {
+        let parents: [pid_t: pid_t] = [300: 250, 250: 200, 200: 100, 100: 1]
+        let bundles: [pid_t: String] = [200: "com.anthropic.claudefordesktop", 100: "com.apple.finder"]
+        let ancestors = Desktop.standaloneAncestors(pid: 300, parentOf: { parents[$0] }, bundleOf: { bundles[$0] })
+        XCTAssertEqual(ancestors.pids, [250, 200])
+        XCTAssertEqual(ancestors.bundles, ["com.anthropic.claudefordesktop"])
+        let policy = AppPolicy(ancestors.bundles)
+        XCTAssertTrue(policy.blocks("com.anthropic.claudefordesktop", "Claude"))
+        XCTAssertFalse(policy.blocks("com.apple.finder", "Finder"))
+    }
+
+    @MainActor
+    func testStandaloneAuditRedactsTextAndCaptureAndFailsClosed() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let log = directory.appendingPathComponent("nested/audit.jsonl")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = ProtocolFixture(options: CliOptions(auditLogPath: log.path))
+        try await client.initialize()
+        try await client.tool("desktop_type", id: 2, ["windowId": "1", "elementId": 1, "text": "private-fixture"])
+        try await client.tool("desktop_capture", id: 3, ["windowId": "1"])
+        try await client.tool("desktop_capture", id: 4, [:])
+
+        let contents = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(contents.hasSuffix("\n"))
+        XCTAssertFalse(contents.contains("private-fixture"))
+        XCTAssertFalse(contents.contains(ProtocolDesktop.png))
+        let entries = try contents.split(separator: "\n").map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? JSON)
+        }
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(entries.first?["mode"] as? String, "standalone")
+        XCTAssertEqual(entries.first?["tool"] as? String, "desktop_type")
+        XCTAssertEqual(entries.first?["ok"] as? Bool, false)
+        XCTAssertEqual(entries.first?["code"] as? String, "secure-field")
+        XCTAssertEqual(entries.dropFirst().first?["ok"] as? Bool, true)
+        XCTAssertEqual(entries.dropFirst().first?["windowId"] as? String, "1")
+        XCTAssertEqual(entries.dropFirst().first?["captureSha256"] as? String,
+                       "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81")
+        XCTAssertEqual(entries.last?["code"] as? String, "invalid-arguments")
+
+        let refused = ProtocolFixture(options: CliOptions(auditLogPath: directory.path))
+        try await refused.initialize()
+        try await refused.tool("desktop_capture", id: 2, ["windowId": "1"])
+        XCTAssertEqual(refused.errorCode(at: 1), "audit-log-unavailable")
+        XCTAssertTrue(refused.desktop.calls.isEmpty)
+    }
+
     func testTextEndRangeUsesUTF16Offsets() {
         for (text, length) in [("abc", 3), ("😀", 2), ("", 0)] {
             let range = textEndRange(text)
@@ -88,6 +273,16 @@ final class HelperTests: XCTestCase {
         XCTAssertTrue(policy.blocks("com.openadminos.desktop.helper", "Renamed"))
         XCTAssertTrue(policy.blocks("com.example.editor", "EXAMPLE WRITER"))
         XCTAssertTrue(policy.blocks("COM.EXAMPLE.BLOCKED", "Other"))
+        XCTAssertTrue(policy.blocks("com.apple.systempreferences", "Renamed"))
+        XCTAssertTrue(policy.blocks("com.apple.passwords", "Renamed"))
+        XCTAssertTrue(policy.blocks("com.microsoft.vscode", "Renamed"))
+        XCTAssertTrue(policy.blocks("com.bitwarden.desktop", "Renamed"))
+        for browser in ["com.apple.safari", "com.apple.safaritechnologypreview", "com.google.chrome", "com.microsoft.edgemac",
+                        "org.mozilla.firefox", "company.thebrowser.browser", "com.brave.browser", "com.operasoftware.opera",
+                        "com.vivaldi.vivaldi", "org.chromium.chromium"] {
+            XCTAssertFalse(policy.blocks(browser, "Browser"))
+            XCTAssertTrue(AppPolicy([browser.uppercased()]).blocks(browser, "Browser"))
+        }
         XCTAssertFalse(policy.blocks("com.example.editor", "Other"))
     }
 
@@ -223,4 +418,67 @@ final class HelperTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(after, before - 0.02, "Private-source events reset the HID idle counter.")
         }
     }
+}
+
+@MainActor
+private final class ProtocolDesktop: WireDesktop {
+    static let png = "AQID"
+    var calls: [String] = []
+    let permissions: JSON = ["accessibility": "denied"]
+    func reviewPending(_ pending: Bool) {}
+    func overlay(_ key: String?) throws {}
+
+    func call(_ name: String, args: JSON, expectedImage: String?) async throws -> JSON {
+        calls.append(name)
+        XCTAssertNil(expectedImage)
+        if name == "desktop_type" { throw Refusal.secure }
+        if name == "desktop_capture" { return ["png": Self.png, "width": 1, "height": 2] }
+        return ["ok": true]
+    }
+}
+
+@MainActor
+private final class ProtocolFixture {
+    let desktop = ProtocolDesktop()
+    var replies: [JSON] = []
+    var connection: Hello?
+    private let options: CliOptions
+    lazy var wire = WireProtocol(options: options, output: { [unowned self] in replies.append($0) },
+                                 start: { [unowned self] hello, _ in
+                                     connection = hello
+                                     return desktop
+                                 })
+
+    init(options: CliOptions = CliOptions()) { self.options = options }
+
+    func send(_ message: JSON) async throws {
+        await wire.receive(try JSONSerialization.data(withJSONObject: message))
+    }
+
+    func send(_ method: String, id: Any? = nil, _ params: JSON = [:]) async throws {
+        var request: JSON = ["jsonrpc": "2.0", "method": method, "params": params]
+        request["id"] = id
+        try await send(request)
+    }
+
+    func initialize(_ version: String = "2025-06-18") async throws {
+        try await send("initialize", id: 1, ["protocolVersion": version])
+        try await send("notifications/initialized")
+    }
+
+    func tool(_ name: String, id: Int, _ args: JSON? = nil) async throws {
+        var params: JSON = ["name": name]
+        params["arguments"] = args
+        try await send("tools/call", id: id, params)
+    }
+
+    func result(at index: Int) -> JSON {
+        guard replies.indices.contains(index) else { return [:] }
+        return replies[index]["result"] as? JSON ?? [:]
+    }
+    func error(at index: Int) -> JSON {
+        guard replies.indices.contains(index) else { return [:] }
+        return replies[index]["error"] as? JSON ?? [:]
+    }
+    func errorCode(at index: Int) -> String? { (error(at: index)["data"] as? JSON)?["code"] as? String }
 }

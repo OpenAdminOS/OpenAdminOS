@@ -30,11 +30,16 @@ internal static class ToolCatalog
 
     internal static IEnumerable<string> Names => Tools.Keys;
 
-    internal static JsonObject List()
+    internal static bool IsWindowMutation(string name) =>
+        name is "desktop_focus" or "desktop_invoke" or "desktop_type" or "desktop_key" or "desktop_scroll";
+
+    internal static JsonObject List(IReadOnlySet<string>? enabled = null)
     {
         var tools = new JsonArray();
         foreach (var (name, tool) in Tools)
         {
+            if (enabled is not null && !enabled.Contains(name)) continue;
+            bool readOnly = !IsWindowMutation(name) && name != "desktop_launch";
             var properties = new JsonObject();
             var required = new JsonArray();
             foreach (var field in tool.Fields)
@@ -51,6 +56,13 @@ internal static class ToolCatalog
             {
                 ["name"] = name,
                 ["description"] = tool.Description,
+                ["annotations"] = new JsonObject
+                {
+                    ["readOnlyHint"] = readOnly,
+                    ["destructiveHint"] = !readOnly && name is not ("desktop_focus" or "desktop_scroll" or "desktop_launch"),
+                    ["idempotentHint"] = readOnly || name == "desktop_focus",
+                    ["openWorldHint"] = true
+                },
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object", ["properties"] = properties,
