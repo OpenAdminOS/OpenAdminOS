@@ -35,6 +35,12 @@ final class Desktop {
 
     func reviewPending(_ pending: Bool) { session.setReview(pending) }
 
+    func pick(timeoutMs: Int) async throws -> JSON {
+        try await Picker().run(inspecting: ElementInspector(windows: windows), timeoutMs: timeoutMs) {
+            try self.session.requireInput()
+        }
+    }
+
     func overlay(_ key: String?) throws {
         if let key {
             try session.setOverlay(windows.require(key))
