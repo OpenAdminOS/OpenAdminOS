@@ -49,10 +49,12 @@ final class Windows {
         CGWindowListCopyWindowInfo(option, kCGNullWindowID) as? [JSON]
     }
 
-    private func number(_ row: JSON) -> CGWindowID? {
+    private nonisolated static func windowID(_ row: JSON) -> CGWindowID? {
         guard let value = row[kCGWindowNumber as String] as? NSNumber else { return nil }
         return value.uint32Value
     }
+
+    private func number(_ row: JSON) -> CGWindowID? { Self.windowID(row) }
 
     private func inspect(_ row: JSON, visible: Bool) -> DesktopWindow? {
         guard let id = number(row), id != kCGNullWindowID,
@@ -149,15 +151,20 @@ final class Windows {
         }
     }
 
-    func isTopWindow(_ window: DesktopWindow, at point: CGPoint) -> Bool {
-        guard let onScreen = rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return false }
-        let covering = onScreen.first { row in
-            guard let raw = row[kCGWindowBounds as String] as? NSDictionary,
+    nonisolated static func topWindowID(in rows: [JSON], at point: CGPoint, ignoringPID: pid_t) -> CGWindowID? {
+        let covering = rows.first { row in
+            guard integer(row[kCGWindowLayer as String]) == 0,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: raw as CFDictionary), rect.contains(point),
                   let pid = integer(row[kCGWindowOwnerPID as String]) else { return false }
-            return pid != Int(getpid())
+            return pid != Int(ignoringPID)
         }
-        return covering.flatMap { number($0) } == window.id
+        return covering.flatMap(windowID)
+    }
+
+    func isTopWindow(_ window: DesktopWindow, at point: CGPoint) -> Bool {
+        guard let onScreen = rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return false }
+        return Self.topWindowID(in: onScreen, at: point, ignoringPID: getpid()) == window.id
     }
 }
 

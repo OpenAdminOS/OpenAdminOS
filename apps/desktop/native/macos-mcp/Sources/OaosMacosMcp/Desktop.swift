@@ -108,13 +108,13 @@ final class Desktop {
 
     private func revalidate(_ target: DesktopWindow) throws {
         let live = try windows.require(target.key)
-        guard live.identity == target.identity, live.bounds == target.bounds else { throw Refusal.stale }
+        guard live.identity == target.identity, AX.sameGeometry(live.bounds, target.bounds) else { throw Refusal.stale }
     }
 
     private func frontmost(_ target: DesktopWindow, root: AXUIElement, app: AXUIElement) -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
               let focused = AX.element(app, kAXFocusedWindowAttribute) else { return false }
-        return CFEqual(focused, root)
+        return AX.isWindowOrAttachedSheet(focused, of: root, pid: target.pid)
     }
 
     private func focus(_ target: DesktopWindow) async throws {
@@ -163,14 +163,14 @@ final class Desktop {
         try session.requireInput()
         try revalidate(target)
         guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
-              state.target.bounds == target.bounds, state.foregroundGeneration == session.foregroundGeneration,
+              AX.sameGeometry(state.target.bounds, target.bounds), state.foregroundGeneration == session.foregroundGeneration,
               frontmost(target, root: state.root, app: AX.app(target.pid)) else { throw Refusal.stale }
         return state
     }
 
     private func selected(_ target: DesktopWindow, id: Int, forInput: Bool = true) throws -> SnapshotNode {
         guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
-              state.target.bounds == target.bounds, let selected = state.nodes.first(where: { $0.id == id }),
+              AX.sameGeometry(state.target.bounds, target.bounds), let selected = state.nodes.first(where: { $0.id == id }),
               let bounds = selected.bounds, AX.owned(selected.node, by: target.pid),
               AX.bounds(selected.node) == bounds else { throw Refusal.stale }
         if forInput {

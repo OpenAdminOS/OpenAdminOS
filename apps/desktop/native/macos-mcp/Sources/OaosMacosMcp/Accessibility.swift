@@ -53,6 +53,13 @@ enum AX {
         return window
     }
 
+    static func isWindowOrAttachedSheet(_ focused: AXUIElement, of root: AXUIElement, pid: pid_t) -> Bool {
+        if CFEqual(focused, root) { return true }
+        guard owned(focused, by: pid), string(focused, kAXRoleAttribute) == kAXSheetRole,
+              let parent = element(focused, kAXParentAttribute) else { return false }
+        return CFEqual(parent, root)
+    }
+
     static func sameGeometry(_ a: CGRect, _ b: CGRect) -> Bool {
         [(a.minX, b.minX), (a.minY, b.minY), (a.width, b.width), (a.height, b.height)]
             .allSatisfy { abs($0 - $1) <= 2 }
