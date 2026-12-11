@@ -107,6 +107,21 @@ function handlerFixture(local = false) {
   };
 }
 
+test("a host-provided element preview uses the same consent and untrusted text checks", async () => {
+  const f = handlerFixture();
+  const text = "Open the tenant settings";
+  const preview = await f.handler(f.sender, { action: "capture" }, async () => ({
+    status: "captured", text, thumbnail: "",
+    region: { width: 90, height: 30 }, engine: "macos-accessibility",
+  }));
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.text, text);
+  await assert.rejects(f.send(preview.id, false, text), /Confirm screen sharing/);
+  assert.deepEqual(f.events, []);
+  assert.equal((await f.send(preview.id, true, text)).status, "answered");
+  assert.equal(JSON.parse(f.getPrompt()).untrustedScreenText, text);
+});
+
 test("screen handler rejects untrusted senders, wrong IDs, expired previews and changed scope", async () => {
   const f = handlerFixture();
   await assert.rejects(f.handler({ id: f.sender.id } as Electron.WebContents, { action: "capture" }), /Open Nova/);
