@@ -18,7 +18,7 @@ function fakeCheck(overrides = {}) {
   let time = 0;
   let document;
   let confirmingDiscard = false;
-  let windowsPollsAfterClose;
+  let pollsBeforeClose;
   let launchingSession;
   let elementId = 0;
   const png = Buffer.alloc(60);
@@ -65,7 +65,7 @@ function fakeCheck(overrides = {}) {
             case "desktop_list_apps":
               return { apps: [{ image, appId: image, name: privateText }] };
             case "desktop_list_windows": {
-              if (windowsPollsAfterClose !== undefined && ++windowsPollsAfterClose > overrides.closeAfterPolls) {
+              if (pollsBeforeClose !== undefined && pollsBeforeClose-- === 0) {
                 document = undefined;
               }
               const windows = [{ id: blockedId, processImage: blocked, available: false, elevated: false, title: privateText }];
@@ -81,7 +81,7 @@ function fakeCheck(overrides = {}) {
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
-                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Don't Save" : "Don't save",
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Delete" : "Don't save",
                   states: { enabled: true }, secure: false }] };
               }
               const elements = [];
@@ -113,14 +113,14 @@ function fakeCheck(overrides = {}) {
                 assert.equal(session, launchingSession);
                 assert.equal(args.key, platform === "macos" ? "Command+W" : "Alt+F4");
                 if (overrides.closeAfterPolls === undefined) confirmingDiscard = true;
-                else windowsPollsAfterClose = 0;
+                else pollsBeforeClose = overrides.closeAfterPolls;
               }
               else throw new HelperRefusal("invalid-arguments");
               break;
             case "desktop_invoke":
               assert.equal(confirmingDiscard, true);
               assert.deepEqual(args, { windowId, elementId });
-              document = undefined;
+              pollsBeforeClose = 1;
               break;
             case "desktop_capture":
               return { mimeType: "image/png", width: 120, height: 80, png: pngText };
@@ -212,6 +212,7 @@ for (const [platform, key] of [["windows", "Alt+F4"], ["macos", "Command+W"]]) {
     const freshSnapshot = fake.calls.findIndex(([name], index) => index > close && name === "desktop_snapshot");
     const discard = fake.calls.findIndex(([name], index) => index > freshSnapshot && name === "desktop_invoke");
     assert.ok(close >= 0 && freshSnapshot > close && discard > freshSnapshot);
+    assert.deepEqual(fake.calls.slice(discard + 1).map(([name]) => name), Array(2).fill("desktop_list_windows"));
     assert.deepEqual(fake.helpers(), [1, 1]);
   });
 }

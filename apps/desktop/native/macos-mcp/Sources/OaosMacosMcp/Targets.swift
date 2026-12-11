@@ -1,6 +1,7 @@
 import Darwin
 import CoreFoundation
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -48,10 +49,12 @@ final class Windows {
         CGWindowListCopyWindowInfo(option, kCGNullWindowID) as? [JSON]
     }
 
-    private func number(_ row: JSON) -> CGWindowID? {
+    private nonisolated static func windowID(_ row: JSON) -> CGWindowID? {
         guard let value = row[kCGWindowNumber as String] as? NSNumber else { return nil }
         return value.uint32Value
     }
+
+    private func number(_ row: JSON) -> CGWindowID? { Self.windowID(row) }
 
     private func inspect(_ row: JSON, visible: Bool) -> DesktopWindow? {
         guard let id = number(row), id != kCGNullWindowID,
@@ -70,11 +73,19 @@ final class Windows {
                              bounds: bounds, available: available)
     }
 
+    nonisolated static func isAppWindow(bounds: CGRect, title: String, axWindows: [(bounds: CGRect, title: String?)]?) -> Bool {
+        guard let axWindows else { return true }
+        return axWindows.contains {
+            AX.sameGeometry(bounds, $0.bounds) && (title.isEmpty || title == $0.title)
+        }
+    }
+
     func list() -> [JSON] {
         let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
         guard let windows = rows(options) else { return [] }
         let onScreen = Set((rows([.optionOnScreenOnly, .excludeDesktopElements]) ?? []).compactMap { number($0) })
         retireMissing(from: windows)
+        var axWindowsByPID: [pid_t: [(bounds: CGRect, title: String?)]?] = [:]
         var result: [JSON] = []
         for row in windows {
             guard let id = number(row), let window = inspect(row, visible: onScreen.contains(id)) else { continue }
@@ -83,6 +94,18 @@ final class Windows {
                 listed.removeValue(forKey: id)
                 continue
             }
+            let pid = window.pid
+            if axWindowsByPID[pid] == nil {
+                let app = AX.app(pid)
+                let nodes = AX.attribute(app, kAXWindowsAttribute) as? [AXUIElement]
+                let axWindows: [(bounds: CGRect, title: String?)]? = nodes?.prefix(256).compactMap { node in
+                    guard let bounds = AX.bounds(node) else { return nil }
+                    return (bounds, AX.string(node, kAXTitleAttribute))
+                }
+                axWindowsByPID.updateValue(axWindows, forKey: pid)
+            }
+            guard Self.isAppWindow(bounds: window.bounds, title: window.title,
+                                   axWindows: axWindowsByPID[pid] ?? nil) else { continue }
             if listed.count < 1024 && retired.contains(id) == false { listed[id] = window.identity }
             result.append(window.wire)
             if result.count == 128 { break }
@@ -128,15 +151,20 @@ final class Windows {
         }
     }
 
-    func isTopWindow(_ window: DesktopWindow, at point: CGPoint) -> Bool {
-        guard let onScreen = rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return false }
-        let covering = onScreen.first { row in
-            guard let raw = row[kCGWindowBounds as String] as? NSDictionary,
+    nonisolated static func topWindowID(in rows: [JSON], at point: CGPoint, ignoringPID: pid_t) -> CGWindowID? {
+        let covering = rows.first { row in
+            guard integer(row[kCGWindowLayer as String]) == 0,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: raw as CFDictionary), rect.contains(point),
                   let pid = integer(row[kCGWindowOwnerPID as String]) else { return false }
-            return pid != Int(getpid())
+            return pid != Int(ignoringPID)
         }
-        return covering.flatMap { number($0) } == window.id
+        return covering.flatMap(windowID)
+    }
+
+    func isTopWindow(_ window: DesktopWindow, at point: CGPoint) -> Bool {
+        guard let onScreen = rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return false }
+        return Self.topWindowID(in: onScreen, at: point, ignoringPID: getpid()) == window.id
     }
 }
 
@@ -203,7 +231,11 @@ final class AppCatalog {
         configuration.promptsUserIfNeeded = false
         configuration.allowsRunningApplicationSubstitution = false
         let tracksLaunch = liveCheck && live.id == Catalog.liveCheckBundle
-        if tracksLaunch { configuration.createsNewApplicationInstance = true }
+        if tracksLaunch {
+            configuration.createsNewApplicationInstance = true
+            // Open a blank document instead of the iCloud Open panel.
+            configuration.arguments = ["-NSShowAppCentricOpenPanelInsteadOfUntitledFile", "NO"]
+        }
         let beforeLaunch = Date()
         let running: NSRunningApplication
         do {

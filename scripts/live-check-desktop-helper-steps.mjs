@@ -6,7 +6,7 @@ export const PROTOCOL_VERSION = "2025-06-18";
 
 const TARGETS = {
   windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4", discard: "Don't save" },
-  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Don't Save" },
+  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Delete" },
 };
 const MANUAL = [
   ["real-input", "Move the mouse now"],
@@ -98,6 +98,16 @@ async function waitForTarget(helper, target) {
     await delay(250);
   }
   throw new Error("The new test window was not found.");
+}
+
+async function waitForTargetClose(helper, target, timeoutMs = 2000) {
+  const deadline = performance.now() + timeoutMs;
+  while (true) {
+    const remaining = (await list(helper, "windows")).filter((window) => isTarget(window, target));
+    const timeLeft = deadline - performance.now();
+    if (remaining.length === 0 || timeLeft <= 0) return remaining;
+    await delay(Math.min(250, timeLeft));
+  }
 }
 
 async function checkRefusal(task, expected, record) {
@@ -291,21 +301,14 @@ export async function runLiveCheck({
       }
       await snapshot(helper, id);
       await action(helper, "desktop_key", { windowId: id, key: target.closeKey });
-      let remaining;
-      const deadline = performance.now() + 2000;
-      do {
-        remaining = (await list(helper, "windows")).filter((window) => isTarget(window, target));
-        if (remaining.length === 0) return;
-        const timeLeft = deadline - performance.now();
-        if (timeLeft <= 0) break;
-        await delay(Math.min(250, timeLeft));
-      } while (true);
+      const remaining = await waitForTargetClose(helper, target);
+      if (remaining.length === 0) return;
       requireCheck(remaining.length === 1 && remaining[0].id === id && remaining[0].available && !remaining[0].elevated);
       const discard = (await snapshot(helper, id)).filter((element) => element.role === "button" &&
         element.states?.enabled && element.name.replaceAll("’", "'") === target.discard);
       requireCheck(discard.length === 1);
       await action(helper, "desktop_invoke", { windowId: id, elementId: discard[0].id });
-      requireCheck(!(await list(helper, "windows")).some((window) => isTarget(window, target)));
+      requireCheck((await waitForTargetClose(helper, target)).length === 0);
     }));
   } finally {
     await helper?.close();
