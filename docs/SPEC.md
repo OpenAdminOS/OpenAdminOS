@@ -1239,6 +1239,24 @@ reasoning provider while retaining a preview for every capture and explicit
 consent before each hosted share. The **Screen questions** setting is on by
 default and follows managed policy.
 
+**macOS element picker spike.** In an unpackaged build, set
+`OPENADMINOS_NOVA_ELEMENT_PICKER_SPIKE=1` and press Command+Option+Shift+P
+with the floating panel closed. The native frame tracks a visible app element.
+Click to pick it, or press Escape to cancel. The picker also cancels after
+20 seconds. The helper uses app-scoped Accessibility, the desktop blocked-app
+list, a mouse-only event tap, and no keyboard tap. The native MCP catalog adds
+two read-only inspection tools. The picker request itself stays private to the
+host and uses the session nonce.
+
+Nova uses selected text from the same focused window when available, otherwise
+the element's text. If Accessibility exposes no useful text, Nova tries
+on-device OCR on a crop of the target window. Secure fields, blocked apps, and
+captures that fail the existing desktop capture safety checks are refused. The
+floating panel opens below the element without activating the app and stays
+within the target display's work area. It uses the same editable preview,
+provider disclosure, per-share consent, and managed screen question policy as
+region capture. Text from the picker is an untrusted reference.
+
 ### Nova profile, notes, follow-ups and IT policy (2026-11-12)
 
 Notes and follow-ups require an active organization. Without one, Nova uses the
