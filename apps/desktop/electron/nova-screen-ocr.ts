@@ -101,14 +101,17 @@ $lines = @(
 function parseNativeOcr(output: string, windows: boolean): OcrLine[] {
   const value: unknown = JSON.parse(output);
   const lines = Array.isArray(value) ? value : windows ? [value] : undefined;
+  // Vision returns normalized boxes and may round an origin just below zero.
+  const minimumOrigin = windows ? 0 : -1e-6;
   if (!lines || !lines.every((line): line is OcrLine =>
     line && typeof line === "object" && typeof line.text === "string" &&
     [line.x, line.y, line.width, line.height, line.confidence].every(Number.isFinite) &&
-    line.x >= 0 && line.y >= 0 && line.width > 0 && line.height > 0 &&
+    line.x >= minimumOrigin && line.y >= minimumOrigin && line.width > 0 && line.height > 0 &&
     line.confidence >= -1 && line.confidence <= 1)) {
     throw new Error("Invalid OCR output.");
   }
-  return lines.filter(line => line.text.trim());
+  return lines.filter(line => line.text.trim()).map(line =>
+    line.x < 0 || line.y < 0 ? { ...line, x: Math.max(0, line.x), y: Math.max(0, line.y) } : line);
 }
 
 export async function recognizeScreen(png: Buffer, appleHelper: string, options: {

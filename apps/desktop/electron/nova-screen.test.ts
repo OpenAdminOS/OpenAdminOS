@@ -215,6 +215,18 @@ function spawnFixture(output: string | Buffer, exit: number | undefined = 0, byt
   return { bytes, result, spawnProcess };
 }
 
+test("normalizes small Vision rounding errors at the crop edges", async () => {
+  const edge = { ...nativeLine, x: -2.1e-10, y: -6.8e-11, width: 0.18, height: 0.06 };
+  const mac = spawnFixture(JSON.stringify([edge]));
+  assert.deepEqual((await recognizeScreen(mac.bytes, "", {
+    platform: "darwin", spawnProcess: mac.spawnProcess,
+  })).lines, [{ ...edge, x: 0, y: 0 }]);
+  const invalid = spawnFixture(JSON.stringify([{ ...edge, x: -0.02 }]));
+  await assert.rejects(recognizeScreen(invalid.bytes, "", {
+    platform: "darwin", spawnProcess: invalid.spawnProcess,
+  }), /Apple Vision could not read/);
+});
+
 test("OCR pipes images to each engine and validates native output", async () => {
   const mac = spawnFixture(JSON.stringify([nativeLine]));
   assert.deepEqual((await recognizeScreen(mac.bytes, "/fixture/helper", { platform: "darwin", spawnProcess: mac.spawnProcess })).lines, [nativeLine]);
