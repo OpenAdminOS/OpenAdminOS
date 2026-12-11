@@ -55,7 +55,9 @@ final class Desktop {
         case "desktop_list_apps": return ["apps": applications.list()]
         case "desktop_element_at_point":
             guard let x = finiteNumber(args["x"]), let y = finiteNumber(args["y"]) else { throw Refusal.invalid }
-            return try ElementInspector(windows: windows).hit(at: CGPoint(x: x, y: y))?.payload ?? [:]
+            let inspector = ElementInspector(windows: windows)
+            guard let hit = try inspector.hit(at: CGPoint(x: x, y: y)) else { return [:] }
+            return inspector.payload(hit)
         case "desktop_get_selection":
             return try ElementInspector(windows: windows).selection(windowId: args["windowId"] as? String)
         case "desktop_launch":

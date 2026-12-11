@@ -42,6 +42,7 @@ final class Picker {
         let clock = ContinuousClock()
         let deadline = clock.now + .milliseconds(timeoutMs)
         var lastPoint: CGPoint?
+        var lastHit: ElementInspector.Hit?
         var refresh = clock.now
         var escapeReady = !CGEventSource.keyState(.combinedSessionState, key: 0x35)
         while clock.now < deadline {
@@ -57,19 +58,24 @@ final class Picker {
                 guard let hit = try inspector.hit(at: click) else {
                     throw Refusal("no-element", "Point inside a visible app window and start the picker again.")
                 }
-                return ["element": hit.payload]
+                return ["element": inspector.payload(hit)]
             }
 
             if mouseDown == nil, let point = CGEvent(source: nil)?.location, point != lastPoint || clock.now >= refresh {
                 lastPoint = point
-                refresh = clock.now + .milliseconds(250)
+                if clock.now >= refresh {
+                    refresh = clock.now + .milliseconds(250)
+                    lastHit = nil
+                }
                 do {
-                    if let hit = try inspector.hit(at: point) {
+                    lastHit = try inspector.hit(at: point, cached: lastHit)
+                    if let hit = lastHit {
                         overlay.showHighlight(around: hit.bounds)
                     } else {
                         overlay.hide()
                     }
                 } catch let refusal as Refusal where refusal.code == "blocked-app" || refusal.code == "stale-element" {
+                    lastHit = nil
                     overlay.hide()
                 }
             }

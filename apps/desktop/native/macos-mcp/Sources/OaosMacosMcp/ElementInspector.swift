@@ -13,24 +13,41 @@ struct ElementInspector {
     let windows: Windows
 
     struct Hit {
+        let window: DesktopWindow
+        let element: AXUIElement?
         let bounds: CGRect
-        let payload: JSON
+        let ancestry: [AXUIElement]
+
+        func matches(_ window: DesktopWindow, element: AXUIElement?, at point: CGPoint) -> Bool {
+            guard self.window.id == window.id, self.window.identity == window.identity,
+                  self.window.bounds == window.bounds, bounds.contains(point) else { return false }
+            if let current = self.element, let element { return CFEqual(current, element) }
+            return self.element == nil && element == nil
+        }
     }
 
-    func hit(at point: CGPoint) throws -> Hit? {
+    func hit(at point: CGPoint, cached: Hit? = nil) throws -> Hit? {
         guard AXIsProcessTrusted() else { throw Refusal.accessibility }
         guard let target = try windows.window(at: point) else { return nil }
-        let app = AX.app(target.pid)
         var node: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &node) == .success,
-              let node, AX.owned(node, by: target.pid),
+        let status = AXUIElementCopyElementAtPosition(AX.app(target.pid), Float(point.x), Float(point.y), &node)
+        if status != .success { node = nil }
+        if let cached, cached.matches(target, element: node, at: point) { return cached }
+        guard let node, AX.owned(node, by: target.pid),
               let bounds = AX.bounds(node)?.intersection(target.bounds), bounds.contains(point),
               let ancestry = ancestry(of: node, in: target) else {
-            return Hit(bounds: target.bounds, payload: details(target, bounds: target.bounds))
+            return Hit(window: target, element: nil, bounds: target.bounds, ancestry: [])
         }
+        return Hit(window: target, element: node, bounds: bounds, ancestry: ancestry)
+    }
 
-        let secure = ancestry.contains(where: AX.secure)
+    func payload(_ hit: Hit) -> JSON {
+        let target = hit.window
+        let bounds = hit.bounds
         var result = details(target, bounds: bounds)
+        guard let node = hit.element else { return result }
+        let ancestry = hit.ancestry
+        let secure = ancestry.contains(where: AX.secure)
         result["role"] = AX.string(node, kAXRoleAttribute) ?? "AXUnknown"
         result["subrole"] = AX.string(node, kAXSubroleAttribute)
         result["secure"] = secure
@@ -45,7 +62,7 @@ struct ElementInspector {
                 result["value"] = cap(value, 1400)
             }
         }
-        return Hit(bounds: bounds, payload: result)
+        return result
     }
 
     func selection(windowId: String?) throws -> JSON {
