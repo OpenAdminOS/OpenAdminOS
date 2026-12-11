@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron") as typeof import("ele
 import type {
   HostPlatform,
   LocalModelSnapshot,
+  LocalModelRuntime,
   OpenAdminOSApi,
   AgentCommunitySubmissionMetadata,
   ExportAuditLogInput,
@@ -138,12 +139,12 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:preview-intune-chat-send", input),
   getProviderDestination: (providerId: ProviderId) =>
     ipcRenderer.invoke("openadminos:get-provider-destination", providerId),
-  getLocalModelRecommendations: (refreshHardware?: boolean) =>
-    ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware),
-  startLocalModelAction: (ref: string, action: "download" | "measure") =>
-    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action),
-  cancelLocalModelAction: (ref: string) =>
-    ipcRenderer.invoke("openadminos:cancel-local-model-action", ref),
+  getLocalModelRecommendations: (refreshHardware?: boolean, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware, runtime),
+  startLocalModelAction: (ref: string, action: "download" | "measure", runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime),
+  cancelLocalModelAction: (ref: string, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:cancel-local-model-action", ref, runtime),
   onLocalModelChange: (listener: (snapshot: LocalModelSnapshot) => void) => {
     const handler = (_event: unknown, snapshot: LocalModelSnapshot) => listener(snapshot);
     ipcRenderer.on("openadminos:local-model-change", handler);

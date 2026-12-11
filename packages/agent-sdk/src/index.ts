@@ -1,3 +1,4 @@
+import type { LocalModelRuntime } from "./model-catalog.js";
 import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
 export * from "./device-control.js";
@@ -3756,9 +3757,9 @@ export interface OpenAdminOSApi {
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
   /** Reads metadata for a local model without loading it or sending a prompt. */
-  getLocalModelRecommendations?(refreshHardware?: boolean): Promise<LocalModelSnapshot | undefined>;
-  startLocalModelAction?(ref: string, action: "download" | "measure"): Promise<void>;
-  cancelLocalModelAction?(ref: string): Promise<void>;
+  getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
   onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   getModelFitContextWindow?(providerId: ProviderId, model: string): Promise<number | undefined>;
   streamIntuneChatMessage(

@@ -4,6 +4,7 @@ export interface HardwareReading<T> {
 }
 
 export interface HardwareProfile {
+  appleSilicon?: boolean;
   cpu: HardwareReading<string>;
   ramBytes: HardwareReading<number>;
   freeDiskBytes: HardwareReading<number>;

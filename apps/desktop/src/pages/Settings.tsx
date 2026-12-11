@@ -100,7 +100,7 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
-import { LocalModelRecommendations } from "./LocalModelRecommendations";
+import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
@@ -603,6 +603,7 @@ function ProvidersSection({
   // made active without the user's click.
   const detected = detectedHostedProviders(providers, activeProviderId);
   const detectedIds = new Set(detected.map((provider) => provider.id));
+  const localModelProviders = providers.filter(isLocalModelProvider);
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
@@ -623,6 +624,7 @@ function ProvidersSection({
             provider={provider}
             activeProviderId={activeProviderId}
             activeModel={activeModelByProviderId?.[provider.id]}
+            localModelProviders={localModelProviders}
             showLocalModels={showLocalModels}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
@@ -639,6 +641,7 @@ function ProviderRow({
   provider,
   activeProviderId,
   activeModel,
+  localModelProviders,
   showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
@@ -648,6 +651,7 @@ function ProviderRow({
   provider: ProviderSummary;
   activeProviderId: ProviderId;
   activeModel: string | undefined;
+  localModelProviders: ProviderSummary[];
   showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
@@ -829,9 +833,9 @@ function ProviderRow({
           ) : null}
         </div>
       ) : null}
-      {showLocalModels && provider.id === "ollama" && provider.isLocal ? (
-        <LocalModelRecommendations provider={provider} policy={policy} activeProvider={isActive}
-          onSetProvider={() => onSetActiveProvider(provider.id)} onSetModel={(model) => onSetActiveModel(provider.id, model)} />
+      {showLocalModels && isLocalModelProvider(provider) ? (
+        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+          onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>
   );

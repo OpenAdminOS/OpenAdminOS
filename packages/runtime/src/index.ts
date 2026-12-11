@@ -1584,3 +1584,5 @@ export * from "./redaction.js";
 export * from "./canonical-egress.js";
 export * from "./redaction-stopwords.js";
 export * from "./ollama-model-management.js";
+
+export * from "./lm-studio-model-management.js";

@@ -12,6 +12,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.
+
 - Added on-device Ollama model recommendations, download progress, and local speed measurements in Settings.
 
 - Limited automatic desktop live-check cleanup to test editors started by the same helper instance.

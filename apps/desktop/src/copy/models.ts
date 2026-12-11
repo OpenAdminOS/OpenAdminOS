@@ -3,7 +3,11 @@ import { MODEL_GB, MODEL_GIB, type CatalogModelFitReason, type ModelSpeedEstimat
 export const modelCopy = {
   title: "Recommended for this device",
   trust: "Downloads model files from registry.ollama.ai. No prompts or tenant data are sent.",
+  lmStudioTrust: "LM Studio downloads model files from Hugging Face. No prompts or tenant data are sent.",
   detecting: "Reading this device and its Ollama models.",
+  lmStudioDetecting: "Reading this device and its LM Studio models.",
+  lmStudioStopped: "LM Studio keeps downloading in the background. Stop it in LM Studio.",
+  lmStudioSmallContext: "LM Studio sets the context length when the model is loaded. Raise Context Length to at least 16,384 in the model's load settings in LM Studio (My Models or the Developer tab), then reload it.",
   retry: "Measure again",
   hardwareDetails: "How this was measured",
   unifiedBudget: "Estimated model budget from 67% of unified memory through 36 GB, or 75% above 36 GB, with 2 GB reserved.",
@@ -19,8 +23,6 @@ export const modelCopy = {
   speedUnknown: "Speed unknown on this hardware. Measure it after download.",
   installed: "Installed",
   notRated: "Not rated for admin tasks",
-  policyProvider: "IT policy does not allow Ollama in Chat.",
-  policyModel: "IT policy sets a different Ollama model.",
   providerMissingModel: "Ollama's provider check has not listed this model. Refresh providers and try again.",
 } as const;
 

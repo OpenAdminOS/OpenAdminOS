@@ -9,6 +9,8 @@ export interface OllamaPullProgress {
   completed: number;
   total: number;
   bytesPerSecond?: number;
+  paused?: boolean;
+  estimatedCompletion?: string;
 }
 
 export const OLLAMA_REGISTRY_HOST = "registry.ollama.ai";
@@ -121,7 +123,7 @@ export function parseOllamaModelSpeed(value: unknown): OllamaModelSpeed | undefi
   return decodeTps && prefillTps ? { decodeTps, prefillTps } : undefined;
 }
 
-const calibrationPrompt = [
+export const calibrationPrompt = [
   "The garden has four beds of herbs and flowers. In spring, visitors follow the gravel path past the roses.",
   "A wooden bench sits beside a shallow pond. In the afternoon, shade covers the path and the nearby seats.",
   "Each bed is labelled with its plants. Volunteers water new seedlings and check the soil before opening.",
