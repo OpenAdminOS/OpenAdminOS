@@ -12,6 +12,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added an opt-in macOS element picker spike for Nova screen questions with an anchored review panel.
+
 - Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.
 
 - Added on-device Ollama model recommendations, download progress, and local speed measurements in Settings.

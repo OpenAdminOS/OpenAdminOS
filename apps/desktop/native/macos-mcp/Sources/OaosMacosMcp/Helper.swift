@@ -111,6 +111,9 @@ final class WireProtocol {
                 guard let pending = boolean(params["pending"]) else { throw Refusal.invalid }
                 desktop.reviewPending(pending)
                 result = ["ok": true]
+            case "oaos/pick":
+                try hello.requireNonce(meta)
+                result = try await desktop.pick(timeoutMs: Picker.timeout(params))
             case "tools/call":
                 try hello.requireNonce(meta)
                 let (name, args) = try Catalog.validate(params["name"] as? String, params["arguments"], liveCheck: hello.liveCheck)

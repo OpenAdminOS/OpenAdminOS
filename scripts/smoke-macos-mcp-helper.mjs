@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 const [binary, ...args] = process.argv.slice(2);
 if (!binary) throw new Error("Pass the path to the published macOS MCP helper.");
 const tools = [
-  "desktop_capture", "desktop_find", "desktop_focus", "desktop_invoke", "desktop_key",
+  "desktop_capture", "desktop_element_at_point", "desktop_find", "desktop_focus", "desktop_get_selection", "desktop_invoke", "desktop_key",
   "desktop_launch", "desktop_list_apps", "desktop_list_windows", "desktop_scroll", "desktop_snapshot", "desktop_type",
 ];
 
@@ -62,7 +62,9 @@ try {
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const result = await within(reply(2), 3000, "The helper did not list its tools within 3 seconds.");
-  assert.deepEqual(result.tools.map(({ name }) => name).sort(), tools);
+  const toolNames = result.tools.map(({ name }) => name).sort();
+  assert.ok(!toolNames.includes("oaos/pick"), "The host-only picker must stay out of tools/list.");
+  assert.deepEqual(toolNames, tools);
   async function tool(id, name, args, suppliedNonce, refusal) {
     send({ jsonrpc: "2.0", id, method: "tools/call", params: {
       name, arguments: args, _meta: { oaosNonce: suppliedNonce },

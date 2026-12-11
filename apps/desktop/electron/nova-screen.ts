@@ -8,12 +8,13 @@ import type { AppStateStore } from "./state.js";
 type ScreenQuestionStore = Pick<AppStateStore,
   "getAppState" | "novaProfile" | "novaProviderEndpoint" | "retrieveDocumentation" | "novaPublicModel" | "recordNovaScreenShare">;
 
+export type ScreenCaptureResult =
+  | { status: "cancelled" | "permission" }
+  | { status: "captured"; text: string; thumbnail: string; region: { width: number; height: number }; engine: string };
+
 export interface ScreenCapture {
   openSettings(): Promise<void>;
-  capture(sender: WebContents, signal: AbortSignal): Promise<
-    { status: "cancelled" | "permission" } |
-    { status: "captured"; text: string; thumbnail: string; region: { width: number; height: number }; engine: string }
-  >;
+  capture(sender: WebContents, signal: AbortSignal): Promise<ScreenCaptureResult>;
 }
 
 export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () => (BrowserWindow | null | undefined)[], capture: ScreenCapture, now = Date.now) {
@@ -33,7 +34,7 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
     return { provider, model, endpoint, local, destination: screenDestination(provider, model),
       scope: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint, local]) };
   }
-  return async (sender: WebContents, request: NovaScreenRequest): Promise<NovaScreenResponse> => {
+  return async (sender: WebContents, request: NovaScreenRequest, source?: ScreenCapture["capture"]): Promise<NovaScreenResponse> => {
     if (!windows().some(window => window && !window.isDestroyed() && window.webContents === sender)) throw new Error("Open Nova to ask a screen question.");
     const owner = sender.id;
     switch (request?.action) {
@@ -55,7 +56,7 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
         sender.once("destroyed", destroyed);
         try {
           const current = await settings();
-          const image = await capture.capture(sender, controller.signal);
+          const image = await (source ? source(sender, controller.signal) : capture.capture(sender, controller.signal));
           if (image.status !== "captured") return { status: image.status };
           if (sender.isDestroyed()) return { status: "cancelled" };
           const id = randomUUID();

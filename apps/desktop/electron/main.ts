@@ -8,6 +8,9 @@ import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, Devic
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
+import { captureNovaElement } from "./nova-element-capture.js";
+import { anchoredNovaBounds } from "./nova-element-position.js";
+import type { DesktopRect } from "./device-control/desktop/protocol.js";
 import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
@@ -6522,6 +6525,15 @@ const novaWindowShortcut = new NovaWindowShortcut(globalShortcut, () => { void s
 let novaStartupNotification: Notification | undefined;
 let novaRegistrationRevision = 0;
 const novaWindowSession = new NovaWindowSession();
+type NovaElementPreview = Extract<import("@openadminos/agent-sdk").NovaScreenResponse, { status: "preview" }>;
+let novaElementPreview: NovaElementPreview | undefined;
+let novaBubbleAnchored = false;
+
+function sendNovaElementPreview() {
+  if (!novaBubbleReady || !novaBubble?.isVisible() || !novaElementPreview) return;
+  novaBubble.webContents.send("openadminos:app-state-changed", { reason: "nova-element-preview", novaElementPreview });
+  novaElementPreview = undefined;
+}
 
 function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: string) {
   if (window && !window.isDestroyed()) window.webContents.send("openadminos:app-state-changed", { reason });
@@ -6529,8 +6541,64 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 
 function hideNovaBubble() {
   novaBubbleTogglePending = false;
+  novaElementPreview = undefined;
   sendNovaWindowEvent(novaBubble, "nova-bubble-hidden");
   novaBubble?.hide();
+}
+
+async function ensureNovaBubble(bounds: DesktopRect) {
+  if (novaBubble && !novaBubble.isDestroyed()) return novaBubble;
+  const bubble = novaBubble = new BrowserWindow({
+    ...bounds, title: "Nova", show: false, frame: false, alwaysOnTop: true,
+    resizable: false, skipTaskbar: true, backgroundColor: "#1c1917",
+    ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
+    webPreferences: {
+      preload: join(currentDir, "nova-bubble-preload.cjs"), contextIsolation: true,
+      nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, webviewTag: false,
+    },
+  });
+  if (process.platform === "darwin") bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  bubble.setContentProtection(true);
+  bubble.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  bubble.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedAppNavigation(url)) event.preventDefault();
+  });
+  bubble.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.key === "Escape") {
+      event.preventDefault();
+      hideNovaBubble();
+    }
+  });
+  const id = bubble.webContents.id;
+  const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
+  bubble.webContents.once("destroyed", release);
+  bubble.webContents.on("render-process-gone", () => bubble.destroy());
+  bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
+    if (!isSameDocument && isMainFrame) {
+      novaBubbleReady = false;
+      release();
+    }
+  });
+  let positionSave: ReturnType<typeof setTimeout> | undefined;
+  bubble.on("move", () => {
+    clearTimeout(positionSave);
+    if (novaBubbleAnchored) return;
+    const { x, y } = bubble.getBounds();
+    const destination = screen.getDisplayMatching(bubble.getBounds());
+    positionSave = setTimeout(() => {
+      if (novaBubbleAnchored) return;
+      void writeFile(join(app.getPath("userData"), `nova-bubble-${destination.id}.json`), JSON.stringify({ x, y }))
+        .catch(error => console.warn("[nova] Could not save bubble position", error));
+    }, 300);
+  });
+  bubble.on("closed", () => {
+    novaBubble = undefined;
+    novaBubbleReady = false;
+    novaElementPreview = undefined;
+  });
+  if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
+  else await bubble.loadURL(`${devServerUrl}/#/nova-bubble`);
+  return bubble;
 }
 
 async function showOrToggleNovaBubble() {
@@ -6558,54 +6626,8 @@ async function showOrToggleNovaBubble() {
       y: Math.max(y, Math.min(y + height - h, position.y)),
       width: w, height: h,
     };
-    if (!novaBubble) {
-      const bubble = novaBubble = new BrowserWindow({
-        ...bounds, title: "Nova", show: false, frame: false, alwaysOnTop: true,
-        resizable: false, skipTaskbar: true, backgroundColor: "#1c1917",
-        ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
-        webPreferences: {
-          preload: join(currentDir, "nova-bubble-preload.cjs"), contextIsolation: true,
-          nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, webviewTag: false,
-        },
-      });
-      if (process.platform === "darwin") bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      bubble.setContentProtection(true);
-      bubble.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      bubble.webContents.on("will-navigate", (event, url) => {
-        if (!isAllowedAppNavigation(url)) event.preventDefault();
-      });
-      bubble.webContents.on("before-input-event", (event, input) => {
-        if (input.type === "keyDown" && input.key === "Escape") {
-          event.preventDefault();
-          hideNovaBubble();
-        }
-      });
-      const id = bubble.webContents.id;
-      const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
-      bubble.webContents.once("destroyed", release);
-      bubble.webContents.on("render-process-gone", () => bubble.destroy());
-      bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
-        if (!isSameDocument && isMainFrame) {
-          novaBubbleReady = false;
-          release();
-        }
-      });
-      let positionSave: ReturnType<typeof setTimeout> | undefined;
-      bubble.on("move", () => {
-        clearTimeout(positionSave);
-        const { x, y } = bubble.getBounds();
-        const destination = screen.getDisplayMatching(bubble.getBounds());
-        positionSave = setTimeout(() => {
-          void writeFile(join(app.getPath("userData"), `nova-bubble-${destination.id}.json`), JSON.stringify({ x, y }))
-            .catch(error => console.warn("[nova] Could not save bubble position", error));
-        }, 300);
-      });
-      bubble.on("closed", () => { novaBubble = undefined; novaBubbleReady = false; });
-      if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
-      else await bubble.loadURL(`${devServerUrl}/#/nova-bubble`);
-    }
-    const bubble = novaBubble;
-    if (!bubble) return;
+    const bubble = await ensureNovaBubble(bounds);
+    novaBubbleAnchored = false;
     bubble.setBounds(bounds);
     bubble.show();
     if (novaBubbleReady && novaBubbleTogglePending) {
@@ -7280,7 +7302,7 @@ function registerStorelessIpcHandlers(): void {
   );
 }
 
-function registerIpcHandlers() {
+function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus | undefined>) {
   ipcMain.handle(
     "openadminos:get-companion-snapshot",
     handleTrusted(() => getCompanionSnapshot()),
@@ -7724,10 +7746,61 @@ function registerIpcHandlers() {
     join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx"),
   );
   const screenWindows = () => [mainWindow, novaBubble];
-  const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, join(
-    app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
-    "native", "apple-foundation-helper", "openadminos-apple-foundation-helper",
-  )));
+  const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
+    "native", "apple-foundation-helper", "openadminos-apple-foundation-helper");
+  const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, appleScreenHelper));
+  if (process.platform === "darwin" && !app.isPackaged && process.env.OPENADMINOS_NOVA_ELEMENT_PICKER_SPIKE === "1") {
+    const notify = (body: string) => new Notification({ title: "Nova element picker", body }).show();
+    const pick = async () => {
+      if (novaBubbleOpening) return;
+      if (novaBubble?.isVisible()) {
+        notify("Close the Nova panel, then start the element picker again.");
+        return;
+      }
+      novaBubbleOpening = true;
+      novaBubbleTogglePending = false;
+      novaBubbleAnchored = true;
+      let bubble: BrowserWindow | undefined;
+      let preview: NovaElementPreview | undefined;
+      try {
+        const policy = await readDevicePolicy();
+        if (policy?.issues.some(issue => issue.key === undefined) || policy?.values.macosMcp?.desktop === "off")
+          throw new Error("macOS desktop access is disabled or its IT policy could not be read. Check the managed policy in Settings.");
+        const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+        const initial = anchoredNovaBounds({ ...display.workArea, width: 0, height: 0 }, display.workArea);
+        bubble = await ensureNovaBubble(initial);
+        const owner = bubble.webContents;
+        let anchor: DesktopRect | undefined;
+        const result = await novaScreen(owner, { action: "capture" }, (_sender, signal) =>
+          captureNovaElement({ isPackaged: false, appPath: app.getAppPath(),
+            blockedApps: policy?.values.macosMcp?.blockedApps ?? [] }, appleScreenHelper, signal, rect => { anchor = rect; }));
+        if (result.status === "permission") {
+          notify("Allow OpenAdminOS in System Settings, Privacy and Security, Screen Recording, then restart and try again.");
+        }
+        if (result.status !== "preview") return;
+        preview = result;
+        if (!anchor || bubble.isDestroyed()) return;
+        bubble.setBounds(anchoredNovaBounds(anchor, screen.getDisplayMatching(anchor).workArea));
+        novaElementPreview = result;
+        bubble.showInactive();
+        sendNovaElementPreview();
+        preview = undefined;
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "The element picker closed. Start it again.");
+      } finally {
+        if (preview && bubble && !bubble.isDestroyed()) {
+          await novaScreen(bubble.webContents, { action: "discard", id: preview.id });
+        }
+        novaBubbleOpening = false;
+      }
+    };
+    try {
+      if (!globalShortcut.register("CommandOrControl+Alt+Shift+P", () => { void pick(); }))
+        notify("The Command+Option+Shift+P shortcut is in use. Free it and restart OpenAdminOS.");
+    } catch {
+      notify("macOS could not register Command+Option+Shift+P. Restart OpenAdminOS to try again.");
+    }
+  }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
   ipcMain.handle("openadminos:nova", handleTrusted((event, input: import("@openadminos/agent-sdk").NovaRequest, streamId?: unknown) => {
@@ -7775,6 +7848,7 @@ function registerIpcHandlers() {
         }
         if (action === "ready" && fromBubble) {
           novaBubbleReady = true;
+          sendNovaElementPreview();
           if (novaBubble?.isVisible() && novaBubbleTogglePending) {
             novaBubbleTogglePending = false;
             sendNovaWindowEvent(novaBubble, "nova-bubble-toggle");
@@ -9395,7 +9469,7 @@ if (!gotLock) {
     );
     await store.recoverInterruptedRuns();
     applySandboxedCodeEnabled(await store.getSandboxedCodeEnabled());
-    registerIpcHandlers();
+    registerIpcHandlers(readDevicePolicy);
     if (!isScreenshotCaptureLaunch) void registerNovaKey(true).catch(error => console.warn("[nova] Could not report shortcut startup status", error));
     void store.processPendingRunDeliveries();
     debugStartupLog("registered ipc handlers");
