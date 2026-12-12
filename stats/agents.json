@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-11T20:00:43.089Z",
+  "updatedAt": "2026-12-12T00:00:43.375Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 42,
@@ -31,7 +31,7 @@
     },
     "conditional-access-explainer": {
       "installs": 71,
-      "installs7d": 6
+      "installs7d": 5
     },
     "dormant-app-registrations": {
       "installs": 49,
