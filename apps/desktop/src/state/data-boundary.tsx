@@ -122,7 +122,7 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     // in scope, and keeps a local chat model honest.
     // A hosted chat model and references stay named alongside voice.
     const chatLocal = provider?.isLocal === true;
-    const chatHosted = Boolean(provider && !provider.isLocal && ["connected", "available"].includes(provider.status));
+    const chatHosted = Boolean(provider && !provider.isLocal && providerDisplayStatus(provider) === "ready");
     const hosts = toolHostsForBoundary(state);
     const chatSentence = chatHosted && provider ? ` ${promptsGoTo(provider, Boolean(activeTenant))}.` : "";
     return {

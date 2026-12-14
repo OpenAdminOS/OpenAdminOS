@@ -15,9 +15,10 @@ import { ModelChoiceList } from "../components/ModelChoiceList";
 import { ProviderLogo, providerLogoKind } from "../components/ProviderLogo";
 import { IconLogo } from "../components/icons";
 import { DeviceTile } from "../components/DeviceTile";
-import { MICROSOFT_STEP_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, deriveToolHostsCopy, providerDataLocationDetail } from "../copy";
+import { MICROSOFT_STEP_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, ONBOARDING_COPY, deriveToolHostsCopy, providerDataLocationDetail } from "../copy";
+import { LocalModelRecommendations } from "../pages/LocalModelRecommendations";
 import { chatToolHosts } from "../state/data-boundary";
-import type { ModelScanOutcome, ModelScanProbe, ModelScanResult, ProviderId } from "../shared/openAdminOS";
+import type { ModelScanOutcome, ModelScanProbe, ModelScanResult, ProviderId, ProviderSummary } from "../shared/openAdminOS";
 import { useAppState } from "../state";
 import { actionLabel, actionNote, modelDisplayName, optionsFromProbes, preselect, type ChoiceOption } from "./model-choice";
 import { MicrosoftStepScreen } from "./MicrosoftStep";
@@ -219,7 +220,6 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
   const [busy, setBusy] = useState<string | null>(null);
   // Any action or Retry in progress: every exit and every other action waits for it.
   const activity: string | null = busy ?? (retrying ? `retry:${retrying}` : null);
-  const [installGuideRequested, setInstallGuideRequested] = useState(false);
   const [selected, setSelected] = useState<ProviderId | null>(null);
   // Scan, Retry and Start results carry a host generation; an older one never overwrites a newer one.
   const latestGeneration = useRef(0);
@@ -349,10 +349,30 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
   // the result; the admin's own pick stays while a later result still offers it.
   const picked = selected && options.some((option) => option.providerId === selected && !option.unavailable) ? selected : preselect(options);
   const chosen = options.find((option) => option.providerId === picked);
-  const showInstallGuide = firstRun && (installGuideRequested || !rows.some((probe) => probe.ready));
-  const checkAgain = () => {
-    setInstallGuideRequested(false);
-    setRun((value) => value + 1);
+  const needsSetup = firstRun && (
+    options.every((option) => option.unavailable) || chosen?.action === "get-model" || chosen?.action === "rescan"
+  );
+  const modelRuntime = needsSetup && chosen && rows.find((probe) =>
+    probe.providerId === chosen.providerId && probe.where === "local" &&
+    (probe.providerId === "ollama" || probe.providerId === "lm-studio") &&
+    probe.summary === PROVIDER_STATUS_LABELS["no-model"],
+  );
+  const hasLocalRuntime = rows.some((probe) => probe.where === "local" && probe.state === "found");
+  const checkAgain = () => setRun((value) => value + 1);
+
+  const openInstallGuide = async (id: "ollama" | "lm-studio") => {
+    const url = providerInstallGuideUrl(id);
+    if (!url) return;
+    if (!api?.openExternal) {
+      setActionError(MODEL_SCAN_COPY.openInstallLinkFailed(url));
+      return;
+    }
+    setActionError(null);
+    try {
+      await api.openExternal(url);
+    } catch {
+      setActionError(MODEL_SCAN_COPY.openInstallLinkFailed(url));
+    }
   };
 
   // Announced once per scan, when it settles; a retry or a start announces its own result.
@@ -430,8 +450,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
   const act = async (option: ChoiceOption) => {
     if (finishing.current || activity !== null) return;
     if (option.action === "get-model") {
-      if (firstRun) setInstallGuideRequested(true);
-      else await finish("/settings/providers");
+      await finish("/settings/providers");
       return;
     }
     if (option.action === "rescan") return setRun((value) => value + 1);
@@ -517,6 +536,36 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
   }, [settled]);
 
   const showResult = settled && result && !scanError;
+  let installGuide: ReactNode;
+  if (showResult && modelRuntime && chosen) {
+    const provider: ProviderSummary = {
+      id: modelRuntime.providerId,
+      name: modelRuntime.name,
+      description: "",
+      isLocal: true,
+      status: "connected",
+      installed: true,
+      models: state.providers.find(({ id }) => id === modelRuntime.providerId)?.models ?? modelRuntime.models,
+    };
+    installGuide = (
+      <div className="mt-4">
+        <LocalModelRecommendations
+          key={provider.id}
+          provider={provider}
+          providers={[provider]}
+          policy={state.managedPolicy}
+          activeProviderId={state.activeProviderId}
+          onSetModel={(id, model) => act({ ...chosen, providerId: id, action: "use", model })}
+          onRefresh={refresh}
+        />
+        <Button variant="primary" size="sm" disabled={activity !== null} onClick={checkAgain}>
+          {MODEL_CHOICE_COPY.checkAgain}
+        </Button>
+      </div>
+    );
+  } else if (showResult && needsSetup && !hasLocalRuntime) {
+    installGuide = <LocalInstallGuide disabled={activity !== null} onCheckAgain={checkAgain} onOpenDownload={openInstallGuide} />;
+  }
 
   return (
     <div
@@ -538,9 +587,9 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
         ) : null}
       </header>
       {firstRun ? (
-        <div className="pointer-events-none flex shrink-0 justify-center px-4 pb-2 min-[641px]:absolute min-[641px]:left-1/2 min-[641px]:top-[26px] min-[641px]:-translate-x-1/2 min-[641px]:-translate-y-1/2 min-[641px]:p-0">
+        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2 min-[641px]:absolute min-[641px]:left-1/2 min-[641px]:top-[26px] min-[641px]:-translate-x-1/2 min-[641px]:-translate-y-1/2 min-[641px]:p-0">
           <OnboardingSteps current={0} />
-        </div>
+        </nav>
       ) : null}
       <main id="main-content" aria-labelledby="model-scan-heading" className="min-h-0 flex-1 overflow-y-auto">
         <div className="scan-grid mx-auto grid min-h-full w-full max-w-[1180px] grid-cols-1 items-center gap-x-8 gap-y-6 px-6 py-6 min-[860px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] min-[860px]:px-12 min-[1000px]:gap-x-12">
@@ -555,7 +604,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
             onSkip={skip}
           />
 
-          <section className={`w-full min-w-0 max-w-[440px] justify-self-center min-[860px]:justify-self-start ${showResult && showInstallGuide ? "max-[859px]:order-first" : ""}`} aria-labelledby="model-scan-heading">
+          <section className={`w-full min-w-0 max-w-[440px] justify-self-center min-[860px]:justify-self-start ${installGuide || (showResult && firstRun && chosen?.action === "start") ? "max-[859px]:order-first" : ""}`} aria-labelledby="model-scan-heading">
             {showResult ? (
               <ScanResult
                 key={result.finishedAt}
@@ -576,7 +625,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
                 onRetry={(id) => void retry(id)}
                 onAct={(option) => void act(option)}
                 onShowProviders={() => void finish("/settings/providers")}
-                installGuide={showInstallGuide ? <LocalInstallGuide disabled={activity !== null} onCheckAgain={checkAgain} /> : undefined}
+                installGuide={installGuide}
               />
             ) : (
               <div>
@@ -611,7 +660,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
               </div>
             )}
             {actionError ? (
-              <p role="alert" className="mt-4 text-sm text-[var(--color-danger)]">
+              <p role="alert" className="mt-4 break-words text-sm text-[var(--color-danger)]">
                 {actionError}
               </p>
             ) : null}
@@ -648,7 +697,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
                         ))}
                     </div>
                   </details>
-                  {!showResult || !showInstallGuide ? (
+                  {!installGuide ? (
                     <button type="button" disabled={activity !== null} onClick={checkAgain} className={linkClass}>
                       {MODEL_SCAN_COPY.scanAgain}
                     </button>
@@ -828,19 +877,23 @@ function resultTitle(outcome: ModelScanOutcome, options: readonly ChoiceOption[]
   return MODEL_SCAN_COPY.chooseTitle;
 }
 
-function LocalInstallGuide({ disabled, onCheckAgain }: { disabled: boolean; onCheckAgain: () => void }) {
+function LocalInstallGuide({ disabled, onCheckAgain, onOpenDownload }: {
+  disabled: boolean;
+  onCheckAgain: () => void;
+  onOpenDownload: (id: "ollama" | "lm-studio") => Promise<void>;
+}) {
   return (
     <section aria-labelledby="local-install-guide" className="mt-4 space-y-3 rounded-lg bg-[var(--color-surface)] p-4 text-sm ring-1 ring-inset ring-[var(--color-border-soft)]">
       <h2 id="local-install-guide" className="font-medium">{MODEL_SCAN_COPY.installGuideTitle}</h2>
       <ul className="space-y-2 text-[var(--color-text-soft)]">
         <li>
-          <button type="button" className={linkClass} onClick={() => void window.openAdminOS?.openExternal(providerInstallGuideUrl("ollama")!)}>
+          <button type="button" className={linkClass} onClick={() => void onOpenDownload("ollama")}>
             {MODEL_SCAN_COPY.downloadOllama}
           </button>
           {" "}<InlineCode text={MODEL_SCAN_COPY.installOllamaSteps(MODEL_SCAN_COPY.installCommand)} />
         </li>
         <li>
-          <button type="button" className={linkClass} onClick={() => void window.openAdminOS?.openExternal(providerInstallGuideUrl("lm-studio")!)}>
+          <button type="button" className={linkClass} onClick={() => void onOpenDownload("lm-studio")}>
             {MODEL_SCAN_COPY.downloadLmStudio}
           </button>
           {" "}{MODEL_SCAN_COPY.installLmStudioSteps}
@@ -920,7 +973,6 @@ function ScanResult({
   }
   const note = chosen?.where === "local" && chosen.action === "open" ? localLine : actionNote(chosen);
   const starting = chosen && startingId === chosen.providerId;
-  const guideHandlesAction = installGuide && (chosen?.action === "get-model" || chosen?.action === "rescan" || (!chosen && options.every((option) => option.unavailable)));
   return (
     <div className="scan-rise">
       <p className="text-sm text-[var(--color-text-muted)]">{MODEL_SCAN_COPY.found(found, total)}</p>
@@ -940,10 +992,10 @@ function ScanResult({
         />
       </div>
       {installGuide}
-      {!guideHandlesAction ? (
+      {!installGuide ? (
         <div className="mt-4">
           <Button
-            variant={installGuide ? "secondary" : "primary"}
+            variant="primary"
             size="lg"
             disabled={!chosen || chosen.unavailable || activity !== null}
             onClick={() => chosen && onAct(chosen)}

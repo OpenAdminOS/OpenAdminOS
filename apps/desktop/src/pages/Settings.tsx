@@ -682,7 +682,7 @@ function ProviderRow({
   const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
   const status = testing ? "checking" : providerDisplayStatus(provider);
   const tone = status === "checking" ? "info" : status === "ready" ? "success"
-    : provider.status === "error" ? "danger" : provider.cli ? "warning" : "neutral";
+    : provider.status === "error" ? "danger" : status === "check-required" ? "warning" : "neutral";
 
   const handleTest = async () => {
     setTesting(true);

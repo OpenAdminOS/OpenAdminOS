@@ -1,3 +1,4 @@
+import { MODEL_GIB } from "@openadminos/agent-sdk";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -298,7 +299,7 @@ describe("first-launch model scan screen", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/chat");
   });
 
-  it("says No model yet and offers OpenAdmin 8B when a started Ollama has no model", async () => {
+  it("shows model recommendations when a started Ollama has no model", async () => {
     const user = userEvent.setup();
     const stopped = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Installed, not running", ready: false })];
     const { bridge, finish } = scanBridge({ kind: "nothing" }, stopped);
@@ -308,7 +309,7 @@ describe("first-launch model scan screen", () => {
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
     await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
-    expect(await screen.findByText("ollama run openadminos/openadmin-8b", { selector: "code" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Recommended for this device" })).toBeVisible();
     expect(within(screen.getByRole("radiogroup")).getByText("No model yet")).toBeInTheDocument();
     expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
   });
@@ -330,6 +331,80 @@ describe("first-launch model scan screen", () => {
     expect(alert).toHaveTextContent("Ollama did not answer within 12 seconds. Start it yourself with ollama serve, then scan again.");
     expect(alert.closest("[data-provider]")).toHaveAttribute("data-provider", "ollama");
     expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toBeEnabled();
+  });
+
+  it("keeps the stopped runtime's Start button primary when switching from model setup", async () => {
+    const user = userEvent.setup();
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      PROBES[0]!,
+      probe("lm-studio", "LM Studio", "local", "localhost:1234", { summary: "No model yet", ready: false }),
+    ]);
+    renderGate(bridge);
+    await finish();
+
+    const start = await screen.findByRole("button", { name: "Start Ollama and open Chat" });
+    expect(start).toHaveAttribute("data-variant", "primary");
+    expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+    await user.click(radio("LM Studio"));
+    expect(screen.getByRole("region", { name: "Recommended for this device" })).toBeVisible();
+    await user.click(radio("Ollama"));
+    expect(screen.queryByRole("region", { name: "Recommended for this device" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toHaveAttribute("data-variant", "primary");
+  });
+
+  it.each([
+    { id: "ollama", name: "Ollama" },
+    { id: "lm-studio", name: "LM Studio" },
+  ] as const)("offers $name model downloads in place when the runtime is empty", async ({ id, name }) => {
+    const user = userEvent.setup();
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe(id, name, "local", "localhost", { summary: "No model yet", ready: false }),
+    ]);
+    vi.mocked(bridge.getLocalModelRecommendations!).mockResolvedValue({
+      runtime: id,
+      revision: 1,
+      installed: {},
+      activity: {},
+      hardware: {
+        cpu: { value: "Fixture CPU", source: "Fixture" },
+        ramBytes: { value: 32 * MODEL_GIB, source: "Fixture" },
+        ramBandwidthGBps: { value: 80, source: "Fixture" },
+        freeDiskBytes: { value: 250e9, source: "Fixture" },
+        gpu: {
+          kind: "unified",
+          memoryBytes: { value: 32 * MODEL_GIB, source: "Fixture" },
+          bandwidthGBps: { value: 80, source: "Fixture" },
+        },
+      },
+    });
+    renderGate(bridge);
+    await finish();
+
+    const recommendations = within(await screen.findByRole("region", { name: "Recommended for this device" }));
+    const model = await recommendations.findByText("OpenAdmin 8B");
+    await user.click(within(model.closest("li")!).getByRole("button", { name: "Download" }));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith(
+      ...(id === "lm-studio"
+        ? ["https://huggingface.co/OpenAdminOS/openadmin-8b#Q4_K_M", "download", "lm-studio"] as const
+        : ["openadminos/openadmin-8b:latest", "download"] as const),
+    );
+    expect(screen.queryByRole("button", { name: "Download Ollama." })).not.toBeInTheDocument();
+    expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
+  });
+
+  it("shows a manual download URL when opening the browser fails", async () => {
+    const user = userEvent.setup();
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe("ollama", "Ollama", "local", "localhost", { state: "not-found", summary: "Not installed", ready: false }),
+    ]);
+    vi.mocked(bridge.openExternal).mockRejectedValueOnce(new Error("Browser unavailable"));
+    renderGate(bridge);
+    await finish();
+
+    const steps = within(screen.getByRole("navigation", { name: "Setup steps" }));
+    expect(steps.getByRole("list", { name: "Setup steps" }).querySelector('[aria-current="step"]')).toHaveTextContent("Model");
+    await user.click(await screen.findByRole("button", { name: "Download Ollama." }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not open the download page. Open https://ollama.com/download in your browser.");
   });
 
   it("checks again inside the install guide and stays on the model step until the admin proceeds", async () => {

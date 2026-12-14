@@ -116,6 +116,7 @@ export const MODEL_SCAN_COPY = {
   nothingRunningBody: (runtime: string) => `${runtime} is installed but not running. Start it, or get OpenAdmin 8B with:`,
   installCommand: "ollama run openadminos/openadmin-8b",
   installGuideTitle: "Set up a local model",
+  openInstallLinkFailed: (url: string) => `Could not open the download page. Open ${url} in your browser.`,
   downloadOllama: "Download Ollama.",
   installOllamaSteps: (command: string) => `Start the Ollama app or run \`ollama serve\`. In a terminal, run \`${command}\` to get OpenAdmin 8B.`,
   downloadLmStudio: "Download LM Studio.",
