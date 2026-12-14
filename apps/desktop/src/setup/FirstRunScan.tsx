@@ -163,6 +163,7 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
     setSaveError(null);
     const organization = activeOrganizationOf(state);
     if (organization) setGuided({ step: "agent", organizationId: organization.id });
+    else setManual("microsoft");
   };
   // The scan leaving for Chat on a fresh install goes to the Microsoft 365
   // step instead, unless an organization is already connected.
@@ -204,10 +205,7 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
           onFinishLater={firstRun === true || resuming ? () => void saveAndClose({ step: "model" }) : undefined}
           onClose={(to) => {
             if (firstRun === true && to === "/chat") setFirstRunStep("handoff");
-            else if (resuming && to === "/chat") {
-              if (hasOrganization) chooseAgent();
-              else setManual("microsoft");
-            }
+            else if (resuming && to === "/chat") chooseAgent();
             else close(to);
           }}
         />

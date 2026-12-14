@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { FirstRunChatActions } from "../components/chat/ChatFirstRun";
+import { MICROSOFT_STEP_COPY, MODEL_SCAN_COPY } from "../copy";
 import {
   OPENADMINOS_APP_CLIENT_ID, SERVICE_PARTS, classifyGraphAccessDenied, organizationIdForTenant,
-  type AppState, type FirstRunCheckpoint, type OpenAdminOSApi, type RegistryAgentSummary, type RunRecord, type ServiceId,
+  type AppState, type FirstRunCheckpoint, type ModelScanResult, type OpenAdminOSApi, type RegistryAgentSummary, type RunRecord, type ServiceId,
 } from "../shared/openAdminOS";
 import { createMockAgent, createMockAppState, makeMockBridge, mockTenant, renderWithAppState } from "../test/test-utils";
 import { ModelScanGate } from "./FirstRunScan";
@@ -71,6 +72,25 @@ async function resume(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("guided first run", () => {
+  it("continues from a resumed model step to Microsoft 365 when no organization is active", async () => {
+    const user = userEvent.setup();
+    const state = fixture(["intune"], { activeTenantId: undefined }, { step: "model" });
+    harness(state, {
+      startModelScan: vi.fn(async (): Promise<ModelScanResult> => ({
+        probes: [{
+          providerId: "ollama", name: "Ollama", where: "local", target: "localhost:11434",
+          state: "not-found", summary: "Not installed", facts: [], ready: false, models: [],
+        }],
+        outcome: { kind: "nothing" },
+        startedAt: "2026-12-14T08:00:00.000Z", finishedAt: "2026-12-14T08:00:00.100Z",
+      })),
+    }).render();
+    await resume(user);
+    await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.skip }));
+    await user.click(await screen.findByRole("button", { name: MODEL_SCAN_COPY.continueWithoutModel }));
+    expect(await screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.title })).toBeVisible();
+  });
+
   it("resumes Microsoft 365 and offers the first agent as the primary action", async () => {
     const user = userEvent.setup();
     harness(fixture(["intune"], {}, { step: "microsoft" })).render();
