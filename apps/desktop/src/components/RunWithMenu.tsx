@@ -41,7 +41,7 @@ export function RunWithMenu({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
-  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const focusMenuTrigger = () => ref.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
 
   useEffect(() => {
     if (!open) return;
@@ -80,7 +80,7 @@ export function RunWithMenu({
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
-        menuTrigger.current?.focus();
+        focusMenuTrigger();
       }
     }}>
       <Button
@@ -98,7 +98,6 @@ export function RunWithMenu({
         size="md"
         onClick={() => setOpen((value) => !value)}
         disabled={disabled}
-        ref={menuTrigger}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Choose provider or model for this run"
@@ -114,7 +113,7 @@ export function RunWithMenu({
         >
           <button
             onClick={() => {
-              menuTrigger.current?.focus();
+              focusMenuTrigger();
               onRun();
               setOpen(false);
             }}
@@ -181,7 +180,7 @@ export function RunWithMenu({
                           <button
                             key={model}
                             onClick={() => {
-                              menuTrigger.current?.focus();
+                              focusMenuTrigger();
                               onRun({ providerId: provider.id, model });
                               setOpen(false);
                             }}
