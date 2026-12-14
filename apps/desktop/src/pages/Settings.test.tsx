@@ -43,6 +43,38 @@ describe("Settings provider section", () => {
     expect(view.queryByRole("button", { name: "Install guide" })).toBeNull();
   });
 
+  it.each([
+    {
+      name: "an off-device endpoint",
+      overrides: { checkFailed: true, notContacted: true },
+      label: "Not checked",
+      toneClass: "text-[var(--color-text-soft)]",
+    },
+    {
+      name: "an embedding-only runtime",
+      overrides: {},
+      label: "No model yet",
+      toneClass: "text-[var(--color-text-soft)]",
+    },
+    {
+      name: "a failed provider check",
+      overrides: { checkFailed: true },
+      label: "Could not check",
+      toneClass: "text-[var(--color-danger)]",
+    },
+  ])("uses the display status badge tone for $name", async ({ overrides, label, toneClass }) => {
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers",
+      bridge: makeMockBridge({}, createMockAppState({
+        providers: [{ ...provider("ollama"), status: "error", models: [], ...overrides }],
+      })),
+    });
+    const heading = await screen.findByRole("heading", { name: "Providers" });
+    const view = within(heading.closest("section") as HTMLElement);
+    expect(view.getByText(label)).toHaveClass(toneClass);
+  });
+
   it("shows the same installed and signed-out status as the first-run scan", async () => {
     const signedOut = { ...provider("openai"), status: "error" as const, cli: { state: "signed-out" as const }, models: [] };
     renderRoute(<Settings />, {

@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
+
 - Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.
 
 - Guide local model setup in onboarding and share provider status labels across the desktop app.

@@ -4274,6 +4274,7 @@ North-star metric: time from install to first successful result, target under 5 
 | Theme | Appearance setting | Device-local System, Light, Dark, or Midnight preference shared by renderer windows and native chrome |
 
 The scan, Chat's model choice, Settings, provider pickers, and the status strip use these provider status labels. A check's reason and recovery, model names, and the hosted data destination appear separately.
+Settings uses neutral badges for Not checked and No model yet, and a danger badge for Could not check.
 
 | Provider status | Meaning |
 |---|---|

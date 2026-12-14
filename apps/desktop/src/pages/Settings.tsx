@@ -72,7 +72,7 @@ import { UPDATE_UNAVAILABLE_DETAIL, isNightlyVersion } from "../shared/update-ch
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../shared/gateway-copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { isProviderImplemented } from "../shared/providers";
-import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus, type ProviderDisplayStatus } from "../shared/provider-status";
 import { providerInstallGuideUrl } from "../shared/providers";
 import { detectedHostedProviders } from "../shared/provider-detection";
 import {
@@ -108,6 +108,7 @@ import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
+  type BadgeTone,
   Button as UiButton,
   KeyValue,
   SegmentedControl,
@@ -638,6 +639,22 @@ function ProvidersSection({
   );
 }
 
+const PROVIDER_STATUS_TONES: Record<ProviderDisplayStatus, BadgeTone> = {
+  ready: "success",
+  checking: "info",
+  "not-checked": "neutral",
+  "not-installed": "neutral",
+  "not-running": "neutral",
+  "signed-out": "danger",
+  "check-required": "warning",
+  "no-model": "neutral",
+  "not-configured": "neutral",
+  "could-not-check": "danger",
+  unavailable: "neutral",
+  "access-denied": "danger",
+  "unsupported-version": "danger",
+};
+
 function ProviderRow({
   policy,
   provider,
@@ -681,8 +698,6 @@ function ProviderRow({
   const modelProvider = providerForModel(provider, effectiveModel);
   const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
   const status = testing ? "checking" : providerDisplayStatus(provider);
-  const tone = status === "checking" ? "info" : status === "ready" ? "success"
-    : provider.status === "error" ? "danger" : status === "check-required" ? "warning" : "neutral";
 
   const handleTest = async () => {
     setTesting(true);
@@ -710,7 +725,7 @@ function ProviderRow({
           <div className="text-base font-medium text-[var(--color-text)]">{provider.name}</div>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]" title={provider.isLocal ? undefined : providerDataLocationDetail(provider)}>{kind}</p>
         </div>
-        <Badge tone={tone}>{PROVIDER_STATUS_LABELS[status]}</Badge>
+        <Badge tone={PROVIDER_STATUS_TONES[status]}>{PROVIDER_STATUS_LABELS[status]}</Badge>
         {providerLocked && isActive ? <SetByItBadge /> : null}
         <label className="inline-flex items-center gap-2 text-sm text-[var(--color-text-soft)]">
           <input
