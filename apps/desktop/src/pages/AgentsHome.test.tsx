@@ -86,6 +86,18 @@ describe("Agent library recovery", () => {
     expect(checkForUpdatesNow).toHaveBeenCalledOnce();
     expect(await screen.findByText("About and updates")).toBeVisible();
   });
+
+  it("opens releases when the in-app updater is unavailable", async () => {
+    const agent = createMockAgent({ compatibility: { supported: false, minAppVersion: "9.0.0", appVersion: "0.8.1" } });
+    const bridge = makeMockBridge({
+      getUpdateChannel: vi.fn(async () => ({ channel: "stable" as const, unavailableReason: "linux" as const })),
+    }, createMockAppState({ installedAgents: [agent] }));
+    renderRoute(<Agents />, { path: "/agents/:slug", route: `/agents/${agent.slug}`, bridge });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+    expect(bridge.openExternal).toHaveBeenCalledWith("https://github.com/OpenAdminOS/OpenAdminOS/releases/latest");
+    expect(bridge.checkForUpdatesNow).not.toHaveBeenCalled();
+  });
 });
 
 describe("Schedules banners", () => {
