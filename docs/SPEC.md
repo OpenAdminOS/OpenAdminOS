@@ -1246,7 +1246,9 @@ panel closed, press the shortcut and click a highlighted element. The picker
 cancels after 20 seconds or when you press Escape. It uses an active macOS event
 tap with Accessibility to consume the selection click and Escape. If macOS
 withholds keyboard events from the tap, polling still cancels the picker but
-Escape can also reach the source app. No Input Monitoring permission is requested.
+Escape can also reach the source app. A tap registered for keyboard events gets
+one polling interval to consume Escape before polling cancels. No Input
+Monitoring permission is requested.
 
 Nova prefers selected text in the same focused window, then the element's
 Accessibility text, app name, role and up to three named parent roles. For an

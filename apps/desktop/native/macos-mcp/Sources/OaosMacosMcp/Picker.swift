@@ -25,7 +25,8 @@ final class Picker {
         let keyboardMask = (CGEventMask(1) << CGEventType.keyDown.rawValue) |
                            (CGEventMask(1) << CGEventType.keyUp.rawValue)
         // Active filtering uses Accessibility. Retain mouse selection if macOS refuses the keyboard mask.
-        guard let tap = eventTap(mask: mouseMask | keyboardMask) ?? eventTap(mask: mouseMask) else {
+        let keyboardTap = eventTap(mask: mouseMask | keyboardMask)
+        guard let tap = keyboardTap ?? eventTap(mask: mouseMask) else {
             throw Refusal("picker-input-unavailable", "Nova could not intercept the selection click. Check OpenAdminOS in Accessibility settings and try again.")
         }
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
@@ -44,6 +45,7 @@ final class Picker {
         var lastHit: ElementInspector.Hit?
         var refresh = clock.now
         var escapeReady = !CGEventSource.keyState(.combinedSessionState, key: 0x35)
+        var escapeWasDown = false
         while clock.now < deadline {
             if Task.isCancelled { return ["cancelled": true] }
             try checkSession()
@@ -58,7 +60,8 @@ final class Picker {
             }
             // macOS may accept a mixed mask but omit the keyboard events.
             let escape = CGEventSource.keyState(.combinedSessionState, key: 0x35)
-            if escape && escapeReady { return ["cancelled": true] }
+            if escape && escapeReady && (keyboardTap == nil || escapeWasDown) { return ["cancelled": true] }
+            escapeWasDown = escape && escapeReady
             escapeReady = escapeReady || !escape
             if let click {
                 guard let hit = try inspector.hit(at: click) else {
