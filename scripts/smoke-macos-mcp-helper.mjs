@@ -63,7 +63,7 @@ try {
   send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const result = await within(reply(2), 3000, "The helper did not list its tools within 3 seconds.");
   const toolNames = result.tools.map(({ name }) => name).sort();
-  assert.ok(!toolNames.includes("oaos/pick"), "The host-only picker must stay out of tools/list.");
+  assert.ok(!toolNames.some(name => name.startsWith("oaos/pick")), "The host-only picker must stay out of tools/list.");
   assert.deepEqual(toolNames, tools);
   async function tool(id, name, args, suppliedNonce, refusal) {
     send({ jsonrpc: "2.0", id, method: "tools/call", params: {
@@ -91,6 +91,11 @@ try {
   if (permissions.screenRecording === "denied") {
     await tool(6, "desktop_capture", { windowId: "1" }, nonce, "screen-recording-denied");
   }
+
+  send({ jsonrpc: "2.0", id: 7, method: "oaos/pick", params: { _meta: { oaosNonce: "bad-nonce" } } });
+  await within(reply(7, "bad-nonce"), 3000, "The helper did not refuse an unauthenticated pick.");
+  send({ jsonrpc: "2.0", id: 8, method: "oaos/pick", params: { timeoutMs: 0, _meta: { oaosNonce: nonce } } });
+  await within(reply(8, "invalid-arguments"), 3000, "The helper did not refuse an invalid timeout.");
 
   child.stdin.end();
   assert.equal(await within(exited, 3000, "The helper did not exit within 3 seconds of stdin closing."), 0);

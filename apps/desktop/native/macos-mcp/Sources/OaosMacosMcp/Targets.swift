@@ -220,13 +220,18 @@ final class AppCatalog {
 }
 
 extension Windows {
-    func window(at point: CGPoint) throws -> DesktopWindow? {
+    func pruneInspectionTargets() {
+        if let windows = rows([.optionAll, .excludeDesktopElements]) { retireMissing(from: windows) }
+    }
+
+    func window(at point: CGPoint, remember: Bool = true) throws -> DesktopWindow? {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         for row in rows(options) ?? [] {
             guard integer(row[kCGWindowOwnerPID as String]) != Int(getpid()),
                   integer(row[kCGWindowOwnerPID as String]) != Int(parentPid),
                   let target = inspect(row, visible: true), target.bounds.contains(point) else { continue }
-            return try rememberInspectionTarget(target)
+            guard target.available else { throw inspectionBlocked }
+            return remember ? try rememberInspectionTarget(target) : target
         }
         return nil
     }

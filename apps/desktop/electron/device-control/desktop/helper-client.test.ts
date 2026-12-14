@@ -7,7 +7,6 @@ import { DesktopMcpHelperClient } from "./helper-client.js";
 import { DESKTOP_TOOLS } from "./protocol.js";
 import { fakeDesktopOptions as options, startFakeDesktopHelper as start } from "./helper.fixture.js";
 
-
 test("sends hello and nonce, initializes, maps tool errors and reports events without key data", async () => {
   const { helper } = await start("normal", true);
   try {
@@ -67,4 +66,20 @@ test("reports unsupported platforms and a missing helper", async () => {
     code: "helper-missing",
     message: "The Windows MCP desktop helper is missing from this install. Reinstall OpenAdminOS.",
   });
+});
+
+test("cancels a private pick without stopping the helper and decodes the next pick", async () => {
+  const { helper, child } = await start("picker", false, "darwin");
+  try {
+    assert.ok(!helper.tools.some(tool => tool.name.startsWith("oaos/pick")));
+    const abort = new AbortController();
+    const picked = helper.pickElement(1000, abort.signal);
+    abort.abort();
+    assert.equal(await picked, undefined);
+    assert.equal(child.exitCode, null);
+    const next = await helper.pickElement(1000);
+    assert.equal(next?.appName, "Sample Notes");
+    assert.deepEqual(next?.clickPoint, { x: -0.5, y: 12.5 });
+    assert.deepEqual(next?.parents, [{ role: "AXWindow", name: "Notes" }]);
+  } finally { await helper.stop(); }
 });

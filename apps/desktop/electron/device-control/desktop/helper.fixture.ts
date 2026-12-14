@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { DesktopMcpHelperClient } from "./helper-client.js";
-import { DESKTOP_TOOLS } from "./protocol.js";
+import { DESKTOP_TOOLS, MACOS_INSPECTION_TOOLS } from "./protocol.js";
 
 const fakeHelper = String.raw`
 import assert from "node:assert/strict";
@@ -15,6 +15,8 @@ let phase = 0;
 let nonce;
 let reviewed = false;
 let snapshotCount = 0;
+let pickCount = 0;
+let pendingPick;
 let scenario = {};
 const lines = createInterface({ input: process.stdin });
 const send = (value) => console.log(JSON.stringify({ jsonrpc: "2.0", ...value }));
@@ -51,6 +53,26 @@ lines.on("line", (line) => {
     case "notifications/oaos/overlay":
     case "notifications/oaos/overlay-clear":
       if (mode === "session") process.send({ method: request.method, args: request.params });
+      break;
+    case "oaos/pick":
+      assert.equal(mode, "picker");
+      assert.equal(request.params._meta.oaosNonce, nonce);
+      if (++pickCount === 1) {
+        pendingPick = request.id;
+        break;
+      }
+      send({ id: request.id, result: { element: {
+        windowId: "5", role: "AXButton", appName: "Sample Notes", secure: false,
+        bounds: { left: -20, right: 20, top: 0, bottom: 40 },
+        windowBounds: { left: -220, right: 220, top: -50, bottom: 100 },
+        clickPoint: { x: -0.5, y: 12.5 }, parents: [{ role: "AXWindow", name: "Notes" }],
+      } } });
+      break;
+    case "notifications/oaos/pick-cancel":
+      assert.equal(request.params._meta.oaosNonce, nonce);
+      assert.ok(pendingPick);
+      send({ id: pendingPick, result: { cancelled: true } });
+      pendingPick = undefined;
       break;
     case "oaos/permissions":
       assert.equal(macos, true);
@@ -144,7 +166,7 @@ export async function startFakeDesktopHelper(mode: string, packaged = false, pla
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));
-      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(DESKTOP_TOOLS), mode, platform];
+      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(mode === "picker" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS), mode, platform];
       child = mode === "session"
         ? spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
         : spawn(process.execPath, args, { env });

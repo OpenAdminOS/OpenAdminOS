@@ -47,6 +47,13 @@ function record(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+function pickBounds(value: unknown): DesktopBounds | undefined {
+  const bounds = record(value);
+  if (!bounds || ![bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isSafeInteger)) return;
+  const rect = bounds as unknown as DesktopBounds;
+  if (rect.right > rect.left && rect.bottom > rect.top) return rect;
+}
+
 function readEvent(value: unknown): DesktopEvent | undefined {
   const event = record(value);
   switch (event?.type) {
@@ -208,23 +215,40 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     return data as unknown as DesktopToolResults[K];
   }
 
-  async pickElement(timeoutMs = 20_000): Promise<DesktopPickedElement | undefined> {
+  async pickElement(timeoutMs = 20_000, signal?: AbortSignal): Promise<DesktopPickedElement | undefined> {
     this.#requireInspector();
-    const result = record(await this.#request("oaos/pick", { timeoutMs, _meta: { oaosNonce: this.#nonce } }, timeoutMs + 4_000));
-    if (result?.cancelled === true) return undefined;
-    const element = record(result?.element);
-    const bounds = record(element?.bounds);
-    if (!element || typeof element.windowId !== "string" || typeof element.role !== "string" || !bounds ||
-        ![bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isSafeInteger) ||
-        (bounds.right as number) <= (bounds.left as number) || (bounds.bottom as number) <= (bounds.top as number)) {
-      throw badProtocol(this.name);
-    }
-    const optionalText = (key: string) => typeof element[key] === "string" ? element[key] as string : undefined;
-    return {
-      windowId: element.windowId, role: element.role, secure: element.secure === true,
-      bounds: bounds as unknown as DesktopBounds,
-      name: optionalText("name"), title: optionalText("title"), value: optionalText("value"),
+    if (signal?.aborted) return;
+    const meta = { _meta: { oaosNonce: this.#nonce } };
+    const cancel = () => {
+      if (!this.#failure) this.#notify("notifications/oaos/pick-cancel", meta);
     };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const result = record(await this.#request("oaos/pick", { timeoutMs, ...meta }, timeoutMs + 4_000));
+      if (result?.cancelled === true || signal?.aborted) return;
+      const element = record(result?.element);
+      const bounds = pickBounds(element?.bounds);
+      const windowBounds = pickBounds(element?.windowBounds);
+      const point = record(element?.clickPoint);
+      const parents = Array.isArray(element?.parents) ? element.parents.map(record) : undefined;
+      if (!element || typeof element.windowId !== "string" || typeof element.role !== "string" || typeof element.appName !== "string" ||
+          typeof point?.x !== "number" || typeof point.y !== "number" || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+          !bounds || !windowBounds || !parents || parents.length > 3 ||
+          !parents.every(parent => typeof parent?.role === "string" && typeof parent.name === "string")) {
+        this.#protocolFailed();
+        throw badProtocol(this.name);
+      }
+      const optionalText = (key: string) => typeof element[key] === "string" ? element[key] as string : undefined;
+      return {
+        windowId: element.windowId, role: element.role, secure: element.secure === true,
+        bounds, windowBounds, clickPoint: { x: point.x, y: point.y },
+        appName: element.appName, appBundlePath: optionalText("appBundlePath"),
+        parents: parents as DesktopPickedElement["parents"],
+        name: optionalText("name"), title: optionalText("title"), value: optionalText("value"),
+      };
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   async selectedText(windowId: string): Promise<string | undefined> {
@@ -233,7 +257,10 @@ export class DesktopMcpHelperClient extends EventEmitter<{
       name: "desktop_get_selection", arguments: { windowId }, _meta: { oaosNonce: this.#nonce },
     }));
     const data = record(result?.structuredContent);
-    if (!data || (data.text !== undefined && typeof data.text !== "string")) throw badProtocol(this.name);
+    if (!data || (data.text !== undefined && typeof data.text !== "string")) {
+      this.#protocolFailed();
+      throw badProtocol(this.name);
+    }
     return data.text;
   }
 

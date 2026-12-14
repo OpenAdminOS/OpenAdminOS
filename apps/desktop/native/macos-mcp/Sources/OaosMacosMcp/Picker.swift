@@ -7,6 +7,8 @@ final class Picker {
     private var mouseDown: CGPoint?
     private var click: CGPoint?
     private var tapDisabled = false
+    private var escaped = false
+    private var escapeHeld = false
 
     static func timeout(_ params: JSON) throws -> Int {
         guard let value = params["timeoutMs"] else { return 15_000 }
@@ -17,16 +19,13 @@ final class Picker {
     func run(inspecting inspector: ElementInspector, timeoutMs: Int, checkSession: () throws -> Void) async throws -> JSON {
         guard AXIsProcessTrusted() else { throw Refusal.accessibility }
         try checkSession()
-        let mask = (CGEventMask(1) << CGEventType.leftMouseDown.rawValue) |
-                   (CGEventMask(1) << CGEventType.leftMouseUp.rawValue)
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                          eventsOfInterest: mask, callback: { _, type, event, context in
-            guard let context else { return Unmanaged.passUnretained(event) }
-            let picker = Unmanaged<Picker>.fromOpaque(context).takeUnretainedValue()
-            let point = event.location
-            let swallow = MainActor.assumeIsolated { picker.handleMouse(type, at: point) }
-            return swallow ? nil : Unmanaged.passUnretained(event)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+        inspector.windows.pruneInspectionTargets()
+        let mouseMask = (CGEventMask(1) << CGEventType.leftMouseDown.rawValue) |
+                        (CGEventMask(1) << CGEventType.leftMouseUp.rawValue)
+        let keyboardMask = (CGEventMask(1) << CGEventType.keyDown.rawValue) |
+                           (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        // Active filtering uses Accessibility. Retain mouse selection if macOS refuses the keyboard mask.
+        guard let tap = eventTap(mask: mouseMask | keyboardMask) ?? eventTap(mask: mouseMask) else {
             throw Refusal("picker-input-unavailable", "Nova could not intercept the selection click. Check OpenAdminOS in Accessibility settings and try again.")
         }
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
@@ -46,19 +45,26 @@ final class Picker {
         var refresh = clock.now
         var escapeReady = !CGEventSource.keyState(.combinedSessionState, key: 0x35)
         while clock.now < deadline {
-            try Task.checkCancellation()
+            if Task.isCancelled { return ["cancelled": true] }
             try checkSession()
-            let escape = CGEventSource.keyState(.combinedSessionState, key: 0x35)
-            if escape && escapeReady { return ["cancelled": true] }
-            escapeReady = escapeReady || !escape
             if tapDisabled {
                 throw Refusal("picker-input-interrupted", "macOS interrupted element selection. Start the picker again.")
             }
+            if escaped {
+                overlay.hide()
+                if !escapeHeld { return ["cancelled": true] }
+                try? await Task.sleep(for: .milliseconds(24))
+                continue
+            }
+            // macOS may accept a mixed mask but omit the keyboard events.
+            let escape = CGEventSource.keyState(.combinedSessionState, key: 0x35)
+            if escape && escapeReady { return ["cancelled": true] }
+            escapeReady = escapeReady || !escape
             if let click {
                 guard let hit = try inspector.hit(at: click) else {
                     throw Refusal("no-element", "Point inside a visible app window and start the picker again.")
                 }
-                return ["element": inspector.payload(hit)]
+                return ["element": inspector.pickPayload(hit, at: click)]
             }
 
             if mouseDown == nil, let point = CGEvent(source: nil)?.location, point != lastPoint || clock.now >= refresh {
@@ -68,7 +74,7 @@ final class Picker {
                     lastHit = nil
                 }
                 do {
-                    lastHit = try inspector.hit(at: point, cached: lastHit)
+                    lastHit = try inspector.hit(at: point, cached: lastHit, remember: false)
                     if let hit = lastHit {
                         overlay.showHighlight(around: hit.bounds)
                     } else {
@@ -79,15 +85,31 @@ final class Picker {
                     overlay.hide()
                 }
             }
-            try await Task.sleep(for: .milliseconds(24))
+            try? await Task.sleep(for: .milliseconds(24))
         }
         return ["cancelled": true]
     }
 
-    private func handleMouse(_ type: CGEventType, at point: CGPoint) -> Bool {
+    private func eventTap(mask: CGEventMask) -> CFMachPort? {
+        CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                          eventsOfInterest: mask, callback: { _, type, event, context in
+            guard let context else { return Unmanaged.passUnretained(event) }
+            let picker = Unmanaged<Picker>.fromOpaque(context).takeUnretainedValue()
+            let swallow = MainActor.assumeIsolated { picker.handleInput(type, event: event) }
+            return swallow ? nil : Unmanaged.passUnretained(event)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func handleInput(_ type: CGEventType, event: CGEvent) -> Bool {
         switch type {
+        case .keyDown, .keyUp:
+            guard event.getIntegerValueField(.keyboardEventKeycode) == 0x35 else { return false }
+            escapeHeld = type == .keyDown
+            if escapeHeld { escaped = true }
+            return true
         case .leftMouseDown:
-            if click == nil, mouseDown == nil { mouseDown = point }
+            if escaped { return false }
+            if click == nil, mouseDown == nil { mouseDown = event.location }
             return true
         case .leftMouseUp:
             if let mouseDown {

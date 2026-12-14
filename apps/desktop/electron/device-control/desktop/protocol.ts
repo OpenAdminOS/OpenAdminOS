@@ -34,6 +34,11 @@ export interface DesktopRect { x: number; y: number; width: number; height: numb
 export interface DesktopPickedElement {
   windowId: string;
   bounds: DesktopBounds;
+  windowBounds: DesktopBounds;
+  clickPoint: { x: number; y: number };
+  appName: string;
+  appBundlePath?: string;
+  parents: { role: string; name: string }[];
   role: string;
   secure?: boolean;
   name?: string;
