@@ -12,13 +12,21 @@ export function anchoredNovaBounds(element: DesktopRect, workArea: DesktopRect):
   const width = Math.min(360, workArea.width);
   const height = Math.min(480, workArea.height);
   const x = Math.round(element.x + (element.width - width) / 2);
+  const bottom = workArea.y + workArea.height;
+  const elementBottom = element.y + element.height;
   const below = element.y + element.height + 8;
-  const y = below + height <= workArea.y + workArea.height ? below : element.y - height - 8;
+  const roomAbove = element.y - workArea.y;
+  const roomBelow = bottom - elementBottom;
+  const placeAbove = below + height > bottom && (roomAbove >= height + 8 || roomAbove > roomBelow);
+  const y = placeAbove ? element.y - height - 8 : below;
+  const room = placeAbove ? roomAbove : roomBelow;
+  // Give up at most the anchor gap to avoid covering a nearby element.
+  const fittedHeight = room >= height - 8 ? Math.min(height, room) : height;
   return {
     x: Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width)),
-    y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height)),
+    y: Math.max(workArea.y, Math.min(y, bottom - fittedHeight)),
     width,
-    height,
+    height: fittedHeight,
   };
 }
 

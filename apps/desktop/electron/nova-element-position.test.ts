@@ -15,6 +15,14 @@ test("flips above the element when the display has no room below", () => {
     { x: 100, y: 312, width: 360, height: 480 });
 });
 
+test("clamps below without covering the element when there is more room below", () => {
+  const area = { x: 0, y: 37, width: 1512, height: 870 };
+  const element = { x: 360, y: 400, width: 200, height: 30 };
+  const bounds = anchoredNovaBounds(element, area);
+  assert.ok(bounds.y >= element.y + element.height);
+  assert.equal(bounds.y + bounds.height, area.y + area.height);
+});
+
 test("clamps the panel at both edges of an offset display and fits small work areas", () => {
   const area = { x: 1200, y: 25, width: 800, height: 600 };
   assert.deepEqual(anchoredNovaBounds({ x: 1960, y: 600, width: 40, height: 20 }, area),

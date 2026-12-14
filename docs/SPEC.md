@@ -1258,9 +1258,10 @@ whole-window hit. Nova refuses secure fields, blocked apps and captures that
 fail the desktop capture safety checks. Both the Screen questions setting
 and managed screen and macOS desktop policies apply.
 
-The panel opens without activating the app. It anchors below the element or
-above it if there is no room, within the work area of the display containing
-the element's center. The preview shows the source app name, its macOS icon
+The panel opens without activating the app. It prefers to anchor below the
+element. If it cannot fit there, it uses the space above when the panel fits
+or that side offers more room, and clamps to the available work area on the
+display containing the element's center. The preview shows the source app name, its macOS icon
 when available, and the context source.
 Each share uses the existing editable preview and provider consent. Hiding or
 closing the panel discards its pending preview. The
