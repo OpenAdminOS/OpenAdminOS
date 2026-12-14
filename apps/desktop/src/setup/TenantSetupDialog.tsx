@@ -332,9 +332,15 @@ function PermissionsStep({
   const [servicesExpanded, setServicesExpanded] = useState(false);
   const showPicker = !summarizePickedServices || servicesExpanded;
   const summaryServices = servicesOfParts(selectedPartList).map((service) => service.title).join(", ");
+  const loadingScopes = scopes === null && !scopesError;
+  const summaryCount = loadingScopes
+    ? "Loading requested permissions…"
+    : `${selectedScopeCount} read-only permission${selectedScopeCount === 1 ? "" : "s"}`;
   const servicesSummary = summarizePickedServices ? (
     <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-[var(--color-text-soft)]">
-      <span>{summaryServices ? `${summaryServices} · ${selectedScopeCount} read-only permissions` : "No services selected"}</span>
+      <span role={loadingScopes ? "status" : undefined}>
+        {summaryServices ? `${summaryServices} · ${summaryCount}` : "No services selected"}
+      </span>
       <button type="button" className="rounded-sm underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]" aria-expanded={servicesExpanded} onClick={() => setServicesExpanded(!servicesExpanded)}>
         {servicesExpanded ? "Hide service picker" : "Change"}
       </button>
@@ -754,7 +760,7 @@ function PermissionsStep({
             </div>
 
             <div className="mt-3 space-y-2">
-              {scopes === null && !scopesError && (
+              {loadingScopes && !summarizePickedServices && (
                 <div role="status" className="rounded-xl bg-[var(--color-bg-raised)] px-4 py-5 text-sm text-[var(--color-text-muted)] ring-1 ring-[var(--color-border-soft)]">
                   Loading requested permissions…
                 </div>

@@ -244,6 +244,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
     attemptIdRef.current += 1;
     onConnectedRef.current = undefined;
     setOpen(false);
+    setOpenOptions(undefined);
     setIntent(null);
     setError(null);
     clearPendingIntent();
@@ -268,6 +269,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
         onConnectedRef.current = undefined;
         setConnectedTenant(tenant);
         setOpen(false);
+        setOpenOptions(undefined);
         onConnected(tenant);
         return;
       }

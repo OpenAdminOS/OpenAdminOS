@@ -776,6 +776,55 @@ describe("contextual tenant setup", () => {
     expect(connectTenant.mock.calls[0]?.[0]).not.toHaveProperty("appRegistration");
   });
 
+  it("announces loading permissions in the collapsed service summary", async () => {
+    const user = userEvent.setup();
+    const emptyState = createMockAppState({ tenants: [], activeTenantId: undefined });
+    renderSetup(makeMockBridge({
+      getRequestedScopes: vi.fn(() => new Promise<never>(() => undefined)),
+    }, emptyState));
+
+    await user.click(await screen.findByRole("button", { name: "Connect with Intune summary" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("status")).toHaveTextContent("Intune · Loading requested permissions…");
+    expect(dialog.getByRole("button", { name: "Change" })).toHaveAttribute("aria-expanded", "false");
+    expect(dialog.queryByText(/0 read-only permissions/)).not.toBeInTheDocument();
+  });
+
+  it("uses the singular label for one requested permission in the service summary", async () => {
+    const user = userEvent.setup();
+    const emptyState = createMockAppState({ tenants: [], activeTenantId: undefined });
+    renderSetup(makeMockBridge({
+      getRequestedScopes: vi.fn(async () => [
+        { service: "intune" as const, partId: "intune.devices", name: "Device.Read.All", mode: "read" as const, rationale: "Read devices" },
+      ]),
+    }, emptyState));
+
+    await user.click(await screen.findByRole("button", { name: "Connect with Intune summary" }));
+    expect(await screen.findByText("Intune · 1 read-only permission")).toBeInTheDocument();
+  });
+
+  it("opens generic setup with an unchosen app and the full picker after cancelling a guided setup", async () => {
+    const user = userEvent.setup();
+    const emptyState = createMockAppState({ tenants: [], activeTenantId: undefined });
+    renderSetup(makeMockBridge({}, emptyState));
+
+    for (const entry of ["Connect tenant", "Connect Intune devices"]) {
+      await user.click(await screen.findByRole("button", { name: "Connect with Intune summary" }));
+      expect(await screen.findByRole("radio", { name: "OpenAdminOS app" })).toBeChecked();
+      expect(screen.getByRole("button", { name: "Change" })).toHaveAttribute("aria-expanded", "false");
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+      await user.click(await screen.findByRole("button", { name: entry }));
+      await screen.findByRole("checkbox", { name: "Intune" });
+      expectUnchosenSignIn();
+      for (const service of ["Entra", "Defender"]) {
+        expect(screen.getByRole("checkbox", { name: service })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole("button", { name: "Change" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+  });
+
   it("opens with the own registration chosen from an own-registration entry point", async () => {
     const user = userEvent.setup();
     const emptyState = createMockAppState({ tenants: [], activeTenantId: undefined });
@@ -899,6 +948,9 @@ function SetupEntryPoints() {
       <Button onClick={() => openSetup()}>Connect tenant</Button>
       <Button onClick={() => openOwnRegistration()}>{OWN_REGISTRATION_ENTRY}</Button>
       <Button onClick={() => openSetupForParts(["intune.devices"])}>Connect Intune devices</Button>
+      <Button onClick={() => openSetupForParts(["intune.devices"], { initialApp: "openadminos", summarizePickedServices: true })}>
+        Connect with Intune summary
+      </Button>
     </div>
   );
 }

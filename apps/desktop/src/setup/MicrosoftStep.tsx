@@ -90,9 +90,19 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requested, tenant, connected]);
 
+  const activeTenantId = activeTenant?.id;
+  useEffect(() => {
+    if (!activeTenantId) {
+      setConnected(false);
+      setConfirmDisconnect(false);
+    }
+    setWrongOrganization(false);
+  }, [activeTenantId]);
+
+  const hasConnectedTenant = Boolean(connectedTenant);
   useEffect(() => {
     headingRef.current?.focus();
-  }, [connected]);
+  }, [hasConnectedTenant]);
 
   const toggle = (id: ServiceId) => {
     if (connectedTenant || connectedIds.has(id)) return;

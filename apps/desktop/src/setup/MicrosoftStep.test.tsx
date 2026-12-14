@@ -202,7 +202,46 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     await user.click(screen.getByRole("menuitemradio", { name: new RegExp(other.displayName) }));
     expect(setActiveOrganization).toHaveBeenCalledOnce();
     expect(await screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.connectedTitle(other.displayName) })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Wrong organization?" })).toHaveAttribute("aria-expanded", "false");
     expect(bridge.disconnectTenant).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnect", "switch to No organization"])("resets recovery and focuses the heading after %s and reconnect", async (action) => {
+    const user = userEvent.setup();
+    const tenant = intuneTenant();
+    const connected = createMockAppState({ tenants: [tenant], activeTenantId: tenant.id });
+    const bridge = bridgeFor(fresh(), {
+      connectTenant: vi.fn(async () => connected),
+      disconnectTenant: vi.fn(async () => fresh()),
+      setActiveOrganization: vi.fn(async () => ({ ...connected, activeTenantId: undefined })),
+    });
+    renderGate(bridge);
+    await toMicrosoftStep(user);
+    await user.click(service("Intune"));
+
+    async function signIn() {
+      await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.signIn }));
+      await user.click(await screen.findByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
+      return screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.connectedTitle(tenant.displayName) });
+    }
+
+    await signIn();
+    await user.click(screen.getByRole("button", { name: "Wrong organization?" }));
+    if (action === "disconnect") {
+      await user.click(screen.getByRole("button", { name: "Disconnect" }));
+      const confirmation = within(await screen.findByRole("dialog"));
+      await user.click(confirmation.getByRole("checkbox"));
+      await user.click(confirmation.getByRole("button", { name: "Disconnect and delete local data" }));
+    } else {
+      await user.click(screen.getByRole("button", { name: "Choose another organization" }));
+      await user.click(screen.getByRole("menuitemradio", { name: /^No organization/ }));
+    }
+
+    await screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.title });
+    const heading = await signIn();
+    expect(screen.getByRole("button", { name: "Wrong organization?" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+    expect(heading).toHaveFocus();
   });
 
   it("offers the consent request for the attempted services and displays it if copying fails", async () => {
