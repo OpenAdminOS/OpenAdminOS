@@ -422,12 +422,13 @@ export function humanizeMsalError(
   }
   if (
     hasAadstsCode(lower, "65001") ||
+    hasAadstsCode(lower, "90094") ||
     lower.includes("consent") ||
     lower.includes("requires admin")
   ) {
     return app.custom
-      ? `Admin consent has not been granted for ${app.name}. In Entra, open the registration, go to API permissions, and select Grant admin consent. Or create a new registration with the setup script in the connect dialog. Then try again.`
-      : `Admin consent is required for ${app.name} in this tenant. Have a Global Administrator sign in once and approve the requested permissions, then try again.`;
+      ? `Admin consent has not been granted for ${app.name}. An admin with at least the Cloud Application Administrator role can open the registration in Entra, go to API permissions, and select Grant admin consent. You can also create a registration with the setup script in the connect dialog. Then try again.`
+      : `Admin consent is required for ${app.name} in this tenant. Ask an admin with at least the Cloud Application Administrator role to approve the requested permissions, then try again.`;
   }
   if (hasAadstsCode(lower, "50020") || lower.includes("user account") || lower.includes("not exist")) {
     return "That account doesn't exist in this tenant. Pick a directory account during sign-in instead of a personal Microsoft account.";
