@@ -148,6 +148,18 @@ test("screen handler rejects untrusted senders, wrong IDs, expired previews and 
   assert.deepEqual(f.events, []);
 });
 
+test("discarding a hidden or closed owner's preview allows another capture immediately", async () => {
+  const f = handlerFixture(true);
+  const first = await f.capture();
+  f.handler.discardOwner(f.sender.id + 1);
+  await assert.rejects(f.capture(), /Discard or finish/);
+  f.handler.discardOwner(f.sender.id);
+  const next = await f.capture();
+  assert.notEqual(next.id, first.id);
+  await assert.rejects(f.send(first.id), /unavailable/);
+  assert.equal((await f.send(next.id)).status, "answered");
+});
+
 test("screen handler checks consent, exact byte limits and audit before completion, keeping failed previews", async () => {
   const f = handlerFixture();
   const preview = await f.capture();

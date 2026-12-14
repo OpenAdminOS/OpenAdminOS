@@ -6559,12 +6559,13 @@ let novaStartupNotification: Notification | undefined;
 let novaRegistrationRevision = 0;
 const novaWindowSession = new NovaWindowSession();
 type NovaElementPreview = Extract<import("@openadminos/agent-sdk").NovaScreenResponse, { status: "preview" }>;
-let novaElementPreview: { data: NovaElementPreview; discard: () => void } | undefined;
+let novaElementPreview: NovaElementPreview | undefined;
+let discardNovaScreenOwner: ((ownerId: number) => void) | undefined;
 let novaBubbleAnchored = false;
 
 function sendNovaElementPreview() {
   if (!novaBubbleReady || !novaBubble?.isVisible() || !novaElementPreview) return;
-  novaBubble.webContents.send("openadminos:app-state-changed", { reason: "nova-element-preview", novaElementPreview: novaElementPreview.data });
+  novaBubble.webContents.send("openadminos:app-state-changed", { reason: "nova-element-preview", novaElementPreview });
   novaElementPreview = undefined;
 }
 
@@ -6574,7 +6575,7 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 
 function hideNovaBubble() {
   novaBubbleTogglePending = false;
-  novaElementPreview?.discard();
+  if (novaBubble && !novaBubble.isDestroyed()) discardNovaScreenOwner?.(novaBubble.webContents.id);
   novaElementPreview = undefined;
   sendNovaWindowEvent(novaBubble, "nova-bubble-hidden");
   novaBubble?.hide();
@@ -6626,9 +6627,9 @@ async function ensureNovaBubble(bounds: DesktopRect) {
     }, 300);
   });
   bubble.on("closed", () => {
+    discardNovaScreenOwner?.(id);
     novaBubble = undefined;
     novaBubbleReady = false;
-    novaElementPreview?.discard();
     novaElementPreview = undefined;
   });
   if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
@@ -7799,6 +7800,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
     "native", "apple-foundation-helper", "openadminos-apple-foundation-helper");
   const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, appleScreenHelper));
+  discardNovaScreenOwner = novaScreen.discardOwner;
   async function pickerPolicy(local: boolean) {
     const [policy, profile] = await Promise.all([
       readDevicePolicy().catch(() => { throw new Error("Nova could not read the IT policy. Check Managed policy in Settings, then retry."); }),
@@ -7841,6 +7843,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
           throw new Error("Nova could not open the floating panel. Start the element picker again.");
         });
         const owner = bubble.webContents;
+        const ownerId = owner.id;
         let anchor: DesktopRect | undefined;
         let blockedApps: readonly string[] = [];
         let policyKey: string | undefined;
@@ -7870,12 +7873,12 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
           notify("Allow OpenAdminOS in System Settings, Privacy and Security, Screen Recording, then restart and try again.");
         }
         if (result.status !== "preview") return;
-        discard = () => { void novaScreen(owner, { action: "discard", id: result.id }).catch(() => {}); };
+        discard = () => novaScreen.discardOwner(ownerId);
         if (!anchor || bubble.isDestroyed() || abort.signal.aborted) return;
         // The helper and Electron both use macOS global points here. OCR dimensions are pixels.
         const target = screen.getDisplayNearestPoint(elementCenter(anchor));
         bubble.setBounds(anchoredNovaBounds(anchor, target.workArea));
-        novaElementPreview = { data: result, discard };
+        novaElementPreview = result;
         bubble.showInactive();
         if (!app.isPackaged && pickedAt !== undefined && result.element) {
           console.info("[nova-picker]", JSON.stringify({ app: result.element.appName, contextSource: result.element.contextSource,

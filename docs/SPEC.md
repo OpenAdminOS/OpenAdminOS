@@ -1260,7 +1260,8 @@ The panel opens without activating the app. It anchors below the element or
 above it if there is no room, within the work area of the display containing
 the element's center. The preview shows the source app name, its macOS icon
 when available, and the context source.
-Each share uses the existing editable preview and provider consent. The
+Each share uses the existing editable preview and provider consent. Hiding or
+closing the panel discards its pending preview. The
 local audit records which extraction source was used. When Nova answers, the
 bubble continues through normal Nova chat using the question and answer as
 reference history. Without an organization, Nova uses that history only when

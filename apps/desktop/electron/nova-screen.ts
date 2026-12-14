@@ -21,6 +21,7 @@ type SourceCheck = (local: boolean) => Promise<void>;
 
 export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () => (BrowserWindow | null | undefined)[], capture: ScreenCapture, now = Date.now) {
   const pending = new Map<number, { id: string; scope: string; region: { width: number; height: number }; engine: string; needsConsent: boolean; expires: number; contextSource?: NovaScreenContextSource; checkSource?: SourceCheck }>();
+  const discardOwner = (ownerId: number) => { pending.delete(ownerId); };
   let selecting = false;
   const sending = new Set<number>();
   async function settings() {
@@ -36,7 +37,7 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
     return { provider, model, endpoint, local, destination: screenDestination(provider, model),
       scope: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint, local]) };
   }
-  return async (sender: WebContents, request: NovaScreenRequest, source?: ScreenCapture["capture"], checkSource?: SourceCheck): Promise<NovaScreenResponse> => {
+  async function handle(sender: WebContents, request: NovaScreenRequest, source?: ScreenCapture["capture"], checkSource?: SourceCheck): Promise<NovaScreenResponse> {
     if (!windows().some(window => window && !window.isDestroyed() && window.webContents === sender)) throw new Error("Open Nova to ask a screen question.");
     const owner = sender.id;
     switch (request?.action) {
@@ -54,7 +55,7 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
           throw new Error("Discard or finish the current preview before selecting another area.");
         selecting = true;
         const controller = new AbortController();
-        const destroyed = () => { controller.abort(); pending.delete(owner); };
+        const destroyed = () => { controller.abort(); discardOwner(owner); };
         sender.once("destroyed", destroyed);
         try {
           const current = await settings();
@@ -116,5 +117,6 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
       }
       default: throw new Error("Open Nova and start a new screen question.");
     }
-  };
+  }
+  return Object.assign(handle, { discardOwner });
 }
