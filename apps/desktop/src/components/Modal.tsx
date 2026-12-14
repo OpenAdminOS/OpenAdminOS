@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { createContext, useContext, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { COMMON_COPY } from "../copy";
@@ -26,6 +26,7 @@ export function Modal({
   closeOnScrim = true,
   ariaLabel,
   ariaDescribedBy,
+  returnFocusTo,
 }: {
   open: boolean;
   onClose: () => void;
@@ -35,6 +36,7 @@ export function Modal({
   ariaLabel?: string;
   /** The id of the element that describes the dialog, such as what blocks it. */
   ariaDescribedBy?: string;
+  returnFocusTo?: RefObject<HTMLElement | null>;
 }) {
   const overlayId = useId();
   const headingId = useId();
@@ -68,9 +70,9 @@ export function Modal({
     return () => {
       window.cancelAnimationFrame(frame);
       unregister();
-      returnFocusRef.current?.focus();
+      (returnFocusTo?.current ?? returnFocusRef.current)?.focus();
     };
-  }, [open, overlayId]);
+  }, [open, overlayId, returnFocusTo]);
 
   if (!open) return null;
 

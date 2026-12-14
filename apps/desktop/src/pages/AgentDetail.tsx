@@ -1,5 +1,5 @@
 import { agentSettingError, isRemoteBackedModel, providerForModel, settingValues, type AgentSettingsPrecheck } from "@openadminos/agent-sdk";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ServiceMark } from "../components/ServiceMark";
 import { ProviderLogo } from "../components/ProviderLogo";
 import { Select } from "../components/Select";
@@ -8,7 +8,7 @@ import { Card } from "../components/Card";
 import { Pill } from "../components/Pill";
 import { AgentScheduleCard } from "../components/AgentScheduleCard";
 import { InvalidAgentNotice } from "../components/InvalidAgentNotice";
-import { AGENT_COPY, PROVIDER_TOOL_NAMES, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
+import { AGENT_COPY, COMMON_COPY, PROVIDER_TOOL_NAMES, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
 import { MODEL_FIT_COPY } from "../copy/model-fit";
 import { modelFitModelName } from "../components/ModelFitNotice";
 import { hostedModelFitModel, isListedHostedModel, isPlaceholderModel, onDeviceRerunProvider } from "../shared/model-fit";
@@ -204,8 +204,10 @@ export default function AgentDetail({
   const organizationId = activeOrganizationOf(state)?.id ?? null;
   const [pendingRun, setPendingRun] = useState<PendingRun | null>(null);
   const pendingRunChoice = pendingRun && pendingRun.slug === slug && pendingRun.organizationId === organizationId ? pendingRun : null;
+  const reviewOpener = useRef<HTMLElement | null>(null);
   const [choosingOrganization, setChoosingOrganization] = useState(false);
-  const [providerFix, setProviderFix] = useState<{ returnWhenReady: boolean } | null>(null);
+  const [connectingOrganization, setConnectingOrganization] = useState(false);
+  const [providerFix, setProviderFix] = useState<{ blockedProviderId?: ProviderId } | null>(null);
   const [accessFix, setAccessFix] = useState<{ serviceIds: ServiceId[]; partIds: string[] } | null>(null);
   useEffect(() => {
     if (!pendingRun || pendingRunChoice) return;
@@ -217,11 +219,13 @@ export default function AgentDetail({
     setProviderFix(null);
     setAccessFix(null);
     setChoosingOrganization(false);
+    setConnectingOrganization(false);
     setConfigureOpen(false);
     setConfigureField(undefined);
   }, [organizationId, pendingRun, pendingRunChoice, toast]);
   const consumedStartRunOnOpen = useRef<string | undefined>(undefined);
   const resumedIntentRef = useRef<string | null>(null);
+  const clearingResumedIntent = useRef<string | null>(null);
   const pendingDeliverySaves = useRef(new Set<Promise<void>>());
   const [pendingDeliverySaveCount, setPendingDeliverySaveCount] = useState(0);
   const activeTenant = state.activeTenantId
@@ -235,6 +239,7 @@ export default function AgentDetail({
   const pendingTenant = pendingRunChoice?.tenantId
     ? state.tenants.find((tenant) => tenant.id === pendingRunChoice.tenantId)
     : activeTenant;
+  const organizationInactive = Boolean(pendingRunChoice?.tenantId && pendingRunChoice.tenantId !== state.activeTenantId);
   const pendingProviderId = pendingRunChoice?.providerId ?? state.activeProviderId;
   const pendingEndpoint = state.providers.find(
     (provider) => provider.id === pendingProviderId,
@@ -277,14 +282,21 @@ export default function AgentDetail({
     }
   };
 
-  const providerReady = Boolean(
-    pendingProvider &&
-    isProviderImplemented(pendingProvider.id) &&
-    (pendingProvider.status === "connected" || (pendingProvider.id === "azure-openai" && pendingProvider.status === "available")),
-  );
+  const providerReady = isRunProviderReady(pendingProvider);
+  const blockedProvider = state.providers.find(provider => provider.id === providerFix?.blockedProviderId);
   useEffect(() => {
-    if (providerFix?.returnWhenReady && providerReady) setProviderFix(null);
-  }, [providerFix, providerReady]);
+    if (isRunProviderReady(blockedProvider)) setProviderFix(null);
+  }, [blockedProvider]);
+
+  const applyProviderSelection = (providerId: ProviderId, model?: string | null) => {
+    setPendingRun(current => current && !current.runForRealOfRunId ? {
+      ...current,
+      providerId,
+      model: model ?? undefined,
+      expectedProviderDestination: undefined,
+      destinationFailed: undefined,
+    } : current);
+  };
 
   const queueRunPreflight = useCallback((choice: RunChoice = {}) => {
     if (!agent) return;
@@ -294,16 +306,19 @@ export default function AgentDetail({
       organizationId,
       settings: state.runs.find(run => run.id === choice.runForRealOfRunId)?.inputSettings ?? agent.settings ?? null,
     };
+    reviewOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setRunError(null);
     setPendingRun(reviewed);
-    // Keep the destination shown when a model-fit review opens.
-    if ((reviewed.modelFit || reviewed.safeguards) && reviewed.providerId) {
-      const read = window.openAdminOS?.getProviderDestination?.(reviewed.providerId);
-      void (read ?? Promise.reject(new Error("unavailable")))
-        .then(destination => setPendingRun(current => current === reviewed ? { ...reviewed, expectedProviderDestination: destination } : current))
-        .catch(() => setPendingRun(current => current === reviewed ? { ...reviewed, destinationFailed: true } : current));
-    }
   }, [agent, organizationId, state.runs]);
+
+  useEffect(() => {
+    const reviewed = pendingRunChoice;
+    if (!pendingFitLike || !reviewed || reviewed.expectedProviderDestination || reviewed.destinationFailed) return;
+    const read = window.openAdminOS?.getProviderDestination?.(pendingProviderId);
+    void (read ?? Promise.reject(new Error("unavailable")))
+      .then(destination => setPendingRun(current => current === reviewed ? { ...reviewed, expectedProviderDestination: destination } : current))
+      .catch(() => setPendingRun(current => current === reviewed ? { ...reviewed, destinationFailed: true } : current));
+  }, [pendingFitLike, pendingProviderId, pendingRunChoice]);
 
   const trackDeliverySave = (save: Promise<void>): Promise<void> => {
     const tracked = save.finally(() => {
@@ -324,6 +339,10 @@ export default function AgentDetail({
   useEffect(() => {
     if (!startRunOnOpen || consumedStartRunOnOpen.current === location.key || !agent) return;
     consumedStartRunOnOpen.current = location.key;
+    if (clearingResumedIntent.current === location.pathname && !location.state) {
+      clearingResumedIntent.current = null;
+      return;
+    }
     // A run resumed from setup opens its own review below; an empty review here
     // could open setup again with an ordinary provider picker.
     const resumed = (location.state as { resumePendingIntent?: PendingIntent } | null)?.resumePendingIntent;
@@ -331,7 +350,7 @@ export default function AgentDetail({
     // Run again passes the original run's provider and model.
     const runChoice = (location.state as { runChoice?: RerunChoice } | null)?.runChoice;
     queueRunPreflight(runChoice);
-  }, [agent, location.key, location.state, queueRunPreflight, startRunOnOpen]);
+  }, [agent, location.key, location.pathname, location.state, queueRunPreflight, startRunOnOpen]);
 
   useEffect(() => {
     const routeState = location.state as { resumePendingIntent?: PendingIntent } | null;
@@ -344,11 +363,20 @@ export default function AgentDetail({
       return;
     }
     resumedIntentRef.current = resumed.createdAt;
-
+    clearingResumedIntent.current = startRunOnOpen ? location.pathname : null;
+    navigate(location.pathname, { replace: true, state: null });
+    const restoredTenantId = resumed.tenantId
+      ? resumed.undoRunId || state.tenants.some(tenant => tenant.id === resumed.tenantId)
+        ? resumed.tenantId
+        : state.activeTenantId
+      : undefined;
+    if (resumed.tenantId && restoredTenantId !== resumed.tenantId && activeTenant) {
+      toast.info(`The original tenant is no longer connected. Review this run against ${activeTenant.displayName}.`);
+    }
     queueRunPreflight({
       ...(resumed.dryRun ? { dryRun: true } : {}),
       ...(resumed.runForRealOfRunId ? { runForRealOfRunId: resumed.runForRealOfRunId } : {}),
-      ...(resumed.tenantId ? { tenantId: resumed.tenantId } : {}),
+      ...(restoredTenantId ? { tenantId: restoredTenantId } : {}),
       ...(resumed.providerId ? { providerId: resumed.providerId } : {}),
       ...(resumed.model ? { model: resumed.model } : {}),
       ...(resumed.retryOfRunId ? { retryOfRunId: resumed.retryOfRunId } : {}),
@@ -357,7 +385,8 @@ export default function AgentDetail({
       ...(resumed.safeguards ? { safeguards: resumed.safeguards } : {}),
     });
   }, [
-    agent, location.state, queueRunPreflight,
+    activeTenant, agent, location.pathname, location.state, navigate, queueRunPreflight,
+    startRunOnOpen, state.activeTenantId, state.tenants, toast,
   ]);
 
   const reviewAndApplyUpdate = async () => {
@@ -609,6 +638,12 @@ export default function AgentDetail({
   const organizations = resolveOrganizations(state);
   const needs = agentNeeds(agent, activeTenant, organizations.length > 0);
   const reviewAfterInstall = installedFromReview === slug;
+  const rebindReviewOrganization = (nextOrganizationId: string | null, tenantId?: string) => {
+    setPendingRun(current => current && current.slug === slug && current.organizationId === organizationId &&
+      (!current.tenantId || current.tenantId === tenantId)
+      ? { ...current, organizationId: nextOrganizationId }
+      : current);
+  };
   const fixServiceAccess = () => {
     const serviceIds = agentServiceIds(agent);
     const granted = pendingTenant ? availableScopeSet(pendingTenant) : new Set<string>();
@@ -621,7 +656,14 @@ export default function AgentDetail({
     if (pendingTenant) {
       setAccessFix({ serviceIds: [...new Set([...unconnected, ...parts.map(part => part.service)])], partIds });
     } else {
-      openSetupForParts(partIds);
+      setConnectingOrganization(true);
+      openSetupForParts(partIds, {
+        onConnected: (tenant, connectedOrganizationId) => {
+          rebindReviewOrganization(connectedOrganizationId, tenant.id);
+          setConnectingOrganization(false);
+        },
+        onClose: () => setConnectingOrganization(false),
+      });
     }
   };
   return (
@@ -637,13 +679,17 @@ export default function AgentDetail({
                 variant={dryRunFirst ? "primary" : "secondary"}
                 size="sm"
                 disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)}
-                onClick={() => queueRunPreflight({ dryRun: true })}
+                onClick={() => {
+                  setInstalledFromReview(undefined);
+                  queueRunPreflight({ dryRun: true });
+                }}
               >
                 Dry run
               </Button>
             ) : null}
             {reviewAfterInstall && agent.mode === "write" && (
-              <Button variant="secondary" size="sm" onClick={() => {
+              <Button variant="secondary" size="sm"
+                disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)} onClick={() => {
                 setInstalledFromReview(undefined);
                 queueRunPreflight();
               }}>Review and run</Button>
@@ -1182,7 +1228,8 @@ export default function AgentDetail({
       />
       {agent && (
         <RunPreflightModal
-          open={pendingRunChoice !== null && !configureOpen && !accessFix && !providerFix && !choosingOrganization}
+          open={pendingRunChoice !== null && !configureOpen && !accessFix && !providerFix && !choosingOrganization && !connectingOrganization}
+          returnFocusTo={reviewOpener}
           dryRun={pendingRunChoice?.dryRun === true}
           agent={agent}
           settingsCheckSlug={preview?.settingsPrecheck && !pendingRunChoice?.undoRunId ? agent.slug : undefined}
@@ -1199,7 +1246,7 @@ export default function AgentDetail({
           onDeviceModelMissing={onDeviceModelMissing}
           requestedScopes={requestedScopes}
           organizationName={organizationForTenant(resolveOrganizations(state), pendingTenant?.id)?.name}
-          organizationInactive={Boolean(pendingRunChoice?.tenantId && pendingRunChoice.tenantId !== state.activeTenantId)}
+          organizationInactive={organizationInactive}
           hasOrganizations={organizations.length > 0}
           model={pendingModel}
           modelLabel={pendingModel ? providerModelLabel(pendingProvider, pendingModel) : undefined}
@@ -1225,7 +1272,7 @@ export default function AgentDetail({
           startError={runError}
           onOpenProviderSettings={() => {
             setRunError(null);
-            setProviderFix({ returnWhenReady: !providerReady });
+            setProviderFix(providerReady ? {} : { blockedProviderId: pendingProviderId });
           }}
           onConnect={fixServiceAccess}
           onChooseOrganization={() => setChoosingOrganization(true)}
@@ -1243,7 +1290,12 @@ export default function AgentDetail({
           <div className="min-h-0 space-y-3 overflow-y-auto p-6">
             {organizations.map(organization => (
               <Button key={organization.id} disabled={organization.id === organizationId} variant="secondary"
-                onClick={() => void setActiveOrganization(organization.id).catch(error => toast.error(String(error)))}>
+                onClick={() => void setActiveOrganization(organization.id, activatedId => {
+                  if (activatedId === organization.id) {
+                    rebindReviewOrganization(activatedId, organization.connections.microsoft365?.tenantId);
+                    setChoosingOrganization(false);
+                  }
+                }).catch(error => toast.error(error instanceof Error ? error.message : String(error)))}>
                 {organization.name}
               </Button>
             ))}
@@ -1255,7 +1307,7 @@ export default function AgentDetail({
           <ModalHeader title="Provider settings" onClose={() => setProviderFix(null)} />
           <div className="min-h-0 overflow-y-auto p-6">
             <Suspense fallback={<p role="status">Loading providers…</p>}>
-              <RunProviderSettings />
+              <RunProviderSettings onSelection={applyProviderSelection} />
             </Suspense>
           </div>
           <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--color-border-soft)] px-6 py-4">
@@ -2986,9 +3038,15 @@ export interface RerunChoice {
   safeguards?: { onDevice: boolean };
 }
 
+function isRunProviderReady(provider: ProviderSummary | undefined): boolean {
+  return Boolean(provider && isProviderImplemented(provider.id) &&
+    (provider.status === "connected" || (provider.id === "azure-openai" && provider.status === "available")));
+}
+
 function RunPreflightModal({
   dryRun,
   open,
+  returnFocusTo,
   agent,
   activeTenant,
   providerName,
@@ -3019,6 +3077,7 @@ function RunPreflightModal({
   settingsCheckValues,
   onFixSettings,
 }: {
+  returnFocusTo: RefObject<HTMLElement | null>;
   settingsCheckSlug?: string;
   settingsCheckLoading?: boolean;
   settingsCheckValues?: Record<string, unknown> | null;
@@ -3107,6 +3166,15 @@ function RunPreflightModal({
     return () => { cancelled = true; };
   }, [open, canStart, settingsCheckSlug, tenantId, settingsCheckValues, checkRetry]);
   const settingsCanStart = !settingsCheckLoading && (!settingsCheckSlug || check?.ok === true);
+  const reviewBody = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open || !check) return;
+    const dialog = reviewBody.current?.closest("[role=dialog]");
+    const focused = document.activeElement;
+    if (focused === dialog || focused === dialog?.querySelector(`button[aria-label="${COMMON_COPY.actions.close}"]`)) {
+      reviewBody.current?.querySelector<HTMLButtonElement>("[data-autofocus]:not([disabled])")?.focus();
+    }
+  }, [open, check]);
   const firstNeeded = agentServiceIds(agent)[0];
   const neededText = neededTitles.length > 0 ? formatServiceList(neededTitles) : "Microsoft 365";
   // Why a model fit rerun cannot start yet; Start and Try again wait for the same thing.
@@ -3198,13 +3266,13 @@ function RunPreflightModal({
       ? "Pauses for a diff and typed confirmation before anything is applied."
       : "None. This agent cannot change tenant state.";
   return (
-    <Modal open={open} onClose={onClose} size="md" {...(blocker ? { ariaDescribedBy: PREFLIGHT_BLOCKER_ID } : {})}>
+    <Modal open={open} onClose={onClose} size="md" returnFocusTo={returnFocusTo} {...(blocker ? { ariaDescribedBy: PREFLIGHT_BLOCKER_ID } : {})}>
       <ModalHeader
         title={dryRun ? "Review dry run" : "Review run"}
         subtitle={agent.name}
         onClose={onClose}
       />
-      <div className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6 pt-4">
+      <div ref={reviewBody} className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6 pt-4">
         {!blocker && settingsCheckSlug && <p role="status" className="rounded-lg bg-[var(--color-surface)] px-3 py-2 text-base">
           {check?.ok
             ? `Ready: ${check.actionsCount} ${check.actionsCount === 1 ? "change" : "changes"} would be created.${check.approvers === undefined ? "" : ` Verified approvers: ${check.approvers}.`}`

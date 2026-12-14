@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Navigate, Route, Routes } from "react-router";
+import { Navigate, Route, Routes, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import Agents from "./Agents";
@@ -354,7 +354,8 @@ describe("agents with service needs", () => {
   it("opens the preflight without an organization, names the services and starts nothing", async () => {
     const user = userEvent.setup();
     const devices = createMockAgent({ id: "devices", slug: "devices", name: "Inactive devices", mode: "read", scopes: ["DeviceManagementManagedDevices.Read.All"], services: ["intune"] });
-    const bridge = makeMockBridge({}, noOrganizationState([devices]));
+    const connected = createMockAppState({ installedAgents: [devices] });
+    const bridge = makeMockBridge({ connectTenant: vi.fn(async () => connected) }, noOrganizationState([devices]));
     renderRoute(
       <Routes>
         <Route path="/agents" element={<Agents />} />
@@ -380,7 +381,13 @@ describe("agents with service needs", () => {
     expect(within(dialog).getByText("Reads").tagName).toBe("DT");
     // Connect opens setup instead of a run.
     await user.click(within(dialog).getByRole("button", { name: "Connect Intune" }));
-    expect(await screen.findByRole("radio", { name: "OpenAdminOS app" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Review run" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("radio", { name: "OpenAdminOS app" }));
+    await user.click(await screen.findByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
+    const restored = await screen.findByRole("dialog", { name: "Review run" });
+    expect(within(restored).getByRole("button", { name: "Start run" })).toBeEnabled();
+    expect(restored).toHaveTextContent(connected.tenants[0]!.displayName);
+    expect(screen.queryByText("The organization changed. Open the run review again.")).not.toBeInTheDocument();
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
@@ -527,7 +534,8 @@ it("says nothing is sent only where the host sends nothing, whatever the health 
   expect(dialog).not.toHaveTextContent("Slack has no destination");
 });
 
-it("names the organization of a resumed run's tenant, not the active one (Muse round 2)", async () => {
+it("returns to the resumed review after choosing its original organization", async () => {
+  const user = userEvent.setup();
   const fabrikam = { ...createMockAppState().tenants[0]!, id: "tenant-2", displayName: "Fabrikam" };
   const agent = createMockAgent({ id: "devices", slug: "devices", name: "Inactive devices", mode: "read", scopes: ["DeviceManagementManagedDevices.Read.All"], services: ["intune"] });
   const state = createMockAppState({ tenants: [createMockAppState().tenants[0]!, fabrikam], installedAgents: [agent] });
@@ -545,6 +553,38 @@ it("names the organization of a resumed run's tenant, not the active one (Muse r
   expect(within(dialog).queryByText("Contoso IT")).not.toBeInTheDocument();
   expect(blockerOf(dialog)).toHaveTextContent("This run is set up for Fabrikam, which is not the active organization.");
   expect(within(dialog).getByRole("button", { name: "Start run" })).toBeDisabled();
+  await user.click(within(dialog).getByRole("button", { name: "Choose an organization" }));
+  const chooser = await screen.findByRole("dialog", { name: "Choose an organization" });
+  await user.click(within(chooser).getByRole("button", { name: "Fabrikam" }));
+  const restored = await screen.findByRole("dialog", { name: "Review run" });
+  expect(within(restored).getByRole("button", { name: "Start run" })).toBeEnabled();
+  expect(restored).toHaveTextContent("Fabrikam");
+  expect(chooser).not.toBeInTheDocument();
+  expect(screen.queryByText("The organization changed. Open the run review again.")).not.toBeInTheDocument();
+  expect(bridge.startRun).not.toHaveBeenCalled();
+});
+
+it("consumes the resumed intent and falls back when its original tenant is gone", async () => {
+  const agent = createMockAgent({ slug: "devices", mode: "read", scopes: ["DeviceManagementManagedDevices.Read.All"], services: ["intune"] });
+  const state = createMockAppState({ installedAgents: [agent] });
+  const intent = { kind: "agent-run", slug: agent.slug, tenantId: "removed", createdAt: new Date().toISOString() };
+  const bridge = makeMockBridge({}, state);
+  function ConfirmRoute() {
+    const location = useLocation();
+    return <><output>{location.state === null ? "Intent cleared" : "Intent in route"}</output><Agents startRunOnOpen /></>;
+  }
+  renderRoute(
+    <Routes>
+      <Route path="/start" element={<Navigate to="/agents/devices/confirm" state={{ resumePendingIntent: intent }} />} />
+      <Route path="/agents/:slug/confirm" element={<ConfirmRoute />} />
+    </Routes>,
+    { path: "*", route: "/start", bridge },
+  );
+  expect(await screen.findByText("Intent cleared")).toBeInTheDocument();
+  expect(await screen.findByText("The original tenant is no longer connected. Review this run against Contoso IT.")).toBeInTheDocument();
+  const review = screen.getByRole("dialog", { name: "Review run" });
+  expect(within(review).getByRole("button", { name: "Start run" })).toBeEnabled();
+  expect(bridge.startRun).not.toHaveBeenCalled();
 });
 
 it("starts a model fit rerun resumed from setup on the provider and model its review showed", async () => {
@@ -765,6 +805,40 @@ describe("start errors inside the run review (review round 3)", () => {
     const restored = await screen.findByRole("dialog", { name: "Review run" });
     expect(restored).toHaveTextContent("Script draft");
     expect(within(restored).getByRole("button", { name: "Start run" })).toBeEnabled();
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
+
+  it("keeps provider settings open while switching a pinned model-fit review", async () => {
+    const user = userEvent.setup();
+    const providers = mockProviders.map(provider => provider.id === "ollama" ? { ...provider, status: "error" as const } : provider);
+    const state = { ...noOrganizationState([draft()]), providers };
+    const intent = {
+      kind: "agent-run", slug: "draft", providerId: "ollama", model: "llama3.1",
+      modelFit: { reason: "context-too-small", providerId: "ollama", model: "smaller-model" },
+      createdAt: new Date().toISOString(),
+    };
+    const bridge = makeMockBridge({}, state);
+    renderRoute(
+      <Routes>
+        <Route path="/start" element={<Navigate to="/agents/draft" state={{ resumePendingIntent: intent }} />} />
+        <Route path="/agents/:slug" element={<Agents />} />
+      </Routes>,
+      { path: "*", route: "/start", bridge },
+    );
+    const review = await screen.findByRole("dialog", { name: "Review run" });
+    await user.click(within(review).getByRole("button", { name: "Open provider settings" }));
+    const settings = await screen.findByRole("dialog", { name: "Provider settings" });
+    const provider = providers.find(candidate => candidate.id === "openai")!;
+    const selectProvider = await within(settings).findByRole("radio", { name: `Set ${provider.name} active` });
+    await user.click(selectProvider);
+    await waitFor(() => expect(selectProvider).toBeChecked());
+    expect(settings).toBeInTheDocument();
+    await user.click(within(settings).getByRole("button", { name: "Return to run review" }));
+    const restored = await screen.findByRole("dialog", { name: "Review run" });
+    const start = within(restored).getByRole("button", { name: "Start run" });
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(restored).toHaveTextContent(provider.models[0]!);
+    expect(bridge.getProviderDestination).toHaveBeenLastCalledWith(provider.id);
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 

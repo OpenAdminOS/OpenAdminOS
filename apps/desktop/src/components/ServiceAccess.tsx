@@ -340,10 +340,11 @@ function ServiceAccessBody({
 
   const checkAgain = async () => {
     setResult(null);
+    const requiredPartIds = missing.map(part => part.id);
     const outcome = await tenantCheck.run(() => refreshTenantGrants(tenant.id));
     const updated = outcome.status === "done" ? outcome.value.tenants.find(entry => entry.id === tenant.id) : undefined;
     if (onlyInitialParts && updated && !updated.tierProbeWarning &&
-      partIds.every(id => grantedParts(updated).some(part => part.id === id))) {
+      requiredPartIds.length > 0 && requiredPartIds.every(id => grantedParts(updated).some(part => part.id === id))) {
       onClose();
     } else {
       setResult(checkAgainResult(outcome, tenant.id));
