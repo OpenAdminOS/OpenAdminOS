@@ -1026,6 +1026,7 @@ it("keeps a no-organization session on the public docs path and invalidates it o
   let profileScope: string | null = null;
   let settingsBroken = false;
   let classifier: string | Error = "  public. ";
+  let classificationSystem = "";
   let switchDuringAnswer = false;
   const retrieved: string[] = [];
   const requests: string[] = [];
@@ -1058,6 +1059,7 @@ it("keeps a no-organization session on the public docs path and invalidates it o
       available: true,
       async complete({ system, prompt }) {
         if (system?.startsWith("Classify")) {
+          classificationSystem = system;
           if (classifier instanceof Error) throw classifier;
           return { text: classifier, model: "test" };
         }
@@ -1104,6 +1106,19 @@ it("keeps a no-organization session on the public docs path and invalidates it o
   const noMatch = await answer(docsQuestion);
   assert.match(noMatch.text ?? "", /No matching documentation/);
   assert.equal(noMatch.links, undefined);
+
+  const screenHistory = [
+    { role: "user" as const, text: "What does this sample say?", source: "screen" as const },
+    { role: "assistant" as const, text: "The sample describes update deployment.", source: "screen" as const },
+  ];
+  assert.doesNotMatch(classificationSystem, /prior screen question or answer/);
+  classifier = "SCREEN";
+  const followUp = await nova.handle({ action: "answer", sessionId, text: "Which term did your last reply use?", history: screenHistory });
+  assert.match(classificationSystem, /answerable solely from a prior screen question or answer/);
+  assert.match(classificationSystem, /Reply ORGANIZATION for requests involving actual organization records/);
+  assert.equal(followUp.text, "It automates update deployment. No matching documentation was found.");
+  assert.equal((await nova.handle({ action: "answer", sessionId, text: "How many devices are in my tenant?", history: screenHistory })).links?.[0]?.route, "/connections");
+  classifier = "PUBLIC";
 
   assert.equal((await answer("Open Settings")).route, "/settings");
   navigation = false;

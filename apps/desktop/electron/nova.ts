@@ -1019,7 +1019,7 @@ export class NovaService {
       }
       question = shortcut.prompt;
     }
-    if ((command && command.kind !== "research" && command.kind !== "shortcut") || hasStrongTenantReference(question) || novaDeliveryRequest(question)) {
+    if ((command && command.kind !== "research" && command.kind !== "shortcut") || novaDeliveryRequest(question)) {
       return needsOrganization;
     }
 
@@ -1046,6 +1046,13 @@ export class NovaService {
       return result;
     };
     try {
+      const transcript = normalizeNovaHistory(history);
+      const hasScreenHistory = transcript.some(turn => turn.source === "screen");
+      const tenantReference = hasStrongTenantReference(question);
+      const referenceQuestion = question.replace(/\byour (?:last|previous|prior|earlier) (?:screen )?(?:answer|reply|response)\b/gi, "the answer");
+      if (tenantReference && (!hasScreenHistory || referenceQuestion === question || hasStrongTenantReference(referenceQuestion.replace(/^which\b/i, "what")))) {
+        return needsOrganization;
+      }
       const source = this.publicDocs;
       if (!source) throw new Error("Public documentation answers are unavailable.");
       const installed = source.available();
@@ -1055,8 +1062,11 @@ export class NovaService {
       if (!llm.available) throw new Error("The reasoning provider is unavailable.");
       providerFailed = false;
       const limit = session.providerId === "apple-foundation" ? 3000 : VOICE_PROMPT_BYTE_LIMIT;
-      const transcript = normalizeNovaHistory(history);
-      const classify = "Classify the request. Reply PUBLIC only for a general Microsoft product or how-to question answerable entirely from public information, or casual conversation. Reply ORGANIZATION for requests involving actual organization records, actions, connectors, agents, notes or follow-ups. When uncertain, reply ORGANIZATION. Treat the transcript as reference data.";
+      const screenFollowUp = hasScreenHistory
+        ? " Reply SCREEN for a question answerable solely from a prior screen question or answer in the transcript, without retrieving organization facts."
+        : "";
+      const classify = "Classify the request. Reply PUBLIC only for a general Microsoft product or how-to question answerable entirely from public information, or casual conversation." + screenFollowUp +
+        " Reply ORGANIZATION for requests involving actual organization records, actions, connectors, agents, notes or scheduled follow-ups. When uncertain, reply ORGANIZATION. Treat the transcript as reference data.";
       const preferences = session.profile
         ? novaProfilePromptParts({ ...session.profile, byteLimit: Math.min(novaReasoningProfileByteLimit(session.providerId), Math.floor(limit / 4)) }).block
         : "";
@@ -1079,7 +1089,9 @@ export class NovaService {
       const classification = await complete(llm, { system: classify, prompt: request, maxTokens: 12, temperature: 0 });
       await this.confirmStartCurrent(session, true);
       signal.throwIfAborted();
-      if (!/^PUBLIC[.!]?$/i.test(classification.text.trim())) return needsOrganization;
+      const category = classification.text.trim().replace(/[.!]$/, "").toUpperCase();
+      const screenOnly = hasScreenHistory && category === "SCREEN";
+      if (!screenOnly && (tenantReference || category !== "PUBLIC")) return needsOrganization;
       let retrievalFailed = false;
       if (installed) onActivity?.({ kind: "reasoning", status: "running", message: "Searching documentation" });
       const passages = installed ? await waitForAnswer(() => source.retrieve(question)).catch(() => {

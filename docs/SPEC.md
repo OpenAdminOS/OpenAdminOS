@@ -1262,8 +1262,9 @@ the element's center. The preview shows the source app and context source.
 Each share uses the existing editable preview and provider consent. The
 local audit records which extraction source was used. When Nova answers, the
 bubble continues through normal Nova chat using the question and answer as
-reference history. Screen text is untrusted and cannot authorize actions or
-choose tenant targets. Follow-up writes go through the existing review.
+reference history. Without an organization, Nova can answer follow-ups that
+use only that history. Screen text is untrusted and cannot authorize actions
+or choose tenant targets. Follow-up writes go through the existing review.
 
 Nova starts the picker helper on the first pick and reuses it across picks.
 Cancelling a pick keeps the helper running. A failed helper is restarted on
