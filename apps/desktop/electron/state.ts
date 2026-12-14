@@ -1,3 +1,4 @@
+import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
@@ -480,6 +481,7 @@ export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
 interface PersistedState {
+  localModelSpeeds?: Partial<Record<LocalModelRuntime, Record<string, LocalModelSpeedMeasurement>>>;
   redaction?: RedactionPreferences;
   activeProviderId: ProviderId;
   /**
@@ -8701,6 +8703,32 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     };
   }
 
+  async localModelManagementEndpoint(runtime: LocalModelRuntime = "ollama"): Promise<string | undefined> {
+    this.requireProviderAllowed(runtime);
+    return (await this.providerTarget(runtime)).endpoint;
+  }
+
+  async getLocalModelSpeeds(runtime: LocalModelRuntime): Promise<Record<string, LocalModelSpeedMeasurement>> {
+    return (await this.read()).localModelSpeeds?.[runtime] ?? {};
+  }
+
+  async saveLocalModelSpeed(runtime: LocalModelRuntime, name: string, speed: LocalModelSpeedMeasurement): Promise<void> {
+    await this.serialize(async () => {
+      const state = await this.read();
+      const key = (runtime === "ollama" ? ollamaSpeedKey : lmStudioSpeedKey)(name, speed.digest);
+      const existing = Object.entries(state.localModelSpeeds?.[runtime] ?? {}).filter(([entry]) => entry !== key).slice(-127);
+      const speeds = Object.fromEntries([...existing, [key, speed]]);
+      await this.write({ ...state, localModelSpeeds: { ...state.localModelSpeeds, [runtime]: speeds } });
+    });
+  }
+
+  async recheckLocalModelProvider(runtime: LocalModelRuntime): Promise<void> {
+    const entry = providerCatalog.find((provider) => provider.id === runtime);
+    if (!entry) return;
+    const summary = await this.checkProviderEntry(entry, undefined, undefined, { localOnly: true });
+    if (this.scanResultsServed) this.modelScanProviders.set(runtime, summary);
+  }
+
   /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
   async providerDestination(providerId: ProviderId): Promise<string> {
     return (await this.providerTarget(providerId)).destination;
@@ -11002,6 +11030,16 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         } catch {
           // Ignore invalid legacy state. New writes validate before persistence.
         }
+      }
+      for (const runtime of ["ollama", "lm-studio"] as const) {
+        const rawSpeeds = parsed.localModelSpeeds?.[runtime];
+        if (!rawSpeeds || typeof rawSpeeds !== "object" || Array.isArray(rawSpeeds)) continue;
+        const speeds = Object.entries(rawSpeeds).slice(-128).filter(([key, speed]) =>
+          key.length > 0 && key.length <= 512 && typeof speed?.digest === "string"
+          && speed.digest.length > 0 && speed.digest.length <= 128
+          && Number.isFinite(speed.decodeTps) && speed.decodeTps > 0
+          && (runtime === "lm-studio" || (typeof speed.prefillTps === "number" && Number.isFinite(speed.prefillTps) && speed.prefillTps > 0)));
+        state.localModelSpeeds = { ...state.localModelSpeeds, [runtime]: Object.fromEntries(speeds) };
       }
       const rawActiveModels = (parsed as { activeModelByProviderId?: unknown })
         .activeModelByProviderId;

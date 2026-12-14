@@ -422,7 +422,7 @@ Concrete providers, required for v1 unless marked optional:
 
 Current implementation note: OpenAI support is delivered through the user's
 locally installed Codex CLI (`codex`) rather than a stored OpenAI API key.
-OpenAdminOS probes the CLI and `~/.codex/auth.json`, then invokes
+OpenAdminOS probes the CLI and its configured authentication, then invokes
 `codex exec --ephemeral --skip-git-repo-check -s read-only` for agent LLM
 steps from a temporary directory with a minimal allowlisted environment: path,
 home, proxy, certificate, temp, locale, and `CODEX_HOME`. It does not pass the
@@ -712,6 +712,54 @@ deterministic counts/findings. If the prompt still exceeds the on-device
 context window, the provider fails with explicit recovery copy instead of a
 generic model error.
 
+#### Local model recommendations (2026-12-10)
+
+Settings > Providers shows **Recommended for this device** cards for Ollama and
+LM Studio when their endpoints are on this device. The LM Studio card requires
+the runtime to be installed or its server to be running. When both runtimes are
+available, the cards offer a runtime selector. Each card starts on its provider.
+The cards move to Settings > Models in slice 2. v1 uses a bundled, curated
+catalog. Signed remote catalog refresh is planned. Open search is outside v1.
+
+Suitability combines tool calling, context, and generation speed. The minimum
+context is 16,384 tokens, and the recommendation target is 32,768. A runtime
+context pin remains binding, including the 16,384-token pin for OpenAdmin 8B.
+The fit estimate compares weight bytes, the f16 KV cache, and runtime overhead
+with the estimated device budget. Hardware and storage readings show their
+sources and disclose unknown values. GPU speed is estimated as memory bandwidth
+divided by weight bytes read plus KV bytes at half the recommended context,
+multiplied by 0.7 with a 0.6 to 0.8 range. MoE uses the active parameter ratio
+to approximate weight reads, and CPU offload uses a separate RAM bandwidth
+term with a 0.5 factor.
+
+On Windows, the RAM speed probe gives PowerShell up to 10 seconds for a cold
+start and reports when the command times out.
+
+OpenAdminOS starts downloads through each runtime's own API. Ollama pulls
+from registry.ollama.ai. LM Studio downloads through its local REST API and
+reports progress through polled job status. Its REST API offers no cancel or
+delete. Stop tracking ends polling while LM Studio continues the download.
+LM Studio offers MLX builds on Apple Silicon and GGUF builds on other hardware.
+When LM Studio is installed and stopped, its card offers to start the server.
+
+After LM Studio downloads a model, OpenAdminOS loads it only if no instance
+is loaded. It requests 32,768 tokens for a model rated Runs well and 16,384
+otherwise, capped by the model's reported maximum context. If an instance is
+already loaded, the card shows its current context and gives reload instructions
+when it is below 16,384 tokens.
+
+After a successful download the desktop rechecks the provider, then runs local
+calibration with a fixed synthetic text prompt. Calibration can be skipped or
+cancelled. A locally saved measured rate replaces the estimate for the installed
+Ollama digest or LM Studio model key, file size, and format. Passive speed updates from real use and a managed-policy key,
+`modelDownloads`, are planned for later slices. Existing model selection policy
+applies to Use in Chat. Hardware profiling, model measurements and download
+progress have no telemetry.
+
+A missing Ollama installation leaves the device details and estimates visible.
+Settings disables downloads and shows where to install Ollama and how to
+refresh providers.
+
 #### Prompt size preflight for agent runs (2026-11-19)
 
 Every LLM call in an agent run is size-checked before anything is sent.
@@ -825,8 +873,12 @@ to the package's Node entry point, or directly to Claude Code's native
 It does not execute shell startup files or inherit additional secrets. Claude's
 configuration directory remains unset unless explicitly configured: forcing even
 its default directory selects a different macOS Keychain credential namespace.
-Codex readiness uses `codex login status`, not the presence of `auth.json`, so
-CLI-managed credential storage and signed-out states are handled consistently.
+Codex readiness uses `codex login status` for OpenAI and custom providers that
+require OpenAI authentication. A custom provider selected in the Codex config
+or its active profile can use its own credentials and displays “Connected via”
+with the configured provider name or ID. Completions load that provider from
+a private temporary Codex home, keeping its credentials out of command arguments
+and excluding the user's tools and instructions.
 A Windows batch launcher is always resolved to its official Node entry point;
 one that cannot be resolved is refused with a designed message rather than being
 handed to `spawn`, which would throw a synchronous `spawn EINVAL`. Provider
@@ -4455,8 +4507,9 @@ Empty model drafts fail with a recovery action; nonempty generated scripts remai
 unexecuted and unvalidated until separately reviewed. Reopening
 an unchanged finding for a rehearsal must not be presented as newly detected drift.
 
-Codex app completions keep the existing authentication home and explicitly selected
-credential backend, while ignoring terminal-user configuration and execpolicy rules.
+Codex app completions using OpenAI keep the existing authentication home and
+explicitly selected credential backend. All completions ignore terminal-user
+tools, instructions and execpolicy rules.
 They disable project instructions, skill instructions, hooks, plugins, apps, shell,
 browser/computer tools, web search and subagents. Unsupported isolation flags fail
 with an instruction to update Codex CLI. This prevents a global terminal setup from

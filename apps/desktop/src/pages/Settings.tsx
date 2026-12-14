@@ -100,6 +100,7 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
+import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
@@ -180,6 +181,7 @@ export default function Settings() {
   );
   const {
     state,
+    loading,
     setActiveProvider,
     setActiveModel,
     setRegistrySource,
@@ -488,6 +490,7 @@ export default function Settings() {
                 providers={state.providers}
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
+                showLocalModels={!loading}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
@@ -582,6 +585,7 @@ function ProvidersSection({
   providers,
   activeProviderId,
   activeModelByProviderId,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -590,6 +594,7 @@ function ProvidersSection({
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -598,6 +603,7 @@ function ProvidersSection({
   // made active without the user's click.
   const detected = detectedHostedProviders(providers, activeProviderId);
   const detectedIds = new Set(detected.map((provider) => provider.id));
+  const localModelProviders = providers.filter(isLocalModelProvider);
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
@@ -618,6 +624,8 @@ function ProvidersSection({
             provider={provider}
             activeProviderId={activeProviderId}
             activeModel={activeModelByProviderId?.[provider.id]}
+            localModelProviders={localModelProviders}
+            showLocalModels={showLocalModels}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -633,6 +641,8 @@ function ProviderRow({
   provider,
   activeProviderId,
   activeModel,
+  localModelProviders,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -641,6 +651,8 @@ function ProviderRow({
   provider: ProviderSummary;
   activeProviderId: ProviderId;
   activeModel: string | undefined;
+  localModelProviders: ProviderSummary[];
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -745,7 +757,7 @@ function ProviderRow({
         <div className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-raised)]/30 px-5 py-4">
           <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{modelProvider.name === OLLAMA_CLOUD_NAME ? `${promptsGoTo(modelProvider)}.` : provider.description}</p>
           {/* The check's own recovery: how to start an installed runtime, or why the check failed. */}
-          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error") ? (
+          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error" || (provider.status === "connected" && provider.detail.startsWith("Connected via "))) ? (
             <p className="mt-2 max-w-[720px] text-sm leading-5 text-[var(--color-text)]">{provider.detail}</p>
           ) : null}
           {provider.cli && implemented ? (
@@ -820,6 +832,10 @@ function ProviderRow({
             <div className="mt-4"><AzureOpenAIConfigForm onSaved={onRefresh} /></div>
           ) : null}
         </div>
+      ) : null}
+      {showLocalModels && isLocalModelProvider(provider) ? (
+        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+          onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>
   );

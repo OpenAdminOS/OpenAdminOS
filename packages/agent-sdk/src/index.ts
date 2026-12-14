@@ -1,3 +1,5 @@
+import type { LocalModelRuntime } from "./model-catalog.js";
+import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
@@ -3755,6 +3757,10 @@ export interface OpenAdminOSApi {
    * when it opens; the host refuses the send or run if it changed since.
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
+  getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
+  onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   /** Reads metadata for a local model without loading it or sending a prompt. */
   getModelFitContextWindow?(providerId: ProviderId, model: string): Promise<number | undefined>;
   streamIntuneChatMessage(
@@ -5865,3 +5871,8 @@ export interface ConnectorSummary {
   lastTestedAt?: string;
   lastTestMessage?: string;
 }
+
+export * from "./hardware-profile.js";
+export * from "./model-catalog.js";
+export * from "./model-bandwidth.js";
+export * from "./local-model-management.js";

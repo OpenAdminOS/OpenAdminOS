@@ -1,8 +1,10 @@
+import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
+import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
-import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
@@ -7585,6 +7587,33 @@ function registerIpcHandlers() {
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
+    endpoint: () => store.localModelManagementEndpoint(runtime),
+    readSpeeds: () => store.getLocalModelSpeeds(runtime),
+    saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
+    recheckProvider: async () => {
+      await store.recheckLocalModelProvider(runtime);
+      if (runtime === "ollama") sendNovaWindowEvent(mainWindow, "ollama-model-pulled");
+    },
+    changed: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:local-model-change", snapshot);
+    },
+  }, runtime === "ollama" ? readOllamaDisk : readLmStudioDisk, runtime);
+  const localModels = { ollama: manageLocalModels("ollama"), "lm-studio": manageLocalModels("lm-studio") };
+  function localModelService(runtime: unknown) {
+    if (runtime === undefined || runtime === "ollama") return localModels.ollama;
+    if (runtime === "lm-studio") return localModels[runtime];
+    throw new Error("Choose Ollama or LM Studio.");
+  }
+  ipcMain.handle("openadminos:get-local-model-recommendations",
+    handleTrusted((_event, refresh: unknown, runtime: unknown) => localModelService(runtime).get(refresh === true)));
+  ipcMain.handle("openadminos:start-local-model-action",
+    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown) => {
+      if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
+      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action);
+    }));
+  ipcMain.handle("openadminos:cancel-local-model-action",
+    handleTrusted((_event, ref: unknown, runtime: unknown) => localModelService(runtime).cancel(requireBoundedString(ref, "catalog model", 256))));
   ipcMain.handle(
     "openadminos:get-model-fit-context-window",
     handleTrusted(async (_event, providerId: unknown, model: unknown) => {

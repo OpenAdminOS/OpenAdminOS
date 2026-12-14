@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 import type {
   HostPlatform,
+  LocalModelSnapshot,
+  LocalModelRuntime,
   OpenAdminOSApi,
   AgentCommunitySubmissionMetadata,
   ExportAuditLogInput,
@@ -137,6 +139,17 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:preview-intune-chat-send", input),
   getProviderDestination: (providerId: ProviderId) =>
     ipcRenderer.invoke("openadminos:get-provider-destination", providerId),
+  getLocalModelRecommendations: (refreshHardware?: boolean, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware, runtime),
+  startLocalModelAction: (ref: string, action: "download" | "measure", runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime),
+  cancelLocalModelAction: (ref: string, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:cancel-local-model-action", ref, runtime),
+  onLocalModelChange: (listener: (snapshot: LocalModelSnapshot) => void) => {
+    const handler = (_event: unknown, snapshot: LocalModelSnapshot) => listener(snapshot);
+    ipcRenderer.on("openadminos:local-model-change", handler);
+    return () => { ipcRenderer.removeListener("openadminos:local-model-change", handler); };
+  },
   getModelFitContextWindow: (providerId: ProviderId, model: string) =>
     ipcRenderer.invoke("openadminos:get-model-fit-context-window", providerId, model),
   streamIntuneChatMessage: (input, onEvent, options) => {
