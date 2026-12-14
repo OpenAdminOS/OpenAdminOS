@@ -46,7 +46,7 @@ describe("Settings provider section", () => {
   it.each([
     {
       name: "an off-device endpoint",
-      overrides: { checkFailed: true, notContacted: true },
+      overrides: { checkFailed: true, notContacted: true as const },
       label: "Not checked",
       toneClass: "text-[var(--color-text-soft)]",
     },
