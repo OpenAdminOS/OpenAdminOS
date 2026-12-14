@@ -138,19 +138,21 @@ export function ModalHeader({
   onClose,
   badge,
   regularWeight = false,
+  focusHeading = false,
 }: {
   title: string;
   subtitle?: ReactNode;
   onClose: () => void;
   badge?: ReactNode;
   regularWeight?: boolean;
+  focusHeading?: boolean;
 }) {
   const headingId = useContext(ModalHeadingContext);
   return (
     <div className="flex shrink-0 items-start justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
       <div className="min-w-0">
         <div className="flex items-center gap-2.5">
-          <h2 id={headingId} className={`text-pretty text-md ${regularWeight ? "font-medium" : "font-semibold"} text-[var(--color-text)]`}>
+          <h2 id={headingId} tabIndex={focusHeading ? -1 : undefined} data-autofocus={focusHeading || undefined} className={`text-pretty text-md ${regularWeight ? "font-medium" : "font-semibold"} text-[var(--color-text)]`}>
             {title}
           </h2>
           {badge}

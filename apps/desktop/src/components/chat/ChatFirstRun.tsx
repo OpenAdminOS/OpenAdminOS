@@ -21,6 +21,7 @@ import {
 import { actionLabel, actionNote, optionsFromProviders, preselect, type ChoiceOption } from "../../setup/model-choice";
 import { ModelChoiceList } from "../ModelChoiceList";
 import { useSetupFlow } from "../../setup/SetupFlowContext";
+import { useResumeFirstRun } from "../../setup/FirstRunScan";
 import { adminApprovalMessage } from "../../setup/admin-approval";
 import { useAppState } from "../../state";
 import { McpServerDialog } from "../marketplace/McpServerDialog";
@@ -29,6 +30,46 @@ import { ListingMark, ServiceMark } from "../ServiceMark";
 import { Button } from "../Button";
 import { useToast } from "../Toast";
 import { IconCheck, IconShield } from "../icons";
+
+export function FirstRunChatActions() {
+  const navigate = useNavigate();
+  const { state, saveFirstRunCheckpoint } = useAppState();
+  const resume = useResumeFirstRun();
+  const checkpoint = state.firstRunCheckpoint;
+  const [dismissing, setDismissing] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function dismiss() {
+    setDismissing(true);
+    setError(false);
+    try {
+      await saveFirstRunCheckpoint(null);
+    } catch {
+      setError(true);
+    } finally {
+      setDismissing(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 space-y-3">
+      <div className="flex items-center justify-between gap-2 border-y border-[var(--color-border-soft)] py-2">
+        <h2 className="text-sm font-medium">Agents</h2>
+        <Button size="sm" variant="ghost" onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>
+      </div>
+      {checkpoint && resume ? (
+        <section aria-label="Resume first run" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[var(--color-surface)] p-3 ring-1 ring-inset ring-[var(--color-border-soft)]">
+          <p className="text-sm text-[var(--color-text-soft)]">Continue from the step you saved.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={dismissing} onClick={() => resume(checkpoint)}>Resume first run</Button>
+            <Button size="sm" variant="ghost" disabled={dismissing} onClick={() => void dismiss()}>Dismiss</Button>
+          </div>
+          {error ? <p role="status" className="w-full text-sm text-[var(--color-danger)]">The checkpoint could not be dismissed. Try again.</p> : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * The only setup Chat cannot work without, shown in place of the empty Chat

@@ -42,7 +42,12 @@ import { connectedServices, type ConnectedService } from "./connected-starters";
  * extend script and Check again for an own registration), never a new
  * sign-in.
  */
-export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; onClose: (to: string | null) => void }) {
+export function MicrosoftStepScreen({ firstRun, onClose, onChooseAgent, onFinishLater }: {
+  firstRun: boolean;
+  onClose: (to: string | null) => void;
+  onChooseAgent?: (() => void) | undefined;
+  onFinishLater?: (() => void) | undefined;
+}) {
   const api = window.openAdminOS;
   const { state } = useAppState();
   const { openSetupForParts, openOwnRegistration } = useSetupFlow();
@@ -52,7 +57,7 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
   // A connected tenant: the step adds to it with its own identity.
   const tenant = activeTenant;
   const [picked, setPicked] = useState<ReadonlySet<ServiceId>>(() => new Set());
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState(Boolean(onChooseAgent && activeTenant));
   const [wrongOrganization, setWrongOrganization] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [adding, setAdding] = useState<readonly string[] | null>(null);
@@ -150,20 +155,17 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
       >
         <IconLogo size={21} className="text-[var(--color-text)]" />
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
-        <span className="flex-1" />
-        {firstRun ? (
-          <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 max-[640px]:hidden">
-            <OnboardingSteps current={1} />
-          </div>
-        ) : null}
+        <span className="ml-auto truncate text-xs text-[var(--color-text-muted)]">{organization?.name ?? "No organization"}</span>
       </header>
+      {firstRun ? <div className="px-4 pb-2"><OnboardingSteps current={1} /></div> : null}
       <main id="main-content" aria-labelledby="microsoft-step-heading" className="min-h-0 flex-1 overflow-y-auto">
         <div className="scan-grid mx-auto grid min-h-full w-full max-w-[1180px] grid-cols-1 items-center gap-x-8 gap-y-6 px-6 py-6 min-[860px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] min-[860px]:px-12 min-[1000px]:gap-x-12">
           <MicrosoftStage picked={new Set(pickedIds)} connected={connectedIds} partial={partialIds} justConnected={Boolean(connectedTenant)} onToggle={toggle} />
           <section className="w-full min-w-0 max-w-[440px] justify-self-center min-[860px]:justify-self-start" aria-labelledby="microsoft-step-heading">
             {connectedTenant ? (
               <>
-                <ConnectedResult tenant={connectedTenant} services={result} headingRef={headingRef} onOpenChat={() => onClose("/chat")} />
+                <ConnectedResult tenant={connectedTenant} services={result} headingRef={headingRef}
+                  onOpenChat={() => onClose("/chat")} onChooseAgent={onChooseAgent} />
                 <button type="button" className={`mt-3 ${linkClass}`} aria-expanded={wrongOrganization} onClick={() => setWrongOrganization(!wrongOrganization)}>
                   Wrong organization?
                 </button>
@@ -185,6 +187,7 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
                   {MICROSOFT_STEP_COPY.title}
                 </h1>
                 <p className="mt-3 text-base text-[var(--color-text-soft)]">{MICROSOFT_STEP_COPY.body}</p>
+                {firstRun ? <p className="mt-2 text-sm text-[var(--color-text-muted)]">Your first agent may ask for one more read permission later.</p> : null}
                 <fieldset className="mt-5">
                   <legend className="sr-only">{MICROSOFT_STEP_COPY.servicesLabel}</legend>
                   <div className="rounded-lg bg-[var(--color-surface)] p-1 ring-1 ring-inset ring-[var(--color-border-soft)]">
@@ -257,6 +260,9 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
                 </div>
               </div>
             )}
+            {onFinishLater ? (
+              <Button className="mt-3" variant="ghost" onClick={onFinishLater}>Finish later</Button>
+            ) : null}
           </section>
         </div>
       </main>
@@ -349,11 +355,13 @@ function ConnectedResult({
   services,
   headingRef,
   onOpenChat,
+  onChooseAgent,
 }: {
   tenant: TenantRecord;
   services: readonly ConnectedService[];
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   onOpenChat: () => void;
+  onChooseAgent?: (() => void) | undefined;
 }) {
   return (
     <div className="scan-rise">
@@ -361,6 +369,7 @@ function ConnectedResult({
         {MICROSOFT_STEP_COPY.connectedTitle(tenant.displayName)}
       </h1>
       <p className="mt-3 text-base text-[var(--color-text-soft)]">{MICROSOFT_STEP_COPY.connectedBody}</p>
+      {onChooseAgent ? <p className="mt-2 text-sm text-[var(--color-text-muted)]">Your first agent may ask for one more read permission later.</p> : null}
       {services.length > 0 ? (
         <ul aria-label={MICROSOFT_STEP_COPY.connected} className="mt-5 divide-y divide-[var(--color-border-soft)] rounded-lg bg-[var(--color-surface)] px-3 ring-1 ring-inset ring-[var(--color-border-soft)]">
           {services.map(({ service, status, parts }) => (
@@ -388,8 +397,9 @@ function ConnectedResult({
           .filter(Boolean)
           .join(" ")}
       </p>
-      <div className="mt-5">
-        <Button variant="primary" size="lg" onClick={onOpenChat}>
+      <div className="mt-5 flex flex-wrap gap-2">
+        {onChooseAgent ? <Button variant="primary" size="lg" onClick={onChooseAgent}>Choose a first agent</Button> : null}
+        <Button variant={onChooseAgent ? "secondary" : "primary"} size="lg" onClick={onOpenChat}>
           {MICROSOFT_STEP_COPY.openChat}
         </Button>
       </div>
@@ -419,7 +429,7 @@ function MicrosoftStage({
 }) {
   const count = AVAILABLE_SERVICES.length;
   return (
-    <div className="scan-stage relative mx-auto aspect-square w-full select-none" style={{ maxWidth: "min(520px, calc(100vh - 150px))" }} aria-hidden="true">
+    <div className={`scan-stage relative mx-auto aspect-square w-full select-none ${justConnected ? "max-[859px]:hidden" : ""}`} style={{ maxWidth: "min(520px, calc(100vh - 150px))" }} aria-hidden="true">
       <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 100 100">
         <circle className="scan-orbit" cx="50" cy="50" r="38" />
         <circle className="scan-orbit scan-orbit-inner" cx="50" cy="50" r="22" />

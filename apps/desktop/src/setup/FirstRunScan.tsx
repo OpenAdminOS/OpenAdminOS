@@ -18,7 +18,7 @@ import { DeviceTile } from "../components/DeviceTile";
 import { MICROSOFT_STEP_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, ONBOARDING_COPY, deriveToolHostsCopy, providerDataLocationDetail } from "../copy";
 import { LocalModelRecommendations } from "../pages/LocalModelRecommendations";
 import { chatToolHosts } from "../state/data-boundary";
-import type { ModelScanOutcome, ModelScanProbe, ModelScanResult, ProviderId, ProviderSummary } from "../shared/openAdminOS";
+import { activeOrganizationOf, type FirstRunCheckpoint, type ModelScanOutcome, type ModelScanProbe, type ModelScanResult, type ProviderId, type ProviderSummary, type RunRecord } from "../shared/openAdminOS";
 import { useAppState } from "../state";
 import { actionLabel, actionNote, modelDisplayName, optionsFromProbes, preselect, type ChoiceOption } from "./model-choice";
 import { MicrosoftStepScreen } from "./MicrosoftStep";
@@ -26,6 +26,7 @@ import { isProviderReady } from "../shared/provider-detection";
 import { PROVIDER_STATUS_LABELS } from "../shared/provider-status";
 import { providerInstallGuideUrl } from "../shared/providers";
 import { OnboardingSteps } from "./OnboardingSteps";
+import { GuidedFirstRun, type GuidedCheckpoint } from "./GuidedFirstRun";
 
 /**
  * The first-launch model scan (SPEC.md 4a, first launch): a full-window
@@ -41,9 +42,14 @@ interface ModelScanContextValue {
   openScan(): void;
   /** Opens the Connect Microsoft 365 step again. */
   openMicrosoftStep(): void;
+  resumeFirstRun(checkpoint: FirstRunCheckpoint): void;
 }
 
 const ModelScanContext = createContext<ModelScanContextValue | null>(null);
+
+export function useResumeFirstRun() {
+  return useContext(ModelScanContext)?.resumeFirstRun;
+}
 
 export function useModelScan(): ModelScanContextValue {
   const value = useContext(ModelScanContext);
@@ -53,10 +59,15 @@ export function useModelScan(): ModelScanContextValue {
 
 /** Shows the onboarding steps in place of the shell on a fresh install, or one of them when opened again. */
 export function ModelScanGate({ children }: { children: ReactNode }) {
-  const { state, loading, refresh } = useAppState();
+  const { state, loading, refresh, saveFirstRunCheckpoint } = useAppState();
   const location = useLocation();
   const navigate = useNavigate();
   const [manual, setManual] = useState<"model" | "microsoft" | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const [guided, setGuided] = useState<GuidedCheckpoint | null>(null);
+  const [started, setStarted] = useState<RunRecord | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const saving = useRef(false);
   // On a fresh install the Microsoft 365 step follows the model step.
   // "handoff" waits one render for the state the scan refreshed before choosing.
   const [firstRunStep, setFirstRunStep] = useState<"model" | "handoff" | "microsoft">("model");
@@ -110,16 +121,43 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
         invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         setManual("microsoft");
       },
+      resumeFirstRun: (checkpoint) => {
+        setResuming(true);
+        if (checkpoint.step === "model" || checkpoint.step === "microsoft") setManual(checkpoint.step);
+        else if (checkpoint.step === "agent" || checkpoint.step === "review" || checkpoint.step === "result") setGuided(checkpoint);
+      },
     }),
     [],
   );
   const close = (to: string | null) => {
     setManual(null);
     setFirstRun(false);
+    setResuming(false);
+    setGuided(null);
+    setDeferredOpen(false);
+    setSaveError(null);
     const target = invoker.current;
     invoker.current = null;
     if (to) navigate(to);
     else if (target) window.setTimeout(() => target.focus(), 0);
+  };
+  const finishLater = async (checkpoint: FirstRunCheckpoint, to = "/chat") => {
+    if (saving.current) return;
+    saving.current = true;
+    setSaveError(null);
+    try {
+      await saveFirstRunCheckpoint(checkpoint);
+      setDeferredDone(true);
+      close(to);
+    } catch (caught) {
+      setSaveError(caught instanceof Error ? caught.message : "The first run checkpoint could not be saved. Try again.");
+    } finally {
+      saving.current = false;
+    }
+  };
+  const chooseAgent = () => {
+    setSaveError(null);
+    setGuided({ step: "agent" });
   };
   // The scan leaving for Chat on a fresh install goes to the Microsoft 365
   // step instead, unless an organization is already connected.
@@ -132,31 +170,57 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
   }, [firstRunStep, hasOrganization]);
   return (
     <ModelScanContext.Provider value={value}>
-      {deciding || screen === "handoff" ? (
+      {guided ? (
+        <GuidedFirstRun checkpoint={guided} started={started} saveError={saveError}
+          onStep={(next) => { setSaveError(null); setGuided(next); }}
+          onFinishLater={(checkpoint) => void finishLater(checkpoint)}
+          onExit={(to) => {
+            if (guided.step === "result" && state.runs.some(run => run.id === guided.runId && run.status === "completed")) close(to);
+            else void finishLater(guided, to);
+          }}
+          onStarted={(run) => {
+            const checkpoint = { step: "result" as const, agentId: run.agentSlug, runId: run.id };
+            setStarted(run);
+            setGuided(checkpoint);
+            void saveFirstRunCheckpoint(checkpoint).catch(() => setSaveError("The run started. Its checkpoint could not be saved. Use Finish later to retry."));
+          }}
+        />
+      ) : deciding || screen === "handoff" ? (
         <div className="h-full w-full bg-[var(--color-bg)]" aria-busy="true" />
       ) : screen === "model" ? (
         <ModelScanScreen
-          firstRun={firstRun === true}
+          firstRun={firstRun === true || resuming}
+          onFinishLater={firstRun === true || resuming ? () => void finishLater({ step: "model" }) : undefined}
           onClose={(to) => {
             if (firstRun === true && to === "/chat") setFirstRunStep("handoff");
+            else if (resuming && to === "/chat") {
+              if (hasOrganization) chooseAgent();
+              else setManual("microsoft");
+            }
             else close(to);
           }}
         />
-      ) : screen === "microsoft" ? (
-        <MicrosoftStepScreen firstRun={firstRun === true} onClose={close} />
-      ) : screen === "deferred-microsoft" ? (
+      ) : screen === "microsoft" || screen === "deferred-microsoft" ? (
         <MicrosoftStepScreen
-          firstRun
+          firstRun={firstRun === true || resuming || screen === "deferred-microsoft"}
+          onChooseAgent={firstRun === true || resuming || screen === "deferred-microsoft" ? chooseAgent : undefined}
+          onFinishLater={firstRun === true || resuming || screen === "deferred-microsoft"
+            ? () => void finishLater({ step: "microsoft" })
+            : undefined}
           onClose={(to) => {
-            setDeferredOpen(false);
-            setDeferredDone(true);
-            void window.openAdminOS?.completeFirstRunMicrosoftStep?.().then(() => refresh());
+            if (screen === "deferred-microsoft") {
+              setDeferredDone(true);
+              void window.openAdminOS?.completeFirstRunMicrosoftStep?.().then(() => refresh());
+            }
             close(to);
           }}
         />
       ) : (
         children
       )}
+      {!guided && saveError ? (
+        <p role="status" className="fixed inset-x-4 bottom-4 z-[110] mx-auto max-w-lg rounded-lg bg-[var(--color-raised)] p-3 text-[var(--color-danger)]">{saveError}</p>
+      ) : null}
     </ModelScanContext.Provider>
   );
 }
@@ -202,7 +266,11 @@ function statusOf(probe: ModelScanProbe, starting: boolean): string {
   return probe.summary;
 }
 
-export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onClose: (to: string | null) => void }) {
+export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
+  firstRun: boolean;
+  onClose: (to: string | null) => void;
+  onFinishLater?: (() => void) | undefined;
+}) {
   const api = window.openAdminOS;
   const { state, refresh, setActiveProvider } = useAppState();
   const reduced = useMemo(prefersReducedMotion, []);
@@ -579,7 +647,12 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
       >
         <IconLogo size={21} className="text-[var(--color-text)]" />
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
-        <span className="flex-1" />
+        <span className="ml-auto truncate text-xs text-[var(--color-text-muted)]">{activeOrganizationOf(state)?.name ?? "No organization"}</span>
+        {onFinishLater ? (
+          <Button size="sm" variant="ghost" className="app-region-no-drag shrink-0" disabled={activity !== null} onClick={onFinishLater}>
+            Finish later
+          </Button>
+        ) : null}
         {!settled && !scanError ? (
           <Button size="sm" variant="ghost" className="app-region-no-drag" onClick={skip}>
             {MODEL_SCAN_COPY.skip}
@@ -587,7 +660,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
         ) : null}
       </header>
       {firstRun ? (
-        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2 min-[641px]:absolute min-[641px]:left-1/2 min-[641px]:top-[26px] min-[641px]:-translate-x-1/2 min-[641px]:-translate-y-1/2 min-[641px]:p-0">
+        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2">
           <OnboardingSteps current={0} />
         </nav>
       ) : null}

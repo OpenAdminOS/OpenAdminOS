@@ -270,6 +270,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
         openOptionsRef.current = undefined;
         setConnectedTenant(connected);
         setOpen(false);
+        setOpenOptions(undefined);
         onConnected(connected, organizationId);
       });
       if (attemptId !== attemptIdRef.current) {
