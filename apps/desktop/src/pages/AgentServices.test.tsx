@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import Agents from "./Agents";
+import { useAppState } from "../state";
 import Marketplace from "./Marketplace";
 import { createMockAgent, createMockAppState, makeMockBridge, mockProviders, renderRoute } from "../test/test-utils";
 import { SERVICE_PARTS, type RegistryAgentSummary } from "../shared/openAdminOS";
@@ -120,7 +121,7 @@ describe("agents by service", () => {
     });
 
     const dialog = await screen.findByRole("dialog", { name: /Review run/ });
-    expect(within(dialog).getByText("Needs Defender, not connected.")).toBeInTheDocument();
+    expect(blockerOf(dialog)).toHaveTextContent("Needs Defender");
     // The run review shows the provider's logo by the model and Microsoft's icon by what it reads, dashed while not connected (step 4).
     const facts = dialog.querySelector("dl[aria-label=\"What this run uses\"]")!;
     expect(facts.querySelector(`[data-provider-logo="${state.activeProviderId}"][data-kind="logo"]`)).not.toBeNull();
@@ -128,7 +129,7 @@ describe("agents by service", () => {
     expect(reads).toHaveAttribute("data-off", "true");
     expect(reads!.querySelector('[data-kind="logo"] img')).not.toBeNull();
     expect(within(dialog).getByRole("button", { name: "Start run" })).toBeDisabled();
-    await user.click(within(dialog).getByRole("button", { name: "Add Defender" }));
+    await user.click(within(dialog).getByRole("button", { name: "Connect Defender" }));
     expect(screen.getByRole("dialog", { name: "Add Defender access" })).toBeInTheDocument();
   });
 
@@ -183,7 +184,7 @@ describe("agents by service", () => {
     expect(screen.queryByText(/requested before the first run/)).not.toBeInTheDocument();
   });
 
-  it("says missing scopes of a connected service are requested when the run starts", async () => {
+  it("points missing service access to the run review", async () => {
     const agent = createMockAgent({
       id: "devices",
       slug: "devices",
@@ -201,7 +202,7 @@ describe("agents by service", () => {
 
     expect(
       await screen.findByText(
-        `Scopes not yet granted for ${intuneOnlyTenant.displayName} are requested when the run starts.`,
+        "Add the required service access from the run review before starting.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("Needs Intune, not connected.")).not.toBeInTheDocument();
@@ -216,7 +217,11 @@ describe("agents by service", () => {
       scopes: ["DeviceManagementManagedDevices.Read.All"],
       services: ["intune"],
     });
-    const state = createMockAppState({ tenants: [intuneOnlyTenant], installedAgents: [agent] });
+    const tenant = {
+      ...intuneOnlyTenant,
+      grantedScopes: SERVICE_PARTS.filter(part => part.service === "intune").flatMap(part => part.scopes.map(scope => `graph:${scope.name}`)),
+    };
+    const state = createMockAppState({ tenants: [tenant], installedAgents: [agent] });
     renderRoute(<Agents />, {
       path: "/agents/:slug",
       route: "/agents/devices",
@@ -277,17 +282,72 @@ describe("agents with service needs", () => {
     expect(within(row("Script draft")).getByRole("button", { name: "Run" })).toBeInTheDocument();
   });
 
-  it("opens the service dialog for the missing part from the row action", async () => {
+  it("reviews an Agents row selection and fixes all missing parts in one dialog", async () => {
     const user = userEvent.setup();
-    const state = createMockAppState({
-      tenants: [entraNoSignIns],
-      installedAgents: [createMockAgent({ id: "risky", slug: "risky", name: "Sign-in failures", mode: "read", scopes: ["AuditLog.Read.All"], services: ["entra"] })],
+    const requiredParts = SERVICE_PARTS.filter(part => ["entra.signins", "defender.score"].includes(part.id));
+    expect(requiredParts).toHaveLength(2);
+    const agent = createMockAgent({
+      id: "access-check", slug: "access-check", name: "Access check", mode: "read",
+      services: ["entra", "defender"],
+      scopes: requiredParts.flatMap(part => part.scopes.map(scope => scope.name)),
+      settings: { limit: 20 },
     });
+    const state = createMockAppState({ tenants: [entraNoSignIns], installedAgents: [agent] });
+    const bridge = makeMockBridge({
+      addTenantAccess: vi.fn(async () => ({
+        ...state,
+        tenants: [{
+          ...entraNoSignIns,
+          grantedScopes: [...entraNoSignIns.grantedScopes, ...agent.scopes.map(scope => `graph:${scope}`)],
+        }],
+      })),
+    }, state);
+    renderRoute(
+      <Routes>
+        <Route path="/agents" element={<Agents />} />
+        <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
+      </Routes>,
+      { path: "*", route: "/agents", bridge },
+    );
+    await user.click(await screen.findByRole("button", { name: "Connect Defender" }));
+    const review = await screen.findByRole("dialog", { name: "Review run" });
+    expect(within(review).getAllByRole("button").filter(button => button.getAttribute("data-variant") === "primary")).toHaveLength(1);
+    expect(within(review).queryByRole("button", { name: "Add sign-in logs" })).toBeNull();
+    await user.click(within(review).getByRole("button", { name: "Connect Defender" }));
+    const access = await screen.findByRole("dialog", { name: /Add .* access/ });
+    expect(within(access).getAllByRole("checkbox")).toHaveLength(2);
+    for (const part of requiredParts) expect(within(access).getByRole("checkbox", { name: part.title })).toBeChecked();
+    await user.click(within(access).getByRole("button", { name: "Continue to Microsoft" }));
+    const restored = await screen.findByRole("dialog", { name: "Review run" });
+    expect(restored).toHaveTextContent(agent.name);
+    expect(restored).toHaveTextContent(entraNoSignIns.displayName);
+    const start = within(restored).getByRole("button", { name: "Start run" });
+    await waitFor(() => expect(start).toHaveFocus());
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    await user.click(start);
+    expect(bridge.startRun).toHaveBeenCalledWith(agent.slug, expect.objectContaining({ tenantId: state.activeTenantId }));
+  });
+
+  it("labels the drawer from service readiness and discards a pending run on organization change", async () => {
+    const user = userEvent.setup();
+    const other = { ...entraNoSignIns, id: "other-org", displayName: "Another organization" };
+    const agent = createMockAgent({
+      id: "audit", slug: "audit", name: "Sign-in audit", mode: "read",
+      scopes: ["AuditLog.Read.All"], services: ["entra"],
+    });
+    const state = createMockAppState({ tenants: [intuneOnlyTenant, other], installedAgents: [agent] });
     const bridge = makeMockBridge({}, state);
-    renderRoute(<Agents />, { path: "/agents", route: "/agents", bridge });
-    await user.click(await screen.findByRole("button", { name: "Add sign-in logs" }));
-    const dialog = screen.getByRole("dialog", { name: "Add Entra access" });
-    expect(within(dialog).getByRole("checkbox", { name: "Sign-in logs" })).toBeChecked();
+    function SwitchOrganization() {
+      const { setActiveTenant } = useAppState();
+      return <button onClick={() => void setActiveTenant(other.id)}>Switch organization</button>;
+    }
+    renderRoute(<><Agents /><SwitchOrganization /></>, { path: "/agents/:slug", route: "/agents/audit", bridge });
+    const drawer = await screen.findByRole("dialog", { name: agent.name });
+    await user.click(within(drawer).getByRole("button", { name: "Add sign-in logs" }));
+    await screen.findByRole("dialog", { name: "Review run" });
+    await user.click(screen.getByRole("button", { name: "Switch organization" }));
+    expect(await screen.findByText("The organization changed. Open the run review again.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Review run" })).toBeNull();
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
@@ -630,7 +690,7 @@ it("does not retry a refused model fit start from the same review", async () => 
   expect(reads).toBe(1);
 });
 
-it("sends a model fit rerun on a hosted provider with no usable model to setup, not to the review", async () => {
+it("shows a blocked review when the hosted provider has no usable model", async () => {
   const agent = createMockAgent({ id: "devices", slug: "devices", name: "Inactive devices", mode: "read", scopes: ["DeviceManagementManagedDevices.Read.All"], services: ["intune"] });
   // Codex without its model cache: no listed models, though its config may still name a default.
   const providers = mockProviders.map((provider) => (provider.id === "openai" ? { ...provider, models: [], defaultModel: "gpt-5" } : provider));
@@ -648,10 +708,9 @@ it("sends a model fit rerun on a hosted provider with no usable model to setup, 
     </Routes>,
     { path: "*", route: "/start", bridge },
   );
-  // Codex is not ready for this run, so setup opens to pick another provider, and Codex is not offered there.
-  expect(await screen.findByRole("heading", { name: "Pick an LLM provider" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Codex/ })).toBeNull();
-  expect(screen.queryByRole("dialog", { name: /Review run/ })).toBeNull();
+  const review = await screen.findByRole("dialog", { name: "Review run" });
+  expect(within(review).getByRole("button", { name: "Start run" })).toBeDisabled();
+  expect(within(review).getByRole("button", { name: "Open provider settings" })).toBeInTheDocument();
   expect(bridge.startRun).not.toHaveBeenCalled();
 });
 
@@ -682,16 +741,30 @@ it("opens only the resumed model fit review on the confirm route, not an ordinar
 describe("start errors inside the run review (review round 3)", () => {
   const draft = () => createMockAgent({ id: "draft", slug: "draft", name: "Script draft", mode: "read", scopes: [], services: [] });
 
-  it("checks the provider without an organization and offers provider settings", async () => {
+  it("returns to the pending review after the provider starts", async () => {
     const unready = mockProviders.map((provider) => (provider.id === "ollama" ? { ...provider, status: "error" as const, detail: "Ollama isn't running. Start it with `ollama serve`." } : provider));
     const { activeTenantId: _none, ...state } = createMockAppState({ installedAgents: [draft()], providers: unready });
-    const bridge = makeMockBridge({}, { ...state, tenants: [] });
+    const blockedState = { ...state, tenants: [] };
+    const getAppState = vi.fn(async () => blockedState);
+    const bridge = makeMockBridge({
+      getAppState,
+      refreshProviders: vi.fn(async () => {
+        getAppState.mockResolvedValue({ ...blockedState, providers: mockProviders });
+      }),
+    }, blockedState);
     renderRoute(<Agents startRunOnOpen />, { path: "/agents/:slug/confirm", route: "/agents/draft/confirm", bridge });
     const dialog = await screen.findByRole("dialog", { name: /Review run/ });
     const notReady = blockerOf(dialog);
     expect(notReady).toHaveTextContent("Ollama isn't running. Start it with `ollama serve`.");
     expect(within(notReady).getByRole("button", { name: "Open provider settings" })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Start run" })).toBeDisabled();
+    const user = userEvent.setup();
+    await user.click(within(notReady).getByRole("button", { name: "Open provider settings" }));
+    const settings = await screen.findByRole("dialog", { name: "Provider settings" });
+    await user.click(await within(settings).findByRole("button", { name: "Refresh providers" }));
+    const restored = await screen.findByRole("dialog", { name: "Review run" });
+    expect(restored).toHaveTextContent("Script draft");
+    expect(within(restored).getByRole("button", { name: "Start run" })).toBeEnabled();
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 

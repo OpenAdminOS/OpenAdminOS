@@ -580,6 +580,22 @@ function SettingsPageSection({
   );
 }
 
+export function RunProviderSettings() {
+  const { state, loading, setActiveProvider, setActiveModel, refresh } = useAppState();
+  return (
+    <ProvidersSection
+      policy={state.managedPolicy}
+      providers={state.providers}
+      activeProviderId={state.activeProviderId}
+      activeModelByProviderId={state.activeModelByProviderId}
+      showLocalModels={!loading}
+      onSetActiveProvider={setActiveProvider}
+      onSetActiveModel={setActiveModel}
+      onProviderConfigSaved={refresh}
+    />
+  );
+}
+
 function ProvidersSection({
   policy,
   providers,

@@ -83,7 +83,7 @@ describe("an agent with an invalid manifest", () => {
     expect(within(notice).getByText(REASON)).toBeInTheDocument();
     expect(within(notice).getByText(invalidEntry.manifestPath)).toBeInTheDocument();
     expect(within(notice).getByRole("button", { name: "Edit manifest" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run agent" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Start run|Connect |Add |Choose an organization/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Choose provider or model for this run" })).toBeDisabled();
     await user.click(within(notice).getByRole("button", { name: "Uninstall" }));
     expect(await screen.findByRole("dialog", { name: /Uninstall agent/ })).toBeInTheDocument();

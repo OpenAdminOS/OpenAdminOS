@@ -130,7 +130,9 @@ it("shows update notes and disables Start while precheck directs the admin to a 
   } };
   const bridge = makeMockBridge({
     getAgentManifest: vi.fn(async () => ({ kind: "agent-template" as const, manifest, sourceText: "", settingsPrecheck: true })),
-    precheckAgent: vi.fn(async () => ({ ok: false as const, error: { field: "group", message: "Add a second approver." } })),
+    precheckAgent: vi.fn(async (_slug, _tenant, values) => values?.group === "approver-group"
+      ? { ok: true as const, actionsCount: 1, summary: "Ready", skipped: [] }
+      : { ok: false as const, error: { field: "group", message: "Add a second approver." } }),
   }, createMockAppState({ installedAgents: [installed] }));
   renderRoute(<AgentDetail />, { path: "/agents/:slug", route: "/agents/fixture-agent", bridge });
   expect(await screen.findByText(/Choose settings by name/)).toBeVisible();
@@ -142,4 +144,10 @@ it("shows update notes and disables Start while precheck directs the admin to a 
   await user.click(screen.getByRole("button", { name: "Fix in settings" }));
   const picker = await screen.findByRole("combobox", { name: /Approvers/ });
   await waitFor(() => expect(picker).toHaveFocus());
+  await user.type(picker, "approver-group");
+  await user.click(screen.getByRole("button", { name: "Use ID" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start dry run" })).toBeEnabled());
+  expect(bridge.precheckAgent).toHaveBeenLastCalledWith(agent.slug, mockTenant.id, expect.objectContaining({ group: "approver-group" }));
+  expect(bridge.startRun).not.toHaveBeenCalled();
 });

@@ -10,9 +10,11 @@ import { copyTextToClipboard } from "../shared/clipboard";
 import {
   SERVICE_PARTS,
   agentServiceIds,
+  availableScopeSet,
   formatServiceList,
   grantedParts,
   grantedScopeSet,
+  missingPartsForScopes,
   missingServicesForAgent,
   normalizeGraphScopeName,
   serviceById,
@@ -183,20 +185,24 @@ export function usesOwnRegistration(tenant: TenantRecord): boolean {
 
 /**
  * The line under an agent's permissions. A service with nothing granted
- * blocks the run; a scope a connected service has not granted is
- * requested when the run starts.
+ * or a required service part blocks the run review. Agent-only scopes
+ * can require separate consent at start.
  */
 export function agentConsentNote(
   tenant: TenantRecord | undefined,
   agent: { scopes: readonly string[]; services?: readonly ServiceId[] },
 ): string {
   if (!tenant) return SERVICE_COPY.consentNoteGeneric;
-  const missing = missingServicesForAgent(tenant, agentServiceIds(agent));
+  const services = agentServiceIds(agent);
+  const missing = missingServicesForAgent(tenant, services);
   if (missing.length > 0) {
     return SERVICE_COPY.consentNoteBlocked(
       missing.map((service) => service.title),
       tenant.displayName,
     );
+  }
+  if (missingPartsForScopes(agent.scopes, availableScopeSet(tenant), services).length > 0) {
+    return "Add the required service access from the run review before starting.";
   }
   const granted = grantedScopeSet(tenant);
   return agent.scopes.every((scope) => granted.has(normalizeGraphScopeName(scope)))
@@ -239,6 +245,7 @@ export function ServiceAccessDialog({
   serviceId,
   serviceIds,
   initialPartIds,
+  onlyInitialParts = false,
   open,
   onClose,
 }: {
@@ -248,6 +255,7 @@ export function ServiceAccessDialog({
   serviceIds?: readonly ServiceId[];
   /** Parts to start with. Defaults to every missing part of the services. */
   initialPartIds?: readonly string[];
+  onlyInitialParts?: boolean;
   open: boolean;
   onClose: () => void;
 }) {
@@ -260,6 +268,7 @@ export function ServiceAccessDialog({
           tenant={tenant}
           serviceIds={ids}
           {...(initialPartIds ? { initialPartIds } : {})}
+          onlyInitialParts={onlyInitialParts}
           onClose={onClose}
         />
       ) : null}
@@ -271,11 +280,13 @@ function ServiceAccessBody({
   tenant,
   serviceIds,
   initialPartIds,
+  onlyInitialParts,
   onClose,
 }: {
   tenant: TenantRecord;
   serviceIds: readonly ServiceId[];
   initialPartIds?: readonly string[];
+  onlyInitialParts: boolean;
   onClose: () => void;
 }) {
   const { addTenantAccess, refreshTenantGrants } = useAppState();
@@ -283,7 +294,8 @@ function ServiceAccessBody({
   const services = serviceIds.map(serviceById);
   const titles = formatServiceList(services.map((entry) => entry.title));
   const ownRegistration = usesOwnRegistration(tenant);
-  const missing = serviceIds.flatMap((id) => missingServiceParts(tenant, id));
+  const missing = serviceIds.flatMap(id => missingServiceParts(tenant, id))
+    .filter(part => !onlyInitialParts || initialPartIds?.includes(part.id));
   const [selected, setSelected] = useState<Set<string>>(
     () =>
       new Set(
@@ -328,7 +340,14 @@ function ServiceAccessBody({
 
   const checkAgain = async () => {
     setResult(null);
-    setResult(checkAgainResult(await tenantCheck.run(() => refreshTenantGrants(tenant.id)), tenant.id));
+    const outcome = await tenantCheck.run(() => refreshTenantGrants(tenant.id));
+    const updated = outcome.status === "done" ? outcome.value.tenants.find(entry => entry.id === tenant.id) : undefined;
+    if (onlyInitialParts && updated && !updated.tierProbeWarning &&
+      partIds.every(id => grantedParts(updated).some(part => part.id === id))) {
+      onClose();
+    } else {
+      setResult(checkAgainResult(outcome, tenant.id));
+    }
   };
 
   const addAccess = async () => {

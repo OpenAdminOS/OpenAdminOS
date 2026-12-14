@@ -942,7 +942,7 @@ describe("IntuneChat agent picker", () => {
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
-  it("starts read-only agents through the existing run flow", async () => {
+  it("opens the same review for a read agent and waits for Start run", async () => {
     const user = userEvent.setup();
     const readAgent = createMockAgent({
       id: "inactive-devices",
@@ -959,6 +959,7 @@ describe("IntuneChat agent picker", () => {
     renderWithAppState(
       <Routes>
         <Route path="/chat/:conversationId?" element={<><IntuneChat /><LocationProbe /></>} />
+        <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
         <Route path="*" element={<LocationProbe />} />
       </Routes>,
       { route: "/chat", bridge },
@@ -968,7 +969,12 @@ describe("IntuneChat agent picker", () => {
     await user.click(await screen.findByRole("option", { name: /Inactive Devices/ }));
     await user.click(screen.getByRole("button", { name: "Send" }));
 
-    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("inactive-devices", undefined));
+    const review = await screen.findByRole("dialog", { name: "Review run" });
+    const start = within(review).getByRole("button", { name: "Start run" });
+    await waitFor(() => expect(start).toHaveFocus());
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    await user.click(start);
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("inactive-devices", expect.objectContaining({ providerId: "ollama" })));
     expect(screen.getByTestId("location")).toHaveTextContent("/runs/run-new-1");
   });
 
@@ -1006,9 +1012,9 @@ describe("IntuneChat agent picker", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
-      expect(bridge.startRun).toHaveBeenCalledWith("device-audit", undefined),
+      expect(screen.getByTestId("location")).toHaveTextContent("/agents/device-audit/confirm"),
     );
-    expect(bridge.startRun).not.toHaveBeenCalledWith("device", undefined);
+    expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
   it("keeps trailing agent instructions in the composer and explains recovery", async () => {

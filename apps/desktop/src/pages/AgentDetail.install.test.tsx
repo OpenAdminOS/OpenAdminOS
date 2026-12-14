@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AppState, RegistryAgentSummary } from "../shared/openAdminOS";
 import { createMockAgent, createMockAppState, makeMockBridge, mockProviders, mockTenant, renderRoute } from "../test/test-utils";
@@ -17,11 +17,12 @@ function renderInstallReview(agentOverrides: Partial<RegistryAgentSummary> = {},
     slug: "device-review",
     ...agentOverrides,
   } satisfies RegistryAgentSummary;
-  const bridge = makeMockBridge({}, createMockAppState({
+  const state = createMockAppState({
     installedAgents: [],
     registryAgents: [agent],
     ...stateOverrides,
-  }));
+  });
+  const bridge = makeMockBridge({ installAgent: vi.fn(async () => ({ ...state, installedAgents: [agent] })) }, state);
   renderRoute(<AgentDetail />, { path: "/agents/:slug", route: "/agents/device-review?from=marketplace&action=install", bridge });
   return bridge;
 }
@@ -53,6 +54,9 @@ describe("agent install review", () => {
     expect(bridge.installAgent).not.toHaveBeenCalled();
     await user.click(within(review).getByRole("button", { name: "Confirm install" }));
     expect(bridge.installAgent).toHaveBeenCalledExactlyOnceWith("device-review");
+    expect(screen.queryByRole("dialog", { name: "Review run" })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Review and run" }));
+    expect(await screen.findByRole("dialog", { name: "Review run" })).toHaveTextContent("Device review");
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 

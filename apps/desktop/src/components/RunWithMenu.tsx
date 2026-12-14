@@ -29,6 +29,7 @@ export function RunWithMenu({
   onRun,
   disabled = false,
   variant = "primary",
+  label = "Run agent",
 }: {
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
@@ -36,6 +37,7 @@ export function RunWithMenu({
   onRun: (choice?: RunWithChoice) => void;
   disabled?: boolean;
   variant?: "primary" | "secondary";
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -66,7 +68,7 @@ export function RunWithMenu({
         onClick={() => onRun()}
         disabled={disabled}
       >
-        Run agent
+        {label}
       </Button>
     );
   }
@@ -88,7 +90,7 @@ export function RunWithMenu({
         disabled={disabled}
         className="!rounded-r-none !pr-3"
       >
-        Run agent
+        {label}
       </Button>
       <Button
         variant={variant}
