@@ -576,6 +576,7 @@ export default function AgentsHome() {
           {rows.map((row) => {
             const scheduled = row.installed.schedule?.enabled === true;
             const needs = rowNeeds(row);
+            const canPrepareChanges = row.display.mode === "write" && needs.action.kind === "run";
             const scheduleOrganization = organizations.find(
               (organization) => organization.id === row.installed.schedule?.organizationId,
             );
@@ -631,14 +632,14 @@ export default function AgentsHome() {
                     <>
                       <Button
                         size="sm"
-                        variant={row.display.mode === "write" ? "primary" : "secondary"}
+                        variant={canPrepareChanges ? "primary" : "secondary"}
                         disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
                         title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
                         onClick={() => reviewRun(row.slug)}
                       >
-                        {row.display.mode === "write" ? "Prepare changes" : needs.action.label}
+                        {canPrepareChanges ? "Prepare changes" : needs.action.label}
                       </Button>
-                      {row.display.mode === "write" ? (
+                      {canPrepareChanges ? (
                         <Button size="sm" variant="secondary"
                           disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
                           onClick={() => reviewRun(row.slug, true)}>Dry run</Button>

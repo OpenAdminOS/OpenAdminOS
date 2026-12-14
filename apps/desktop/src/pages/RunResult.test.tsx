@@ -285,6 +285,7 @@ describe("RunResult write confirmation", () => {
   });
 
   it.each(["default", "destructive"] as const)("shows the warning and hint only for a destructive plan (%s)", async severity => {
+    const user = userEvent.setup();
     const fixture = createAwaitingConfirmationRun();
     const run = { ...fixture, plan: { ...fixture.plan!, actions: [
       { id: "action-first", kind: "graph-write", label: "Update a setting", severity: "default" as const },
@@ -293,17 +294,24 @@ describe("RunResult write confirmation", () => {
     const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     const apply = await screen.findByRole("button", { name: "Apply 2 changes" });
+    expect(screen.getByRole("heading", { name: "Type the phrase below to confirm" })).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "Type confirmation phrase" });
+    expect(input).toHaveAttribute("placeholder", "Type here to enable Apply");
     const warning = screen.queryByText(/Every destructive operation requires a typed phrase/);
     const hint = screen.queryByText(/OpenAdminOS will not proceed until the exact phrase is typed/);
+    const destructiveCount = screen.queryByText(/· \d+ destructive/);
     if (severity === "destructive") {
       expect(warning).toBeVisible();
       expect(hint).toBeVisible();
+      expect(destructiveCount).toHaveTextContent("1 destructive");
     } else {
       expect(warning).toBeNull();
       expect(hint).toBeNull();
-      expect(screen.queryByPlaceholderText("Type here to enable Apply")).toBeNull();
+      expect(destructiveCount).toBeNull();
     }
     expect(apply).toBeDisabled();
+    await user.type(input, run.plan.confirmationPhrase);
+    expect(apply).toBeEnabled();
     expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
 

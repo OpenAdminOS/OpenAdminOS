@@ -1417,7 +1417,7 @@ function TypedConfirmation({
       className="border-t border-[var(--color-border)] pt-5"
     >
       <h2 id="typed-confirmation-title" className="text-md font-semibold text-[var(--color-text)]">
-        {hasDestructiveChanges ? "Type the phrase below to confirm" : "Confirm changes"}
+        Type the phrase below to confirm
       </h2>
       {hasDestructiveChanges ? (
         <p className="mt-1 text-sm text-[var(--color-text-muted)]">
@@ -1445,7 +1445,7 @@ function TypedConfirmation({
           autoFocus
           value={typed}
           onChange={(event) => setTyped(event.target.value)}
-          placeholder={hasDestructiveChanges ? "Type here to enable Apply" : undefined}
+          placeholder="Type here to enable Apply"
           autoComplete="off"
           disabled={busy}
           className={`h-11 rounded-lg bg-[var(--color-bg-raised)] px-4 font-mono text-base text-[var(--color-text)] ring-1 placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 ${

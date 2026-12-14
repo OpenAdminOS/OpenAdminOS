@@ -283,6 +283,21 @@ describe("agents with service needs", () => {
     expect(within(row("Script draft")).getByRole("button", { name: "Run" })).toBeInTheDocument();
   });
 
+  it("shows the missing access action for a write agent on the Agents list", async () => {
+    const agent = createMockAgent({
+      name: "Update device category",
+      mode: "write",
+      scopes: ["DeviceManagementManagedDevices.ReadWrite.All"],
+      services: ["intune"],
+    });
+    const state = noOrganizationState([agent]);
+    renderRoute(<Agents />, { path: "/agents", route: "/agents", bridge: makeMockBridge({}, state) });
+
+    const list = await screen.findByLabelText("Installed agents");
+    expect(within(list).getByRole("button", { name: "Connect Intune" })).toBeEnabled();
+    expect(within(list).queryByRole("button", { name: /^(Prepare changes|Dry run)$/ })).toBeNull();
+  });
+
   it.each([false, true])("opens the selected write review from the Agents row (dry run %s)", async dryRun => {
     const user = userEvent.setup();
     const bridge = makeMockBridge();

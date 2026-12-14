@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep confirmation phrase instructions visible for every write plan and surface the required access action on blocked write-agent rows.
+
 - Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.
 
 - Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
