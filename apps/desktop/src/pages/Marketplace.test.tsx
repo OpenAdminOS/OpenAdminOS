@@ -158,6 +158,34 @@ describe("Marketplace", () => {
     expect(document.body.textContent).not.toMatch(/EUR|USD|\$\d|trial|Buy licence|per month|checkout|\bFree\b/i);
   });
 
+  it("shows Agents before MCP tools in Discover", async () => {
+    render();
+    const agentsShelf = await screen.findByRole("region", { name: "Agents" });
+    const mcpShelf = screen.getByRole("region", { name: "MCP tools" });
+    expect(agentsShelf.compareDocumentPosition(mcpShelf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([true, false])("shows service needs and mode with an active organization: %s", async (active) => {
+    const mixed = registryAgent({
+      name: "Device access review",
+      mode: "write",
+      services: ["intune", "entra"],
+      scopes: ["DeviceManagementManagedDevices.Read.All", "User.Read.All"],
+    });
+    render("/marketplace", {
+      registryAgents: [mixed, agents[1]!],
+      tenants: active ? [{ ...mockTenant, grantedScopes: [
+        "DeviceManagementApps.Read.All",
+      ] }] : [],
+      activeTenantId: active ? mockTenant.id : undefined,
+    });
+    const listing = await screen.findByRole("button", { name: /Device access review/ });
+    expect(within(listing).getByText(active ? "Intune connected" : "Needs Intune")).toHaveAttribute("data-state", active ? "ok" : "missing");
+    expect(within(listing).getByText("Needs Entra")).toHaveAttribute("data-state", "missing");
+    expect(within(listing).getByText("Makes changes")).toBeInTheDocument();
+    expect(within(screen.getByRole("button", { name: /Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();
+  });
+
   it("filters listings by search and switches kinds through the URL", async () => {
     const user = userEvent.setup();
     render();

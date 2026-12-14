@@ -8,7 +8,7 @@ import { Card } from "../components/Card";
 import { Pill } from "../components/Pill";
 import { AgentScheduleCard } from "../components/AgentScheduleCard";
 import { InvalidAgentNotice } from "../components/InvalidAgentNotice";
-import { AGENT_COPY, PROVIDER_TOOL_NAMES, modelTrustNote, promptsGoTo, providerDataLocationDetail } from "../copy";
+import { AGENT_COPY, PROVIDER_TOOL_NAMES, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
 import { MODEL_FIT_COPY } from "../copy/model-fit";
 import { modelFitModelName } from "../components/ModelFitNotice";
 import { hostedModelFitModel, isListedHostedModel, isPlaceholderModel, onDeviceRerunProvider } from "../shared/model-fit";
@@ -24,6 +24,7 @@ import { ConfigureAgentModal } from "../components/ConfigureAgentModal";
 import { RunWithMenu } from "../components/RunWithMenu";
 import { useToast } from "../components/Toast";
 import {
+  ServiceAccessDialog,
   ServiceChips,
   ServiceNotConnectedNotice,
   agentConsentNote,
@@ -48,7 +49,7 @@ import {
   Skeleton,
 } from "../components/ui";
 import { useAppState } from "../state";
-import { agentNeeds } from "../shared/agent-needs";
+import { agentNeeds, partShortLabel } from "../shared/agent-needs";
 import { manualRunReportDestinations } from "../shared/delivery-destinations";
 import { AgentNeedChips } from "../components/AgentNeedChips";
 import { createPendingIntent, type PendingIntent } from "../setup/pending-intent";
@@ -61,6 +62,11 @@ import {
   formatServiceList,
   resolveOrganizations,
   serviceById,
+  serviceForScope,
+  servicePartById,
+  partForScope,
+  normalizeGraphScopeName,
+  resolveProviderDefaultModel,
   agentServiceIds,
   serviceStatus,
   availableScopeSet,
@@ -1367,19 +1373,12 @@ function HubAgentDrawer({
           {installConfirm ? (
             <div className="space-y-3 rounded-lg bg-[var(--color-warning-soft)] p-4 ring-1 ring-[var(--color-warning)]/30">
               <div>
-                <div className="font-medium text-[var(--color-text)]">Review permissions</div>
+                <h2 className="font-medium text-[var(--color-text)]">Review install</h2>
                 <p className="mt-1 text-sm text-[var(--color-text-soft)]">
-                  OpenAdminOS will pin this manifest locally. Write agents still pause for review before tenant changes.
+                  Installing saves this agent on this device. It runs only when started separately.
                 </p>
               </div>
-              <div className="space-y-1.5">
-                {agent.scopes.map((scope) => (
-                  <div key={scope} className="break-all font-mono text-xs text-[var(--color-text)]">
-                    {scope}
-                  </div>
-                ))}
-              </div>
-              {preview ? <DeclaredGraphOperations manifest={preview.manifest} /> : null}
+              <InstallReviewFacts agent={agent} preview={preview} activeTenant={activeTenant} />
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" disabled={installing} onClick={onCancelInstall}>
                   Cancel
@@ -1406,7 +1405,7 @@ function HubAgentDrawer({
             </dl>
           </Section>
 
-          <Section title="Permissions">
+          {!installConfirm ? <Section title="Permissions">
             <div className="space-y-1.5">
               {agent.scopes.length > 0 ? agent.scopes.map((scope) => (
                 <div key={scope} className="break-all font-mono text-xs text-[var(--color-text)]">{scope}</div>
@@ -1415,10 +1414,10 @@ function HubAgentDrawer({
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">
               {agentConsentNote(activeTenant, agent)}
             </p>
-            {!installConfirm && preview ? (
+            {preview ? (
               <DeclaredGraphOperations manifest={preview.manifest} />
             ) : null}
-          </Section>
+          </Section> : null}
 
           {previewLoading ? (
             <div className="space-y-3" role="status" aria-label="Loading agent details">
@@ -1444,6 +1443,148 @@ function HubAgentDrawer({
           )}
         </div>
       </Modal>
+    </>
+  );
+}
+
+function InstallReviewFacts({ agent, preview, activeTenant }: {
+  agent: RegistryAgentSummary;
+  preview: AgentManifestPreview | null;
+  activeTenant: TenantRecord | undefined;
+}) {
+  const { state } = useAppState();
+  const { openSetup, openSetupForParts } = useSetupFlow();
+  const [access, setAccess] = useState<{ tenantId: string; serviceId: ServiceId; partId?: string }>();
+  const endpoint = state.providers.find((entry) => entry.id === state.activeProviderId);
+  const model = resolveProviderDefaultModel(endpoint, state.activeModelByProviderId).model;
+  const provider = providerForModel(endpoint, model);
+  const needs = agentNeeds(agent, activeTenant);
+  const organizations = resolveOrganizations(state);
+  const organization = organizationForTenant(organizations, activeTenant?.id);
+  const available = activeTenant && availableScopeSet(activeTenant);
+  const missing = needs.chips.filter((chip) => chip.state === "missing");
+  const reads = new Map<string, Set<string>>();
+  const changes = new Set<string>();
+  const runConsent: string[] = [];
+
+  for (const scope of agent.scopes) {
+    const name = normalizeGraphScopeName(scope);
+    const service = serviceForScope(scope, needs.serviceIds);
+    const part = partForScope(scope, needs.serviceIds);
+    const grant = service?.agentOnlyScopes.find((entry) => entry.name === name);
+    const reason = part?.scopes.find((entry) => entry.name === name)?.reason ?? grant?.reason;
+    const summary = reason?.split(". ")[0]?.replace(/\.$/, "");
+    const read = /\.Read(?:Write)?(?:\.|$)/i.test(name);
+    const write = /\.(?:ReadWrite|Write|PrivilegedOperations)(?:\.|$)/i.test(name);
+    if (read) {
+      const title = service?.title ?? "Microsoft Graph";
+      const entries = reads.get(title) ?? new Set<string>();
+      entries.add(write ? "Read access included with change permissions" : summary ?? (
+        name === "User.Read" ? "Reads your signed-in profile" : "Additional data listed under Exact permissions"
+      ));
+      reads.set(title, entries);
+    }
+    if (write && summary) changes.add(summary);
+    if (available && !available.has(name) && grant && service && !missing.some((chip) => chip.key === service.id)) {
+      runConsent.push(name);
+    }
+  }
+
+  const connect = (serviceId: ServiceId | undefined) => {
+    const parts = serviceId ? serviceById(serviceId).parts.filter((part) => !part.planned) : [];
+    const requested = missingPartsForScopes(agent.scopes, new Set(), needs.serviceIds)
+      .filter((part) => part.service === serviceId);
+    const selected = requested.length > 0 ? requested : parts.filter((part) => !part.optional);
+    if (selected.length > 0) openSetupForParts(selected.map((part) => part.id));
+    else openSetup();
+  };
+
+  return (
+    <>
+      <p className="text-sm text-[var(--color-text-soft)]">{organization?.name ?? activeTenant?.displayName ?? "No organization"}</p>
+      <dl className="preflight-facts break-words">
+        <PreflightFact label="Reads">
+          {reads.size > 0 ? (
+            <ul className="space-y-1">
+              {[...reads].map(([service, summaries]) => (
+                <li key={service}><strong>{service}</strong> · {[...summaries].join(". ")}.</li>
+              ))}
+            </ul>
+          ) : "No read permissions declared."}
+          {agent.scopes.length > 0 || preview ? (
+            <details className="mt-1">
+              <summary className="cursor-pointer">Exact permissions</summary>
+              <ul className="mt-1 space-y-0.5 break-all font-mono text-xs">
+                {agent.scopes.map((scope) => <li key={scope}>{scope}</li>)}
+              </ul>
+              {preview ? <DeclaredGraphOperations manifest={preview.manifest} /> : null}
+            </details>
+          ) : null}
+        </PreflightFact>
+        <PreflightFact label="Changes">
+          {agent.mode === "read" ? "Nothing" : (
+            <>
+              <p>{changes.size > 0 ? `${[...changes].join(". ")}.` : agent.description}</p>
+              <p className="mt-1">Every change pauses for your confirmation.</p>
+            </>
+          )}
+        </PreflightFact>
+        <PreflightFact label="Model and where prompts go">
+          {provider ? (
+            <>
+              <p>{provider.name}{model ? ` · ${providerModelLabel(provider, model)}` : " · No model selected"}</p>
+              <p>{provider.isLocal ? "Stays on this device" : providerDataLocation(provider)}</p>
+            </>
+          ) : "No model selected"}
+        </PreflightFact>
+        {missing.length > 0 || runConsent.length > 0 ? (
+          <PreflightFact label="Missing">
+            <ul className="space-y-2">
+              {missing.map((chip) => {
+                const part = servicePartById(chip.key);
+                const serviceId = chip.serviceId;
+                return (
+                  <li key={chip.key}>
+                    <p>{chip.label}</p>
+                    {activeTenant && serviceId ? (
+                      <Button size="sm" variant="secondary" onClick={() => setAccess({ tenantId: activeTenant.id, serviceId, ...(part ? { partId: part.id } : {}) })}>
+                        {part ? `Add ${partShortLabel(part)}` : `Connect ${chip.label}`}
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="secondary" onClick={() => connect(serviceId)}>
+                        Connect {serviceId ? chip.label : "Microsoft 365"}
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+              {!activeTenant && organizations.length > 0 ? (
+                <li><Link className="underline underline-offset-2" to="/connections?view=organizations">Choose an organization</Link></li>
+              ) : null}
+              {runConsent.length > 0 ? (
+                <li>
+                  <details>
+                    <summary className="cursor-pointer">Grant additional permissions when starting a run</summary>
+                    <ul className="mt-1 break-all font-mono text-xs">
+                      {runConsent.map((scope) => <li key={scope}>{scope}</li>)}
+                    </ul>
+                  </details>
+                </li>
+              ) : null}
+            </ul>
+          </PreflightFact>
+        ) : null}
+      </dl>
+      {activeTenant && access?.tenantId === activeTenant.id ? (
+        <ServiceAccessDialog
+          key={activeTenant.id}
+          tenant={activeTenant}
+          serviceId={access.serviceId}
+          {...(access.partId ? { initialPartIds: [access.partId] } : {})}
+          open
+          onClose={() => setAccess(undefined)}
+        />
+      ) : null}
     </>
   );
 }
