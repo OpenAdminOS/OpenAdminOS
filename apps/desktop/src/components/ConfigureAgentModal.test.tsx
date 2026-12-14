@@ -3,10 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { ConfigureAgentModal } from "./ConfigureAgentModal";
 import {
-  createAwaitingConfirmationRun, createMockAgent, createMockAppState, makeMockBridge, mockTenant, renderRoute, renderWithAppState,
+  createMockAgent, createMockAppState, makeMockBridge, mockTenant, renderRoute, renderWithAppState,
 } from "../test/test-utils";
 import AgentDetail from "../pages/AgentDetail";
-import { hasCurrentDryRun } from "./AgentSettingsSummary";
 import type { AgentTemplate, DirectoryLookup } from "../shared/openAdminOS";
 
 const steps = {
@@ -111,17 +110,6 @@ it.each([true, false])("selects search results with the keyboard or accepts a pa
   await waitFor(() => expect(onSave).toHaveBeenCalledWith({ steps: "baseline,extra", group: "contoso-approvers" }));
 });
 
-it("keeps Dry run primary until a successful dry run matches the effective settings and organization", () => {
-  const planned = createAwaitingConfirmationRun({
-    agentSlug: agent.slug, dryRun: true, status: "planned", inputSettings: {}, tenantId: mockTenant.id,
-  });
-  const fields = manifest.definition.settings!;
-  expect(hasCurrentDryRun([planned], agent, fields, mockTenant.id)).toBe(true);
-  expect(hasCurrentDryRun([planned], { ...agent, settings: { steps: "extra" } }, fields, mockTenant.id)).toBe(false);
-  expect(hasCurrentDryRun([planned], agent, fields, "different-organization")).toBe(false);
-  expect(hasCurrentDryRun([{ ...planned, status: "failed" }], agent, fields, mockTenant.id)).toBe(false);
-});
-
 it("shows update notes and disables Start while precheck directs the admin to a setting", async () => {
   const user = userEvent.setup();
   const installed = { ...agent, settings: { steps: "extra" }, updateAvailable: {
@@ -138,9 +126,11 @@ it("shows update notes and disables Start while precheck directs the admin to a 
   }, createMockAppState({ installedAgents: [installed] }));
   renderRoute(<AgentDetail />, { path: "/agents/:slug", route: "/agents/fixture-agent", bridge });
   expect(await screen.findByText(/Choose settings by name/)).toBeVisible();
-  expect(screen.getByRole("button", { name: "Dry run" })).toHaveAttribute("data-variant", "primary");
-  expect(screen.getByRole("button", { name: "Run agent" })).toHaveAttribute("data-variant", "secondary");
-  const opener = screen.getByRole("button", { name: "Dry run" });
+  const [prepare, opener] = screen.getAllByRole("button", { name: /^(Prepare changes|Dry run)$/ });
+  expect(prepare).toHaveTextContent("Prepare changes");
+  expect(prepare).toHaveAttribute("data-variant", "primary");
+  expect(opener).toHaveTextContent("Dry run");
+  expect(opener).toHaveAttribute("data-variant", "secondary");
   await user.click(opener);
   const review = await screen.findByRole("dialog", { name: "Review dry run" });
   await waitFor(() => expect(within(review).getByRole("button", { name: "Close" })).toHaveFocus());
@@ -148,7 +138,7 @@ it("shows update notes and disables Start while precheck directs the admin to a 
   finishCheck(refusal);
   expect(await within(review).findByRole("alert")).toHaveTextContent("Add a second approver.");
   const fix = within(review).getByRole("button", { name: "Fix in settings" });
-  expect(fix).toHaveFocus();
+  await waitFor(() => expect(fix).toHaveFocus());
   await user.click(fix);
   const picker = await screen.findByRole("combobox", { name: /Approvers/ });
   await waitFor(() => expect(picker).toHaveFocus());

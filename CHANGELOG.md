@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.
+
 - Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
 
 - Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.

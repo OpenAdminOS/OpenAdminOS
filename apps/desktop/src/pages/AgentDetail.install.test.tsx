@@ -55,7 +55,10 @@ describe("agent install review", () => {
     await user.click(within(review).getByRole("button", { name: "Confirm install" }));
     expect(bridge.installAgent).toHaveBeenCalledExactlyOnceWith("device-review");
     expect(screen.queryByRole("dialog", { name: "Review run" })).toBeNull();
-    await user.click(await screen.findByRole("button", { name: "Review and run" }));
+    const run = await screen.findByRole("button", { name: "Review and run" });
+    expect(run).toHaveAttribute("data-variant", "primary");
+    expect(screen.queryByRole("button", { name: /Prepare changes|Dry run/ })).toBeNull();
+    await user.click(run);
     expect(await screen.findByRole("dialog", { name: "Review run" })).toHaveTextContent("Device review");
     expect(bridge.startRun).not.toHaveBeenCalled();
   });

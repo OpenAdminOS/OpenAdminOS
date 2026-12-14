@@ -5257,8 +5257,8 @@ function SuggestedAgentsBlock({
         const detailsOpen = detailsSlug === suggestion.slug;
         return (
           <div key={suggestion.slug} className="rounded-[14px] px-4 py-3 font-sans text-base text-[var(--color-text-soft)] ring-1 ring-[var(--color-border)]">
-            <div className="flex items-center gap-4">
-              <div className="min-w-0 flex-1 leading-5">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="min-w-0 flex-[1_1_220px] leading-5">
                 <span className="font-medium text-[var(--color-text)]">{suggestion.name}</span>{" "}
                 <Badge tone={suggestion.mode === "write" ? "warning" : "info"}>
                   {suggestion.mode === "write" ? "Write agent" : "Read agent"}
@@ -5284,16 +5284,16 @@ function SuggestedAgentsBlock({
               >
                 Details
               </Button>
+              <Button
+                size="sm"
+                variant={suggestion.mode === "write" ? "primary" : "secondary"}
+                onClick={() => onRun(suggestion.slug)}
+              >
+                {suggestion.mode === "write" ? "Prepare changes" : "Run agent"}
+              </Button>
               {suggestion.mode === "write" ? (
                 <Button size="sm" variant="secondary" onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
               ) : null}
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onRun(suggestion.slug)}
-              >
-                {suggestion.mode === "write" ? "Review change" : "Run agent"}
-              </Button>
               <IconButton
                 size="sm"
                 label="Dismiss suggested agent"

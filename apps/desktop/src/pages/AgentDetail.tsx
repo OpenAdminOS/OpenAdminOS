@@ -19,7 +19,7 @@ import {
 } from "../components/ManifestPreview";
 import { stripMarkdownToPlainText } from "../components/MarkdownPreview";
 import { Modal, ModalHeader } from "../components/Modal";
-import { AgentSettingsSummary, hasCurrentDryRun } from "../components/AgentSettingsSummary";
+import { AgentSettingsSummary } from "../components/AgentSettingsSummary";
 import { ConfigureAgentModal } from "../components/ConfigureAgentModal";
 import { RunWithMenu } from "../components/RunWithMenu";
 import { useToast } from "../components/Toast";
@@ -632,7 +632,6 @@ export default function AgentDetail({
   }
 
   const settings = preview?.manifest.definition.settings;
-  const dryRunFirst = agent.mode === "write" && !hasCurrentDryRun(state.runs, agent, settings ?? [], state.activeTenantId);
   const selectedSteps = settingValues(agent.settings?.steps);
   const originalSteps = selectedSteps.length ? selectedSteps : settingValues(settings?.find(setting => setting.id === "steps")?.default);
   const organizations = resolveOrganizations(state);
@@ -672,11 +671,23 @@ export default function AgentDetail({
         open
         title={agent.name}
         onClose={closeDrawer}
+        widthClassName={agent.mode === "write" ? "w-full sm:w-[clamp(520px,45vw,560px)]" : undefined}
         actions={
           <>
+            <RunWithMenu
+              label={agent.mode === "write" ? "Prepare changes" : reviewAfterInstall ? "Review and run" : needs.action.kind === "run" ? "Start run" : needs.action.label}
+              providers={state.providers}
+              activeProviderId={state.activeProviderId}
+              activeModelByProviderId={state.activeModelByProviderId}
+              disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)}
+              onRun={(choice) => {
+                setInstalledFromReview(undefined);
+                queueRunPreflight(choice);
+              }}
+            />
             {agent.mode === "write" ? (
               <Button
-                variant={dryRunFirst ? "primary" : "secondary"}
+                variant="secondary"
                 size="sm"
                 disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)}
                 onClick={() => {
@@ -687,25 +698,6 @@ export default function AgentDetail({
                 Dry run
               </Button>
             ) : null}
-            {reviewAfterInstall && agent.mode === "write" && (
-              <Button variant="secondary" size="sm"
-                disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)} onClick={() => {
-                setInstalledFromReview(undefined);
-                queueRunPreflight();
-              }}>Review and run</Button>
-            )}
-            <RunWithMenu
-              variant={dryRunFirst ? "secondary" : "primary"}
-              {...(agent.mode === "read" ? { label: reviewAfterInstall ? "Review and run" : needs.action.kind === "run" ? "Start run" : needs.action.label } : {})}
-              providers={state.providers}
-              activeProviderId={state.activeProviderId}
-              activeModelByProviderId={state.activeModelByProviderId}
-              disabled={agent.compatibility?.supported === false || Boolean(agent.manifestError)}
-              onRun={(choice) => {
-                setInstalledFromReview(undefined);
-                queueRunPreflight(choice);
-              }}
-            />
             <Menu
               ariaLabel={`${agent.name} actions`}
               trigger={
@@ -1278,6 +1270,12 @@ export default function AgentDetail({
           onChooseOrganization={() => setChoosingOrganization(true)}
           onClose={() => setPendingRun(null)}
           onConfirm={() => void handleStartRun()}
+          onChooseDryRun={agent.mode === "write" && pendingRunChoice && !pendingRunChoice.dryRun &&
+            !pendingRunChoice.runForRealOfRunId && !pendingRunChoice.undoRunId && !pendingRunChoice.retryOfRunId &&
+            !pendingRunChoice.modelFit && !pendingRunChoice.safeguards ? () => {
+              setRunError(null);
+              setPendingRun(current => current ? { ...current, dryRun: true } : current);
+            } : undefined}
         />
       )}
       {pendingRunChoice && pendingTenant && accessFix && (
@@ -3071,6 +3069,7 @@ function RunPreflightModal({
   onOpenProviderSettings,
   onClose,
   onConfirm,
+  onChooseDryRun,
   modelFit,
   settingsCheckSlug,
   settingsCheckLoading,
@@ -3117,6 +3116,7 @@ function RunPreflightModal({
   missingModel?: string | undefined;
   onClose: () => void;
   onConfirm: () => void;
+  onChooseDryRun?: (() => void) | undefined;
 }) {
   const needs = agentNeeds(agent, activeTenant, hasOrganizations);
   const accessAction = needs.action.kind === "connect-service" || needs.action.kind === "add-part" ? needs.action : null;
@@ -3341,14 +3341,22 @@ function RunPreflightModal({
           ) : null}
           <PreflightFact label="Changes">{changes}</PreflightFact>
         </dl>
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           {hint && !canStart ? <p className="mr-auto text-sm text-[var(--color-text-muted)]">{hint}</p> : null}
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button variant={canStart && settingsCanStart ? "primary" : "secondary"} disabled={!canStart || !settingsCanStart || starting} data-autofocus={canStart && settingsCanStart ? true : undefined} onClick={onConfirm}>
-            {deliverySaving ? "Saving delivery…" : dryRun ? "Start dry run" : "Start run"}
+            {deliverySaving ? "Saving delivery…" : dryRun ? "Start dry run" : agent.mode === "write" ? "Prepare changes" : "Start run"}
           </Button>
+          {onChooseDryRun ? (
+            <Button variant="secondary" disabled={starting} onClick={() => {
+              const focusTarget = reviewBody.current?.querySelector<HTMLButtonElement>("[data-autofocus]:not([disabled])")
+                ?? reviewBody.current?.closest("[role=dialog]")?.querySelector<HTMLButtonElement>(`button[aria-label="${COMMON_COPY.actions.close}"]`);
+              focusTarget?.focus();
+              onChooseDryRun();
+            }}>Dry run</Button>
+          ) : null}
         </div>
       </div>
     </Modal>

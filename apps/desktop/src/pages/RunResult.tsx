@@ -1219,7 +1219,9 @@ function ConfirmationPage({
               <div className="font-medium text-[var(--color-text)]">{tenantName}</div>
               <div className="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">Proposed by {run.external?.clientName ?? run.deviceControl?.clientName ?? displayName}</div>
               <div className="mt-1 text-sm text-[var(--color-text-soft)]">
-                {dryRun ? "Planning is complete. This run cannot apply changes." : "Write operation paused for confirmation. OpenAdminOS will not proceed until the exact phrase is typed."}
+                {dryRun ? "Planning is complete. This run cannot apply changes." : destructiveCount > 0
+                  ? "Write operation paused for confirmation. OpenAdminOS will not proceed until the exact phrase is typed."
+                  : "Write operation paused for confirmation."}
               </div>
             </div>
             <span className="inline-flex items-center gap-1.5 text-sm text-[var(--color-warning)]"><StatusDot tone={dryRun ? "info" : "warning"} />{dryRun ? "Not applied" : "Review required"}</span>
@@ -1229,7 +1231,8 @@ function ConfirmationPage({
             {dryRun ? `Proposed changes for ${tenantName}` : run.tenantId
               ? `Applies to ${tenantName} through ${run.origin === "splashtop-change" ? `the Splashtop Open API (${splashtopRegion(run.splashtop?.region ?? "global").host})` : run.sophos ? `Sophos Central (${run.sophos.host})` : "Microsoft Graph"}`
               : `Simulates changes for ${tenantName} without Microsoft Graph writes`}
-            {actionCount ? ` · ${actionCount} · ${destructiveCount} destructive` : ""}
+            {actionCount ? ` · ${actionCount}` : ""}
+            {destructiveCount > 0 ? ` · ${destructiveCount} destructive` : ""}
           </p>
 
           {dryRun ? (
@@ -1304,6 +1307,7 @@ function ConfirmationPage({
                 key={JSON.stringify([run.id, plan, run.riskAssessment])}
                 runId={run.id}
                 plan={plan}
+                hasDestructiveChanges={destructiveCount > 0}
                 requiresRiskAcknowledgement={run.riskAssessment?.status === "complete" && run.riskAssessment.flags.some((flag) => flag.severity === "danger")}
                 blocked={Boolean(inactiveOrganization) || !run.tenantId}
                 onConfirm={onConfirm}
@@ -1360,6 +1364,7 @@ function HardenerSkipped({ summary, skipped }: { summary: string; skipped?: Writ
 function TypedConfirmation({
   runId,
   plan,
+  hasDestructiveChanges,
   requiresRiskAcknowledgement,
   blocked = false,
   onConfirm,
@@ -1367,6 +1372,7 @@ function TypedConfirmation({
 }: {
   runId: string;
   plan: WritePlan;
+  hasDestructiveChanges: boolean;
   /** Apply stays disabled while the plan's organization is not active. */
   blocked?: boolean;
   requiresRiskAcknowledgement: boolean;
@@ -1411,11 +1417,13 @@ function TypedConfirmation({
       className="border-t border-[var(--color-border)] pt-5"
     >
       <h2 id="typed-confirmation-title" className="text-md font-semibold text-[var(--color-text)]">
-        Type the phrase below to confirm
+        {hasDestructiveChanges ? "Type the phrase below to confirm" : "Confirm changes"}
       </h2>
-      <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-        Every destructive operation requires a typed phrase. There is no "remember my choice."
-      </p>
+      {hasDestructiveChanges ? (
+        <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+          Every destructive operation requires a typed phrase. There is no "remember my choice."
+        </p>
+      ) : null}
       {requiresRiskAcknowledgement ? (
         <label className="mt-4 flex items-center gap-2 text-sm text-[var(--color-text)]">
           <input type="checkbox" name="risk-acknowledgement" autoComplete="off" checked={riskAcknowledged} disabled={busy}
@@ -1437,7 +1445,7 @@ function TypedConfirmation({
           autoFocus
           value={typed}
           onChange={(event) => setTyped(event.target.value)}
-          placeholder="Type here to enable Apply"
+          placeholder={hasDestructiveChanges ? "Type here to enable Apply" : undefined}
           autoComplete="off"
           disabled={busy}
           className={`h-11 rounded-lg bg-[var(--color-bg-raised)] px-4 font-mono text-base text-[var(--color-text)] ring-1 placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 ${
@@ -1448,7 +1456,7 @@ function TypedConfirmation({
         />
         <div className="flex gap-2">
           <Button variant="secondary" size="md" onClick={() => void reject()} disabled={busy}>
-            Cancel
+            Reject plan
           </Button>
           <Button
             variant="danger"
