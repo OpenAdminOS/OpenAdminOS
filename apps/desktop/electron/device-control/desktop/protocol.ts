@@ -37,7 +37,7 @@ export interface DesktopPickedElement {
   windowBounds: DesktopBounds;
   clickPoint: { x: number; y: number };
   appName: string;
-  appBundlePath?: string;
+  appIconPng?: string;
   parents: { role: string; name: string }[];
   role: string;
   secure?: boolean;

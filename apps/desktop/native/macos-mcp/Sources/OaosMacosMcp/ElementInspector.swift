@@ -45,9 +45,21 @@ struct ElementInspector {
         var result = payload(hit, parentLimit: 3)
         result["clickPoint"] = ["x": point.x, "y": point.y]
         result["windowBounds"] = wireBounds(hit.window.bounds)
-        result["appBundlePath"] = NSRunningApplication(processIdentifier: hit.window.pid)?.bundleURL?.path
+        result["appIconPng"] = appIconPng(pid: hit.window.pid)
         if hit.element == nil { result["role"] = "AXWindow" }
         return result
+    }
+
+    private func appIconPng(pid: pid_t) -> String? {
+        let size = 48
+        var rect = CGRect(x: 0, y: 0, width: size, height: size)
+        guard let icon = NSRunningApplication(processIdentifier: pid)?.icon,
+              let image = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        guard let scaled = bitmap.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: scaled).representation(using: .png, properties: [:])?.base64EncodedString()
     }
 
     func payload(_ hit: Hit, parentLimit: Int = 4) -> JSON {

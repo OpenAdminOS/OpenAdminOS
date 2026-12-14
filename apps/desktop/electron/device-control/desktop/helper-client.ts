@@ -239,10 +239,11 @@ export class DesktopMcpHelperClient extends EventEmitter<{
         throw badProtocol(this.name);
       }
       const optionalText = (key: string) => typeof element[key] === "string" ? element[key] as string : undefined;
+      const icon = optionalText("appIconPng");
       return {
         windowId: element.windowId, role: element.role, secure: element.secure === true,
         bounds, windowBounds, clickPoint: { x: point.x, y: point.y },
-        appName: element.appName, appBundlePath: optionalText("appBundlePath"),
+        appName: element.appName, appIconPng: icon && icon.length <= 16_384 && /^[A-Za-z0-9+/]+={0,2}$/.test(icon) ? icon : undefined,
         parents: parents as DesktopPickedElement["parents"],
         name: optionalText("name"), title: optionalText("title"), value: optionalText("value"),
       };

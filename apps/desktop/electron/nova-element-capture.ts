@@ -1,4 +1,4 @@
-import { app, nativeImage } from "electron";
+import { nativeImage } from "electron";
 import { NOVA_SCREEN_TEXT_BYTES } from "@openadminos/agent-sdk";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
 import type { DesktopMcpHelperClient } from "./device-control/desktop/helper-client.js";
@@ -15,12 +15,6 @@ function accessibilityText(element: DesktopPickedElement): string {
     ...(parents.length ? [`Parents: ${parents.join(" > ")}`] : [])].join("\n");
 }
 
-async function sourceAppIcon(path: string | undefined): Promise<string | undefined> {
-  if (!path) return;
-  const icon = await app.getFileIcon(path, { size: "small" }).catch(() => undefined);
-  if (icon && !icon.isEmpty()) return icon.resize({ width: 24, height: 24 }).toDataURL();
-}
-
 export async function captureNovaElement(helper: DesktopMcpHelperClient, appleHelper: string, signal: AbortSignal,
   onPick: (rect: DesktopRect) => void): Promise<ScreenCaptureResult> {
   const picked = await helper.pickElement(20_000, signal);
@@ -30,12 +24,13 @@ export async function captureNovaElement(helper: DesktopMcpHelperClient, appleHe
   const rect = elementRect(picked.bounds);
   const selection = (await helper.selectedText(picked.windowId))?.trim();
   signal.throwIfAborted();
+  const appIcon = picked.appIconPng ? `data:image/png;base64,${picked.appIconPng}` : undefined;
   const text = selection || accessibilityText(picked);
   if (text) {
     return {
       status: "captured", region: { width: rect.width, height: rect.height }, engine: "macos-accessibility",
       text: boundScreenText(text, NOVA_SCREEN_TEXT_BYTES), thumbnail: "",
-      element: { contextSource: selection ? "selection" : "accessibility", appName: picked.appName, appIcon: await sourceAppIcon(picked.appBundlePath) },
+      element: { contextSource: selection ? "selection" : "accessibility", appName: picked.appName, appIcon },
     };
   }
   if ((await helper.recheckPermissions()).screenRecording !== "granted") return { status: "permission" };
@@ -55,7 +50,7 @@ export async function captureNovaElement(helper: DesktopMcpHelperClient, appleHe
       status: "captured", region: { width: capture.width, height: capture.height }, engine,
       text: layoutScreenText(lines, NOVA_SCREEN_TEXT_BYTES),
       thumbnail: image.resize({ width: Math.min(capture.width, 640) }).toDataURL(),
-      element: { contextSource: "ocr", appName: picked.appName, appIcon: await sourceAppIcon(picked.appBundlePath) },
+      element: { contextSource: "ocr", appName: picked.appName, appIcon },
     };
   } finally {
     png.fill(0);
