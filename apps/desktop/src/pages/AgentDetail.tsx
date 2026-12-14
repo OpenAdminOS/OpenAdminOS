@@ -5,6 +5,7 @@ import { ProviderLogo } from "../components/ProviderLogo";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { Card } from "../components/Card";
+import { CheckForUpdatesButton } from "../components/CheckForUpdatesButton";
 import { Pill } from "../components/Pill";
 import { AgentScheduleCard } from "../components/AgentScheduleCard";
 import { InvalidAgentNotice } from "../components/InvalidAgentNotice";
@@ -533,9 +534,10 @@ export default function AgentDetail({
       .catch(() => setRequestedScopes([]));
   }, []);
 
+  const fromMarketplace = searchParams.get("from") === "marketplace" || searchParams.get("source") === "hub";
   const closeDrawer = () => {
     // Listings opened from the Marketplace return there.
-    if (searchParams.get("from") === "marketplace") {
+    if (fromMarketplace) {
       navigate("/marketplace?kind=agents");
       return;
     }
@@ -637,8 +639,14 @@ export default function AgentDetail({
       />
     ) : (
       <Drawer open title="Agent not found" onClose={closeDrawer}>
-        <div className="p-5 text-sm text-[var(--color-text-muted)]">
-          This agent is not installed and is not present in the current hub catalog.
+        <div className="space-y-4 p-5 text-sm text-[var(--color-text-muted)]">
+          <p>This agent is unavailable in your library and the Marketplace.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" onClick={() => navigate("/agents")}>Back to agents</Button>
+            {fromMarketplace ? (
+              <Button onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>
+            ) : null}
+          </div>
         </div>
       </Drawer>
     );
@@ -788,10 +796,11 @@ export default function AgentDetail({
               {agent.name} requires OpenAdminOS {agent.compatibility.minAppVersion} or newer.
               You are running {agent.compatibility.appVersion}.
             </div>
+            <div className="mt-3"><CheckForUpdatesButton /></div>
           </div>
         )}
         {agent.updateAvailable && (
-          <div className={`mb-4 flex items-start justify-between gap-3 rounded-lg px-4 py-3 ring-1 ${
+          <div className={`mb-4 flex flex-wrap items-start justify-between gap-3 rounded-lg px-4 py-3 ring-1 ${
             updateRequiresNewerApp(agent)
               ? "bg-[var(--color-warning-soft)] ring-[var(--color-warning)]/30"
               : "bg-[var(--color-accent-soft)] ring-[var(--color-accent)]/30"
@@ -813,15 +822,11 @@ export default function AgentDetail({
                 <span className="font-medium">What changed</span>{" "}{agent.updateAvailable.changes}
               </p>}
             </div>
-            <Button
-              variant="secondary"
-              disabled={updating || updateRequiresNewerApp(agent)}
-              onClick={() => {
-                void reviewAndApplyUpdate();
-              }}
-            >
-              {updateRequiresNewerApp(agent) ? "Update OpenAdminOS" : updating ? "Checking…" : "Review update"}
-            </Button>
+            {updateRequiresNewerApp(agent) ? <CheckForUpdatesButton /> : (
+              <Button variant="secondary" disabled={updating} onClick={() => void reviewAndApplyUpdate()}>
+                {updating ? "Checking…" : "Review update"}
+              </Button>
+            )}
           </div>
         )}
         {settings?.length ? <AgentSettingsSummary agent={agent} fields={settings} tenantId={state.activeTenantId ?? null}
@@ -1321,11 +1326,12 @@ function HubAgentDrawer({
         onClose={onClose}
         actions={
           <>
-            {!installConfirm ? (
+            {agent.compatibility?.supported === false ? (
+              <CheckForUpdatesButton />
+            ) : !installConfirm ? (
               <Button
                 size="sm"
                 variant="primary"
-                disabled={agent.compatibility?.supported === false}
                 onClick={onRequestInstall}
               >
                 Install
@@ -1364,7 +1370,7 @@ function HubAgentDrawer({
             <ServiceChips services={agentServiceIds(agent)} />
           </div>
 
-          {installConfirm ? (
+          {installConfirm && agent.compatibility?.supported !== false ? (
             <div className="space-y-3 rounded-lg bg-[var(--color-warning-soft)] p-4 ring-1 ring-[var(--color-warning)]/30">
               <div>
                 <div className="font-medium text-[var(--color-text)]">Review permissions</div>

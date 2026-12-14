@@ -18,6 +18,7 @@ import { isReasoningWithoutAnswerRun } from "../shared/ollama-failure";
 import {
   IconChevronDown,
   IconClock,
+  IconMarketplace,
   IconPlay,
   IconSearch,
   IconSettings,
@@ -26,6 +27,7 @@ import {
 import {
   Badge,
   Button,
+  EmptyState,
   IconButton,
   Menu,
   Tabs,
@@ -683,18 +685,31 @@ export default function AgentsHome() {
               </div>
             );
           })}
-          {rows.length === 0 ? (
-            <div role="status" className="px-6 py-12 text-center">
-              <div className="font-medium text-[var(--color-text)]">No installed agents match</div>
-              <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-                {state.installedAgents.length === 0 ? (
-                  <>
-                    Install an agent from the Marketplace to add it to this library.{" "}
-                    <Link className="font-medium text-[var(--color-text)] underline underline-offset-2" to="/marketplace?kind=agents">Open the Marketplace</Link>
-                  </>
-                ) : "Clear filters or search for another agent."}
-              </p>
-            </div>
+          {sourceRows.length === 0 ? (
+            <EmptyState
+              icon={<IconMarketplace size={20} />}
+              title="No agents installed yet."
+              description="Browse the Marketplace to install your first agent."
+              action={<Button variant="primary" onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>}
+            />
+          ) : rows.length === 0 ? (
+            <EmptyState
+              icon={<IconSearch size={20} />}
+              title="No installed agents match"
+              description="Clear filters or search for another agent."
+              action={
+                <Button onClick={() => {
+                  setQuery("");
+                  setSearchParams((current) => {
+                    const next = new URLSearchParams(current);
+                    for (const key of ["mode", "category", "service", "filter", "updates"]) next.delete(key);
+                    return next;
+                  });
+                }}>
+                  Clear filters
+                </Button>
+              }
+            />
           ) : null}
         </div>
       </section>
