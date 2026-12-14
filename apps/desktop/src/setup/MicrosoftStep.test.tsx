@@ -134,13 +134,14 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     await user.click(service("Intune"));
     await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.signIn }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(`Intune · ${requestedScopes(partIdsFor(["intune"])).length} read-only permissions`)).toBeInTheDocument();
+    const readScopeCount = requestedScopes(partIdsFor(["intune"])).length - BASELINE_SCOPES.length;
+    expect(await within(dialog).findByText(`Intune · ${readScopeCount} read-only permissions`)).toBeInTheDocument();
     expect(within(dialog).queryByRole("checkbox", { name: "Intune" })).not.toBeInTheDocument();
     expect(within(dialog).getByRole("radio", { name: "OpenAdminOS app" })).toBeChecked();
     expect(connectTenant).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole("button", { name: "Change" }));
     expect(within(dialog).getByRole("checkbox", { name: "Intune" })).toBeChecked();
-    await user.click(within(dialog).getByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
+    await user.click(within(dialog).getByRole("button", { name: `Approve ${readScopeCount} read scopes and continue to Microsoft` }));
     await waitFor(() => expect(connectTenant).toHaveBeenCalledWith({ partIds: partIdsFor(["intune"]) }));
 
     // The step shows the result itself; the dialog closes.
