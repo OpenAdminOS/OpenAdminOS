@@ -280,6 +280,7 @@ import {
   type AgentTeamsDelivery,
   type AgentWhatsAppWebDelivery,
   type AppState,
+  type FirstRunCheckpoint,
   isManagedSettingLocked,
   managedLockedModel,
   managedNovaMemoryOff,
@@ -480,6 +481,20 @@ import { filterClosedTenantChanges, sanitizeTenantRemovals, tenantCleanupPending
 export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
+function parseFirstRunCheckpoint(value: unknown): FirstRunCheckpoint | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { step, agentId, runId } = value as Record<string, unknown>;
+  if (step === "model" || step === "microsoft") return { step };
+  if (step === "agent" && agentId === undefined) return { step };
+  if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(agentId)) return undefined;
+  if (step === "agent") return { step, agentId };
+  if (step === "review") return { step, agentId };
+  if (step === "result" && typeof runId === "string" && runId.length > 0 && runId.length <= 128) {
+    return { step, agentId, runId };
+  }
+  return undefined;
+}
+
 interface PersistedState {
   localModelSpeeds?: Partial<Record<LocalModelRuntime, Record<string, LocalModelSpeedMeasurement>>>;
   redaction?: RedactionPreferences;
@@ -500,6 +515,7 @@ interface PersistedState {
   firstRunScan?: "pending";
   /** The first launch went to provider setup before Connect Microsoft 365; it shows later, once. */
   firstRunMicrosoftStep?: "pending";
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** The one-time removal of pilot mode's sample tenant happened; a one-line notice says so once. */
   sampleDataRemovedNotice?: true;
   /**
@@ -4817,6 +4833,7 @@ export class AppStateStore {
     }
     if (persisted.firstRunScan === "pending") state.firstRunScanPending = true;
     if (persisted.firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStepPending = true;
+    if (persisted.firstRunCheckpoint) state.firstRunCheckpoint = persisted.firstRunCheckpoint;
     if (persisted.sampleDataRemovedNotice === true) state.sampleDataRemoved = true;
     const autoSelection = persisted.providerAutoSelection;
     if (
@@ -5437,6 +5454,25 @@ export class AppStateStore {
       await this.write(rest);
     });
     this.emitStateChanged("first-run-microsoft-step-completed");
+    return this.getAppState();
+  }
+
+  async saveFirstRunCheckpoint(value: unknown): Promise<AppState> {
+    const checkpoint = parseFirstRunCheckpoint(value);
+    if (value !== null && !checkpoint) throw new Error("The first run checkpoint is invalid.");
+    await this.serialize(async () => {
+      const current = await this.read();
+      const next = { ...current };
+      delete next.firstRunCheckpoint;
+      if (checkpoint) {
+        next.firstRunCheckpoint = checkpoint;
+        if (next.firstRunScan === "pending") this.scanResultsServed = true;
+        delete next.firstRunScan;
+        delete next.firstRunMicrosoftStep;
+      }
+      await this.write(next);
+    });
+    this.emitStateChanged("first-run-checkpoint-changed");
     return this.getAppState();
   }
 
@@ -11081,6 +11117,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (mcpServers) state.mcpServers = mcpServers;
       if ((parsed as { firstRunScan?: unknown }).firstRunScan === "pending") state.firstRunScan = "pending";
       if ((parsed as { firstRunMicrosoftStep?: unknown }).firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStep = "pending";
+      const checkpoint = parseFirstRunCheckpoint(parsed.firstRunCheckpoint);
+      if (checkpoint) state.firstRunCheckpoint = checkpoint;
       if ((parsed as { sampleDataRemovedNotice?: unknown }).sampleDataRemovedNotice === true) state.sampleDataRemovedNotice = true;
       const rawConnectors = (parsed as { connectors?: unknown }).connectors;
       if (
@@ -11562,6 +11600,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       organizations: reconciled.organizations,
       installedAgents: reconciled.installedAgents,
     };
+    const checkpoint = state.firstRunCheckpoint;
+    if (checkpoint?.step === "result" && state.runs.some(run =>
+      run.id === checkpoint.runId && run.agentSlug === checkpoint.agentId && run.status === "completed",
+    )) delete state.firstRunCheckpoint;
     if (reconciled.notice) state.organizationMigration = reconciled.notice;
     else delete state.organizationMigration;
     // What the last state showed is recorded before a write, such as a

@@ -7427,6 +7427,7 @@ function registerIpcHandlers() {
     ),
   );
   ipcMain.handle("openadminos:complete-first-run-microsoft-step", handleTrusted(() => store.completeFirstRunMicrosoftStep()));
+  ipcMain.handle("openadminos:save-first-run-checkpoint", handleTrusted((_event, checkpoint: unknown) => store.saveFirstRunCheckpoint(checkpoint)));
   ipcMain.handle("openadminos:dismiss-sample-data-removed-notice", handleTrusted(() => store.dismissSampleDataRemovedNotice()));
   ipcMain.handle("openadminos:refresh-providers", handleTrusted(() => store.refreshProviders()));
   ipcMain.handle(
