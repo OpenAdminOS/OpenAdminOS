@@ -86,6 +86,7 @@ function signedOutOption(providerId: ProviderId, name: string): ChoiceOption {
     action: "sign-in",
     unavailable: true,
     ...(signInCommand ? { signInCommand } : {}),
+    ...(providerId === "gemini" ? { noRetry: true as const } : {}),
   };
 }
 

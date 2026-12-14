@@ -4,7 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Show sign-in instructions and Check again for signed-out hosted CLI providers in the first-run scan and Chat model choice.
+- Show sign-in instructions and accessible copy controls for signed-out hosted CLI providers in the first-run scan and Chat model choice, with recovery steps that match each provider.
 - Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
 - Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.

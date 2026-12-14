@@ -117,16 +117,34 @@ describe("first-launch model scan screen", () => {
     expect(row).toBeDisabled();
     expect(row).not.toBeChecked();
     expect(screen.queryByRole("button", { name: "Use Codex" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Copy sign-in command" }));
+    await user.click(screen.getByRole("button", { name: "Copy sign-in command for Codex" }));
     expect(bridge.writeClipboardText).toHaveBeenCalledWith("codex login");
     expect(await screen.findByText("Could not copy the command. Select and copy it manually.")).toBeInTheDocument();
-    expect(screen.getByText("codex login", { selector: "code" })).toHaveClass("select-text");
+    expect(screen.getByText("codex login", { selector: "code" })).toHaveClass("select-text", "font-mono", "text-[0.92em]");
 
     await user.click(screen.getByRole("button", { name: "Check Codex again" }));
     expect(bridge.retryModelScanProbe).toHaveBeenCalledWith("openai");
     await waitFor(() => expect(radio("Codex")).toBeEnabled());
     expect(radio("Codex")).not.toBeChecked();
-    expect(screen.queryByRole("button", { name: "Copy sign-in command" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy sign-in command for Codex" })).toBeNull();
+  });
+
+  it("offers a terminal command and a Settings test for a provider that cannot recheck sign-in here", async () => {
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe("gemini", "Gemini CLI", "hosted", "gemini --version", {
+        summary: "Installed, not signed in", ready: false,
+      }),
+    ]);
+    renderGate(bridge);
+    await finish();
+
+    const row = await screen.findByRole("radio", {
+      name: /Run gemini in a terminal, then test it in Settings, Providers\.$/,
+    });
+    expect(row).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Check Gemini CLI again" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Copy sign-in command for Gemini CLI" }));
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith("gemini");
   });
 
   it("shows before anything else on a fresh install, one line per check while it runs", async () => {

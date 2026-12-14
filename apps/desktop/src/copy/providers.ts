@@ -47,6 +47,8 @@ export const MODEL_CHOICE_COPY = {
   signInCommandCopied: "Sign-in command copied.",
   signInCommandCopyFailed: "Could not copy the command. Select and copy it manually.",
   checkAgain: "Check again",
+  thenCheckAgain: "then check again.",
+  thenTestInSettings: "then test it in Settings, Providers.",
   installed: "Installed",
   configured: "Configured",
   couldNotCheck: "Could not check",
@@ -101,6 +103,7 @@ export const MODEL_SCAN_COPY = {
   couldNotCheck: "Could not check",
   retry: "Retry",
   retryLabel: (name: string) => `Check ${name} again`,
+  copySignInCommandLabel: (name: string) => `Copy sign-in command for ${name}`,
   announce: (name: string, summary: string) => `${name}: ${summary}.`,
   finishedAnnouncement: (outcome: string) => `Scan finished. ${outcome}`,
   ledger: (targets: readonly string[], notContacted: readonly string[] = []) =>

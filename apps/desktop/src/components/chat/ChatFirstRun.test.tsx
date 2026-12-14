@@ -110,9 +110,11 @@ describe("ModelChoice with a provider whose check failed (PR #191 follow-up)", (
     expect(row).toBeDisabled();
     expect(row).not.toBeChecked();
     expect(screen.queryByRole("button", { name: "Use Claude Code" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Copy sign-in command" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy sign-in command for Claude Code" }));
     expect(bridge.writeClipboardText).toHaveBeenCalledWith("claude auth login");
-    expect(await screen.findByText("Sign-in command copied.")).toBeInTheDocument();
+    const retry = screen.getByRole("button", { name: "Check Claude Code again" });
+    const feedback = await screen.findByText("Sign-in command copied.", { selector: '[role="status"]' });
+    expect(retry.nextElementSibling).toBe(feedback);
 
     vi.mocked(bridge.getAppState).mockResolvedValueOnce(createMockAppState({
       providers: [{ ...provider, status: "connected", cli: { state: "ready" } }],
