@@ -106,7 +106,7 @@ export function NovaSettingsSection() {
     void api?.novaWindow?.("element-picker-shortcut-error").then(value => setPickerKeyError(value ?? "")).catch(error => setPickerKeyError(hostError(error)));
   }, [api, onMac]);
   useEffect(updatePickerKeyError, [updatePickerKeyError, state.activeProviderId, state.activeModelByProviderId,
-    state.novaProfile?.capabilities.screenQuestions, state.novaElementPickerRegisteredShortcut]);
+    state.novaProfile?.capabilities.screenQuestions, state.novaElementPickerRegisteredShortcut, state.managedPolicy]);
   const updateKeyError = useCallback(() => {
     void api?.novaWindow?.("shortcut-error").then(value => setKeyError(value ?? "")).catch(error => setKeyError(hostError(error)));
   }, [api]);
