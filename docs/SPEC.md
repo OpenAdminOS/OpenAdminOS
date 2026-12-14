@@ -1239,23 +1239,38 @@ reasoning provider while retaining a preview for every capture and explicit
 consent before each hosted share. The **Screen questions** setting is on by
 default and follows managed policy.
 
-**macOS element picker spike.** In an unpackaged build, set
-`OPENADMINOS_NOVA_ELEMENT_PICKER_SPIKE=1` and press Command+Option+Shift+P
-with the floating panel closed. The native frame tracks a visible app element.
-Click to pick it, or press Escape to cancel. The picker also cancels after
-20 seconds. The helper uses app-scoped Accessibility, the desktop blocked-app
-list, a mouse-only event tap, and no keyboard tap. The native MCP catalog adds
-two read-only inspection tools. The picker request itself stays private to the
-host and uses the session nonce.
+**macOS element picker.** In Settings > Nova, turn on the element picker
+shortcut. It is off by default. Turning it on offers Control+Option+Shift+Space.
+Choose a different combination from Nova's system-wide shortcut. With the Nova
+panel closed, press the shortcut and click a highlighted element. The picker
+cancels after 20 seconds or when you press Escape. It uses an active macOS event
+tap with Accessibility to consume the selection click and Escape. If macOS
+withholds keyboard events from the tap, polling still cancels the picker but
+Escape can also reach the source app. No Input Monitoring permission is requested.
 
-Nova uses selected text from the same focused window when available, otherwise
-the element's text. If Accessibility exposes no useful text, Nova tries
-on-device OCR on a crop of the target window. Secure fields, blocked apps, and
-captures that fail the existing desktop capture safety checks are refused. The
-floating panel opens below the element without activating the app and stays
-within the target display's work area. It uses the same editable preview,
-provider disclosure, per-share consent, and managed screen question policy as
-region capture. Text from the picker is an untrusted reference.
+Nova prefers selected text in the same focused window, then the element's
+Accessibility text, app name, role and up to three named parent roles. For an
+empty element or container, Nova tries on-device OCR. It crops to the element
+or to a 480 × 320 point area around the click, clamped to the window for a
+whole-window hit. Nova refuses secure fields, blocked apps and captures that
+fail the desktop capture safety checks. Both the Screen questions setting
+and managed screen and macOS desktop policies apply.
+
+The panel opens without activating the app. It anchors below the element or
+above it if there is no room, within the work area of the display containing
+the element's center. The preview shows the source app and context source.
+Each share uses the existing editable preview and provider consent. The
+local audit records which extraction source was used. When Nova answers, the
+bubble continues through normal Nova chat using the question and answer as
+reference history. Screen text is untrusted and cannot authorize actions or
+choose tenant targets. Follow-up writes go through the existing review.
+
+Nova starts the picker helper on the first pick and reuses it across picks.
+Cancelling a pick keeps the helper running. A failed helper is restarted on
+the next pick. Turning the shortcut off or quitting stops it. The picker
+request and cancellation stay private to the host and use the session nonce.
+Unpackaged builds log the source app, extraction source and elapsed time from
+the pick response to showing the bubble.
 
 ### Nova profile, notes, follow-ups and IT policy (2026-11-12)
 
@@ -1271,7 +1286,7 @@ is a card confirmed with a click, and a spoken "yes" only shows the card again.
 renderer's local storage), standing instructions (at most 4,000 characters),
 instructions per organization (at most 1,000, for the active organization),
 abilities (web search, opening pages, starting agents, sends per connector),
-saved question shortcuts, the system-wide keyboard shortcut, and a pause for notes. The last 10 versions of the instructions,
+saved question shortcuts, the system-wide keyboard shortcut, the macOS element picker shortcut, and a pause for notes. The last 10 versions of the instructions,
 and of each organization's instructions, are kept and can be restored. The
 profile reaches both prompts, hosted voice and the local reasoning prompt, as a
 JSON data block that opens each prompt (the hosted voice prompt, the agentic and

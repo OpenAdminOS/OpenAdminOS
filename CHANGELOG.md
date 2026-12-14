@@ -12,7 +12,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
-- Added an opt-in macOS element picker spike for Nova screen questions with an anchored review panel.
+- Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and follow-up questions in the floating panel.
 
 - Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.
 
