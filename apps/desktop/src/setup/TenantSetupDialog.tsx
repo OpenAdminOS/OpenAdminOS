@@ -1,3 +1,4 @@
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { promptsGoTo } from "../copy";
 import { useMemo, useState } from "react";
 import { Avatar } from "../components/Avatar";
@@ -1181,8 +1182,11 @@ function ProviderStep({
                   <span className="block text-base font-medium text-[var(--color-text)]">{provider.name}</span>
                   <span className="mt-1 flex items-center gap-1 text-xs text-[var(--color-text-muted)]">
                     <StatusDot tone={provider.status === "connected" ? "success" : provider.status === "error" ? "danger" : "neutral"} />
-                    {provider.status === "connected" ? "Connected" : provider.status === "error" ? "Needs attention" : "Needs setup"}
+                    {PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)]}
                   </span>
+                  {!provider.isLocal && (
+                    <span className="mt-1 block text-xs text-[var(--color-warning)]">{promptsGoTo(provider)}</span>
+                  )}
                 </span>
                 {active && <IconCheck size={14} className="mt-1 shrink-0 text-[var(--color-accent)]" />}
               </button>

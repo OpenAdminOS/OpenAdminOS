@@ -14,12 +14,13 @@ import { LOCAL_PROMPTS_COPY, deriveToolHostsCopy, modelTrustNote, deriveTrustCop
 /** Voice runs on OpenAI's own service, not Codex; the same line as PR #175. */
 const VOICE_LOCATION_DETAIL = "Processing follows your OpenAI workspace's data residency setting.";
 import { providerModelLabel, resolveProviderDefaultModel, tenantsNamedByOrganization, type AppState } from "../shared/openAdminOS";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { useAppState } from "./AppStateContext";
 
 export type DataBoundary =
   | {
       kind: "none";
-      label: "No model";
+      label: string;
       model?: undefined;
       tooltip: string;
       isVoiceHosted: false;
@@ -136,14 +137,14 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     };
   }
 
-  if (!provider || !["connected", "available"].includes(provider.status)) {
+  if (!provider || providerDisplayStatus(provider) !== "ready") {
     const trust = deriveTrustCopy({
       scope: { tenantNames: activeTenant ? [activeTenant.displayName] : [] },
     });
     return {
       kind: "none",
-      label: "No model",
-      tooltip: trust.confirmBody,
+      label: provider ? PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)] : "No model",
+      tooltip: provider && !provider.isLocal ? `${trust.confirmBody} ${promptsGoTo(provider)}.` : trust.confirmBody,
       isVoiceHosted: false,
     };
   }
