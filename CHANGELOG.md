@@ -9,6 +9,12 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.
 
 - Show agents first in Marketplace, with service readiness on listings and access, changes, and model destination in the install review.
+- Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
+
+- Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.
+
+- Guide local model setup in onboarding and share provider status labels across the desktop app.
+- Show sign-in instructions and accessible copy controls for signed-out hosted CLI providers in the first-run scan and Chat model choice, with recovery steps that match each provider.
 - Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
 - Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.

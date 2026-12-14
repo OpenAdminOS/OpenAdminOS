@@ -15,13 +15,16 @@ import { ModelChoiceList } from "../components/ModelChoiceList";
 import { ProviderLogo, providerLogoKind } from "../components/ProviderLogo";
 import { IconLogo } from "../components/icons";
 import { DeviceTile } from "../components/DeviceTile";
-import { MICROSOFT_STEP_COPY, MODEL_SCAN_COPY, deriveToolHostsCopy, providerDataLocationDetail } from "../copy";
+import { MICROSOFT_STEP_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, ONBOARDING_COPY, deriveToolHostsCopy, providerDataLocationDetail } from "../copy";
+import { LocalModelRecommendations } from "../pages/LocalModelRecommendations";
 import { chatToolHosts } from "../state/data-boundary";
-import type { ModelScanOutcome, ModelScanProbe, ModelScanResult, ProviderId } from "../shared/openAdminOS";
+import type { ModelScanOutcome, ModelScanProbe, ModelScanResult, ProviderId, ProviderSummary } from "../shared/openAdminOS";
 import { useAppState } from "../state";
 import { actionLabel, actionNote, modelDisplayName, optionsFromProbes, preselect, type ChoiceOption } from "./model-choice";
 import { MicrosoftStepScreen } from "./MicrosoftStep";
 import { isProviderReady } from "../shared/provider-detection";
+import { PROVIDER_STATUS_LABELS } from "../shared/provider-status";
+import { providerInstallGuideUrl } from "../shared/providers";
 import { OnboardingSteps } from "./OnboardingSteps";
 
 /**
@@ -346,6 +349,31 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
   // the result; the admin's own pick stays while a later result still offers it.
   const picked = selected && options.some((option) => option.providerId === selected && !option.unavailable) ? selected : preselect(options);
   const chosen = options.find((option) => option.providerId === picked);
+  const needsSetup = firstRun && (
+    options.every((option) => option.unavailable) || chosen?.action === "get-model" || chosen?.action === "rescan"
+  );
+  const modelRuntime = needsSetup && chosen && rows.find((probe) =>
+    probe.providerId === chosen.providerId && probe.where === "local" &&
+    (probe.providerId === "ollama" || probe.providerId === "lm-studio") &&
+    probe.summary === PROVIDER_STATUS_LABELS["no-model"],
+  );
+  const hasLocalRuntime = rows.some((probe) => probe.where === "local" && probe.state === "found");
+  const checkAgain = () => setRun((value) => value + 1);
+
+  const openInstallGuide = async (id: "ollama" | "lm-studio") => {
+    const url = providerInstallGuideUrl(id);
+    if (!url) return;
+    if (!api?.openExternal) {
+      setActionError(MODEL_SCAN_COPY.openInstallLinkFailed(url));
+      return;
+    }
+    setActionError(null);
+    try {
+      await api.openExternal(url);
+    } catch {
+      setActionError(MODEL_SCAN_COPY.openInstallLinkFailed(url));
+    }
+  };
 
   // Announced once per scan, when it settles; a retry or a start announces its own result.
   const announcedResult = useRef<ModelScanResult | null>(null);
@@ -386,7 +414,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
     } catch (caught) {
       setShown((all) => ({
         ...all,
-        [providerId]: { ...current, state: "could-not-check", summary: MODEL_SCAN_COPY.couldNotCheck, facts: [caught instanceof Error ? caught.message : String(caught)] },
+        [providerId]: { ...current, state: "could-not-check", summary: PROVIDER_STATUS_LABELS["could-not-check"], facts: [caught instanceof Error ? caught.message : String(caught)] },
       }));
     } finally {
       setRetrying(null);
@@ -403,8 +431,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
     setBusy((current) => current ?? "finish");
     setActionError(null);
     try {
-      // Leaving for provider setup keeps Connect Microsoft 365 for when a model is ready.
-      if (firstRun) await api?.completeFirstRunScan?.(to === "/settings/providers" ? { microsoftStepPending: true } : undefined);
+      if (firstRun) await api?.completeFirstRunScan?.();
       await refresh();
       onClose(to);
     } catch (caught) {
@@ -422,7 +449,10 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
 
   const act = async (option: ChoiceOption) => {
     if (finishing.current || activity !== null) return;
-    if (option.action === "get-model") return finish("/settings/providers");
+    if (option.action === "get-model") {
+      await finish("/settings/providers");
+      return;
+    }
     if (option.action === "rescan") return setRun((value) => value + 1);
     if (option.action === "start") return start(option);
     setBusy(option.providerId);
@@ -506,10 +536,40 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
   }, [settled]);
 
   const showResult = settled && result && !scanError;
+  let installGuide: ReactNode;
+  if (showResult && modelRuntime && chosen) {
+    const provider: ProviderSummary = {
+      id: modelRuntime.providerId,
+      name: modelRuntime.name,
+      description: "",
+      isLocal: true,
+      status: "connected",
+      installed: true,
+      models: state.providers.find(({ id }) => id === modelRuntime.providerId)?.models ?? modelRuntime.models,
+    };
+    installGuide = (
+      <div className="mt-4">
+        <LocalModelRecommendations
+          key={provider.id}
+          provider={provider}
+          providers={[provider]}
+          policy={state.managedPolicy}
+          activeProviderId={state.activeProviderId}
+          onSetModel={(id, model) => act({ ...chosen, providerId: id, action: "use", model })}
+          onRefresh={refresh}
+        />
+        <Button variant="primary" size="sm" disabled={activity !== null} onClick={checkAgain}>
+          {MODEL_CHOICE_COPY.checkAgain}
+        </Button>
+      </div>
+    );
+  } else if (showResult && needsSetup && !hasLocalRuntime) {
+    installGuide = <LocalInstallGuide disabled={activity !== null} onCheckAgain={checkAgain} onOpenDownload={openInstallGuide} />;
+  }
 
   return (
     <div
-      className="scan-screen flex h-full w-full flex-col bg-[var(--color-bg)] text-[var(--color-text)]"
+      className="scan-screen relative flex h-full w-full flex-col bg-[var(--color-bg)] text-[var(--color-text)]"
       data-motion={reduced ? "reduced" : "full"}
       data-phase={scanError ? "error" : settled ? "settled" : "scanning"}
     >
@@ -520,17 +580,17 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
         <IconLogo size={21} className="text-[var(--color-text)]" />
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
         <span className="flex-1" />
-        {firstRun ? (
-          <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 max-[640px]:hidden">
-            <OnboardingSteps current={0} />
-          </div>
-        ) : null}
         {!settled && !scanError ? (
           <Button size="sm" variant="ghost" className="app-region-no-drag" onClick={skip}>
             {MODEL_SCAN_COPY.skip}
           </Button>
         ) : null}
       </header>
+      {firstRun ? (
+        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2 min-[641px]:absolute min-[641px]:left-1/2 min-[641px]:top-[26px] min-[641px]:-translate-x-1/2 min-[641px]:-translate-y-1/2 min-[641px]:p-0">
+          <OnboardingSteps current={0} />
+        </nav>
+      ) : null}
       <main id="main-content" aria-labelledby="model-scan-heading" className="min-h-0 flex-1 overflow-y-auto">
         <div className="scan-grid mx-auto grid min-h-full w-full max-w-[1180px] grid-cols-1 items-center gap-x-8 gap-y-6 px-6 py-6 min-[860px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] min-[860px]:px-12 min-[1000px]:gap-x-12">
           <ScanStage
@@ -544,7 +604,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
             onSkip={skip}
           />
 
-          <section className="w-full min-w-0 max-w-[440px] justify-self-center min-[860px]:justify-self-start" aria-labelledby="model-scan-heading">
+          <section className={`w-full min-w-0 max-w-[440px] justify-self-center min-[860px]:justify-self-start ${installGuide || (showResult && firstRun && chosen?.action === "start") ? "max-[859px]:order-first" : ""}`} aria-labelledby="model-scan-heading">
             {showResult ? (
               <ScanResult
                 key={result.finishedAt}
@@ -565,6 +625,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
                 onRetry={(id) => void retry(id)}
                 onAct={(option) => void act(option)}
                 onShowProviders={() => void finish("/settings/providers")}
+                installGuide={installGuide}
               />
             ) : (
               <div>
@@ -599,7 +660,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
               </div>
             )}
             {actionError ? (
-              <p role="alert" className="mt-4 text-sm text-[var(--color-danger)]">
+              <p role="alert" className="mt-4 break-words text-sm text-[var(--color-danger)]">
                 {actionError}
               </p>
             ) : null}
@@ -636,9 +697,11 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
                         ))}
                     </div>
                   </details>
-                  <button type="button" disabled={activity !== null} onClick={() => setRun((value) => value + 1)} className={linkClass}>
-                    {MODEL_SCAN_COPY.scanAgain}
-                  </button>
+                  {!installGuide ? (
+                    <button type="button" disabled={activity !== null} onClick={checkAgain} className={linkClass}>
+                      {MODEL_SCAN_COPY.scanAgain}
+                    </button>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -814,6 +877,35 @@ function resultTitle(outcome: ModelScanOutcome, options: readonly ChoiceOption[]
   return MODEL_SCAN_COPY.chooseTitle;
 }
 
+function LocalInstallGuide({ disabled, onCheckAgain, onOpenDownload }: {
+  disabled: boolean;
+  onCheckAgain: () => void;
+  onOpenDownload: (id: "ollama" | "lm-studio") => Promise<void>;
+}) {
+  return (
+    <section aria-labelledby="local-install-guide" className="mt-4 space-y-3 rounded-lg bg-[var(--color-surface)] p-4 text-sm ring-1 ring-inset ring-[var(--color-border-soft)]">
+      <h2 id="local-install-guide" className="font-medium">{MODEL_SCAN_COPY.installGuideTitle}</h2>
+      <ul className="space-y-2 text-[var(--color-text-soft)]">
+        <li>
+          <button type="button" className={linkClass} onClick={() => void onOpenDownload("ollama")}>
+            {MODEL_SCAN_COPY.downloadOllama}
+          </button>
+          {" "}<InlineCode text={MODEL_SCAN_COPY.installOllamaSteps(MODEL_SCAN_COPY.installCommand)} />
+        </li>
+        <li>
+          <button type="button" className={linkClass} onClick={() => void onOpenDownload("lm-studio")}>
+            {MODEL_SCAN_COPY.downloadLmStudio}
+          </button>
+          {" "}{MODEL_SCAN_COPY.installLmStudioSteps}
+        </li>
+      </ul>
+      <Button variant="primary" size="sm" disabled={disabled} onClick={onCheckAgain}>
+        {MODEL_CHOICE_COPY.checkAgain}
+      </Button>
+    </section>
+  );
+}
+
 /** The result: one choice of what answers in Chat and one button whose label follows it (mockup 32, section B). */
 function ScanResult({
   result,
@@ -833,6 +925,7 @@ function ScanResult({
   onRetry,
   onAct,
   onShowProviders,
+  installGuide,
 }: {
   result: ModelScanResult;
   options: readonly ChoiceOption[];
@@ -851,6 +944,7 @@ function ScanResult({
   onRetry: (id: ProviderId) => void;
   onAct: (option: ChoiceOption) => void;
   onShowProviders: () => void;
+  installGuide?: ReactNode;
 }) {
   const title = resultTitle(result.outcome, options, chosen);
   const localReady = title !== MODEL_SCAN_COPY.chooseTitle && title !== MODEL_SCAN_COPY.nothingTitle;
@@ -861,15 +955,19 @@ function ScanResult({
         <h1 id="model-scan-heading" ref={headingRef} tabIndex={-1} className="mt-1.5 font-serif text-display font-medium focus:outline-none">
           {title}
         </h1>
-        <p className="mt-3 text-base text-[var(--color-text-soft)]">{MODEL_SCAN_COPY.nothingBody}</p>
-        <pre className="mt-3 overflow-x-auto rounded-md bg-[var(--color-surface)] px-3 py-2 font-mono text-sm text-[var(--color-text)] ring-1 ring-inset ring-[var(--color-border-soft)]">
-          {MODEL_SCAN_COPY.installCommand}
-        </pre>
-        <div className="mt-5">
-          <Button variant="primary" size="lg" disabled={activity !== null} onClick={onShowProviders}>
-            {MODEL_SCAN_COPY.allProviders}
-          </Button>
-        </div>
+        {installGuide ?? (
+          <>
+            <p className="mt-3 text-base text-[var(--color-text-soft)]">{MODEL_SCAN_COPY.nothingBody}</p>
+            <pre className="mt-3 overflow-x-auto rounded-md bg-[var(--color-surface)] px-3 py-2 font-mono text-sm text-[var(--color-text)] ring-1 ring-inset ring-[var(--color-border-soft)]">
+              {MODEL_SCAN_COPY.installCommand}
+            </pre>
+            <div className="mt-5">
+              <Button variant="primary" size="lg" disabled={activity !== null} onClick={onShowProviders}>
+                {MODEL_SCAN_COPY.allProviders}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -893,18 +991,21 @@ function ScanResult({
           onRetry={onRetry}
         />
       </div>
-      <div className="mt-4">
-        <Button
-          variant="primary"
-          size="lg"
-          disabled={!chosen || chosen.unavailable || activity !== null}
-          onClick={() => chosen && onAct(chosen)}
-          leadingIcon={starting ? <span className="scan-spinner" aria-hidden="true" /> : undefined}
-        >
-          {actionLabel(chosen, activeProviderId)}
-        </Button>
-        {note ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{note}</p> : null}
-      </div>
+      {installGuide}
+      {!installGuide ? (
+        <div className="mt-4">
+          <Button
+            variant="primary"
+            size="lg"
+            disabled={!chosen || chosen.unavailable || activity !== null}
+            onClick={() => chosen && onAct(chosen)}
+            leadingIcon={starting ? <span className="scan-spinner" aria-hidden="true" /> : undefined}
+          >
+            {actionLabel(chosen, activeProviderId)}
+          </Button>
+          {note ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{note}</p> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

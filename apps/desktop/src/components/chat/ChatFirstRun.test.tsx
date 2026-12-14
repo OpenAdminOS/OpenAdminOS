@@ -94,6 +94,38 @@ describe("ModelChoice with a provider whose check failed (PR #191 follow-up)", (
   const failed: ProviderSummary = { id: "lm-studio", name: "LM Studio", description: "", isLocal: true, status: "error", checkFailed: true, detail: "LM Studio answered HTTP 500.", models: [] };
   const working: ProviderSummary = { ...failed, status: "connected", checkFailed: undefined, detail: undefined, models: ["qwen3-8b"], defaultModel: "qwen3-8b" };
 
+  it("keeps a signed-out hosted provider visible and checks it again without selecting it", async () => {
+    const provider: ProviderSummary = {
+      id: "anthropic", name: "Claude Code", description: "", isLocal: false,
+      status: "error", models: [], cli: { state: "signed-out" },
+    };
+    const onSelectProvider = vi.fn(async () => undefined);
+    function FromAppState() {
+      const { state } = useAppState();
+      return <ModelChoice providers={state.providers} activeProviderId="ollama" onSelectProvider={onSelectProvider} />;
+    }
+    const bridge = makeMockBridge({ recheckProvider: recheck() }, createMockAppState({ providers: [provider] }));
+    renderWithAppState(<FromAppState />, { bridge });
+    const row = await screen.findByRole("radio", { name: /^Claude Code/ });
+    expect(row).toBeDisabled();
+    expect(row).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Use Claude Code" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Copy sign-in command for Claude Code" }));
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith("claude auth login");
+    const retry = screen.getByRole("button", { name: "Check Claude Code again" });
+    const feedback = await screen.findByText("Sign-in command copied.", { selector: '[role="status"]' });
+    expect(retry.nextElementSibling).toBe(feedback);
+
+    vi.mocked(bridge.getAppState).mockResolvedValueOnce(createMockAppState({
+      providers: [{ ...provider, status: "connected", cli: { state: "ready" } }],
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Check Claude Code again" }));
+    expect(bridge.recheckProvider).toHaveBeenCalledWith("anthropic");
+    await waitFor(() => expect(screen.getByRole("radio", { name: /^Claude Code/ })).toHaveFocus());
+    expect(screen.getByRole("radio", { name: /^Claude Code/ })).not.toBeChecked();
+    expect(onSelectProvider).not.toHaveBeenCalled();
+  });
+
   it("shows the reason and Retry, cannot be chosen, and checks again on Retry", async () => {
     const onSelectProvider = vi.fn(async () => undefined);
     // Chat passes the providers from app state, so Retry's new rows arrive the same way.
@@ -203,8 +235,7 @@ describe("ModelChoice when checking again fails (PR #204 review round 1)", () =>
     }
     const bridge = makeMockBridge({ recheckProvider: recheck() }, createMockAppState({ providers: [claude] }));
     renderWithAppState(<FromAppState />, { bridge });
-    // The check now completes: installed, signed out, which Chat does not offer.
-    vi.mocked(bridge.getAppState).mockResolvedValueOnce(createMockAppState({ providers: [{ ...claude, status: "available", detail: undefined, cli: { state: "signed-out" } }] }));
+    vi.mocked(bridge.getAppState).mockResolvedValueOnce(createMockAppState({ providers: [{ ...claude, status: "not-installed", detail: undefined, cli: { state: "not-installed" } }] }));
     await userEvent.click(await screen.findByRole("button", { name: "Check Claude Code again" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Claude Code was checked again and is not offered here. All providers shows its state."));
     expect(screen.getByRole("heading", { name: FIRST_RUN_CHAT_COPY.modelChoiceTitle })).toHaveFocus();
@@ -238,13 +269,13 @@ describe("ModelChoice when checking again fails (PR #204 review round 1)", () =>
     };
     const bridge = makeMockBridge({ recheckProvider: recheck() }, createMockAppState({ providers: [failedCatalog] }));
     renderWithAppState(<FromAppState />, { bridge });
-    await screen.findByText(failedCatalog.detail!);
+    await screen.findByText(failedCatalog.detail!, { exact: false });
     vi.mocked(bridge.getAppState).mockResolvedValueOnce(createMockAppState({ providers: [lockedUnusable] }));
     await userEvent.click(screen.getByRole("button", { name: /^Check .*Copilot.* again$/ }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Copilot.*: Unavailable\./));
-    const row = (await screen.findByText(lockedUnusable.detail!)).closest("[data-provider]") as HTMLElement;
+    const row = (await screen.findByText(lockedUnusable.detail!, { exact: false })).closest("[data-provider]") as HTMLElement;
     expect(within(row).getByText("Unavailable")).toBeInTheDocument();
-    expect(within(row).queryByText("Signed in")).not.toBeInTheDocument();
+    expect(within(row).queryByText("Ready")).not.toBeInTheDocument();
     expect(within(row).getByRole("radio")).toBeDisabled();
     // A finished check ruled it out: another Retry would read the same answer.
     expect(within(row).queryByRole("button", { name: /again$/ })).not.toBeInTheDocument();
