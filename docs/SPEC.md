@@ -28,6 +28,12 @@ Most AI tools for IT admins today are wrappers around ChatGPT: single-purpose, c
 
 ---
 
+### Glossary
+
+- **Agent** is the runnable unit installed from the registry or created in OpenAdminOS. A **workflow** is a sequence of steps an agent runs.
+- **Teammate** is a persistent persona that takes assignments in **Agent Team**.
+- **Agent Team** is the product surface for managing teammates. **Office** names its visual workspace view.
+
 ## 2. Architecture
 
 ### Monorepo layout
