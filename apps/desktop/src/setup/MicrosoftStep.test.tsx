@@ -123,7 +123,7 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     expect(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.signIn })).toBeDisabled();
   });
 
-  it("signs in through the existing connect flow with the picked services and the app choice open, then shows what was connected", async () => {
+  it("opens with the shared app and a summary of the picked services, then shows what was connected", async () => {
     const user = userEvent.setup();
     const tenant = intuneTenant();
     const connected = createMockAppState({ tenants: [tenant], activeTenantId: tenant.id });
@@ -134,10 +134,12 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     await user.click(service("Intune"));
     await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.signIn }));
     const dialog = await screen.findByRole("dialog");
-    // The picked service is preselected; neither app is chosen.
+    expect(within(dialog).getByText(`Intune · ${requestedScopes(partIdsFor(["intune"])).length} read-only permissions`)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox", { name: "Intune" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("radio", { name: "OpenAdminOS app" })).toBeChecked();
+    expect(connectTenant).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Change" }));
     expect(within(dialog).getByRole("checkbox", { name: "Intune" })).toBeChecked();
-    expect(within(dialog).getByRole("radio", { name: "OpenAdminOS app" })).not.toBeChecked();
-    await user.click(within(dialog).getByRole("radio", { name: "OpenAdminOS app" }));
     await user.click(within(dialog).getByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
     await waitFor(() => expect(connectTenant).toHaveBeenCalledWith({ partIds: partIdsFor(["intune"]) }));
 
@@ -169,8 +171,63 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.ownRegistration }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("radio", { name: /Your own app registration/ })).toBeChecked();
+    expect(within(dialog).queryByRole("checkbox", { name: "Entra" })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Change" }));
     expect(within(dialog).getByRole("checkbox", { name: "Entra" })).toBeChecked();
     expect(within(dialog).getByRole("checkbox", { name: "Intune" })).not.toBeChecked();
+  });
+
+  it("offers the existing organization switcher before disconnecting behind confirmation", async () => {
+    const user = userEvent.setup();
+    const tenant = intuneTenant();
+    const other = createMockAppState().tenants[0]!;
+    const connected = createMockAppState({ tenants: [tenant, other], activeTenantId: tenant.id });
+    const setActiveOrganization = vi.fn(async () => ({ ...connected, activeTenantId: other.id }));
+    const bridge = bridgeFor(fresh(), { connectTenant: vi.fn(async () => connected), setActiveOrganization });
+    renderGate(bridge);
+    await toMicrosoftStep(user);
+    await user.click(service("Intune"));
+    await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.signIn }));
+    await user.click(await screen.findByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
+    const wrongOrganization = await screen.findByRole("button", { name: "Wrong organization?" });
+    expect(screen.queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+    await user.click(wrongOrganization);
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    const confirmation = await screen.findByRole("dialog");
+    expect(within(confirmation).getByRole("button", { name: "Disconnect and delete local data" })).toBeDisabled();
+    await user.click(within(confirmation).getByRole("button", { name: "Cancel" }));
+    expect(bridge.disconnectTenant).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Choose another organization" }));
+    await user.click(screen.getByRole("menuitemradio", { name: new RegExp(other.displayName) }));
+    expect(setActiveOrganization).toHaveBeenCalledOnce();
+    expect(await screen.findByRole("heading", { name: MICROSOFT_STEP_COPY.connectedTitle(other.displayName) })).toBeInTheDocument();
+    expect(bridge.disconnectTenant).not.toHaveBeenCalled();
+  });
+
+  it("offers the consent request for the attempted services and displays it if copying fails", async () => {
+    const user = userEvent.setup();
+    const writeClipboardText = vi.fn(async (_text: string) => undefined);
+    const connectTenant = vi.fn(async () => {
+      throw new Error("Admin consent is required for the OpenAdminOS app in this tenant.");
+    });
+    renderGate(bridgeFor(fresh(), { connectTenant, writeClipboardText }));
+    await toMicrosoftStep(user);
+    await user.click(service("Defender"));
+    await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.signIn }));
+    await user.click(await screen.findByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByRole("heading", { name: "Admin approval needed" })).toBeInTheDocument();
+    const ask = within(dialog).getByRole("button", { name: "Ask an admin" });
+    await user.click(ask);
+    expect(writeClipboardText).toHaveBeenCalledOnce();
+    const message = writeClipboardText.mock.calls[0]![0];
+    expect(message).toContain("https://login.microsoftonline.com/organizations/v2.0/adminconsent");
+    expect(message).toContain("SecurityIncident.Read.All");
+    expect(message).not.toContain("DeviceManagementManagedDevices.Read.All");
+    writeClipboardText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
+    await user.click(ask);
+    expect(await within(dialog).findByRole("textbox", { name: "Message for an admin" })).toHaveValue(message);
+    expect(connectTenant).toHaveBeenCalledOnce();
   });
 
   it("copies the consent request for an admin, and shows it when the clipboard refuses", async () => {
@@ -224,6 +281,7 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     await user.click(within(dialog).getByRole("radio", { name: "OpenAdminOS app" }));
     await user.click(within(dialog).getByRole("button", { name: /Approve \d+ read scopes and continue to Microsoft/ }));
     expect(await within(dialog).findByText(failure)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Ask an admin" })).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeInTheDocument();
 
     await user.click(within(dialog).getAllByRole("button", { name: /^(Close|Cancel)/ })[0]!);

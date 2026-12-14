@@ -722,6 +722,8 @@ describe("contextual tenant setup", () => {
       await user.click(await screen.findByRole("button", { name }));
       await screen.findByRole("heading", { name: "Connect a Microsoft 365 tenant" });
       expectUnchosenSignIn();
+      expect(await screen.findByRole("checkbox", { name: "Intune" })).not.toBeChecked();
+      expect(screen.queryByRole("button", { name: "Change" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Cancel" }));
     }
   });
@@ -849,13 +851,14 @@ describe("contextual tenant setup", () => {
     });
   });
 
-  it("retries and edits a failed sign-in with the same own registration", async () => {
+  it("requests consent, retries, and edits with the same own registration", async () => {
     const user = userEvent.setup();
     const connectTenant = vi.fn(async () => {
-      throw new Error("Microsoft could not find your app registration.");
+      throw new Error("Admin consent has not been granted for your app registration.");
     });
+    const writeClipboardText = vi.fn(async (_text: string) => undefined);
     const emptyState = createMockAppState({ tenants: [], activeTenantId: undefined });
-    renderSetup(makeMockBridge({ connectTenant }, emptyState));
+    renderSetup(makeMockBridge({ connectTenant, writeClipboardText }, emptyState));
     await user.click(
       await screen.findByRole("button", { name: OWN_REGISTRATION_ENTRY }),
     );
@@ -864,12 +867,14 @@ describe("contextual tenant setup", () => {
       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
     );
     await user.click(screen.getByRole("button", { name: SETUP_COPY.ownRegistrationSignIn }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Microsoft could not find your app registration.",
-    );
+    expect(await screen.findByRole("heading", { name: "Admin approval needed" })).toBeInTheDocument();
     const expected = {
       appRegistration: { clientId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
     };
+    await user.click(screen.getByRole("button", { name: "Ask an admin" }));
+    const link = new URL(writeClipboardText.mock.calls[0]![0].match(/https:\/\/\S+/)![0]);
+    expect(link.searchParams.get("client_id")).toBe(expected.appRegistration.clientId);
+    expect(link.searchParams.get("scope")).toBe("https://graph.microsoft.com/.default");
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(connectTenant).toHaveBeenCalledTimes(2));
