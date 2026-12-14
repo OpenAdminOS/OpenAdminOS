@@ -220,7 +220,11 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     if (signal?.aborted) return;
     const meta = { _meta: { oaosNonce: this.#nonce } };
     const cancel = () => {
-      if (!this.#failure) this.#notify("notifications/oaos/pick-cancel", meta);
+      try {
+        if (!this.#failure) this.#notify("notifications/oaos/pick-cancel", meta);
+      } catch {
+        // The helper may have closed before the cancellation was delivered.
+      }
     };
     signal?.addEventListener("abort", cancel, { once: true });
     try {
