@@ -765,6 +765,7 @@ function HubAgentCard({
               <Button
                 variant="primary"
                 size="sm"
+                aria-label={`Install ${agent.name}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   onInstall();

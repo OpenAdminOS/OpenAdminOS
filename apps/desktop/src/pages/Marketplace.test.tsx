@@ -62,6 +62,13 @@ function render(route = "/marketplace", overrides: Parameters<typeof createMockA
 }
 
 describe("Marketplace", () => {
+  it("names each Marketplace Install button after its agent", async () => {
+    render("/marketplace?kind=agents");
+    for (const agent of agents) {
+      expect(await screen.findByRole("button", { name: `Install ${agent.name}` })).toHaveTextContent(/^Install$/);
+    }
+  });
+
   it("lists both platform tools and requires acknowledgement to install the matching one", async () => {
     const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false,
       surfaces: { portal: "available", desktop: "not in this build" }, desktopMode: undefined };

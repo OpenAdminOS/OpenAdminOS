@@ -666,6 +666,7 @@ export default function AgentsHome() {
                     <Button
                       size="sm"
                       variant="secondary"
+                      aria-label={needs.action.kind === "run" ? `Run ${formatAgentDisplayName(row.display)}` : undefined}
                       disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
                       title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
                       onClick={() => void runAgent(row.installed, needs)}

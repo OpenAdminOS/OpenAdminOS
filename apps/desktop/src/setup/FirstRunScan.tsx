@@ -521,7 +521,7 @@ export function ModelScanScreen({ firstRun, onClose }: { firstRun: boolean; onCl
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
         <span className="flex-1" />
         {firstRun ? (
-          <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 max-[640px]:hidden">
+          <div className="pointer-events-none absolute max-[640px]:sr-only min-[641px]:left-1/2 min-[641px]:top-1/2 min-[641px]:-translate-x-1/2 min-[641px]:-translate-y-1/2">
             <OnboardingSteps current={0} />
           </div>
         ) : null}
