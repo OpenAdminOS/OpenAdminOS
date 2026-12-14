@@ -1263,8 +1263,10 @@ when available, and the context source.
 Each share uses the existing editable preview and provider consent. The
 local audit records which extraction source was used. When Nova answers, the
 bubble continues through normal Nova chat using the question and answer as
-reference history. Without an organization, Nova can answer follow-ups that
-use only that history. Screen text is untrusted and cannot authorize actions
+reference history. Without an organization, Nova uses that history only when
+it fits the voice prompt and the bare question passes the public classifier
+and tenant, command and delivery checks. These answers skip documentation
+search and its notices. Screen text is untrusted and cannot authorize actions
 or choose tenant targets. Follow-up writes go through the existing review.
 
 Nova starts the picker helper on the first pick and reuses it across picks.
