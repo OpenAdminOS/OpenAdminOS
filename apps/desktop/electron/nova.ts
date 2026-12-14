@@ -1445,7 +1445,8 @@ function normalizeNovaHistory(value: unknown): NovaConversationTurn[] {
   if (!Array.isArray(value) || value.length > 6 || value.some(turn =>
     !turn || !["user", "assistant"].includes(turn.role) || typeof turn.text !== "string" || turn.text.length > 1200))
     throw new Error("Nova conversation context is invalid. Repeat the question in a new voice session.");
-  return value.map(turn => ({ role: turn.role, text: clipVoiceText(turn.text, 600) }));
+  return value.map(turn => ({ role: turn.role, text: clipVoiceText(turn.text, 600),
+    ...(turn.source === "screen" ? { source: "screen" as const } : {}) }));
 }
 
 /** Only execution status is exposed, never model tokens, reasoning or raw tool arguments. */

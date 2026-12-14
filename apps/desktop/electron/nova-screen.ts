@@ -1,7 +1,7 @@
 import { HostedRedactionResidueError } from "@openadminos/runtime";
 import type { BrowserWindow, WebContents } from "electron";
 import { randomUUID } from "node:crypto";
-import { activeModelProvider, resolveProviderDefaultModel, NOVA_SCREEN_TEXT_BYTES, NOVA_SCREEN_QUESTION_BYTES, type NovaScreenRequest, type NovaScreenResponse } from "@openadminos/agent-sdk";
+import { activeModelProvider, resolveProviderDefaultModel, NOVA_SCREEN_TEXT_BYTES, NOVA_SCREEN_QUESTION_BYTES, type NovaScreenContextSource, type NovaScreenElementContext, type NovaScreenRequest, type NovaScreenResponse } from "@openadminos/agent-sdk";
 import { prepareScreenQuestion, requireScreenConsent, screenAudit, screenPolicyRefusal, screenDestination } from "./nova-screen-question.js";
 import type { AppStateStore } from "./state.js";
 
@@ -10,15 +10,17 @@ type ScreenQuestionStore = Pick<AppStateStore,
 
 export type ScreenCaptureResult =
   | { status: "cancelled" | "permission" }
-  | { status: "captured"; text: string; thumbnail: string; region: { width: number; height: number }; engine: string };
+  | { status: "captured"; text: string; thumbnail: string; region: { width: number; height: number }; engine: string; element?: NovaScreenElementContext };
 
 export interface ScreenCapture {
   openSettings(): Promise<void>;
   capture(sender: WebContents, signal: AbortSignal): Promise<ScreenCaptureResult>;
 }
 
+type SourceCheck = (local: boolean) => Promise<void>;
+
 export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () => (BrowserWindow | null | undefined)[], capture: ScreenCapture, now = Date.now) {
-  const pending = new Map<number, { id: string; scope: string; region: { width: number; height: number }; engine: string; needsConsent: boolean; expires: number }>();
+  const pending = new Map<number, { id: string; scope: string; region: { width: number; height: number }; engine: string; needsConsent: boolean; expires: number; contextSource?: NovaScreenContextSource; checkSource?: SourceCheck }>();
   let selecting = false;
   const sending = new Set<number>();
   async function settings() {
@@ -34,7 +36,7 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
     return { provider, model, endpoint, local, destination: screenDestination(provider, model),
       scope: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint, local]) };
   }
-  return async (sender: WebContents, request: NovaScreenRequest, source?: ScreenCapture["capture"]): Promise<NovaScreenResponse> => {
+  return async (sender: WebContents, request: NovaScreenRequest, source?: ScreenCapture["capture"], checkSource?: SourceCheck): Promise<NovaScreenResponse> => {
     if (!windows().some(window => window && !window.isDestroyed() && window.webContents === sender)) throw new Error("Open Nova to ask a screen question.");
     const owner = sender.id;
     switch (request?.action) {
@@ -56,14 +58,16 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
         sender.once("destroyed", destroyed);
         try {
           const current = await settings();
+          await checkSource?.(current.local);
           const image = await (source ? source(sender, controller.signal) : capture.capture(sender, controller.signal));
           if (image.status !== "captured") return { status: image.status };
+          await checkSource?.(current.local);
           if (sender.isDestroyed()) return { status: "cancelled" };
           const id = randomUUID();
-          const { region, engine, text, thumbnail } = image;
+          const { region, engine, text, thumbnail, element } = image;
           const { label: destination, providerName: consentProvider } = current.destination;
-          pending.set(owner, { id, scope: current.scope, region, engine, needsConsent: Boolean(consentProvider), expires: now() + 300_000 });
-          return { status: "preview", id, thumbnail, text, destination, consentProvider, emptyOcr: !text.trim() };
+          pending.set(owner, { id, scope: current.scope, region, engine, needsConsent: Boolean(consentProvider), expires: now() + 300_000, contextSource: element?.contextSource, checkSource });
+          return { status: "preview", id, thumbnail, text, destination, consentProvider, emptyOcr: !text.trim(), ...(element ? { element } : {}) };
         } finally {
           sender.removeListener("destroyed", destroyed);
           selecting = false;
@@ -85,13 +89,15 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
         try {
           const current = await settings();
           if (current.scope !== preview.scope) throw new Error("Nova's provider or organization changed. Select the screen area again.");
+          await preview.checkSource?.(current.local);
           const prepared = await prepareScreenQuestion(request.question, request.text, question => store.retrieveDocumentation(question));
           const llm = await store.novaPublicModel(current.provider.id, current.model, current.endpoint, current.local).catch(() => {
             throw new Error("Check the reasoning provider in Settings, then retry Send.");
           });
+          await preview.checkSource?.(current.local);
           if ((await settings()).scope !== preview.scope || sender.isDestroyed() || pending.get(owner) !== preview || preview.expires <= now()) throw new Error("Nova's session changed. Select the screen area again.");
           try {
-            store.recordNovaScreenShare(preview.needsConsent, screenAudit(current.destination.audit, preview.region, preview.engine, prepared.textLength));
+            store.recordNovaScreenShare(preview.needsConsent, screenAudit(current.destination.audit, preview.region, preview.engine, prepared.textLength, preview.contextSource));
           } catch {
             throw new Error("Nova could not record screen sharing in the audit log. Check the audit log in Settings and try again.");
           }

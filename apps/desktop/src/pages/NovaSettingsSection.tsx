@@ -1,6 +1,6 @@
-import { DEFAULT_NOVA_KEY, NOVA_KEY_FORMAT, novaKeyLabel, novaKeyProblem, parseNovaKey, recordNovaKey } from "../shared/nova-keyboard";
+import { DEFAULT_NOVA_ELEMENT_PICKER_KEY, DEFAULT_NOVA_KEY, NOVA_KEY_FORMAT, novaKeyLabel, novaKeyProblem, parseNovaKey, recordNovaKey } from "../shared/nova-keyboard";
 import { LocalSpeechSetup } from "../voice/LocalSpeechSetup";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link } from "react-router";
 
 import { SetByItBadge } from "../components/ManagedPolicy";
@@ -98,7 +98,15 @@ export function NovaSettingsSection() {
   const { state, refresh } = useAppState();
   const api = window.openAdminOS;
   const [keyError, setKeyError] = useState("");
-  const [recordingKey, setRecordingKey] = useState(false);
+  const onMac = api?.platform === "macos";
+  const [pickerKeyError, setPickerKeyError] = useState("");
+  const [recordingKey, setRecordingKey] = useState<"globalShortcut" | "elementPickerShortcut">();
+  const updatePickerKeyError = useCallback(() => {
+    if (!onMac) return;
+    void api?.novaWindow?.("element-picker-shortcut-error").then(value => setPickerKeyError(value ?? "")).catch(error => setPickerKeyError(hostError(error)));
+  }, [api, onMac]);
+  useEffect(updatePickerKeyError, [updatePickerKeyError, state.activeProviderId, state.activeModelByProviderId,
+    state.novaProfile?.capabilities.screenQuestions, state.novaElementPickerRegisteredShortcut]);
   const updateKeyError = useCallback(() => {
     void api?.novaWindow?.("shortcut-error").then(value => setKeyError(value ?? "")).catch(error => setKeyError(hostError(error)));
   }, [api]);
@@ -289,6 +297,23 @@ export function NovaSettingsSection() {
   const connectorLocked = (id: string) => effective.connectorSendStates?.[id]?.locked ?? true;
   // While the settings of the active organization are not loaded, nothing can be changed.
   const blocked = busy || !organizationReady;
+  function recordKey(event: KeyboardEvent, setting: typeof recordingKey, report: (message: string) => void, refreshError: () => void) {
+    if (!setting || recordingKey !== setting || (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (event.key === "Escape") { setRecordingKey(undefined); return; }
+    if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
+    const recorded = recordNovaKey(event);
+    const problem = novaKeyProblem(recorded);
+    const key = parseNovaKey(recorded);
+    if (problem || !key) { report(problem ?? NOVA_KEY_FORMAT); return; }
+    setRecordingKey(undefined);
+    void save({ [setting]: key }).then(refreshError);
+  }
+
+  const pickerShortcut = effective.elementPickerShortcut ?? null;
+
 
   return (
     <div className="max-w-[1040px]">
@@ -305,21 +330,10 @@ export function NovaSettingsSection() {
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span>{novaKeyLabel(effective.globalShortcut)}</span>
-                <UiButton type="button" variant="secondary" disabled={blocked} onBlur={() => setRecordingKey(false)}
-                  onClick={() => setRecordingKey(true)} onKeyDown={event => {
-                    if (!recordingKey || (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey)) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (event.repeat) return;
-                    if (event.key === "Escape") { setRecordingKey(false); return; }
-                    if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
-                    const recorded = recordNovaKey(event);
-                    const problem = novaKeyProblem(recorded);
-                    const key = parseNovaKey(recorded);
-                    if (problem || !key) { setKeyError(problem ?? NOVA_KEY_FORMAT); return; }
-                    setRecordingKey(false);
-                    void save({ globalShortcut: key }).then(updateKeyError);
-                  }}>{recordingKey ? "Press a key combination" : "Record shortcut"}</UiButton>
+                <UiButton type="button" variant="secondary" disabled={blocked} onBlur={() => setRecordingKey(undefined)}
+                  onClick={() => setRecordingKey("globalShortcut")} onKeyDown={event => recordKey(event, "globalShortcut", setKeyError, updateKeyError)}>
+                  {recordingKey === "globalShortcut" ? "Press a key combination" : "Record shortcut"}
+                </UiButton>
                 <UiButton variant="secondary" disabled={blocked} onClick={() => void save({ globalShortcut: DEFAULT_NOVA_KEY }).then(updateKeyError)}>Reset to default</UiButton>
                 <UiButton variant="secondary" disabled={blocked} onClick={() => void save({ globalShortcut: null }).then(updateKeyError)}>Turn off</UiButton>
               </div>
@@ -329,6 +343,32 @@ export function NovaSettingsSection() {
             </div>
           }
         />
+        {onMac && <SettingRow
+          stacked
+          id="nova-element-picker-shortcut"
+          control={
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{novaKeyLabel(pickerShortcut)}</span>
+                {!pickerShortcut && effective.globalShortcut !== DEFAULT_NOVA_ELEMENT_PICKER_KEY &&
+                  <UiButton type="button" variant="secondary" disabled={blocked}
+                    onClick={() => void save({ elementPickerShortcut: DEFAULT_NOVA_ELEMENT_PICKER_KEY }).then(updatePickerKeyError)}>Turn on picker</UiButton>}
+                <UiButton type="button" variant="secondary" disabled={blocked} onBlur={() => setRecordingKey(undefined)}
+                  onClick={() => setRecordingKey("elementPickerShortcut")}
+                  onKeyDown={event => recordKey(event, "elementPickerShortcut", setPickerKeyError, updatePickerKeyError)}>
+                  {recordingKey === "elementPickerShortcut" ? "Press a key combination" : "Record picker shortcut"}
+                </UiButton>
+                {pickerShortcut && <UiButton variant="secondary" disabled={blocked}
+                  onClick={() => void save({ elementPickerShortcut: null }).then(updatePickerKeyError)}>Turn off picker</UiButton>}
+              </div>
+              {pickerKeyError && <p role="status" className="text-[var(--color-danger)]">{pickerKeyError}</p>}
+              {state.novaElementPickerRegisteredShortcut && state.novaElementPickerRegisteredShortcut !== pickerShortcut &&
+                <p>Still active: {novaKeyLabel(state.novaElementPickerRegisteredShortcut)}</p>}
+              {!!state.managedPolicy?.values.macosMcp?.blockedApps?.length &&
+                <p>Your IT policy blocks element picking in selected apps. Choose a window in an allowed app.</p>}
+            </div>
+          }
+        />}
         <SettingRow
           id="nova-voice"
           stacked

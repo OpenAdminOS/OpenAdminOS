@@ -1,4 +1,4 @@
-import { hostedOllamaDestination, type ProviderSummary, type RunLlmApi } from "@openadminos/agent-sdk";
+import { hostedOllamaDestination, type NovaScreenContextSource, type ProviderSummary, type RunLlmApi } from "@openadminos/agent-sdk";
 import { boundScreenText } from "./nova-screen-ocr.js";
 
 export function screenPolicyRefusal(policy: "off" | "local" | "any" | undefined, enabled: boolean, local: boolean): string | undefined {
@@ -9,8 +9,8 @@ export function screenPolicyRefusal(policy: "off" | "local" | "any" | undefined,
   if (!enabled) return "Screen questions are turned off in Nova settings or by your IT department.";
 }
 
-export function screenAudit(destination: string, region: { width: number; height: number }, engine: string, textLength: number) {
-  return { destination, width: region.width, height: region.height, engine, textLength };
+export function screenAudit(destination: string, region: { width: number; height: number }, engine: string, textLength: number, contextSource?: NovaScreenContextSource) {
+  return { destination, width: region.width, height: region.height, engine, textLength, ...(contextSource ? { contextSource } : {}) };
 }
 
 export function requireScreenConsent(required: boolean, consent: unknown): void {
