@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { FirstRunChatActions } from "../components/chat/ChatFirstRun";
 import {
-  OPENADMINOS_APP_CLIENT_ID, SERVICE_PARTS, classifyGraphAccessDenied,
+  OPENADMINOS_APP_CLIENT_ID, SERVICE_PARTS, classifyGraphAccessDenied, organizationIdForTenant,
   type AppState, type FirstRunCheckpoint, type OpenAdminOSApi, type RegistryAgentSummary, type RunRecord, type ServiceId,
 } from "../shared/openAdminOS";
 import { createMockAgent, createMockAppState, makeMockBridge, mockTenant, renderWithAppState } from "../test/test-utils";
@@ -30,10 +30,11 @@ const run: RunRecord = {
   id: "guided-run", agentSlug: compliance.slug, status: "completed", tenantId: mockTenant.id,
   queuedAt: "2026-12-14T08:00:00Z", result: { totalDevices: 47 }, steps: [], logs: [],
 };
-const reviewCheckpoint = { step: "review", agentId: compliance.slug } as const;
-const resultCheckpoint = { step: "result", agentId: compliance.slug, runId: run.id } as const;
+const organizationId = organizationIdForTenant(mockTenant.id);
+const reviewCheckpoint = { step: "review", organizationId, agentId: compliance.slug } as const;
+const resultCheckpoint = { step: "result", organizationId, agentId: compliance.slug, runId: run.id } as const;
 
-function fixture(services: ServiceId[], overrides: Partial<AppState> = {}, checkpoint: FirstRunCheckpoint = { step: "agent" }) {
+function fixture(services: ServiceId[], overrides: Partial<AppState> = {}, checkpoint: FirstRunCheckpoint = { step: "agent", organizationId }) {
   return createMockAppState({
     registryAgents: registry,
     installedAgents: [compliance, licenses],
@@ -93,6 +94,42 @@ describe("guided first run", () => {
     expect(within(steps).getByText("First agent").closest("li")).toHaveAttribute("aria-current", "step");
     expect(screen.getByRole("heading", { name: "Run a first agent" })).toHaveFocus();
     expect(screen.getByText("Example organization")).toBeVisible();
+  });
+
+  it("shows Resume only in the checkpoint's organization", async () => {
+    const original = fixture(["intune"], {}, reviewCheckpoint);
+    const otherTenant = { ...mockTenant, id: "another-tenant" };
+    const switched = { ...original, tenants: [...original.tenants, otherTenant], activeTenantId: otherTenant.id };
+    const { render, put } = harness(switched);
+    const first = render();
+    expect(await screen.findByRole("button", { name: "Browse agents" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resume first run" })).not.toBeInTheDocument();
+    first.unmount();
+    put({ ...switched, activeTenantId: mockTenant.id });
+    render();
+    expect(await screen.findByRole("button", { name: "Resume first run" })).toBeVisible();
+  });
+
+  it("does not restore a result from another tenant", async () => {
+    const user = userEvent.setup();
+    const state = fixture(["intune"], { runs: [{ ...run, tenantId: "another-tenant" }] }, resultCheckpoint);
+    harness(state).render();
+    await resume(user);
+    expect(screen.queryByRole("heading", { name: "First run result" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review run again" })).toBeEnabled();
+  });
+
+  it("selects an available report when the saved report leaves the registry", async () => {
+    const user = userEvent.setup();
+    const checkpoint = { step: "agent", organizationId, agentId: compliance.slug } as const;
+    const state = fixture(["intune", "entra"], {
+      registryAgents: registry.filter(item => item.slug !== compliance.slug),
+    }, checkpoint);
+    harness(state).render();
+    await resume(user);
+    expect(screen.getByRole("radio", { name: /Compliance overview/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /User license overview/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Install and review" })).toBeEnabled();
   });
 
   it("installs and reviews without starting or showing a permission step when access is granted", async () => {
@@ -199,6 +236,28 @@ describe("guided first run", () => {
     for (const name of ["Open Chat", "Schedule this agent", "Sign-in failure explainer"]) {
       expect(screen.getByRole("button", { name })).toBeEnabled();
     }
+  });
+
+  it("clears the old checkpoint when a completed run exits before refresh and the result save fails", async () => {
+    const user = userEvent.setup();
+    const state = fixture(["intune"], {}, reviewCheckpoint);
+    const cleared = { ...state, firstRunCheckpoint: undefined };
+    const saveFirstRunCheckpoint = vi.fn()
+      .mockRejectedValueOnce(new Error("Could not save result checkpoint."))
+      .mockResolvedValueOnce(cleared);
+    const { render } = harness(state, {
+      startRun: vi.fn(async () => run),
+      saveFirstRunCheckpoint,
+    });
+    render();
+    await resume(user);
+    await user.click(await screen.findByRole("button", { name: "Start run" }));
+    expect(await screen.findByRole("heading", { name: "First run result" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Finish later" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open Chat" }));
+    expect(await screen.findByRole("button", { name: "Browse agents" })).toBeVisible();
+    expect(saveFirstRunCheckpoint.mock.calls).toEqual([[resultCheckpoint], [null]]);
+    expect(screen.queryByRole("button", { name: "Resume first run" })).not.toBeInTheDocument();
   });
 
   it("keeps a refused start in review with a retry", async () => {

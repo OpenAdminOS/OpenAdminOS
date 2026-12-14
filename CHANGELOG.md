@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Scope first-run checkpoints to their organization, recover unavailable report selections, and clear saved progress when leaving a completed result.
+
 - Guide the first agent run with registry recommendations, permission review, a resumable checkpoint, and a result with next actions.
 
 - Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.

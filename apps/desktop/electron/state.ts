@@ -483,14 +483,14 @@ export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 function parseFirstRunCheckpoint(value: unknown): FirstRunCheckpoint | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { step, agentId, runId } = value as Record<string, unknown>;
+  const { step, organizationId, agentId, runId } = value as Record<string, unknown>;
   if (step === "model" || step === "microsoft") return { step };
-  if (step === "agent" && agentId === undefined) return { step };
+  if (typeof organizationId !== "string" || organizationId.length > 128 || !organizationId.trim()) return undefined;
+  if (step === "agent" && agentId === undefined) return { step, organizationId };
   if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(agentId)) return undefined;
-  if (step === "agent") return { step, agentId };
-  if (step === "review") return { step, agentId };
+  if (step === "agent" || step === "review") return { step, organizationId, agentId };
   if (step === "result" && typeof runId === "string" && runId.length > 0 && runId.length <= 128) {
-    return { step, agentId, runId };
+    return { step, organizationId, agentId, runId };
   }
   return undefined;
 }
@@ -11601,9 +11601,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       installedAgents: reconciled.installedAgents,
     };
     const checkpoint = state.firstRunCheckpoint;
-    if (checkpoint?.step === "result" && state.runs.some(run =>
-      run.id === checkpoint.runId && run.agentSlug === checkpoint.agentId && run.status === "completed",
-    )) delete state.firstRunCheckpoint;
+    if (checkpoint && "organizationId" in checkpoint) {
+      const organization = reconciled.organizations.find(entry => entry.id === checkpoint.organizationId);
+      if (!organization || (checkpoint.step === "result" && state.runs.some(run =>
+        run.id === checkpoint.runId && run.agentSlug === checkpoint.agentId &&
+        run.tenantId === organization.connections.microsoft365?.tenantId && run.status === "completed",
+      ))) delete state.firstRunCheckpoint;
+    }
     if (reconciled.notice) state.organizationMigration = reconciled.notice;
     else delete state.organizationMigration;
     // What the last state showed is recorded before a write, such as a

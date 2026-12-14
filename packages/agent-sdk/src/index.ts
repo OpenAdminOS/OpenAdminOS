@@ -1383,9 +1383,9 @@ export interface TenantCleanupSummary {
 
 export type FirstRunCheckpoint =
   | { step: "model" | "microsoft" }
-  | { step: "agent"; agentId?: string }
-  | { step: "review"; agentId: string }
-  | { step: "result"; agentId: string; runId: string };
+  | { step: "agent"; organizationId: string; agentId?: string }
+  | { step: "review"; organizationId: string; agentId: string }
+  | { step: "result"; organizationId: string; agentId: string; runId: string };
 
 export interface AppState {
   redaction?: RedactionSettings;

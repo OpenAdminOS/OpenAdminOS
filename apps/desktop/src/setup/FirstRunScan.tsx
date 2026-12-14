@@ -68,6 +68,7 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
   const [started, setStarted] = useState<RunRecord | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const saving = useRef(false);
+  const savingResult = useRef<Promise<void> | null>(null);
   // On a fresh install the Microsoft 365 step follows the model step.
   // "handoff" waits one render for the state the scan refreshed before choosing.
   const [firstRunStep, setFirstRunStep] = useState<"model" | "handoff" | "microsoft">("model");
@@ -134,6 +135,7 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
     setFirstRun(false);
     setResuming(false);
     setGuided(null);
+    setStarted(null);
     setDeferredOpen(false);
     setSaveError(null);
     const target = invoker.current;
@@ -141,11 +143,13 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
     if (to) navigate(to);
     else if (target) window.setTimeout(() => target.focus(), 0);
   };
-  const finishLater = async (checkpoint: FirstRunCheckpoint, to = "/chat") => {
+  const saveAndClose = async (checkpoint: FirstRunCheckpoint | null, to = "/chat") => {
     if (saving.current) return;
     saving.current = true;
     setSaveError(null);
     try {
+      await savingResult.current;
+      savingResult.current = null;
       await saveFirstRunCheckpoint(checkpoint);
       setDeferredDone(true);
       close(to);
@@ -157,7 +161,8 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
   };
   const chooseAgent = () => {
     setSaveError(null);
-    setGuided({ step: "agent" });
+    const organization = activeOrganizationOf(state);
+    if (organization) setGuided({ step: "agent", organizationId: organization.id });
   };
   // The scan leaving for Chat on a fresh install goes to the Microsoft 365
   // step instead, unless an organization is already connected.
@@ -173,16 +178,22 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
       {guided ? (
         <GuidedFirstRun checkpoint={guided} started={started} saveError={saveError}
           onStep={(next) => { setSaveError(null); setGuided(next); }}
-          onFinishLater={(checkpoint) => void finishLater(checkpoint)}
+          onFinishLater={(checkpoint) => void saveAndClose(checkpoint)}
           onExit={(to) => {
-            if (guided.step === "result" && state.runs.some(run => run.id === guided.runId && run.status === "completed")) close(to);
-            else void finishLater(guided, to);
+            const tenantId = activeOrganizationOf(state)?.connections.microsoft365?.tenantId;
+            const completed = guided.step === "result" && [started, ...state.runs].some(run =>
+              run?.id === guided.runId && run.agentSlug === guided.agentId &&
+              run.tenantId === tenantId && run.status === "completed",
+            );
+            void saveAndClose(completed ? null : guided, to);
           }}
           onStarted={(run) => {
-            const checkpoint = { step: "result" as const, agentId: run.agentSlug, runId: run.id };
+            const checkpoint = { step: "result" as const, organizationId: guided.organizationId, agentId: run.agentSlug, runId: run.id };
             setStarted(run);
             setGuided(checkpoint);
-            void saveFirstRunCheckpoint(checkpoint).catch(() => setSaveError("The run started. Its checkpoint could not be saved. Use Finish later to retry."));
+            savingResult.current = saveFirstRunCheckpoint(checkpoint).catch(() => {
+              if (run.status !== "completed") setSaveError("The run started. Its checkpoint could not be saved. Use Finish later to retry.");
+            });
           }}
         />
       ) : deciding || screen === "handoff" ? (
@@ -190,7 +201,7 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
       ) : screen === "model" ? (
         <ModelScanScreen
           firstRun={firstRun === true || resuming}
-          onFinishLater={firstRun === true || resuming ? () => void finishLater({ step: "model" }) : undefined}
+          onFinishLater={firstRun === true || resuming ? () => void saveAndClose({ step: "model" }) : undefined}
           onClose={(to) => {
             if (firstRun === true && to === "/chat") setFirstRunStep("handoff");
             else if (resuming && to === "/chat") {
@@ -205,7 +216,7 @@ export function ModelScanGate({ children }: { children: ReactNode }) {
           firstRun={firstRun === true || resuming || screen === "deferred-microsoft"}
           onChooseAgent={firstRun === true || resuming || screen === "deferred-microsoft" ? chooseAgent : undefined}
           onFinishLater={firstRun === true || resuming || screen === "deferred-microsoft"
-            ? () => void finishLater({ step: "microsoft" })
+            ? () => void saveAndClose({ step: "microsoft" })
             : undefined}
           onClose={(to) => {
             if (screen === "deferred-microsoft") {

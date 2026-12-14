@@ -6,6 +6,7 @@ import { copyTextToClipboard } from "../../shared/clipboard";
 import {
   AVAILABLE_SERVICES,
   BASELINE_SCOPES,
+  activeOrganizationOf,
   availableScopeSet,
   formatServiceList,
   partLabel,
@@ -36,6 +37,8 @@ export function FirstRunChatActions() {
   const { state, saveFirstRunCheckpoint } = useAppState();
   const resume = useResumeFirstRun();
   const checkpoint = state.firstRunCheckpoint;
+  const canResume = checkpoint && (!("organizationId" in checkpoint) ||
+    checkpoint.organizationId === activeOrganizationOf(state)?.id);
   const [dismissing, setDismissing] = useState(false);
   const [error, setError] = useState(false);
 
@@ -57,7 +60,7 @@ export function FirstRunChatActions() {
         <h2 className="text-sm font-medium">Agents</h2>
         <Button size="sm" variant="ghost" onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>
       </div>
-      {checkpoint && resume ? (
+      {canResume && resume ? (
         <section aria-label="Resume first run" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[var(--color-surface)] p-3 ring-1 ring-inset ring-[var(--color-border-soft)]">
           <p className="text-sm text-[var(--color-text-soft)]">Continue from the step you saved.</p>
           <div className="flex flex-wrap gap-2">

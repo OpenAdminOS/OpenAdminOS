@@ -94,17 +94,21 @@ export function GuidedFirstRun({ checkpoint, onStep, onFinishLater, onExit, onSt
   }));
   const [picked, setPicked] = useState<ReportId>();
   const previous = checkpoint.step === "agent" ? checkpoint.agentId : undefined;
-  const chosen = recommendations.find(entry => entry.id === (picked ?? previous))
+  const chosen = recommendations.find(item => item.id === (picked ?? previous) && Boolean(item.entry))
     ?? recommendations.find(({ entry }) => entry && agentNeeds(entry, tenant).action.kind === "run")
-    ?? recommendations[0];
+    ?? recommendations.find(item => Boolean(item.entry));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const { organizationId } = checkpoint;
   const agentId = checkpoint.agentId && isReport(checkpoint.agentId) ? checkpoint.agentId : undefined;
-  const activeRun = checkpoint.step === "result"
-    ? state.runs.find(run => run.id === checkpoint.runId && run.agentSlug === agentId)
-      ?? (started?.id === checkpoint.runId ? started : undefined)
+  const savedRun = checkpoint.step === "result"
+    ? state.runs.find(run => run.id === checkpoint.runId && run.agentSlug === agentId && run.tenantId === tenant?.id)
     : undefined;
+  const startedRun = checkpoint.step === "result" && started?.id === checkpoint.runId && started.tenantId === tenant?.id
+    ? started : undefined;
+  const activeRun = startedRun?.status === "completed" && savedRun?.status !== "completed"
+    ? startedRun : savedRun ?? startedRun;
   const succeeded = activeRun?.status === "completed";
   const running = activeRun?.status === "queued" || activeRun?.status === "running";
   const screenTitle = checkpoint.step === "result"
@@ -126,7 +130,7 @@ export function GuidedFirstRun({ checkpoint, onStep, onFinishLater, onExit, onSt
     setError(undefined);
     try {
       if (!state.installedAgents.some(agent => agent.slug === entry.slug)) await installAgent(entry.id);
-      onStep({ step: "review", agentId: entry.slug });
+      onStep({ step: "review", organizationId, agentId: entry.slug });
     } catch {
       setError("The agent could not be installed. Check your connection, then try again.");
     } finally {
@@ -208,7 +212,7 @@ export function GuidedFirstRun({ checkpoint, onStep, onFinishLater, onExit, onSt
                 <Suspense fallback={<p role="status">Opening run review…</p>}>
                   <AgentDetail startRunOnOpen guidedRun={{
                     slug: installed.slug,
-                    onClose: () => onStep({ step: "agent" }),
+                    onClose: () => onStep({ step: "agent", organizationId }),
                     onFinishLater: () => onFinishLater(checkpoint),
                     onStarted,
                   }} />
@@ -216,7 +220,7 @@ export function GuidedFirstRun({ checkpoint, onStep, onFinishLater, onExit, onSt
               ) : (
                 <>
                   <p role="status">The report is no longer installed. Choose a first agent to continue.</p>
-                  <Button onClick={() => onStep({ step: "agent" })}>Choose a first agent</Button>
+                  <Button onClick={() => onStep({ step: "agent", organizationId })}>Choose a first agent</Button>
                 </>
               )
             ) : succeeded && activeRun && agentId ? (
@@ -241,14 +245,13 @@ export function GuidedFirstRun({ checkpoint, onStep, onFinishLater, onExit, onSt
                   const { action } = recovery(activeRun);
                   if (action === "Choose a model") onExit("/settings/providers");
                   else if (action === "Open Connections") onExit("/connections");
-                  else onStep(agentId ? { step: "review", agentId } : { step: "agent" });
+                  else onStep(agentId ? { step: "review", organizationId, agentId } : { step: "agent", organizationId });
                 }}>{recovery(activeRun).action}</Button>
               </>
             )}
-            {checkpoint.step !== "review" || !installed ? (
+            {!succeeded && (checkpoint.step !== "review" || !installed) ? (
               <Button variant="ghost" disabled={busy} onClick={() => {
-                if (succeeded) onExit("/chat");
-                else onFinishLater(checkpoint.step === "agent" && chosen ? { step: "agent", agentId: chosen.id } : checkpoint);
+                onFinishLater(checkpoint.step === "agent" && chosen ? { ...checkpoint, agentId: chosen.id } : checkpoint);
               }}>Finish later</Button>
             ) : null}
             {error || saveError ? <p role="status" className="text-[var(--color-danger)]">{error ?? saveError}</p> : null}
