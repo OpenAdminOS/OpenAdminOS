@@ -25,11 +25,15 @@ final class Picker {
         let keyboardMask = (CGEventMask(1) << CGEventType.keyDown.rawValue) |
                            (CGEventMask(1) << CGEventType.keyUp.rawValue)
         // Active filtering uses Accessibility. Retain mouse selection if macOS refuses the keyboard mask.
+        if Task.isCancelled { return ["cancelled": true] }
         let keyboardTap = eventTap(mask: mouseMask | keyboardMask)
         guard let tap = keyboardTap ?? eventTap(mask: mouseMask) else {
             throw Refusal("picker-input-unavailable", "Nova could not intercept the selection click. Check OpenAdminOS in Accessibility settings and try again.")
         }
-        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        guard let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            throw Refusal("picker-input-unavailable", "Nova could not intercept the selection click. Check OpenAdminOS in Accessibility settings and try again.")
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         defer {
