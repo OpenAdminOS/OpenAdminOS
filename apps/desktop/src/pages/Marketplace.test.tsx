@@ -181,6 +181,12 @@ describe("Marketplace", () => {
     });
     const listing = await screen.findByRole("button", { name: /Device access review/ });
     expect(within(listing).getByText(active ? "Intune connected" : "Needs Intune")).toHaveAttribute("data-state", active ? "ok" : "missing");
+    const missingPart = "Devices and configuration, not granted";
+    if (active) {
+      expect(within(listing).getByText(missingPart)).toHaveAttribute("data-state", "missing");
+    } else {
+      expect(within(listing).queryByText(missingPart)).not.toBeInTheDocument();
+    }
     expect(within(listing).getByText("Needs Entra")).toHaveAttribute("data-state", "missing");
     expect(within(listing).getByText("Makes changes")).toBeInTheDocument();
     expect(within(screen.getByRole("button", { name: /Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();

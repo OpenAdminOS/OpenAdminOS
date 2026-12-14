@@ -172,7 +172,7 @@ function InvalidAgentRow({
         </span>
       </div>
       {onEdit ? (
-        <div className="calm-row-actions col-start-2 flex shrink-0 flex-wrap items-center gap-1 sm:col-start-3">
+        <div className="calm-row-actions flex shrink-0 items-center gap-1">
           <Button size="sm" variant="secondary" onClick={onEdit}>{AGENT_COPY.invalidEditAction}</Button>
         </div>
       ) : null}

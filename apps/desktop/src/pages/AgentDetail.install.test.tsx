@@ -56,6 +56,18 @@ describe("agent install review", () => {
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
+  it("summarizes basic user profile permissions under Reads", async () => {
+    const scope = "User.ReadBasic.All";
+    renderInstallReview({ mode: "read", services: ["entra"], scopes: [scope] });
+    const review = await screen.findByRole("dialog", { name: "Device review" });
+    await within(review).findByRole("heading", { name: "Review install" });
+
+    const reads = fact(review, "Reads");
+    expect(reads).toHaveTextContent(/Microsoft Graph.*Additional data listed under Exact permissions/);
+    await userEvent.click(within(reads).getByText("Exact permissions"));
+    expect(within(reads).getByText(scope)).toBeVisible();
+  });
+
   it("shows write access, the confirmation rule and fixes for missing services and permissions", async () => {
     renderInstallReview({
       mode: "write",

@@ -1474,7 +1474,7 @@ function InstallReviewFacts({ agent, preview, activeTenant }: {
     const grant = service?.agentOnlyScopes.find((entry) => entry.name === name);
     const reason = part?.scopes.find((entry) => entry.name === name)?.reason ?? grant?.reason;
     const summary = reason?.split(". ")[0]?.replace(/\.$/, "");
-    const read = /\.Read(?:Write)?(?:\.|$)/i.test(name);
+    const read = /\.Read(?:Basic|Write)?(?:\.|$)/i.test(name);
     const write = /\.(?:ReadWrite|Write|PrivilegedOperations)(?:\.|$)/i.test(name);
     if (read) {
       const title = service?.title ?? "Microsoft Graph";

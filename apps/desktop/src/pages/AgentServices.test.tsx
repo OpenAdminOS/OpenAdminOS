@@ -40,8 +40,8 @@ describe("agents by service", () => {
     });
 
     const catalog = await screen.findByLabelText("Agent catalog");
-    expect(within(catalog).getByLabelText("Services: Defender")).toBeInTheDocument();
-    expect(within(catalog).getByLabelText("Services: Entra")).toBeInTheDocument();
+    expect(within(catalog).getByText("Defender connected")).toBeInTheDocument();
+    expect(within(catalog).getByText("Entra connected")).toBeInTheDocument();
     expect(within(catalog).getByText("Inactive devices")).toBeInTheDocument();
   });
 
