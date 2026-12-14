@@ -103,6 +103,32 @@ describe("first-launch model scan screen", () => {
   reducedMotion();
   const radio = (name: string) => screen.getByRole("radio", { name: new RegExp(`^${name}`) });
 
+  it("offers a selectable command when clipboard access fails and checks sign-in in place", async () => {
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe("openai", "Codex", "hosted", "codex login status", {
+        summary: "Installed, not signed in", ready: false,
+      }),
+    ]);
+    vi.mocked(bridge.writeClipboardText).mockRejectedValueOnce(new Error("Clipboard unavailable"));
+    renderGate(bridge);
+    await finish();
+    const user = userEvent.setup();
+    const row = await screen.findByRole("radio", { name: /^Codex/ });
+    expect(row).toBeDisabled();
+    expect(row).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Use Codex" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Copy sign-in command" }));
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith("codex login");
+    expect(await screen.findByText("Could not copy the command. Select and copy it manually.")).toBeInTheDocument();
+    expect(screen.getByText("codex login", { selector: "code" })).toHaveClass("select-text");
+
+    await user.click(screen.getByRole("button", { name: "Check Codex again" }));
+    expect(bridge.retryModelScanProbe).toHaveBeenCalledWith("openai");
+    await waitFor(() => expect(radio("Codex")).toBeEnabled());
+    expect(radio("Codex")).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Copy sign-in command" })).toBeNull();
+  });
+
   it("shows before anything else on a fresh install, one line per check while it runs", async () => {
     const { bridge, finish } = scanBridge({ kind: "hosted-detected", providerIds: ["anthropic"] });
     renderGate(bridge);

@@ -9,6 +9,24 @@ const probe = (providerId: ProviderId, where: "local" | "hosted", rest: Partial<
 });
 
 describe("the choice of what answers in Chat (design round, B)", () => {
+  it("shows a signed-out hosted provider in the scan and Chat without a Use action", () => {
+    const provider: ProviderSummary = {
+      id: "openai", name: "Codex", description: "", isLocal: false,
+      status: "error", models: [], cli: { state: "signed-out" },
+    };
+    const scan = optionsFromProbes([
+      probe("openai", "hosted", { summary: "Installed, not signed in", ready: false }),
+    ], undefined);
+    const chat = optionsFromProviders([provider]);
+    expect(scan).toEqual(chat);
+    expect(chat).toEqual([expect.objectContaining({
+      action: "sign-in", unavailable: true, signInCommand: "codex login",
+    })]);
+    expect(preselect(scan)).toBeNull();
+    expect(preselect(chat)).toBeNull();
+    expect(actionLabel(chat[0])).toBe("Choose a model");
+  });
+
   it("lists found tools local first, never a tool that is not here or an endpoint outside this device", () => {
     const options = optionsFromProbes([
       probe("anthropic", "hosted"),

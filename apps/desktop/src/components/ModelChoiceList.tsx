@@ -1,9 +1,10 @@
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { MODEL_CHOICE_COPY, MODEL_SCAN_COPY } from "../copy";
 import { ProviderLogo } from "./ProviderLogo";
 import { SetByItBadge } from "./ManagedPolicy";
 import { isManagedSettingLocked, type ProviderId } from "../shared/openAdminOS";
+import { copyTextToClipboard } from "../shared/clipboard";
 import { useAppState } from "../state";
 import type { ChoiceOption } from "../setup/model-choice";
 
@@ -44,6 +45,7 @@ export function ModelChoiceList({
       {options.map((option) => {
         const id = `${name}-${option.providerId}`;
         const error = errors[option.providerId];
+        const signedOut = option.action === "sign-in";
         return (
           <div key={option.providerId} data-provider={option.providerId}>
             <label
@@ -70,11 +72,12 @@ export function ModelChoiceList({
                 <span className="block text-base font-medium leading-5 text-[var(--color-text)]">{option.name}</span>
                 <span className={`mt-0.5 block text-sm leading-5 ${option.where === "hosted" && !option.unavailable ? "text-[var(--color-warning)]" : "text-[var(--color-text-soft)]"}`}>
                   {option.whereLine}
+                  {option.signInCommand && <> Run <code className="select-text">{option.signInCommand}</code> in a terminal, then check again.</>}
                 </span>
                 {option.providerId === lockedProvider ? <SetByItBadge className="mt-1" /> : null}
               </span>
               {/* A failed check keeps its state in view next to Retry; an endpoint that was not contacted, or a row a finished check ruled out, gets no Retry. */}
-              {option.unavailable && onRetry && !option.notContacted && !option.noRetry ? (
+              {signedOut ? null : option.unavailable && onRetry && !option.notContacted && !option.noRetry ? (
                 <span className="flex items-center gap-1.5">
                   <span className="pt-px text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
                   <button
@@ -95,6 +98,26 @@ export function ModelChoiceList({
                 <span className="pt-px text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
               )}
             </label>
+            {signedOut && onRetry && (
+              <div className="-mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2.5 pl-[72px]">
+                {option.signInCommand && <CopySignInCommand command={option.signInCommand} />}
+                <button
+                  type="button"
+                  data-retry={option.providerId}
+                  disabled={disabled || retrying !== null}
+                  onClick={() => onRetry(option.providerId)}
+                  aria-label={MODEL_SCAN_COPY.retryLabel(option.name)}
+                  className={rowActionClass}
+                >
+                  {retrying === option.providerId ? MODEL_SCAN_COPY.checking : MODEL_CHOICE_COPY.checkAgain}
+                </button>
+              </div>
+            )}
+            {signedOut && option.providerId === "gemini" && (
+              <p className="px-3 pb-2.5 pl-[72px] text-xs text-[var(--color-text-muted)]">
+                {MODEL_CHOICE_COPY.geminiTestHint}
+              </p>
+            )}
             {error ? (
               <p role="alert" className="px-3 pb-2 pl-[72px] text-xs leading-5 text-[var(--color-danger)]">
                 {error}
@@ -104,5 +127,33 @@ export function ModelChoiceList({
         );
       })}
     </div>
+  );
+}
+
+const rowActionClass = "rounded-sm text-xs font-medium text-[var(--color-text-soft)] underline underline-offset-2 hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] disabled:opacity-60";
+
+function CopySignInCommand({ command }: { command: string }) {
+  const [feedback, setFeedback] = useState<"copied" | "failed">();
+
+  const copy = async () => {
+    try {
+      await copyTextToClipboard(command);
+      setFeedback("copied");
+    } catch {
+      setFeedback("failed");
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className={rowActionClass} onClick={() => void copy()}>
+        {MODEL_CHOICE_COPY.copySignInCommand}
+      </button>
+      {feedback && (
+        <span role="status" className="basis-full text-xs text-[var(--color-text-soft)]">
+          {feedback === "copied" ? MODEL_CHOICE_COPY.signInCommandCopied : MODEL_CHOICE_COPY.signInCommandCopyFailed}
+        </span>
+      )}
+    </>
   );
 }

@@ -21,7 +21,8 @@ export type ChoiceAction =
   /** Ollama without a model: set up OpenAdmin 8B. */
   | "get-model"
   /** LM Studio without a loaded model, or Lemonade not running or without a chat model: scan again after fixing it. */
-  | "rescan";
+  | "rescan"
+  | "sign-in";
 
 export interface ChoiceOption {
   providerId: ProviderId;
@@ -32,9 +33,10 @@ export interface ChoiceOption {
   /** Short state on the right: "Not running", "Signed in", "No model yet". */
   state: string;
   action: ChoiceAction;
+  signInCommand?: string;
   /** The model Chat answers with, when known. */
   model?: string;
-  /** The row's check did not finish: it cannot be chosen until a Retry succeeds. */
+  /** The row cannot be chosen in its current state. */
   unavailable?: boolean;
   /** Its endpoint is outside this device and was not contacted: no Retry, the reason points to Settings. */
   notContacted?: true;
@@ -44,6 +46,12 @@ export interface ChoiceOption {
 
 const LOCAL_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation"];
 const HOSTED_ORDER: readonly ProviderId[] = ["anthropic", "openai", "copilot", "gemini", "azure-openai"];
+const SIGN_IN_COMMANDS: Partial<Record<ProviderId, string>> = {
+  anthropic: "claude auth login",
+  openai: "codex login",
+  copilot: "copilot login",
+  gemini: "gemini",
+};
 const order = (id: ProviderId) => {
   const local = LOCAL_ORDER.indexOf(id);
   if (local >= 0) return local;
@@ -63,6 +71,22 @@ export function modelDisplayName(model: string | undefined): string | undefined 
 
 export function toolName(id: ProviderId, fallback: string): string {
   return fallback === OLLAMA_CLOUD_NAME ? fallback : PROVIDER_TOOL_NAMES[id] ?? fallback;
+}
+
+function signedOutOption(providerId: ProviderId, name: string): ChoiceOption {
+  const signInCommand = SIGN_IN_COMMANDS[providerId];
+  return {
+    providerId,
+    name,
+    where: "hosted",
+    whereLine: signInCommand
+      ? `${MODEL_CHOICE_COPY.installedSignedOut}.`
+      : `${MODEL_CHOICE_COPY.installedSignedOut}. ${MODEL_CHOICE_COPY.signInInTerminal(name)}`,
+    state: MODEL_CHOICE_COPY.notSignedIn,
+    action: "sign-in",
+    unavailable: true,
+    ...(signInCommand ? { signInCommand } : {}),
+  };
 }
 
 /** The scan's found rows as choices. Not-found rows and refused off-device endpoints are not choices. */
@@ -116,12 +140,16 @@ export function optionsFromProbes(
       }
       continue;
     }
+    if (probe.summary === MODEL_CHOICE_COPY.installedSignedOut) {
+      options.push(signedOutOption(probe.providerId, name));
+      continue;
+    }
     options.push({
       providerId: probe.providerId,
       name,
       where: "hosted",
       whereLine: promptsGoTo({ id: probe.providerId, name }),
-      state: probe.ready ? MODEL_CHOICE_COPY.signedIn : probe.summary === "Installed, not signed in" ? MODEL_CHOICE_COPY.notSignedIn : MODEL_CHOICE_COPY.installed,
+      state: probe.ready ? MODEL_CHOICE_COPY.signedIn : MODEL_CHOICE_COPY.installed,
       action: "use",
     });
   }
@@ -194,6 +222,10 @@ export function optionsFromProviders(
       }
       continue;
     }
+    if (provider.cli?.state === "signed-out") {
+      options.push(signedOutOption(provider.id, name));
+      continue;
+    }
     const signedIn = provider.status === "connected" || provider.cli?.state === "ready";
     if (!signedIn && !(provider.id === "azure-openai" && ready)) continue;
     // Signed in, but a finished check says it cannot answer, such as a model IT set that this
@@ -238,7 +270,7 @@ export function preselect(options: readonly ChoiceOption[]): ProviderId | null {
 
 /** The primary button's label follows the chosen row. */
 export function actionLabel(option: ChoiceOption | undefined, activeProviderId?: ProviderId, place: "scan" | "chat" = "scan"): string {
-  if (!option) return MODEL_CHOICE_COPY.chooseModel;
+  if (!option || option.action === "sign-in") return MODEL_CHOICE_COPY.chooseModel;
   switch (option.action) {
     case "open":
       return option.providerId === activeProviderId && place === "scan" ? MODEL_CHOICE_COPY.openChat : MODEL_CHOICE_COPY.use(modelDisplayName(option.model) ?? option.name);
