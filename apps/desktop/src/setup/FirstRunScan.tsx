@@ -656,7 +656,7 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
       >
         <IconLogo size={21} className="text-[var(--color-text)]" />
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
-        <span className="ml-auto truncate text-xs text-[var(--color-text-muted)] xl:max-w-28">{activeOrganizationOf(state)?.name ?? "No organization"}</span>
+        <span className="ml-auto truncate text-xs text-[var(--color-text-muted)]">{activeOrganizationOf(state)?.name ?? "No organization"}</span>
         {onFinishLater ? (
           <Button size="sm" variant="ghost" className="app-region-no-drag shrink-0" disabled={activity !== null} onClick={onFinishLater}>
             Finish later
@@ -669,7 +669,7 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
         ) : null}
       </header>
       {firstRun ? (
-        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2 xl:absolute xl:left-1/2 xl:top-[26px] xl:-translate-x-1/2 xl:-translate-y-1/2 xl:p-0">
+        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2">
           <OnboardingSteps current={0} />
         </nav>
       ) : null}
