@@ -78,7 +78,8 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     renderGate(bridge);
 
     const steps = await screen.findByRole("list", { name: "Setup steps" });
-    expect(steps.parentElement).toHaveClass("max-[641px]:sr-only");
+    expect(steps.parentElement).toBe(screen.getByRole("navigation", { name: "Setup steps" }));
+    expect(steps.parentElement).toHaveClass("min-[641px]:absolute");
     expect(within(steps).getByText("Model").closest("li")).toHaveAttribute("aria-current", "step");
     await toMicrosoftStep(user);
 
@@ -472,11 +473,11 @@ describe("Connect Microsoft 365 opened again with a tenant (PR #175 onboarding r
   });
 });
 
-describe("Connect Microsoft 365 after a provider setup detour (PR #175 onboarding round review, 4)", () => {
+describe("Connect Microsoft 365 after local model setup", () => {
   beforeEach(() => document.documentElement.setAttribute("data-reduced-motion", ""));
   afterEach(() => document.documentElement.removeAttribute("data-reduced-motion"));
   const ollamaNoModel: ModelScanResult = {
-    probes: [{ providerId: "ollama", name: "Ollama", where: "local", target: "localhost:11434", state: "found", summary: "Running, no model loaded", facts: [], ready: false, models: [] }],
+    probes: [{ providerId: "ollama", name: "Ollama", where: "local", target: "localhost:11434", state: "found", summary: "No model yet", facts: [], ready: false, models: [] }],
     outcome: { kind: "nothing" },
     startedAt: "2026-11-09T09:00:00.000Z",
     finishedAt: "2026-11-09T09:00:00.100Z",
@@ -506,15 +507,27 @@ describe("Connect Microsoft 365 after a provider setup detour (PR #175 onboardin
       ...(pending ? { firstRunMicrosoftStepPending: true } : {}),
     });
 
-  it("keeps the step for later when Get OpenAdmin 8B leaves the scan for Settings", async () => {
+  it("moves directly from a model found on Check again to Microsoft 365", async () => {
     const user = userEvent.setup();
-    const bridge = bridgeFor(fresh(), { startModelScan: vi.fn(async () => ollamaNoModel) });
+    const model = "openadminos/openadmin-8b:latest";
+    const startModelScan = vi.fn<NonNullable<OpenAdminOSApi["startModelScan"]>>()
+      .mockResolvedValueOnce(ollamaNoModel)
+      .mockResolvedValueOnce({
+        ...ollamaNoModel,
+        finishedAt: "2026-11-09T09:00:02.000Z",
+        probes: [{ ...ollamaNoModel.probes[0]!, summary: "Ready", ready: true, models: [model] }],
+        outcome: { kind: "local-selected", providerId: "ollama", model },
+      });
+    const bridge = bridgeFor(fresh(), { startModelScan });
     renderAt(bridge, "/chat");
-    await user.click(await screen.findByRole("button", { name: "Get OpenAdmin 8B" }));
-    await waitFor(() => expect(bridge.completeFirstRunScan).toHaveBeenCalledWith({ microsoftStepPending: true }));
-    expect(await screen.findByText("App content")).toBeInTheDocument();
-    expect(screen.getByTestId("where")).toHaveTextContent("/settings/providers");
-    expect(screen.queryByRole("heading", { name: MICROSOFT_STEP_COPY.title })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(await screen.findByRole("heading", { name: "OpenAdmin 8B is ready on this device" })).toBeInTheDocument();
+    expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Open Chat" }));
+    expect(await screen.findByRole("heading", { level: 1, name: MICROSOFT_STEP_COPY.title })).toBeInTheDocument();
+    expect(bridge.completeFirstRunScan).toHaveBeenCalledWith();
+    await user.click(screen.getByRole("button", { name: MICROSOFT_STEP_COPY.notNow }));
+    expect(await screen.findByTestId("where")).toHaveTextContent("/chat");
   });
 
   it("shows the step once a model is ready and the admin leaves Settings, and clears it when left", async () => {

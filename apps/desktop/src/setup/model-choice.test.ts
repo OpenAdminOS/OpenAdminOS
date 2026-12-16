@@ -5,7 +5,7 @@ import { mockProviders } from "../test/test-utils";
 import { actionLabel, actionNote, optionsFromProbes, optionsFromProviders, preselect } from "./model-choice";
 
 const probe = (providerId: ProviderId, where: "local" | "hosted", rest: Partial<ModelScanProbe> = {}): ModelScanProbe => ({
-  providerId, name: providerId, where, target: providerId, state: "found", summary: "Signed in", facts: [], ready: true, models: [], ...rest,
+  providerId, name: providerId, where, target: providerId, state: "found", summary: "Ready", facts: [], ready: true, models: [], ...rest,
 });
 
 describe("the choice of what answers in Chat (design round, B)", () => {
@@ -32,11 +32,11 @@ describe("the choice of what answers in Chat (design round, B)", () => {
       probe("anthropic", "hosted"),
       probe("lm-studio", "local", { state: "not-found", summary: "Not installed", ready: false }),
       probe("ollama", "local", { summary: "Installed, not running", ready: false }),
-      probe("openai", "hosted", { state: "could-not-check", summary: "Endpoint outside this device", ready: false, notContacted: true }),
+      probe("openai", "hosted", { state: "could-not-check", summary: "Not checked", ready: false, notContacted: true }),
     ], { kind: "hosted-detected", providerIds: ["anthropic"] });
     expect(options.map((option) => [option.providerId, option.name, option.state, option.action])).toEqual([
-      ["ollama", "Ollama", "Not running", "start"],
-      ["anthropic", "Claude Code", "Signed in", "use"],
+      ["ollama", "Ollama", "Installed, not running", "start"],
+      ["anthropic", "Claude Code", "Ready", "use"],
     ]);
     expect(options[1]!.whereLine).toBe("Prompts leave this device through Claude Code; location set by your account");
   });
@@ -46,16 +46,16 @@ describe("the choice of what answers in Chat (design round, B)", () => {
     expect(preselect(hostedOnly)).toBeNull();
     const mixed = optionsFromProbes([
       probe("anthropic", "hosted"),
-      probe("ollama", "local", { summary: "Running, no model loaded", ready: false }),
+      probe("ollama", "local", { summary: "No model yet", ready: false }),
       probe("lm-studio", "local", { summary: "Installed, not running", ready: false }),
     ], undefined);
     expect(preselect(mixed)).toBe("lm-studio");
-    expect(preselect(optionsFromProbes([probe("ollama", "local", { summary: "Running, no model loaded", ready: false })], undefined))).toBe("ollama");
+    expect(preselect(optionsFromProbes([probe("ollama", "local", { summary: "No model yet", ready: false })], undefined))).toBe("ollama");
   });
 
   it("labels the one button by the choice", () => {
     const [ollama, lm, claude] = optionsFromProbes([
-      probe("ollama", "local", { summary: "Running, 1 model", models: ["openadminos/openadmin-8b:latest"] }),
+      probe("ollama", "local", { summary: "Ready", models: ["openadminos/openadmin-8b:latest"] }),
       probe("lm-studio", "local", { summary: "Installed, not running", ready: false }),
       probe("anthropic", "hosted"),
     ], { kind: "local-ready", providerId: "ollama", model: "openadminos/openadmin-8b:latest" });
@@ -68,7 +68,7 @@ describe("the choice of what answers in Chat (design round, B)", () => {
     expect(actionLabel(claude)).toBe("Use Claude Code");
     expect(actionNote(claude)).toBe("Uses your Claude Code sign-in. No API key is stored.");
     expect(actionLabel(undefined)).toBe("Choose a model");
-    const [noModel] = optionsFromProbes([probe("ollama", "local", { summary: "Running, no model loaded", ready: false })], undefined);
+    const [noModel] = optionsFromProbes([probe("ollama", "local", { summary: "No model yet", ready: false })], undefined);
     expect(noModel!.state).toBe("No model yet");
     expect(actionLabel(noModel)).toBe("Get OpenAdmin 8B");
   });
@@ -78,7 +78,7 @@ describe("the choice of what answers in Chat (design round, B)", () => {
       provider.id === "ollama" ? { ...provider, status: "not-installed" as const, installed: true, models: [] } : provider,
     );
     const options = optionsFromProviders(providers);
-    expect(options[0]).toMatchObject({ providerId: "ollama", name: "Ollama", state: "Not running", action: "start" });
+    expect(options[0]).toMatchObject({ providerId: "ollama", name: "Ollama", state: "Installed, not running", action: "start" });
     for (const option of options.filter((entry) => entry.where === "hosted")) {
       expect(option.whereLine).toMatch(/^Prompts (go to|leave this device through) /);
     }
@@ -105,7 +105,7 @@ describe("Lemonade in the choice", () => {
       probe("lemonade", "local", { summary: "Installed, not running", ready: false }),
     ], undefined);
     expect(options).toEqual([
-      expect.objectContaining({ providerId: "lemonade", name: "Lemonade", state: "Not running", action: "rescan", whereLine: "On this device. Start Lemonade Server, then scan again." }),
+      expect.objectContaining({ providerId: "lemonade", name: "Lemonade", state: "Installed, not running", action: "rescan", whereLine: "On this device. Start Lemonade Server, then scan again." }),
     ]);
     expect(actionLabel(options[0])).toBe("Scan again");
 
@@ -113,7 +113,7 @@ describe("Lemonade in the choice", () => {
     const darwin = optionsFromProbes([probe("lemonade", "local", { summary: "Installed, not running", ready: false, facts: ["Start it with sudo launchctl kickstart -k system/ai.lemonadeserver.server, then scan again."] })], undefined);
     expect(darwin[0]!.whereLine).toBe("On this device. Start it with sudo launchctl kickstart -k system/ai.lemonadeserver.server, then scan again.");
 
-    const empty = optionsFromProbes([probe("lemonade", "local", { summary: "Running, no chat model", ready: false })], undefined);
+    const empty = optionsFromProbes([probe("lemonade", "local", { summary: "No model yet", ready: false })], undefined);
     expect(empty[0]).toMatchObject({ action: "rescan", state: "No model yet", whereLine: "On this device. Download a chat model in Lemonade, then scan again." });
   });
 
@@ -129,7 +129,7 @@ describe("Lemonade in the choice", () => {
     expect(optionsFromProviders([{ ...lemonade, models: [], defaultModel: undefined }])[0]).toMatchObject({ action: "rescan", state: "No model yet" });
     expect(optionsFromProviders([{ ...lemonade, status: "not-installed", models: [], defaultModel: undefined, installed: true, detail: "Start it with sudo systemctl start lemond, then scan again." }])[0]).toMatchObject({
       action: "rescan",
-      state: "Not running",
+      state: "Installed, not running",
       whereLine: "On this device. Start it with sudo systemctl start lemond, then scan again.",
     });
     expect(optionsFromProviders([{ ...lemonade, status: "not-installed", models: [], defaultModel: undefined }])).toEqual([]);
@@ -175,7 +175,7 @@ describe("a provider whose check failed in Chat's choice (PR #191 follow-up)", (
       cli: { binaryPath: "/usr/local/bin/claude", version: "2.1.0", state: "request-failed" },
     };
     expect(optionsFromProviders([claude])).toEqual([
-      expect.objectContaining({ providerId: "anthropic", where: "hosted", state: "Could not check", unavailable: true, whereLine: "claude auth status failed: getaddrinfo ENOTFOUND api.anthropic.com" }),
+      expect.objectContaining({ providerId: "anthropic", where: "hosted", state: "Could not check", unavailable: true, whereLine: expect.stringContaining("claude auth status failed: getaddrinfo ENOTFOUND api.anthropic.com") }),
     ]);
   });
 
@@ -196,8 +196,8 @@ describe("a provider whose check failed in Chat's choice (PR #191 follow-up)", (
     // probeGeminiLlm's cached failed request: the CLI started and lists its model.
     const gemini: ProviderSummary = { id: "gemini", name: "Gemini CLI", description: "", isLocal: false, status: "error", detail: "Gemini CLI request failed.", models: ["gemini-default"], cli: { version: "0.60.1", state: "request-failed" } };
     // A CLI that was found but did not start or answer its version check lists no model: Retry can fix it (Muse round 4).
-    expect(optionsFromProviders([{ ...gemini, detail: "gemini --version failed.", models: [] }])[0]!.whereLine).toBe("gemini --version failed.");
-    expect(optionsFromProviders([gemini])[0]!.whereLine).toBe("Gemini CLI request failed. A failed Gemini request clears only after a Test in Settings, Providers.");
+    expect(optionsFromProviders([{ ...gemini, detail: "gemini --version failed.", models: [] }])[0]!.whereLine).toMatch(/^gemini --version failed\. Prompts /);
+    expect(optionsFromProviders([gemini])[0]!.whereLine).toMatch(/^Gemini CLI request failed\. A failed Gemini request clears only after a Test in Settings, Providers\. Prompts /);
   });
 
   it("shows a signed-in tool a finished check ruled out as unavailable with its reason and no Retry (review round 9)", () => {
@@ -207,10 +207,10 @@ describe("a provider whose check failed in Chat's choice (PR #191 follow-up)", (
       detail: "Your IT department set the model Fusion High, which this account cannot use.", cli: { version: "1.0.114", state: "ready" },
     };
     const [row] = optionsFromProviders([copilot]);
-    expect(row).toMatchObject({ providerId: "copilot", where: "hosted", state: "Unavailable", unavailable: true, noRetry: true, whereLine: copilot.detail });
-    expect(optionsFromProviders([{ ...copilot, detail: undefined }])[0]!.whereLine).toMatch(/cannot answer with its current settings\. Settings, Providers shows why\.$/);
-    // Signed in and connected stays the normal row.
-    expect(optionsFromProviders([{ ...copilot, status: "connected", detail: undefined }])[0]).toMatchObject({ state: "Signed in" });
+    expect(row).toMatchObject({ providerId: "copilot", where: "hosted", state: "Unavailable", unavailable: true, noRetry: true, whereLine: expect.stringContaining(copilot.detail!) });
+    expect(optionsFromProviders([{ ...copilot, detail: undefined }])[0]!.whereLine).toMatch(/cannot answer with its current settings\. Settings, Providers shows why\. Prompts /);
+    // Ready and connected stays the normal row.
+    expect(optionsFromProviders([{ ...copilot, status: "connected", detail: undefined }])[0]).toMatchObject({ state: "Ready" });
     expect(optionsFromProviders([{ ...copilot, status: "connected", detail: undefined }])[0]!.unavailable).toBeUndefined();
   });
 

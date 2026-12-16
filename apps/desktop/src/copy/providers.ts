@@ -1,3 +1,5 @@
+import { PROVIDER_STATUS_LABELS } from "../shared/provider-status";
+
 export const PROVIDER_DETECTION_COPY = {
   /** Label above hosted providers found ready on this device. */
   detectedLabel: "Detected on this device",
@@ -35,13 +37,6 @@ export const PROVIDER_TOOL_NAMES: Readonly<Partial<Record<string, string>>> = {
 /** The choice of what answers in Chat, shared by the scan and Chat (mockup 32, section B). */
 export const MODEL_CHOICE_COPY = {
   groupLabel: "What answers in Chat",
-  ready: "Ready",
-  notRunning: "Not running",
-  noModel: "No model yet",
-  notInstalled: "Not installed",
-  signedIn: "Signed in",
-  notSignedIn: "Not signed in",
-  installedSignedOut: "Installed, not signed in",
   signInInTerminal: (name: string) => `Sign in to ${name} in a terminal, then check again.`,
   copySignInCommand: "Copy sign-in command",
   signInCommandCopied: "Sign-in command copied.",
@@ -49,12 +44,7 @@ export const MODEL_CHOICE_COPY = {
   checkAgain: "Check again",
   thenCheckAgain: "then check again.",
   thenTestInSettings: "then test it in Settings, Providers.",
-  installed: "Installed",
-  configured: "Configured",
-  couldNotCheck: "Could not check",
   couldNotCheckLine: (name: string) => `${name} did not answer. Retry to check it again.`,
-  notChecked: "Not checked",
-  unavailable: "Unavailable",
   unavailableLine: (name: string) => `${name} cannot answer with its current settings. Settings, Providers shows why.`,
   checkedAgainNotOffered: (name: string) => `${name} was checked again and is not offered here. All providers shows its state.`,
   /** Gemini's sign-in is known only from a request, so only Test clears a failed one. */
@@ -99,8 +89,7 @@ export const MODEL_SCAN_COPY = {
     "It read local files and loopback ports and ran each tool's version command; for Claude Code and Codex also their sign-in status command, which may check the sign-in with the provider.",
   listHeading: "On this device",
   progress: (done: number, total: number) => (total === 0 ? "Starting" : `${done} of ${total} checked`),
-  checking: "checking",
-  couldNotCheck: "Could not check",
+  checking: PROVIDER_STATUS_LABELS.checking,
   retry: "Retry",
   retryLabel: (name: string) => `Check ${name} again`,
   copySignInCommandLabel: (name: string) => `Copy sign-in command for ${name}`,
@@ -126,6 +115,12 @@ export const MODEL_SCAN_COPY = {
   nothingBody: "Install Ollama, then run this command to get OpenAdmin 8B, a model trained for Intune and Entra work:",
   nothingRunningBody: (runtime: string) => `${runtime} is installed but not running. Start it, or get OpenAdmin 8B with:`,
   installCommand: "ollama run openadminos/openadmin-8b",
+  installGuideTitle: "Set up a local model",
+  openInstallLinkFailed: (url: string) => `Could not open the download page. Open ${url} in your browser.`,
+  downloadOllama: "Download Ollama.",
+  installOllamaSteps: (command: string) => `Start the Ollama app or run \`ollama serve\`. In a terminal, run \`${command}\` to get OpenAdmin 8B.`,
+  downloadLmStudio: "Download LM Studio.",
+  installLmStudioSteps: "Download and load a model in LM Studio, then start the local server from the Developer tab.",
   allProviders: "Show all providers",
   scanAgain: "Scan again",
   continueToChat: "Continue to Chat",

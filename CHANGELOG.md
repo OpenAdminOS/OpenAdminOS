@@ -4,6 +4,11 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
+
+- Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.
+
+- Guide local model setup in onboarding and share provider status labels across the desktop app.
 - Show agents first in Marketplace, with service readiness on listings and access, changes, and model destination in the install review.
 - Named agent actions for screen readers, made setup progress and typed confirmation instructions accessible, and added recovery actions for empty libraries, missing agents, and app version requirements.
 - Simplified Microsoft 365 setup with a service summary, clearer consent guidance, and recovery for connecting the wrong organization.

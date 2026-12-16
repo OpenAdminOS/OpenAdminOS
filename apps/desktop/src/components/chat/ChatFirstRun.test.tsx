@@ -269,13 +269,13 @@ describe("ModelChoice when checking again fails (PR #204 review round 1)", () =>
     };
     const bridge = makeMockBridge({ recheckProvider: recheck() }, createMockAppState({ providers: [failedCatalog] }));
     renderWithAppState(<FromAppState />, { bridge });
-    await screen.findByText(failedCatalog.detail!);
+    await screen.findByText(failedCatalog.detail!, { exact: false });
     vi.mocked(bridge.getAppState).mockResolvedValueOnce(createMockAppState({ providers: [lockedUnusable] }));
     await userEvent.click(screen.getByRole("button", { name: /^Check .*Copilot.* again$/ }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Copilot.*: Unavailable\./));
-    const row = (await screen.findByText(lockedUnusable.detail!)).closest("[data-provider]") as HTMLElement;
+    const row = (await screen.findByText(lockedUnusable.detail!, { exact: false })).closest("[data-provider]") as HTMLElement;
     expect(within(row).getByText("Unavailable")).toBeInTheDocument();
-    expect(within(row).queryByText("Signed in")).not.toBeInTheDocument();
+    expect(within(row).queryByText("Ready")).not.toBeInTheDocument();
     expect(within(row).getByRole("radio")).toBeDisabled();
     // A finished check ruled it out: another Retry would read the same answer.
     expect(within(row).queryByRole("button", { name: /again$/ })).not.toBeInTheDocument();

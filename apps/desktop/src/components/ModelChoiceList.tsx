@@ -80,9 +80,9 @@ export function ModelChoiceList({
                 {option.providerId === lockedProvider ? <SetByItBadge className="mt-1" /> : null}
               </span>
               {/* A failed check keeps its state in view next to Retry; an endpoint that was not contacted, or a row a finished check ruled out, gets no Retry. */}
-              {signedOut ? null : option.unavailable && onRetry && !option.notContacted && !option.noRetry ? (
+              {option.unavailable && onRetry && !signedOut && !option.notContacted && !option.noRetry ? (
                 <span className="flex items-center gap-1.5">
-                  <span className="pt-px text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
+                  <span className="max-w-[116px] pt-px text-right text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
                   <button
                     type="button"
                     data-retry={option.providerId}
@@ -98,7 +98,7 @@ export function ModelChoiceList({
                   </button>
                 </span>
               ) : (
-                <span className="pt-px text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
+                <span className="max-w-[116px] pt-px text-right text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
               )}
             </label>
             {signedOut && (option.signInCommand || signInRetry) && (

@@ -1,3 +1,4 @@
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { promptsGoTo } from "../copy";
 import { useMemo, useState } from "react";
 import { Avatar } from "../components/Avatar";
@@ -1233,6 +1234,8 @@ function ProviderStep({
         <div className="mt-5 grid gap-2 sm:grid-cols-2">
           {available.filter((provider) => !detectedIds.has(provider.id)).map((provider) => {
             const active = provider.id === activeProviderId;
+            const status = providerDisplayStatus(provider);
+            const tone = status === "ready" ? "success" : status === "could-not-check" ? "danger" : "neutral";
             return (
               <button
                 key={provider.id}
@@ -1251,9 +1254,12 @@ function ProviderStep({
                 <span className="min-w-0 flex-1">
                   <span className="block text-base font-medium text-[var(--color-text)]">{provider.name}</span>
                   <span className="mt-1 flex items-center gap-1 text-xs text-[var(--color-text-muted)]">
-                    <StatusDot tone={provider.status === "connected" ? "success" : provider.status === "error" ? "danger" : "neutral"} />
-                    {provider.status === "connected" ? "Connected" : provider.status === "error" ? "Needs attention" : "Needs setup"}
+                    <StatusDot tone={tone} />
+                    {PROVIDER_STATUS_LABELS[status]}
                   </span>
+                  {!provider.isLocal && (
+                    <span className="mt-1 block text-xs text-[var(--color-warning)]">{promptsGoTo(provider)}</span>
+                  )}
                 </span>
                 {active && <IconCheck size={14} className="mt-1 shrink-0 text-[var(--color-accent)]" />}
               </button>
