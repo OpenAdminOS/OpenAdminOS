@@ -20,6 +20,7 @@ import "../styles/office.css";
 import { PersonaEditor } from "../components/office/PersonaEditor";
 import { useOfficeFullscreen } from "../components/office/useOfficeFullscreen";
 import { TeamInbox, PersonaConversation } from "../components/office/TeamInbox";
+import { formatOfficeError } from "../components/office/officeCopy";
 
 const isActive = (r?: RunRecord) =>
   r && ["queued", "running", "awaiting-confirmation"].includes(r.status);
@@ -167,7 +168,9 @@ export default function Office() {
     >
       {(error || stateError || office.error || fullscreen.error) && (
         <div className="office-error" role="alert">
-          {error || stateError?.message || office.error || fullscreen.error}
+          {formatOfficeError(
+            error || stateError?.message || office.error || fullscreen.error,
+          )}
           <Button size="sm" variant="secondary" onClick={() => void act(refresh)}>
             Refresh team
           </Button>
@@ -320,7 +323,7 @@ export default function Office() {
                                       : run.status === "running"
                                         ? handoff
                                           ? "Investigating handed-over evidence"
-                                          : "Running assigned workflow"
+                                          : "Running assigned agent"
                                         : run.status === "completed"
                                           ? "Assignment evidence ready"
                                           : run.status === "failed"
@@ -519,7 +522,7 @@ export default function Office() {
                   : ""}
               </p>
               <p className="office-footnote">
-                One team workflow executes at a time.{" "}
+                One team agent executes at a time.{" "}
                 {mission?.status === "queued"
                   ? `Queue position ${
                       office.missions
@@ -583,7 +586,7 @@ export default function Office() {
               </div>
               {selected.lastError && (
                 <p className="office-error" role="alert">
-                  {selected.lastError}
+                  {formatOfficeError(selected.lastError)}
                 </p>
               )}
               <h3>
@@ -625,9 +628,9 @@ export default function Office() {
                 })}
               </ol>
               <p className="office-footnote">
-                Selected workflows run in assignment-plan order. Each next step
-                waits for success and any required approval. Configure each
-                workflow on its agent page.
+                Selected agents run in assignment-plan order. Each next step waits
+                for success and any required approval. Configure each agent
+                on its page.
               </p>
               <Button
                 size="sm"
@@ -712,7 +715,9 @@ export default function Office() {
                       ?.displayName ?? "Disconnected tenant"}{" "}
                     · {date(m.startedAt)}
                   </small>
-                  {m.error && <p className="office-error">{m.error}</p>}
+                  {m.error && (
+                    <p className="office-error">{formatOfficeError(m.error)}</p>
+                  )}
                   {m.runIds.map((id) => {
                     const r = state.runs.find((r) => r.id === id);
                     return r ? (
@@ -728,7 +733,7 @@ export default function Office() {
                           {r.changeState ? ` · ${r.changeState} findings` : ""}
                         </span>
                         <p>
-                          {r.error ??
+                          {formatOfficeError(r.error) ??
                             r.summary ??
                             (isActive(r)
                               ? "Work is in progress. Open the run for live steps."
@@ -767,7 +772,7 @@ export default function Office() {
           persona={editing === "new" ? undefined : editing}
           state={state}
           busy={busy}
-          error={error}
+          error={formatOfficeError(error) ?? ""}
           onClose={() => {
             if (!busy) {
               setEditing(undefined);

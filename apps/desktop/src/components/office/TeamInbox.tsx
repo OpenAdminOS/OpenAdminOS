@@ -7,6 +7,7 @@ import type {
 } from "../../shared/openAdminOS";
 import { Button } from "../Button";
 import { Badge } from "../ui";
+import { formatOfficeError } from "./officeCopy";
 
 type Act = (action: () => Promise<unknown>) => Promise<unknown>;
 export function TeamInbox({
@@ -133,7 +134,7 @@ export function TeamInbox({
             <article key={p.id} className="team-decision">
               <Badge tone="danger">Operational issue</Badge>
               <h3>{p.name}</h3>
-              <p>{p.lastError}</p>
+              <p>{formatOfficeError(p.lastError)}</p>
               <Link to={`/office?persona=${encodeURIComponent(p.id)}`}>
                 Open assignment →
               </Link>
@@ -148,7 +149,11 @@ export function TeamInbox({
             <p className="team-summary">{f.summary}</p>
             <details>
               <summary>Coverage and freshness</summary>
-              <small>{f.coverage}</small>
+              <small>
+                {f.coverage === "Coverage is limited to the source workflow. Open its evidence for collection details."
+                  ? "Coverage is limited to the source agent. Open its evidence for collection details."
+                  : f.coverage}
+              </small>
               <small>
                 Last checked {new Date(f.lastSeen).toLocaleString()} ·{" "}
                 {state.tenants.find((t) => t.id === f.tenantId)?.displayName ??
