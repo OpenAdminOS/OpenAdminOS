@@ -1254,8 +1254,10 @@ Nova prefers selected text in the same focused window, then the element's
 Accessibility text, app name, role and up to three named parent roles. For an
 empty element or container, Nova tries on-device OCR. It crops to the element
 or to a 480 × 320 point area around the click, clamped to the window for a
-whole-window hit. Nova refuses secure fields, blocked apps and captures that
-fail the desktop capture safety checks. Both the Screen questions setting
+whole-window hit. On-device OCR clips detected text boxes to the image
+boundary. Nova refuses secure fields, blocked apps (including Chrome under
+the built-in macOS desktop policy) and captures that fail the desktop capture
+safety checks. Both the Screen questions setting
 and managed screen and macOS desktop policies apply.
 
 The panel opens without activating the app. It prefers to anchor below the

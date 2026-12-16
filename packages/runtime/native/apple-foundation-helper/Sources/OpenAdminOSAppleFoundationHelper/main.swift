@@ -67,9 +67,12 @@ struct OpenAdminOSAppleFoundationHelper {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(data: image).perform([request])
+        let imageBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
         let lines = (request.results ?? []).compactMap { observation -> OcrLine? in
           guard let candidate = observation.topCandidates(1).first else { return nil }
-          let box = observation.boundingBox
+          // Vision can place text boxes partly outside the image at crop edges.
+          let box = observation.boundingBox.intersection(imageBounds)
+          guard !box.isEmpty else { return nil }
           return OcrLine(text: candidate.string, x: box.minX, y: 1 - box.maxY,
                          width: box.width, height: box.height, confidence: candidate.confidence)
         }
