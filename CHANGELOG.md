@@ -5,6 +5,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ## [Unreleased]
 
 - Named agent actions for screen readers, made setup progress and typed confirmation instructions accessible, and added recovery actions for empty libraries, missing agents, and app version requirements.
+- Simplified Microsoft 365 setup with a service summary, clearer consent guidance, and recovery for connecting the wrong organization.
+- Fixed Microsoft 365 setup recovery and focus, permission loading and count labels, and app selection when reopening setup.
+- Show sign-in instructions and accessible copy controls for signed-out hosted CLI providers in the first-run scan and Chat model choice, with recovery steps that match each provider.
+- Documented the guided first-run decisions for Microsoft sign-in, write-agent actions, and the first report.
 - Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
 - Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.

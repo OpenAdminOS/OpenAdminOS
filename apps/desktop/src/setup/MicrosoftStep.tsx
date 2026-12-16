@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "../components/Button";
+import { DisconnectOrganizationDialog } from "../components/DisconnectOrganizationDialog";
+import { OrganizationSwitcher } from "../components/OrganizationSwitcher";
 import { ServiceAccessDialog, usesOwnRegistration } from "../components/ServiceAccess";
 import { ServiceLogo, ServiceMark } from "../components/ServiceMark";
 import { useToast } from "../components/Toast";
-import { adminApprovalMessage } from "../components/chat/ChatFirstRun";
 import { IconCheck, IconLogo } from "../components/icons";
 import { DeviceTile } from "../components/DeviceTile";
 import { MICROSOFT_STEP_COPY, NOT_CONNECTED_COPY } from "../copy";
@@ -13,6 +14,7 @@ import {
   AVAILABLE_SERVICES,
   BASELINE_SCOPES,
   OPENADMINOS_APP_CLIENT_ID,
+  activeOrganizationOf,
   formatServiceList,
   grantedParts,
   partIdsFor,
@@ -24,6 +26,7 @@ import {
 } from "../shared/openAdminOS";
 import { useAppState } from "../state";
 import { OnboardingSteps } from "./OnboardingSteps";
+import { adminApprovalMessage } from "./admin-approval";
 import { useSetupFlow } from "./SetupFlowContext";
 import { connectedServices, type ConnectedService } from "./connected-starters";
 
@@ -49,7 +52,9 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
   // A connected tenant: the step adds to it with its own identity.
   const tenant = activeTenant;
   const [picked, setPicked] = useState<ReadonlySet<ServiceId>>(() => new Set());
-  const [connected, setConnected] = useState<TenantRecord | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [wrongOrganization, setWrongOrganization] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [adding, setAdding] = useState<readonly string[] | null>(null);
   // What the last Add access or Check again asked for; kept after its dialog closes.
   const [requested, setRequested] = useState<readonly string[]>([]);
@@ -57,8 +62,8 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
   const [announcement, setAnnouncement] = useState("");
   const headingRef = useRef<HTMLHeadingElement | null>(null);
 
-  // The connected tenant as the app state now has it, so a later refresh is shown too.
-  const connectedTenant = connected ? state.tenants.find((entry) => entry.id === connected.id) ?? connected : undefined;
+  const connectedTenant = connected ? activeTenant : undefined;
+  const organization = activeOrganizationOf(state);
   const result = useMemo(() => connectedServices(connectedTenant), [connectedTenant]);
   // Only a fully connected service is done; a partly connected one can be completed.
   const statusOf = (id: ServiceId) => {
@@ -85,12 +90,22 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requested, tenant, connected]);
 
+  const activeTenantId = activeTenant?.id;
+  useEffect(() => {
+    if (!activeTenantId) {
+      setConnected(false);
+      setConfirmDisconnect(false);
+    }
+    setWrongOrganization(false);
+  }, [activeTenantId]);
+
+  const hasConnectedTenant = Boolean(connectedTenant);
   useEffect(() => {
     headingRef.current?.focus();
-  }, [connected]);
+  }, [hasConnectedTenant]);
 
   const toggle = (id: ServiceId) => {
-    if (connected || connectedIds.has(id)) return;
+    if (connectedTenant || connectedIds.has(id)) return;
     setCopyFailed(null);
     setPicked((current) => {
       const next = new Set(current);
@@ -101,7 +116,7 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
   };
 
   function onConnected(next: TenantRecord) {
-    setConnected(next);
+    setConnected(true);
     const services = connectedServices(next).map((entry) => entry.service.title);
     setAnnouncement(MICROSOFT_STEP_COPY.announceConnected(next.displayName, formatServiceList(services) || next.displayName));
   }
@@ -109,7 +124,7 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
   const askAdmin = async () => {
     // For a connected tenant, consent for its own app registration in that tenant, never the shared app.
     const message = tenant
-      ? adminApprovalMessage({ reason: "service-missing", partIds, tenantId: tenant.id }, tenant)
+      ? adminApprovalMessage({ reason: "service-missing", partIds }, tenant)
       : adminApprovalMessage({ reason: "no-tenant", partIds }, undefined);
     setCopyFailed(null);
     try {
@@ -127,7 +142,7 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
     <div
       className="scan-screen microsoft-step flex h-full w-full flex-col bg-[var(--color-bg)] text-[var(--color-text)]"
       data-motion={reduced ? "reduced" : "full"}
-      data-phase={connected ? "connected" : "choosing"}
+      data-phase={connectedTenant ? "connected" : "choosing"}
     >
       <header
         className={`relative flex h-[52px] shrink-0 items-center gap-2 px-4 ${draggable ? "app-region-drag" : ""} ${platform === "macos" ? "pl-[92px]" : ""}`}
@@ -144,10 +159,26 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
       </header>
       <main id="main-content" aria-labelledby="microsoft-step-heading" className="min-h-0 flex-1 overflow-y-auto">
         <div className="scan-grid mx-auto grid min-h-full w-full max-w-[1180px] grid-cols-1 items-center gap-x-8 gap-y-6 px-6 py-6 min-[860px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] min-[860px]:px-12 min-[1000px]:gap-x-12">
-          <MicrosoftStage picked={new Set(pickedIds)} connected={connectedIds} partial={partialIds} justConnected={Boolean(connected)} onToggle={toggle} />
+          <MicrosoftStage picked={new Set(pickedIds)} connected={connectedIds} partial={partialIds} justConnected={Boolean(connectedTenant)} onToggle={toggle} />
           <section className="w-full min-w-0 max-w-[440px] justify-self-center min-[860px]:justify-self-start" aria-labelledby="microsoft-step-heading">
             {connectedTenant ? (
-              <ConnectedResult tenant={connectedTenant} services={result} headingRef={headingRef} onOpenChat={() => onClose("/chat")} />
+              <>
+                <ConnectedResult tenant={connectedTenant} services={result} headingRef={headingRef} onOpenChat={() => onClose("/chat")} />
+                <button type="button" className={`mt-3 ${linkClass}`} aria-expanded={wrongOrganization} onClick={() => setWrongOrganization(!wrongOrganization)}>
+                  Wrong organization?
+                </button>
+                {wrongOrganization ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-3">
+                    <OrganizationSwitcher onManageFromSetup={() => onClose("/connections")} />
+                    {organization ? (
+                      <button type="button" className={linkClass} onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {confirmDisconnect && organization ? (
+                  <DisconnectOrganizationDialog open organization={organization} tenant={connectedTenant} onClose={() => setConfirmDisconnect(false)} />
+                ) : null}
+              </>
             ) : (
               <div className="scan-rise">
                 <h1 id="microsoft-step-heading" ref={headingRef} tabIndex={-1} className="font-serif text-display font-medium focus:outline-none">
@@ -192,12 +223,12 @@ export function MicrosoftStepScreen({ firstRun, onClose }: { firstRun: boolean; 
                 ) : (
                   <>
                     <div className="mt-5">
-                      <Button variant="primary" size="lg" disabled={partIds.length === 0} onClick={() => openSetupForParts(partIds, { onConnected })}>
+                      <Button variant="primary" size="lg" disabled={partIds.length === 0} onClick={() => openSetupForParts(partIds, { onConnected, initialApp: "openadminos", summarizePickedServices: true })}>
                         {MICROSOFT_STEP_COPY.signIn}
                       </Button>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button variant="secondary" size="md" disabled={partIds.length === 0} onClick={() => openOwnRegistration(partIds, { onConnected })}>
+                      <Button variant="secondary" size="md" disabled={partIds.length === 0} onClick={() => openOwnRegistration(partIds, { onConnected, summarizePickedServices: true })}>
                         {MICROSOFT_STEP_COPY.ownRegistration}
                       </Button>
                       <Button variant="ghost" size="md" disabled={partIds.length === 0} onClick={() => void askAdmin()}>
