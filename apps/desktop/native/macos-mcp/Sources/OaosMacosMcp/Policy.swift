@@ -7,6 +7,7 @@ struct AppPolicy {
     private static let browsers: Set<String> = [
         "com.apple.safari", "com.apple.safaritechnologypreview",
         "com.google.chrome", "com.google.chrome.beta", "com.google.chrome.dev", "com.google.chrome.canary",
+        "com.google.chrome.for.testing",
         "com.microsoft.edgemac", "com.microsoft.edgemac.beta", "com.microsoft.edgemac.dev", "com.microsoft.edgemac.canary",
         "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
         "company.thebrowser.browser",
