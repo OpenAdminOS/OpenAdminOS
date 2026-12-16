@@ -277,9 +277,9 @@ describe("agents with service needs", () => {
     expect(row("Secure score prioritizer").innerHTML).not.toContain("color-warning");
     // No shield tile and no usage boilerplate on the row.
     expect(row("Guest review").querySelector(".calm-row-icon")).toBeNull();
-    expect(within(row("Guest review")).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(row("Guest review")).getByRole("button", { name: "Run Guest review" })).toHaveTextContent(/^Run$/);
     expect(within(row("Script draft")).getAllByText("No service needed")[0]).toHaveClass("sr-only");
-    expect(within(row("Script draft")).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(row("Script draft")).getByRole("button", { name: "Run Script draft" })).toHaveTextContent(/^Run$/);
   });
 
   it("reviews an Agents row selection and fixes all missing parts in one dialog", async () => {

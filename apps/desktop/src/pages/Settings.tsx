@@ -72,6 +72,8 @@ import { UPDATE_UNAVAILABLE_DETAIL, isNightlyVersion } from "../shared/update-ch
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../shared/gateway-copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { isProviderImplemented } from "../shared/providers";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus, type ProviderDisplayStatus } from "../shared/provider-status";
+import { providerInstallGuideUrl } from "../shared/providers";
 import { detectedHostedProviders } from "../shared/provider-detection";
 import {
   OFFICIAL_REGISTRY_SOURCE,
@@ -106,6 +108,7 @@ import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
+  type BadgeTone,
   Button as UiButton,
   KeyValue,
   SegmentedControl,
@@ -660,6 +663,22 @@ function ProvidersSection({
   );
 }
 
+const PROVIDER_STATUS_TONES: Record<ProviderDisplayStatus, BadgeTone> = {
+  ready: "success",
+  checking: "info",
+  "not-checked": "neutral",
+  "not-installed": "neutral",
+  "not-running": "neutral",
+  "signed-out": "danger",
+  "check-required": "warning",
+  "no-model": "neutral",
+  "not-configured": "neutral",
+  "could-not-check": "danger",
+  unavailable: "neutral",
+  "access-denied": "danger",
+  "unsupported-version": "danger",
+};
+
 function ProviderRow({
   policy,
   provider,
@@ -699,25 +718,10 @@ function ProviderRow({
     provider.status === "connected" ||
     (provider.status === "available" && !provider.cli)
   );
-  const cliLabel = provider.cli ? ({ ready: "Connected", "check-required": "Test required", "not-installed": "Not installed", "signed-out": "Signed out", "access-denied": "Access denied", "unsupported-version": "Update required", "request-failed": "Request failed" } as const)[provider.cli.state] : undefined;
   // A hosted provider names where its prompts go, like every other surface.
   const modelProvider = providerForModel(provider, effectiveModel);
   const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
-  const status = testing
-    ? { label: "Checking", tone: "info" as const }
-    : !implemented
-      ? { label: "Coming soon", tone: "neutral" as const }
-      : provider.status === "connected"
-        ? { label: "Connected", tone: "success" as const }
-        : provider.status === "available"
-          ? provider.cli && provider.cli.state !== "ready"
-            ? { label: cliLabel ?? "Needs attention", tone: "warning" as const }
-            : { label: "Available", tone: "neutral" as const }
-          : provider.status === "error"
-            ? { label: cliLabel ?? "Error", tone: "danger" as const }
-            : provider.installed
-              ? { label: "Installed, not running", tone: "neutral" as const }
-              : { label: "Not installed", tone: "neutral" as const };
+  const status = testing ? "checking" : providerDisplayStatus(provider);
 
   const handleTest = async () => {
     setTesting(true);
@@ -745,7 +749,7 @@ function ProviderRow({
           <div className="text-base font-medium text-[var(--color-text)]">{provider.name}</div>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]" title={provider.isLocal ? undefined : providerDataLocationDetail(provider)}>{kind}</p>
         </div>
-        <Badge tone={status.tone}>{status.label}</Badge>
+        <Badge tone={PROVIDER_STATUS_TONES[status]}>{PROVIDER_STATUS_LABELS[status]}</Badge>
         {providerLocked && isActive ? <SetByItBadge /> : null}
         <label className="inline-flex items-center gap-2 text-sm text-[var(--color-text-soft)]">
           <input
@@ -1229,30 +1233,6 @@ function ProviderFact({ label, value }: { label: string; value: string }) {
   );
 }
 
-function providerInstallGuideUrl(providerId: ProviderId): string | undefined {
-  switch (providerId) {
-    case "ollama":
-      return "https://ollama.com/download";
-    case "apple-foundation":
-      return "https://support.apple.com/121115";
-    case "lm-studio":
-      return "https://lmstudio.ai";
-    case "lemonade":
-      return "https://lemonade-server.ai";
-    case "anthropic":
-      return "https://docs.anthropic.com/en/docs/claude-code/overview";
-    case "openai":
-      return "https://github.com/openai/codex";
-    case "copilot":
-      return "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli";
-    case "gemini":
-      return "https://geminicli.com/docs/get-started/authentication/";
-    case "azure-openai":
-      return "https://learn.microsoft.com/en-us/azure/ai-services/openai/";
-    default:
-      return undefined;
-  }
-}
 
 function ChatSettingsSectionV2() {
   const { state } = useAppState();
