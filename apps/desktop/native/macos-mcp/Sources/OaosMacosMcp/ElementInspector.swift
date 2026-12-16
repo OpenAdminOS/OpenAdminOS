@@ -87,7 +87,7 @@ struct ElementInspector {
 
     func selection(windowId: String?) throws -> JSON {
         guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-        let requested = try windowId.map { try windows.require($0) }
+        let requested = try windowId.map { try windows.require($0, readOnly: true) }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               requested == nil || requested?.pid == pid else { return [:] }
         try windows.requireInspectableApp(pid)

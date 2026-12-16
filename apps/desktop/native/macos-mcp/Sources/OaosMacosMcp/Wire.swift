@@ -63,6 +63,7 @@ func unicodeChunks(_ text: String) -> [String] {
 struct Hello {
     let nonce: String
     let blockedApps: [String]
+    let allowBrowserPicks: Bool
     let parentPid: Int32
     let liveCheck: Bool
 
@@ -75,6 +76,7 @@ struct Hello {
         }
         self.nonce = nonce
         self.blockedApps = blocked
+        self.allowBrowserPicks = boolean(json["allowBrowserPicks"]) == true
         self.parentPid = Int32(pid)
         self.liveCheck = liveCheckEnvironment == "1" && boolean(json["liveCheck"]) == true
     }

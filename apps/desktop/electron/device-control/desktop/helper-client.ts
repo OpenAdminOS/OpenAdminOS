@@ -1,4 +1,4 @@
-import type { DeviceControlPermissions } from "@openadminos/agent-sdk";
+import type { DeviceControlPermissions, ManagedDeviceControlPolicy } from "@openadminos/agent-sdk";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -137,7 +137,23 @@ export class DesktopMcpHelperClient extends EventEmitter<{
 
   get tools(): readonly DesktopToolDefinition[] { return this.#tools; }
 
-  static async start(options: HelperOptions, environment: HelperEnvironment = {}): Promise<DesktopMcpHelperClient> {
+  static start(options: HelperOptions, environment: HelperEnvironment = {}): Promise<DesktopMcpHelperClient> {
+    return this.#start(options, environment, false);
+  }
+
+  static startPicker(
+    options: Omit<HelperOptions, "blockedApps" | "platform">,
+    policy: ManagedDeviceControlPolicy | undefined,
+    environment: HelperEnvironment = {},
+  ): Promise<DesktopMcpHelperClient> {
+    return this.#start(
+      { ...options, platform: "darwin", blockedApps: policy?.blockedApps ?? [] },
+      environment,
+      policy?.browserElementPicks === true,
+    );
+  }
+
+  static async #start(options: HelperOptions, environment: HelperEnvironment, allowBrowserPicks: boolean): Promise<DesktopMcpHelperClient> {
     const os = environment.platform ?? options.platform ?? process.platform;
     const platform = desktopPlatform(os);
     if (!platform) {
@@ -164,6 +180,7 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     try {
       const hello: DesktopHello = {
         oaos: "hello", nonce: helper.#nonce, blockedApps: [...options.blockedApps], parentPid: process.pid,
+        ...(platform === "macos" && allowBrowserPicks ? { allowBrowserPicks: true } : {}),
       };
       helper.#write(hello);
       const initialized = record(await helper.#request("initialize", {

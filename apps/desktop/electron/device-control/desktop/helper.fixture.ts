@@ -30,6 +30,7 @@ lines.on("line", (line) => {
   if (phase++ === 0) {
     assert.equal(request.oaos, "hello");
     assert.equal(Object.hasOwn(request, "liveCheck"), false);
+    assert.deepEqual(request.allowBrowserPicks, process.argv[4] === "allow-browser-picks" ? true : undefined);
     assert.equal(Object.keys(process.env).some((key) => key.toUpperCase() === "OAOS_LIVE_CHECK"), false);
     assert.deepEqual(request.blockedApps, [macos ? "com.example.Blocked" : "sample.exe"]);
     assert.equal(request.parentPid, process.ppid);
@@ -154,24 +155,32 @@ lines.on("close", () => process.exit(phase >= 4 ? 0 : 2));
 
 export const fakeDesktopOptions = { isPackaged: false, appPath: "/sample/app", blockedApps: ["sample.exe"] };
 
-export async function startFakeDesktopHelper(mode: string, packaged = false, platform: "win32" | "darwin" = "win32") {
+export async function startFakeDesktopHelper(
+  mode: string, packaged = false, platform: "win32" | "darwin" = "win32",
+  browserPicks?: { picker: boolean; value?: boolean },
+) {
   let child!: ChildProcessWithoutNullStreams;
   const macos = platform === "darwin";
   const binary = macos ? "macos-mcp/oaos-macos-mcp" : "windows-mcp/oaos-windows-mcp.exe";
-  const helper = await DesktopMcpHelperClient.start({
-    ...fakeDesktopOptions, isPackaged: packaged, blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps,
-  }, {
+  const options = { ...fakeDesktopOptions, isPackaged: packaged,
+    blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps };
+  const environment = {
     platform, resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
-    spawn: (path, env) => {
+    spawn: (path: string, env: NodeJS.ProcessEnv) => {
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));
       const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(mode === "picker" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS), mode, platform];
+      if (browserPicks?.picker && browserPicks.value === true) args.push("allow-browser-picks");
       child = mode === "session"
         ? spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
         : spawn(process.execPath, args, { env });
       return child;
     },
-  });
+  };
+  const policy = { blockedApps: options.blockedApps, browserElementPicks: browserPicks?.value };
+  const helper = await (browserPicks?.picker
+    ? DesktopMcpHelperClient.startPicker(options, policy, environment)
+    : DesktopMcpHelperClient.start({ ...options, ...policy }, environment));
   return { helper, child };
 }

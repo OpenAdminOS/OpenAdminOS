@@ -4,7 +4,7 @@ import { DeviceControlConfirmationWindow } from "./device-control/confirmation-w
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
-import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus, ManagedPolicyValues } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
@@ -6540,11 +6540,11 @@ function stopNovaPickerHelper() {
   if (previous) void previous.client.then(client => client.stop(), () => {});
 }
 
-function novaPickerHelper(blockedApps: readonly string[], policyKey: string): Promise<DesktopMcpHelperClient> {
+function novaPickerHelper(policy: ManagedPolicyValues["macosMcp"], policyKey: string): Promise<DesktopMcpHelperClient> {
   if (pickerHelper?.policyKey === policyKey) return pickerHelper.client;
   const previous = pickerHelper;
   const client = (previous ? previous.client.then(old => old.stop(), () => {}) : Promise.resolve())
-    .then(() => DesktopMcpHelperClient.start({ isPackaged: app.isPackaged, appPath: app.getAppPath(), blockedApps }));
+    .then(() => DesktopMcpHelperClient.startPicker({ isPackaged: app.isPackaged, appPath: app.getAppPath() }, policy));
   const session = pickerHelper = { policyKey, client };
   const clear = () => { if (pickerHelper === session) pickerHelper = undefined; };
   void client.then(helper => {
@@ -7818,7 +7818,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
         ? "Screen questions are off because of IT policy. Ask IT to enable them before picking elements."
         : "Screen questions are off. Turn them on in Settings, Nova, before picking elements.");
     }
-    return { key: profile.effective.elementPickerShortcut, blockedApps: policy?.values.macosMcp?.blockedApps ?? [] };
+    return { key: profile.effective.elementPickerShortcut, policy: policy?.values.macosMcp };
   }
 
   if (process.platform === "darwin") {
@@ -7845,13 +7845,13 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
         const owner = bubble.webContents;
         const ownerId = owner.id;
         let anchor: DesktopRect | undefined;
-        let blockedApps: readonly string[] = [];
+        let macosPolicy: ManagedPolicyValues["macosMcp"];
         let policyKey: string | undefined;
         let pickedAt: bigint | undefined;
         const result = await novaScreen(owner, { action: "capture" }, async (_sender, signal) => {
           const combined = AbortSignal.any([signal, abort.signal]);
           if (combined.aborted || policyKey === undefined) return { status: "cancelled" };
-          const helper = await novaPickerHelper(blockedApps, policyKey);
+          const helper = await novaPickerHelper(macosPolicy, policyKey);
           return captureNovaElement(helper, appleScreenHelper, combined, rect => {
             anchor = rect;
             if (!app.isPackaged) pickedAt = process.hrtime.bigint();
@@ -7863,10 +7863,12 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
           const settings = await pickerPolicy(local);
           if (!settings.key || abort.signal.aborted || revision !== pickerRevision)
             throw new Error("The element picker was turned off. Turn it on in Settings, Nova, to pick another element.");
-          const nextPolicyKey = JSON.stringify([...settings.blockedApps].sort());
+          const nextPolicyKey = JSON.stringify([
+            [...(settings.policy?.blockedApps ?? [])].sort(), settings.policy?.browserElementPicks === true,
+          ]);
           if (policyKey !== undefined && policyKey !== nextPolicyKey)
-            throw new Error("The IT policy for blocked apps changed. Pick the element again.");
-          blockedApps = settings.blockedApps;
+            throw new Error("The IT policy for element picking changed. Pick the element again.");
+          macosPolicy = settings.policy;
           policyKey = nextPolicyKey;
         });
         if (result.status === "permission") {

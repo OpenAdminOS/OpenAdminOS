@@ -12,6 +12,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
+
 - Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.
 
 - Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.

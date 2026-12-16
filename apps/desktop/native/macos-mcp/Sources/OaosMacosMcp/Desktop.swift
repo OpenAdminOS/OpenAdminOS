@@ -18,7 +18,7 @@ final class Desktop {
     private var elementSequence = 0
 
     init(hello: Hello, emit: @escaping (String, String?) -> Void) {
-        let policy = AppPolicy(hello.blockedApps)
+        let policy = AppPolicy(hello.blockedApps, allowBrowserPicks: hello.allowBrowserPicks)
         let windows = Windows(policy: policy, parentPid: hello.parentPid)
         self.windows = windows
         liveCheck = hello.liveCheck
@@ -79,7 +79,7 @@ final class Desktop {
         let liveCheckClose = name == "desktop_key" && args["key"] as? String == Catalog.liveCheckClose
         let target: DesktopWindow
         do {
-            target = try windows.require(key)
+            target = try windows.require(key, readOnly: name == "desktop_capture")
         } catch is Refusal where liveCheckClose {
             throw Refusal.invalid
         }
@@ -101,7 +101,7 @@ final class Desktop {
             }
             return try await Capture.read(target, element: outline, crop: Capture.requestedRect(args["rect"])) {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-                try self.revalidate(target)
+                try self.revalidate(target, readOnly: true)
                 let root = try AX.matchingWindow(AX.app(target.pid), target: target)
                 var check = Snapshot(target: target, root: root, foregroundGeneration: nil)
                 var id = 0
@@ -119,8 +119,8 @@ final class Desktop {
         return ["ok": true]
     }
 
-    private func revalidate(_ target: DesktopWindow) throws {
-        let live = try windows.require(target.key)
+    private func revalidate(_ target: DesktopWindow, readOnly: Bool = false) throws {
+        let live = try windows.require(target.key, readOnly: readOnly)
         guard live.identity == target.identity, live.bounds == target.bounds else { throw Refusal.stale }
     }
 

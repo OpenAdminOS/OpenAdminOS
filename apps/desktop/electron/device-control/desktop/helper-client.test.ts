@@ -20,6 +20,17 @@ test("sends hello and nonce, initializes, maps tool errors and reports events wi
   } finally { await helper.stop(); }
 });
 
+test("sends the browser inspection flag only for an opted-in picker", async () => {
+  for (const browserPicks of [
+    { picker: true }, { picker: true, value: false }, { picker: true, value: true }, { picker: false, value: true },
+  ]) {
+    const { helper } = await start("picker", false, "darwin", browserPicks);
+    try {
+      assert.equal(helper.tools.some(tool => tool.name === "oaos/pick"), false);
+    } finally { await helper.stop(); }
+  }
+});
+
 test("strips the live-check environment and omits the hello flag", async (t) => {
   const variables = process.platform === "win32" ? ["OAOS_LIVE_CHECK"] : ["OAOS_LIVE_CHECK", "oaos_live_check"];
   for (const key of variables) {

@@ -53,7 +53,7 @@ final class Windows {
         return value.uint32Value
     }
 
-    private func inspect(_ row: JSON, visible: Bool) -> DesktopWindow? {
+    private func inspect(_ row: JSON, visible: Bool, readOnly: Bool = false) -> DesktopWindow? {
         guard let id = number(row), id != kCGNullWindowID,
               integer(row[kCGWindowLayer as String]) == 0,
               let owner = integer(row[kCGWindowOwnerPID as String]), owner > 0,
@@ -64,7 +64,7 @@ final class Windows {
         let bundle = app.bundleIdentifier ?? ""
         let name = app.localizedName ?? row[kCGWindowOwnerName as String] as? String ?? bundle
         let available = visible && app.isHidden == false && app.isTerminated == false &&
-            bundle.isEmpty == false && owner != Int(parentPid) && policy.blocks(bundle, name) == false && retired.contains(id) == false
+            bundle.isEmpty == false && owner != Int(parentPid) && policy.blocks(bundle, name, readOnly: readOnly) == false && retired.contains(id) == false
         return DesktopWindow(id: id, identity: WindowIdentity(pid: pid_t(owner), bundle: bundle, launched: app.launchDate),
                              title: row[kCGWindowName as String] as? String ?? "", appName: name,
                              bounds: bounds, available: available)
@@ -104,12 +104,12 @@ final class Windows {
         }
     }
 
-    func require(_ key: String) throws -> DesktopWindow {
+    func require(_ key: String, readOnly: Bool = false) throws -> DesktopWindow {
         let gone = Refusal("not-found", "The window is gone. List windows and choose an available target.")
         guard let id = CGWindowID(key), String(id) == key, let known = listed[id], retired.contains(id) == false,
               let windowRows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [JSON],
               let row = windowRows.first(where: { number($0) == id }),
-              let window = inspect(row, visible: row[kCGWindowIsOnscreen as String] as? Bool == true) else { throw gone }
+              let window = inspect(row, visible: row[kCGWindowIsOnscreen as String] as? Bool == true, readOnly: readOnly) else { throw gone }
         guard window.identity == known else {
             retired.insert(id)
             listed.removeValue(forKey: id)
@@ -229,7 +229,7 @@ extension Windows {
         for row in rows(options) ?? [] {
             guard integer(row[kCGWindowOwnerPID as String]) != Int(getpid()),
                   integer(row[kCGWindowOwnerPID as String]) != Int(parentPid),
-                  let target = inspect(row, visible: true), target.bounds.contains(point) else { continue }
+                  let target = inspect(row, visible: true, readOnly: true), target.bounds.contains(point) else { continue }
             guard target.available else { throw inspectionBlocked }
             return remember ? try rememberInspectionTarget(target) : target
         }
@@ -239,14 +239,14 @@ extension Windows {
     func requireInspectableApp(_ pid: pid_t) throws {
         guard pid != parentPid, pid != getpid(),
               let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleIdentifier,
-              !policy.blocks(bundle, app.localizedName ?? bundle) else { throw inspectionBlocked }
+              !policy.blocks(bundle, app.localizedName ?? bundle, readOnly: true) else { throw inspectionBlocked }
     }
 
     func focusedWindow(pid: pid_t, bounds: CGRect, title: String?) throws -> DesktopWindow? {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         let candidates = (rows(options) ?? []).compactMap { row -> DesktopWindow? in
             guard integer(row[kCGWindowOwnerPID as String]) == Int(pid),
-                  let target = inspect(row, visible: true),
+                  let target = inspect(row, visible: true, readOnly: true),
                   AX.sameGeometry(bounds, target.bounds),
                   target.title.isEmpty || target.title == title else { return nil }
             return target

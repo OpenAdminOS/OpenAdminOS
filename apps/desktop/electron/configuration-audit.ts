@@ -488,6 +488,7 @@ function policyDetails(record: ManagedPolicyRecord): Record<string, Configuratio
     ...(values.novaCapabilities?.connectorSends !== undefined
       ? { novaConnectorSends: Array.isArray(values.novaCapabilities.connectorSends) ? [...values.novaCapabilities.connectorSends] : values.novaCapabilities.connectorSends }
       : {}),
+    ...(values.macosMcp?.browserElementPicks !== undefined ? { macosBrowserElementPicks: values.macosMcp.browserElementPicks } : {}),
     ...(values.novaScreen ? { novaScreen: values.novaScreen } : {}),
     ...(values.novaCapabilities?.screenQuestions !== undefined ? { novaScreenQuestions: values.novaCapabilities.screenQuestions } : {}),
     ...(values.novaMemory ? { novaMemory: values.novaMemory } : {}),
@@ -658,6 +659,7 @@ const POLICY_DETAIL_KEYS = [
   "novaNavigation",
   "novaConnectorSends",
   "novaMemory",
+  "macosBrowserElementPicks",
   "novaScreen",
   "novaScreenQuestions",
 ] as const;

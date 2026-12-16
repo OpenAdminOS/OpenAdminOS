@@ -10,6 +10,7 @@ export interface DesktopHello {
   nonce: string;
   blockedApps: string[];
   parentPid: number;
+  allowBrowserPicks?: true;
 }
 
 export type DesktopEvent =
