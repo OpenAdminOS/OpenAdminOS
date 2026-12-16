@@ -4,6 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Documented the guided first-run decisions for Microsoft sign-in, write-agent actions, and the first report.
 - Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
 - Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.
