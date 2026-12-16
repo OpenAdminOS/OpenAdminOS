@@ -75,7 +75,7 @@ describe("NotConnectedCard after the tenant changed (Muse round 2, P)", () => {
     );
     expect(screen.getByText(/The organization this question was about is no longer in OpenAdminOS/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Connect Entra.+Defender$/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Use our own app registration" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use your own app registration" })).toBeInTheDocument();
   });
 });
 

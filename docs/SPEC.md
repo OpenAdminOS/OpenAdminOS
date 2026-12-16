@@ -28,6 +28,12 @@ Most AI tools for IT admins today are wrappers around ChatGPT: single-purpose, c
 
 ---
 
+### Glossary
+
+- **Agent** is the runnable unit installed from the registry or created in OpenAdminOS. A **workflow** is a sequence of steps an agent runs.
+- **Teammate** is a persistent persona that takes assignments in **Agent Team**.
+- **Agent Team** is the product surface for managing teammates. **Office** names its visual workspace view.
+
 ## 2. Architecture
 
 ### Monorepo layout
@@ -2462,9 +2468,10 @@ a scheduled run's Graph advice saved as its summary is replaced by the error.
 Tenant sign-in advice for a 401 or "unauthorized" is given only for a Graph error. Licence inventory
 failures remain unknown. This Phase 1 change adds no access probes, selectable
 permission packs, onboarding questions, or changes to scopes requested at sign-in.
-Setup recommends Global Reader for daily read work, treats Global Administrator as
-a one-time consent role, and supports scoped roles with reduced coverage. Public
-docs use Chat or Tenant Chat while file paths and URLs stay unchanged.
+Setup recommends Global Reader for daily read work and at least Cloud Application
+Administrator for one-time consent to delegated Graph permissions. Scoped roles
+provide reduced coverage. Public docs use Chat or Tenant Chat while file paths
+and URLs stay unchanged.
 
 Endpoints that reject `$top` (the
 managed device overview and authentication methods policy singletons, the
