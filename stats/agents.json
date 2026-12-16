@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T08:00:43.834Z",
+  "updatedAt": "2026-12-16T11:00:43.238Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 43,
@@ -10,8 +10,8 @@
       "installs7d": 3
     },
     "offboarding-agent": {
-      "installs": 28,
-      "installs7d": 2
+      "installs": 29,
+      "installs7d": 3
     },
     "compliance-overview": {
       "installs": 72,
