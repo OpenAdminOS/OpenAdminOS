@@ -62,6 +62,13 @@ function render(route = "/marketplace", overrides: Parameters<typeof createMockA
 }
 
 describe("Marketplace", () => {
+  it("names each Marketplace Install button after its agent", async () => {
+    render("/marketplace?kind=agents");
+    for (const agent of agents) {
+      expect(await screen.findByRole("button", { name: `Install ${agent.name}` })).toHaveTextContent(/^Install$/);
+    }
+  });
+
   it("lists both platform tools and requires acknowledgement to install the matching one", async () => {
     const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false,
       surfaces: { portal: "available", desktop: "not in this build" }, desktopMode: undefined };
@@ -179,7 +186,7 @@ describe("Marketplace", () => {
       ] }] : [],
       activeTenantId: active ? mockTenant.id : undefined,
     });
-    const listing = await screen.findByRole("button", { name: /Device access review/ });
+    const listing = await screen.findByRole("button", { name: /^Device access review/ });
     expect(within(listing).getByText(active ? "Intune connected" : "Needs Intune")).toHaveAttribute("data-state", active ? "ok" : "missing");
     const missingPart = "Devices and configuration, not granted";
     if (active) {
@@ -189,7 +196,7 @@ describe("Marketplace", () => {
     }
     expect(within(listing).getByText("Needs Entra")).toHaveAttribute("data-state", "missing");
     expect(within(listing).getByText("Makes changes")).toBeInTheDocument();
-    expect(within(screen.getByRole("button", { name: /Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();
+    expect(within(screen.getByRole("button", { name: /^Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();
   });
 
   it("filters listings by search and switches kinds through the URL", async () => {

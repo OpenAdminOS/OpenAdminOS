@@ -275,6 +275,8 @@ describe("RunResult write confirmation", () => {
     });
 
     await screen.findByText("Type the phrase below to confirm");
+    expect(screen.getByRole("textbox", { name: "Type confirmation phrase" }))
+      .toHaveAccessibleDescription(run.plan!.confirmationPhrase);
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
