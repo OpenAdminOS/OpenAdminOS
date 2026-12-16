@@ -211,7 +211,7 @@ export const SERVICE_COPY = {
 /** The two onboarding steps on first launch: a model, then Microsoft 365 (SPEC.md 4a, first launch). */
 export const ONBOARDING_COPY = {
   stepsLabel: "Setup steps",
-  steps: ["Model", "Microsoft 365"] as const,
+  steps: ["Model", "Microsoft 365", "First agent", "Result"] as const,
   done: "done",
 } as const;
 

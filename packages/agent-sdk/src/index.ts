@@ -1381,6 +1381,12 @@ export interface TenantCleanupSummary {
   error?: string;
 }
 
+export type FirstRunCheckpoint =
+  | { step: "model" | "microsoft" }
+  | { step: "agent"; organizationId: string; agentId?: string }
+  | { step: "review"; organizationId: string; agentId: string }
+  | { step: "result"; organizationId: string; agentId: string; runId: string };
+
 export interface AppState {
   redaction?: RedactionSettings;
   appVersion: string;
@@ -1450,6 +1456,7 @@ export interface AppState {
    * and the admin leaves Settings, or on a later launch.
    */
   firstRunMicrosoftStepPending?: boolean;
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** Pilot mode's sample data was removed at this launch; shown once in a one-line notice. */
   sampleDataRemoved?: boolean;
   /** The MCP catalog with local install state. */
@@ -3718,6 +3725,7 @@ export interface OpenAdminOSApi {
   completeFirstRunScan?(options?: { microsoftStepPending?: boolean }): Promise<AppState>;
   /** Records that the deferred Connect Microsoft 365 step was shown and left. */
   completeFirstRunMicrosoftStep?(): Promise<AppState>;
+  saveFirstRunCheckpoint?(checkpoint: FirstRunCheckpoint | null): Promise<AppState>;
   /** Records that the notice about removed sample data was shown. */
   dismissSampleDataRemovedNotice?(): Promise<AppState>;
   /**

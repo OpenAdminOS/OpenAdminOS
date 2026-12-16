@@ -4,6 +4,12 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Continue from a resumed model setup to Microsoft 365 when no organization is active.
+
+- Scope first-run checkpoints to their organization, recover unavailable report selections, and clear saved progress when leaving a completed result.
+
+- Guide the first agent run with registry recommendations, permission review, a resumable checkpoint, and a result with next actions.
+
 - Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
 
 - Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.
