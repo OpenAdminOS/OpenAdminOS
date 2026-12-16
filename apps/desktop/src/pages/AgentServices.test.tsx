@@ -277,10 +277,10 @@ describe("agents with service needs", () => {
     expect(row("Secure score prioritizer").innerHTML).not.toContain("color-warning");
     // No shield tile and no usage boilerplate on the row.
     expect(row("Guest review").querySelector(".calm-row-icon")).toBeNull();
-    expect(within(row("Guest review")).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(row("Guest review")).getByRole("button", { name: "Run Guest review" })).toHaveTextContent(/^Run$/);
     expect(within(row("Guest review")).queryByRole("button", { name: /Prepare changes|Dry run/ })).toBeNull();
     expect(within(row("Script draft")).getAllByText("No service needed")[0]).toHaveClass("sr-only");
-    expect(within(row("Script draft")).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(row("Script draft")).getByRole("button", { name: "Run Script draft" })).toHaveTextContent(/^Run$/);
   });
 
   it("shows the missing access action for a write agent on the Agents list", async () => {
@@ -295,7 +295,7 @@ describe("agents with service needs", () => {
 
     const list = await screen.findByLabelText("Installed agents");
     expect(within(list).getByRole("button", { name: "Connect Intune" })).toBeEnabled();
-    expect(within(list).queryByRole("button", { name: /^(Prepare changes|Dry run)$/ })).toBeNull();
+    expect(within(list).queryByRole("button", { name: /^(Prepare changes .+|Dry run)$/ })).toBeNull();
   });
 
   it.each([false, true])("opens the selected write review from the Agents row (dry run %s)", async dryRun => {
@@ -308,7 +308,7 @@ describe("agents with service needs", () => {
       </Routes>,
       { path: "*", route: "/agents", bridge },
     );
-    const [prepare, preview] = await screen.findAllByRole("button", { name: /^(Prepare changes|Dry run)$/ });
+    const [prepare, preview] = await screen.findAllByRole("button", { name: /^(Prepare changes .+|Dry run)$/ });
     expect(prepare).toHaveTextContent("Prepare changes");
     expect(prepare).toHaveAttribute("data-variant", "primary");
     expect(preview).toHaveTextContent("Dry run");

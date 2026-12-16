@@ -4,7 +4,8 @@ import { Button } from "./Button";
 import { IconChevronDown, IconCloud, IconHardDrive, IconPlay } from "./icons";
 import { isProviderImplemented } from "../shared/providers";
 import { providerModelLabel, type ProviderId, type ProviderSummary } from "../shared/openAdminOS";
-import { modelTrustNote } from "../copy";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
+import { modelTrustNote, promptsGoTo } from "../copy";
 import { Badge } from "./ui";
 
 interface RunWithChoice {
@@ -159,17 +160,16 @@ export function RunWithMenu({
                       <Badge tone="info">Active</Badge>
                     )}
                     {!enabled && (
-                      <Badge tone="neutral">Soon</Badge>
+                      <Badge tone="neutral">{PROVIDER_STATUS_LABELS.unavailable}</Badge>
                     )}
                   </div>
 
-                  {!enabled ? (
+                  {!headerProvider.isLocal && (
+                    <p className="px-3 pb-1 text-xs text-[var(--color-text-muted)]">{promptsGoTo(headerProvider)}</p>
+                  )}
+                  {!enabled ? null : models.length === 0 && !provider.unavailableModels?.length ? (
                     <div className="px-3 pb-2 text-xs text-[var(--color-text-muted)]">
-                      Coming soon
-                    </div>
-                  ) : models.length === 0 && !(provider.unavailableModels?.length) ? (
-                    <div className="px-3 pb-2 text-xs text-[var(--color-text-muted)]">
-                      No models installed
+                      {PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)]}
                     </div>
                   ) : (
                     <div className="pb-1">

@@ -5,6 +5,7 @@ import { ProviderLogo } from "../components/ProviderLogo";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { Card } from "../components/Card";
+import { CheckForUpdatesButton } from "../components/CheckForUpdatesButton";
 import { Pill } from "../components/Pill";
 import { AgentScheduleCard } from "../components/AgentScheduleCard";
 import { InvalidAgentNotice } from "../components/InvalidAgentNotice";
@@ -140,10 +141,18 @@ function scrollAgentSection(targetId: string) {
 
 export default function AgentDetail({
   startRunOnOpen = false,
+  guidedRun,
 }: {
   startRunOnOpen?: boolean;
+  guidedRun?: {
+    slug: string;
+    onClose: () => void;
+    onFinishLater: () => void;
+    onStarted: (run: RunRecord) => void;
+  };
 }) {
-  const { slug } = useParams();
+  const params = useParams();
+  const slug = guidedRun?.slug ?? params.slug;
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -197,6 +206,8 @@ export default function AgentDetail({
   const [installedFromReview, setInstalledFromReview] = useState<string>();
   const [updateReview, setUpdateReview] = useState<AgentUpdateReview | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [confirmHosted, setConfirmHosted] = useState(false);
+  const [reviewedPermissions, setReviewedPermissions] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
@@ -218,6 +229,8 @@ export default function AgentDetail({
     setRunError(null);
     setProviderFix(null);
     setAccessFix(null);
+    setConfirmHosted(false);
+    setReviewedPermissions(false);
     setChoosingOrganization(false);
     setConnectingOrganization(false);
     setConfigureOpen(false);
@@ -299,7 +312,7 @@ export default function AgentDetail({
   };
 
   const queueRunPreflight = useCallback((choice: RunChoice = {}) => {
-    if (!agent) return;
+    if (!agent || (guidedRun && agent.mode !== "read")) return;
     const reviewed: PendingRun = {
       ...choice,
       slug: agent.slug,
@@ -309,7 +322,7 @@ export default function AgentDetail({
     reviewOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setRunError(null);
     setPendingRun(reviewed);
-  }, [agent, organizationId, state.runs]);
+  }, [agent, guidedRun, organizationId, state.runs]);
 
   useEffect(() => {
     const reviewed = pendingRunChoice;
@@ -339,6 +352,10 @@ export default function AgentDetail({
   useEffect(() => {
     if (!startRunOnOpen || consumedStartRunOnOpen.current === location.key || !agent) return;
     consumedStartRunOnOpen.current = location.key;
+    if (guidedRun) {
+      queueRunPreflight();
+      return;
+    }
     if (clearingResumedIntent.current === location.pathname && !location.state) {
       clearingResumedIntent.current = null;
       return;
@@ -350,9 +367,10 @@ export default function AgentDetail({
     // Run again passes the original run's provider and model.
     const runChoice = (location.state as { runChoice?: RerunChoice } | null)?.runChoice;
     queueRunPreflight(runChoice);
-  }, [agent, location.key, location.pathname, location.state, queueRunPreflight, startRunOnOpen]);
+  }, [agent, guidedRun, location.key, location.pathname, location.state, queueRunPreflight, startRunOnOpen]);
 
   useEffect(() => {
+    if (guidedRun) return;
     const routeState = location.state as { resumePendingIntent?: PendingIntent } | null;
     const resumed = routeState?.resumePendingIntent;
     if (
@@ -385,7 +403,7 @@ export default function AgentDetail({
       ...(resumed.safeguards ? { safeguards: resumed.safeguards } : {}),
     });
   }, [
-    activeTenant, agent, location.pathname, location.state, navigate, queueRunPreflight,
+    activeTenant, agent, guidedRun, location.pathname, location.state, navigate, queueRunPreflight,
     startRunOnOpen, state.activeTenantId, state.tenants, toast,
   ]);
 
@@ -437,12 +455,13 @@ export default function AgentDetail({
   const [startingRun, setStartingRun] = useState(false);
   const handleStartRun = async () => {
     const choice = pendingRunChoice;
-    if (!agent || !choice || onDeviceModelMissing) return;
+    if (!agent || !choice || onDeviceModelMissing || (guidedRun && agent.mode !== "read")) return;
     // One start per click: a second activation while admission is pending (a double click, a slow
     // provider check) does nothing, so one review never queues two runs.
     if (startingRunRef.current) return;
     startingRunRef.current = true;
     setStartingRun(true);
+    setConfirmHosted(false);
     const fitLike = Boolean(choice?.modelFit || choice?.safeguards);
     setRunError(null);
     try {
@@ -467,7 +486,8 @@ export default function AgentDetail({
       };
       const run = await startRun(agent.slug, options);
       setPendingRun(null);
-      navigate(`/runs/${run.id}`);
+      if (guidedRun) guidedRun.onStarted(run);
+      else navigate(`/runs/${run.id}`);
     } catch (error) {
       setRunError(error instanceof Error ? error.message : String(error));
       // A refused model fit start is not retried from this review: where the provider is reached may
@@ -519,9 +539,10 @@ export default function AgentDetail({
       .catch(() => setRequestedScopes([]));
   }, []);
 
+  const fromMarketplace = searchParams.get("from") === "marketplace" || searchParams.get("source") === "hub";
   const closeDrawer = () => {
     // Listings opened from the Marketplace return there.
-    if (searchParams.get("from") === "marketplace") {
+    if (fromMarketplace) {
       navigate("/marketplace?kind=agents");
       return;
     }
@@ -624,8 +645,14 @@ export default function AgentDetail({
       />
     ) : (
       <Drawer open title="Agent not found" onClose={closeDrawer}>
-        <div className="p-5 text-sm text-[var(--color-text-muted)]">
-          This agent is not installed and is not present in the current hub catalog.
+        <div className="space-y-4 p-5 text-sm text-[var(--color-text-muted)]">
+          <p>This agent is unavailable in your library and the Marketplace.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" onClick={() => navigate("/agents")}>Back to agents</Button>
+            {fromMarketplace ? (
+              <Button onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>
+            ) : null}
+          </div>
         </div>
       </Drawer>
     );
@@ -644,6 +671,7 @@ export default function AgentDetail({
       : current);
   };
   const fixServiceAccess = () => {
+    if (guidedRun) setReviewedPermissions(true);
     const serviceIds = agentServiceIds(agent);
     const granted = pendingTenant ? availableScopeSet(pendingTenant) : new Set<string>();
     const parts = missingPartsForScopes(agent.scopes, granted, serviceIds);
@@ -667,6 +695,7 @@ export default function AgentDetail({
   };
   return (
     <>
+      {!guidedRun && <>
       <Drawer
         open
         title={agent.name}
@@ -809,10 +838,11 @@ export default function AgentDetail({
               {agent.name} requires OpenAdminOS {agent.compatibility.minAppVersion} or newer.
               You are running {agent.compatibility.appVersion}.
             </div>
+            <div className="mt-3"><CheckForUpdatesButton /></div>
           </div>
         )}
         {agent.updateAvailable && (
-          <div className={`mb-4 flex items-start justify-between gap-3 rounded-lg px-4 py-3 ring-1 ${
+          <div className={`mb-4 flex flex-wrap items-start justify-between gap-3 rounded-lg px-4 py-3 ring-1 ${
             updateRequiresNewerApp(agent)
               ? "bg-[var(--color-warning-soft)] ring-[var(--color-warning)]/30"
               : "bg-[var(--color-accent-soft)] ring-[var(--color-accent)]/30"
@@ -834,15 +864,11 @@ export default function AgentDetail({
                 <span className="font-medium">What changed</span>{" "}{agent.updateAvailable.changes}
               </p>}
             </div>
-            <Button
-              variant="secondary"
-              disabled={updating || updateRequiresNewerApp(agent)}
-              onClick={() => {
-                void reviewAndApplyUpdate();
-              }}
-            >
-              {updateRequiresNewerApp(agent) ? "Update OpenAdminOS" : updating ? "Checking…" : "Review update"}
-            </Button>
+            {updateRequiresNewerApp(agent) ? <CheckForUpdatesButton /> : (
+              <Button variant="secondary" disabled={updating} onClick={() => void reviewAndApplyUpdate()}>
+                {updating ? "Checking…" : "Review update"}
+              </Button>
+            )}
           </div>
         )}
         {settings?.length ? <AgentSettingsSummary agent={agent} fields={settings} tenantId={state.activeTenantId ?? null}
@@ -1218,9 +1244,10 @@ export default function AgentDetail({
         }}
         onConfirm={() => void handleUninstallAgent()}
       />
+      </>}
       {agent && (
         <RunPreflightModal
-          open={pendingRunChoice !== null && !configureOpen && !accessFix && !providerFix && !choosingOrganization && !connectingOrganization}
+          open={pendingRunChoice !== null && !configureOpen && !accessFix && !providerFix && !choosingOrganization && !connectingOrganization && !confirmHosted}
           returnFocusTo={reviewOpener}
           dryRun={pendingRunChoice?.dryRun === true}
           agent={agent}
@@ -1268,8 +1295,17 @@ export default function AgentDetail({
           }}
           onConnect={fixServiceAccess}
           onChooseOrganization={() => setChoosingOrganization(true)}
-          onClose={() => setPendingRun(null)}
-          onConfirm={() => void handleStartRun()}
+          onClose={() => {
+            if (guidedRun && startingRunRef.current) return;
+            setPendingRun(null);
+            guidedRun?.onClose();
+          }}
+          onFinishLater={guidedRun?.onFinishLater}
+          reviewedPermissions={reviewedPermissions}
+          onConfirm={() => {
+            if (guidedRun && pendingProvider && !pendingProvider.isLocal) setConfirmHosted(true);
+            else void handleStartRun();
+          }}
           onChooseDryRun={agent.mode === "write" && pendingRunChoice && !pendingRunChoice.dryRun &&
             !pendingRunChoice.runForRealOfRunId && !pendingRunChoice.undoRunId && !pendingRunChoice.retryOfRunId &&
             !pendingRunChoice.modelFit && !pendingRunChoice.safeguards ? () => {
@@ -1280,8 +1316,25 @@ export default function AgentDetail({
       )}
       {pendingRunChoice && pendingTenant && accessFix && (
         <ServiceAccessDialog tenant={pendingTenant} serviceId={null} serviceIds={accessFix.serviceIds}
-          initialPartIds={accessFix.partIds} onlyInitialParts open onClose={() => setAccessFix(null)} />
+          initialPartIds={accessFix.partIds} onlyInitialParts open onClose={() => setAccessFix(null)}
+          guidedReview={guidedRun ? { scopes: agent.scopes, onFinishLater: guidedRun.onFinishLater } : undefined} />
       )}
+      {guidedRun && confirmHosted && pendingRunChoice && pendingProvider ? (
+        <Modal open onClose={() => setConfirmHosted(false)}>
+          <ModalHeader title="Confirm hosted send" focusHeading onClose={() => setConfirmHosted(false)} />
+          <div className="space-y-4 overflow-y-auto p-6">
+            <p>{promptsGoTo(pendingProvider, Boolean(pendingTenant))}, with agent context.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" onClick={guidedRun.onFinishLater}>Finish later</Button>
+              <Button variant="secondary" onClick={() => setConfirmHosted(false)}>Back to review</Button>
+              <Button variant="primary" onClick={() => void handleStartRun()}>Send and start run</Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+      {guidedRun && !pendingRunChoice ? (
+        <Button variant="primary" onClick={() => queueRunPreflight()}>Review run</Button>
+      ) : null}
       {pendingRunChoice && choosingOrganization && (
         <Modal open onClose={() => setChoosingOrganization(false)}>
           <ModalHeader title="Choose an organization" onClose={() => setChoosingOrganization(false)} />
@@ -1359,6 +1412,7 @@ function HubAgentDrawer({
   onCloseManifest: () => void;
 }) {
   const licenseMissing = hasLicenseShortfall(agent.requiresEntraTier, tenantTier);
+  const showInstallReview = installConfirm && agent.compatibility?.supported !== false;
   return (
     <>
       <Drawer
@@ -1367,11 +1421,12 @@ function HubAgentDrawer({
         onClose={onClose}
         actions={
           <>
-            {!installConfirm ? (
+            {agent.compatibility?.supported === false ? (
+              <CheckForUpdatesButton />
+            ) : !installConfirm ? (
               <Button
                 size="sm"
                 variant="primary"
-                disabled={agent.compatibility?.supported === false}
                 onClick={onRequestInstall}
               >
                 Install
@@ -1410,7 +1465,7 @@ function HubAgentDrawer({
             <ServiceChips services={agentServiceIds(agent)} />
           </div>
 
-          {installConfirm ? (
+          {showInstallReview ? (
             <div className="space-y-3 rounded-lg bg-[var(--color-warning-soft)] p-4 ring-1 ring-[var(--color-warning)]/30">
               <div>
                 <h2 className="font-medium text-[var(--color-text)]">Review install</h2>
@@ -1445,7 +1500,7 @@ function HubAgentDrawer({
             </dl>
           </Section>
 
-          {!installConfirm ? <Section title="Permissions">
+          {!showInstallReview ? <Section title="Permissions">
             <div className="space-y-1.5">
               {agent.scopes.length > 0 ? agent.scopes.map((scope) => (
                 <div key={scope} className="break-all font-mono text-xs text-[var(--color-text)]">{scope}</div>
@@ -3068,6 +3123,8 @@ function RunPreflightModal({
   startError,
   onOpenProviderSettings,
   onClose,
+  onFinishLater,
+  reviewedPermissions,
   onConfirm,
   onChooseDryRun,
   modelFit,
@@ -3115,6 +3172,8 @@ function RunPreflightModal({
   /** The model a model fit rerun named that its provider no longer reports. */
   missingModel?: string | undefined;
   onClose: () => void;
+  onFinishLater?: (() => void) | undefined;
+  reviewedPermissions?: boolean;
   onConfirm: () => void;
   onChooseDryRun?: (() => void) | undefined;
 }) {
@@ -3269,10 +3328,12 @@ function RunPreflightModal({
     <Modal open={open} onClose={onClose} size="md" returnFocusTo={returnFocusTo} {...(blocker ? { ariaDescribedBy: PREFLIGHT_BLOCKER_ID } : {})}>
       <ModalHeader
         title={dryRun ? "Review dry run" : "Review run"}
+        focusHeading={Boolean(onFinishLater)}
         subtitle={agent.name}
         onClose={onClose}
       />
       <div ref={reviewBody} className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6 pt-4">
+        {reviewedPermissions && canStart && !blocker ? <p role="status">Required permissions are granted.</p> : null}
         {!blocker && settingsCheckSlug && <p role="status" className="rounded-lg bg-[var(--color-surface)] px-3 py-2 text-base">
           {check?.ok
             ? `Ready: ${check.actionsCount} ${check.actionsCount === 1 ? "change" : "changes"} would be created.${check.approvers === undefined ? "" : ` Verified approvers: ${check.approvers}.`}`
@@ -3321,7 +3382,7 @@ function RunPreflightModal({
               </>
             )}
           </PreflightFact>
-          {agent.scopes.length > 0 ? (
+          {agent.scopes.length > 0 && !onFinishLater ? (
             <PreflightFact label="Permissions">
               <span className="block space-y-0.5 font-mono text-sm">
                 {agent.scopes.map((scope) => (
@@ -3343,6 +3404,7 @@ function RunPreflightModal({
         </dl>
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           {hint && !canStart ? <p className="mr-auto text-sm text-[var(--color-text-muted)]">{hint}</p> : null}
+          {onFinishLater ? <Button variant="ghost" disabled={starting} onClick={onFinishLater}>Finish later</Button> : null}
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>

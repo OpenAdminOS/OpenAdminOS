@@ -87,7 +87,7 @@ import {
 import { csvCell } from "../shared/csv";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
-import { ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
+import { FirstRunChatActions, ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
 import { isProviderReady } from "../shared/provider-detection";
 import {
   chatSendReducer,
@@ -2176,6 +2176,7 @@ function IntuneChatContent() {
             {!activeTenant && modelReady ? (
               <NoTenantChatHome state={state} disabled={sending} onAsk={(question) => void handleSend(question, null)} />
             ) : null}
+            <FirstRunChatActions />
             {!activeTenant ? null : (
             <div className="mt-5 space-y-1.5">
             {starterGroups.map((group) => (

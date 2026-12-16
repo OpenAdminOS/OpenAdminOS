@@ -1433,7 +1433,7 @@ function TypedConfirmation({
         </label>
       ) : null}
       <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(220px,0.8fr)_minmax(260px,1fr)_auto]">
-        <div className="flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
+        <div id="run-confirmation-phrase-value" className="flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
           {plan.confirmationPhrase}
         </div>
         <label htmlFor="run-confirmation-phrase" className="sr-only">
@@ -1441,6 +1441,7 @@ function TypedConfirmation({
         </label>
         <input
           id="run-confirmation-phrase"
+          aria-describedby="run-confirmation-phrase-value"
           name="run-confirmation-phrase"
           autoFocus
           value={typed}

@@ -104,7 +104,7 @@ export function AgentHubList({ query }: { query: string }) {
                   <Button size="sm" variant="ghost" onClick={() => openAgent(agent.slug)}>Open</Button>
                 ) : (
                   <>
-                    <Button size="sm" variant="secondary" disabled={agent.compatibility?.supported === false} onClick={() => openAgent(agent.slug, "install")}>Install</Button>
+                    <Button size="sm" variant="secondary" aria-label={`Install ${formatAgentDisplayName(display)}`} disabled={agent.compatibility?.supported === false} onClick={() => openAgent(agent.slug, "install")}>Install</Button>
                     <Button size="sm" variant="ghost" onClick={() => openAgent(agent.slug)}>Details</Button>
                   </>
                 )}

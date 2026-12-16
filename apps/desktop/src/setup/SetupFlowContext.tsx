@@ -30,7 +30,7 @@ import {
   writePendingIntent,
   type PendingIntent,
 } from "./pending-intent";
-import { TenantSetupDialog, type DryRunProviderBlock, type SetupStage } from "./TenantSetupDialog";
+import { TenantSetupDialog, type DryRunProviderBlock, type SetupStage, type SignInChoice } from "./TenantSetupDialog";
 
 const SOFT_TIMEOUT_MS = 180_000;
 
@@ -39,6 +39,8 @@ export interface SetupOpenOptions {
   /** Called with the connected tenant instead of the dialog's ready step; the dialog closes. */
   onConnected?: (tenant: TenantRecord, organizationId: string | null) => void;
   onClose?: () => void;
+  summarizePickedServices?: boolean;
+  initialApp?: SignInChoice;
 }
 
 interface SetupFlowValue {
@@ -57,7 +59,7 @@ interface SetupFlowValue {
   /**
    * Opens tenant setup with the service parts an entry point names
    * preselected, such as the not-connected card in Chat. The app choice
-   * stays open.
+   * stays open by default.
    */
   openSetupForParts(partIds: readonly string[], options?: SetupOpenOptions): void;
   /** Opens tenant setup with "Your own app registration" chosen, and the named parts preselected. */
@@ -90,6 +92,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
   const lastOptionsRef = useRef<ConnectTenantOptions | undefined>(undefined);
   const [editOptions, setEditOptions] = useState<ConnectTenantOptions | undefined>();
   const [presetPartIds, setPresetPartIds] = useState<readonly string[] | undefined>();
+  const [openOptions, setOpenOptions] = useState<SetupOpenOptions | undefined>();
   const attemptIdRef = useRef(0);
   const restoredRef = useRef(false);
   // Set by an entry point that shows its own result after a connect.
@@ -152,6 +155,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
       setIntent(nextIntent);
       setError(null);
       setEditOptions(undefined);
+      setOpenOptions(options);
       setPresetPartIds(partIds && partIds.length > 0 ? partIds : undefined);
       lastOptionsRef.current = undefined;
       setConnectedTenant(activeTenant);
@@ -243,6 +247,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
     const options = openOptionsRef.current;
     openOptionsRef.current = undefined;
     setOpen(false);
+    setOpenOptions(undefined);
     options?.onClose?.();
     setIntent(null);
     setError(null);
@@ -265,6 +270,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
         openOptionsRef.current = undefined;
         setConnectedTenant(connected);
         setOpen(false);
+        setOpenOptions(undefined);
         onConnected(connected, organizationId);
       });
       if (attemptId !== attemptIdRef.current) {
@@ -440,6 +446,9 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
         }
         {...(editOptions ? { editOptions } : {})}
         {...(presetPartIds ? { presetPartIds } : {})}
+        {...(openOptions?.initialApp ? { initialApp: openOptions.initialApp } : {})}
+        summarizePickedServices={openOptions?.summarizePickedServices === true}
+        {...(stage === "error" && lastOptionsRef.current ? { attemptOptions: lastOptionsRef.current } : {})}
         onClose={closeFlow}
         onConnect={(options) => void startConnect(options)}
         onKeepWaiting={() => setStage("waiting")}

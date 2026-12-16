@@ -52,8 +52,8 @@ describe("an agent with an invalid manifest", () => {
     const rowOf = (name: string) => within(list).getByText(name).closest(".calm-list-row") as HTMLElement;
     const brokenRow = rowOf("Wrong services");
     expect(within(brokenRow).getByText(`Unavailable. The manifest is invalid. ${REASON}`)).toBeInTheDocument();
-    expect(within(brokenRow).getByRole("button", { name: "Run" })).toBeDisabled();
-    expect(within(rowOf("Inactive devices")).getByRole("button", { name: "Run" })).toBeEnabled();
+    expect(within(brokenRow).getByRole("button", { name: /^Run / })).toBeDisabled();
+    expect(within(rowOf("Inactive devices")).getByRole("button", { name: "Run Inactive devices" })).toBeEnabled();
   });
 
   it("shows the invalid manifest in the Marketplace agent catalog with Edit manifest", async () => {

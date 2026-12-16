@@ -29,6 +29,7 @@ import {
   type AgentTeamsDelivery,
   type AgentWhatsAppWebDelivery,
   type AppState,
+  type FirstRunCheckpoint,
   type OpenAdminOSApi,
   type ProviderId,
   type RegistryAgentSummary,
@@ -49,6 +50,7 @@ interface AppStateContextValue {
   /** Reads app state again. With `rethrow`, a failed read also rejects, so the caller can show it where it was asked for. */
   refresh: (options?: { rethrow?: boolean }) => Promise<void>;
   refreshRegistry: () => Promise<void>;
+  saveFirstRunCheckpoint: (checkpoint: FirstRunCheckpoint | null) => Promise<void>;
   setRegistrySource: (
     url: string,
     options?: { confirmExternalSource?: boolean },
@@ -197,6 +199,12 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
   const [registryAgents, setRegistryAgents] = useState<RegistryAgentSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+
+  const saveFirstRunCheckpoint = useCallback(async (checkpoint: FirstRunCheckpoint | null) => {
+    const api = getOpenAdminOSApi();
+    if (!api?.saveFirstRunCheckpoint) throw new Error("The first run checkpoint could not be saved. Reopen OpenAdminOS and try again.");
+    setState(await api.saveFirstRunCheckpoint(checkpoint));
+  }, [setState]);
 
   const refreshRegistry = useCallback(async () => {
     const api = getOpenAdminOSApi();
@@ -1211,6 +1219,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       error,
       refresh,
       refreshRegistry,
+      saveFirstRunCheckpoint,
       setRegistrySource,
       installAgent,
       uninstallAgent,
@@ -1279,6 +1288,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       loading,
       refresh,
       refreshRegistry,
+      saveFirstRunCheckpoint,
       registryAgents,
       rejectRun,
       preflightAgentDraft,
