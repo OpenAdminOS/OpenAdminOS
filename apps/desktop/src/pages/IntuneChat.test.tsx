@@ -971,6 +971,7 @@ describe("IntuneChat agent picker", () => {
 
     const review = await screen.findByRole("dialog", { name: "Review run" });
     const start = within(review).getByRole("button", { name: "Start run" });
+    expect(within(review).queryByRole("button", { name: /Prepare changes|Dry run/ })).toBeNull();
     await waitFor(() => expect(start).toHaveFocus());
     expect(bridge.startRun).not.toHaveBeenCalled();
     await user.click(start);
@@ -2280,7 +2281,7 @@ describe("IntuneChat conversation routes", () => {
   });
 });
 
-it("routes a suggested write-agent dry run through the dry-run preflight", async () => {
+it.each([false, true])("reviews a suggested write agent before starting (dry run %s)", async dryRun => {
   const user = userEvent.setup();
   const conversation = { id: "dry-chat", title: "Dry run", tenantId: "tenant-1", scopeKind: "single-tenant" as const,
     createdAt: "2026-10-31T12:00:00Z", updatedAt: "2026-10-31T12:00:00Z" };
@@ -2293,12 +2294,18 @@ it("routes a suggested write-agent dry run through the dry-run preflight", async
   });
   function StateProbe() { const location = useLocation(); return <output data-testid="dry-location">{JSON.stringify({ path: location.pathname, state: location.state })}</output>; }
   renderWithAppState(<Routes><Route path="/chat/:conversationId" element={<IntuneChat />} /><Route path="/agents/:slug/confirm" element={<><Agents startRunOnOpen /><StateProbe /></>} /></Routes>, { route: "/chat/dry-chat", bridge });
-  await user.click(await screen.findByRole("button", { name: "Dry run" }));
+  const [prepare, preview] = await screen.findAllByRole("button", { name: /^(Prepare changes|Dry run)$/ });
+  expect(prepare).toHaveTextContent("Prepare changes");
+  expect(prepare).toHaveAttribute("data-variant", "primary");
+  expect(preview).toHaveTextContent("Dry run");
+  expect(preview).toHaveAttribute("data-variant", "secondary");
+  await user.click(dryRun ? preview : prepare);
   expect(screen.getByTestId("dry-location")).toHaveTextContent("/agents/device-offboard/confirm");
   expect(bridge.startRun).not.toHaveBeenCalled();
-  expect(await screen.findByRole("heading", { name: "Review dry run" })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Start dry run" }));
-  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", expect.objectContaining({ dryRun: true, expectedOllamaCloud: false })));
+  const review = within(await screen.findByRole("dialog", { name: dryRun ? "Review dry run" : "Review run" }));
+  await user.click(review.getByRole("button", { name: dryRun ? "Start dry run" : "Prepare changes" }));
+  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", expect.objectContaining({ expectedOllamaCloud: false })));
+  expect(vi.mocked(bridge.startRun).mock.calls[0]?.[1]?.dryRun).toBe(dryRun ? true : undefined);
 });
 
 /**

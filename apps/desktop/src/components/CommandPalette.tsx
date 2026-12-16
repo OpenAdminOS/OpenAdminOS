@@ -99,7 +99,7 @@ export function CommandPalette({
       })),
       ...state.installedAgents.map((agent) => ({
         id: `run-agent-${agent.id}`,
-        label: `Run ${formatAgentDisplayName(agent)}`,
+        label: agent.mode === "write" ? `Prepare changes with ${formatAgentDisplayName(agent)}` : `Run ${formatAgentDisplayName(agent)}`,
         hint: agent.mode === "write" ? "Review required before changes" : "Run in the active organization with the current provider",
         group: "Actions" as const,
         icon: <IconPlay size={13} className="text-[var(--color-accent)]" />,

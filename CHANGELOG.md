@@ -4,6 +4,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep confirmation phrase instructions visible for every write plan and surface the required access action on blocked write-agent rows.
+
+- Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.
+
 - Continue from a resumed model setup to Microsoft 365 when no organization is active.
 
 - Scope first-run checkpoints to their organization, recover unavailable report selections, and clear saved progress when leaving a completed result.

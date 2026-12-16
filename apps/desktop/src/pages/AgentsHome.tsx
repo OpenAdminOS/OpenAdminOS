@@ -354,8 +354,9 @@ export default function AgentsHome() {
     });
   };
 
-  const reviewRun = (slug: string) => {
-    navigate({ pathname: `/agents/${encodeURIComponent(slug)}/confirm`, search: location.search });
+  const reviewRun = (slug: string, dryRun = false) => {
+    navigate({ pathname: `/agents/${encodeURIComponent(slug)}/confirm`, search: location.search },
+      dryRun ? { state: { runChoice: { dryRun } } } : undefined);
   };
 
   function installedAgentMenu(row: LibraryRow): MenuEntry[] {
@@ -577,6 +578,7 @@ export default function AgentsHome() {
           {rows.map((row) => {
             const scheduled = row.installed.schedule?.enabled === true;
             const needs = rowNeeds(row);
+            const canPrepareChanges = row.display.mode === "write" && needs.action.kind === "run";
             const scheduleOrganization = organizations.find(
               (organization) => organization.id === row.installed.schedule?.organizationId,
             );
@@ -629,16 +631,23 @@ export default function AgentsHome() {
                       Edit
                     </Button>
                   ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      aria-label={needs.action.kind === "run" ? `Run ${formatAgentDisplayName(row.display)}` : undefined}
-                      disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
-                      title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
-                      onClick={() => reviewRun(row.slug)}
-                    >
-                      {needs.action.label}
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant={canPrepareChanges ? "primary" : "secondary"}
+                        aria-label={needs.action.kind === "run" ? `${canPrepareChanges ? "Prepare changes" : "Run"} ${formatAgentDisplayName(row.display)}` : undefined}
+                        disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
+                        title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
+                        onClick={() => reviewRun(row.slug)}
+                      >
+                        {canPrepareChanges ? "Prepare changes" : needs.action.label}
+                      </Button>
+                      {canPrepareChanges ? (
+                        <Button size="sm" variant="secondary"
+                          disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
+                          onClick={() => reviewRun(row.slug, true)}>Dry run</Button>
+                      ) : null}
+                    </>
                   )}
                   <Menu
                     ariaLabel={`${row.display.name} actions`}

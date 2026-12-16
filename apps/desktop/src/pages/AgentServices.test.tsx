@@ -278,8 +278,44 @@ describe("agents with service needs", () => {
     // No shield tile and no usage boilerplate on the row.
     expect(row("Guest review").querySelector(".calm-row-icon")).toBeNull();
     expect(within(row("Guest review")).getByRole("button", { name: "Run Guest review" })).toHaveTextContent(/^Run$/);
+    expect(within(row("Guest review")).queryByRole("button", { name: /Prepare changes|Dry run/ })).toBeNull();
     expect(within(row("Script draft")).getAllByText("No service needed")[0]).toHaveClass("sr-only");
     expect(within(row("Script draft")).getByRole("button", { name: "Run Script draft" })).toHaveTextContent(/^Run$/);
+  });
+
+  it("shows the missing access action for a write agent on the Agents list", async () => {
+    const agent = createMockAgent({
+      name: "Update device category",
+      mode: "write",
+      scopes: ["DeviceManagementManagedDevices.ReadWrite.All"],
+      services: ["intune"],
+    });
+    const state = noOrganizationState([agent]);
+    renderRoute(<Agents />, { path: "/agents", route: "/agents", bridge: makeMockBridge({}, state) });
+
+    const list = await screen.findByLabelText("Installed agents");
+    expect(within(list).getByRole("button", { name: "Connect Intune" })).toBeEnabled();
+    expect(within(list).queryByRole("button", { name: /^(Prepare changes .+|Dry run)$/ })).toBeNull();
+  });
+
+  it.each([false, true])("opens the selected write review from the Agents row (dry run %s)", async dryRun => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge();
+    renderRoute(
+      <Routes>
+        <Route path="/agents" element={<Agents />} />
+        <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
+      </Routes>,
+      { path: "*", route: "/agents", bridge },
+    );
+    const [prepare, preview] = await screen.findAllByRole("button", { name: /^(Prepare changes .+|Dry run)$/ });
+    expect(prepare).toHaveTextContent("Prepare changes");
+    expect(prepare).toHaveAttribute("data-variant", "primary");
+    expect(preview).toHaveTextContent("Dry run");
+    expect(preview).toHaveAttribute("data-variant", "secondary");
+    await user.click(dryRun ? preview : prepare);
+    expect(await screen.findByRole("dialog", { name: dryRun ? "Review dry run" : "Review run" })).toBeVisible();
+    expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
   it("reviews an Agents row selection and fixes all missing parts in one dialog", async () => {
