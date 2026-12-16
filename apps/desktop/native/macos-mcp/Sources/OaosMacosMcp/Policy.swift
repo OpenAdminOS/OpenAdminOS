@@ -5,9 +5,14 @@ struct AppPolicy {
     static let hostBundle = "com.openadminos.desktop"
 
     private static let browsers: Set<String> = [
-        "com.apple.safari", "com.apple.safaritechnologypreview", "com.google.chrome", "com.microsoft.edgemac",
-        "org.mozilla.firefox", "company.thebrowser.browser", "com.brave.browser", "com.operasoftware.opera",
-        "com.vivaldi.vivaldi", "org.chromium.chromium"
+        "com.apple.safari", "com.apple.safaritechnologypreview",
+        "com.google.chrome", "com.google.chrome.beta", "com.google.chrome.dev", "com.google.chrome.canary",
+        "com.microsoft.edgemac", "com.microsoft.edgemac.beta", "com.microsoft.edgemac.dev", "com.microsoft.edgemac.canary",
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+        "company.thebrowser.browser",
+        "com.brave.browser", "com.brave.browser.beta", "com.brave.browser.dev", "com.brave.browser.nightly",
+        "com.operasoftware.opera", "com.operasoftware.operanext", "com.operasoftware.operadeveloper", "com.operasoftware.operagx",
+        "com.vivaldi.vivaldi", "com.vivaldi.vivaldi.snapshot", "org.chromium.chromium"
     ]
 
     private static let builtIn: Set<String> = [

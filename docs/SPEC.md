@@ -1259,7 +1259,7 @@ image boundary. Nova refuses secure fields, blocked apps and captures that fail
 the desktop capture safety checks. Both the Screen questions setting
 and managed screen and macOS desktop policies apply.
 
-Browser element picks are off by default. IT can set
+Browser element picks, including recognized preview channels, are off by default. IT can set
 `macosMcp.browserElementPicks` to `true` for read-only inspection by Nova.
 Desktop control stays blocked in browsers, and IT's `blockedApps` list still
 applies. Browser content uses the same editable preview and consent step.

@@ -113,6 +113,18 @@ final class HelperTests: XCTestCase {
         }
     }
 
+    func testBrowserChannelOptInOnlyAllowsReadOnlyInspection() {
+        let canary = "com.google.Chrome.canary"
+        let name = "Google Chrome Canary"
+        let defaultPolicy = AppPolicy([])
+        XCTAssertTrue(defaultPolicy.blocks(canary, name, readOnly: true))
+        XCTAssertTrue(defaultPolicy.blocks(canary, name))
+
+        let optedInPolicy = AppPolicy([], allowBrowserPicks: true)
+        XCTAssertFalse(optedInPolicy.blocks(canary, name, readOnly: true))
+        XCTAssertTrue(optedInPolicy.blocks(canary, name))
+    }
+
     func testFinderRefusesScriptsAndSymlinks() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
