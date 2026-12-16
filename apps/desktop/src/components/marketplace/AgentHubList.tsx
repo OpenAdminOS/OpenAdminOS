@@ -4,15 +4,15 @@ import { useNavigate } from "react-router";
 import { AGENT_COPY } from "../../copy";
 import { formatAgentDisplayName, type AgentDisplay } from "../../shared/agent-display";
 import {
-  agentServiceIds,
   type AgentSummary,
   type InvalidAgentManifest,
   type RegistryAgentSummary,
 } from "../../shared/openAdminOS";
+import { agentNeeds } from "../../shared/agent-needs";
 import { useAppState } from "../../state";
 import { IconShield } from "../icons";
 import { NewAgentModal } from "../NewAgentModal";
-import { ServiceChips } from "../ServiceAccess";
+import { AgentNeedChips } from "../AgentNeedChips";
 import { Badge, Button } from "../ui";
 import { CoverArt } from "./CoverArt";
 
@@ -81,7 +81,7 @@ export function AgentHubList({ query }: { query: string }) {
           const display = toRegistryDisplay(agent, installed);
           const licenseMissing = hasLicenseShortfall(agent.requiresEntraTier, activeTenant?.entraTier);
           return (
-            <div key={agent.id} className="grid grid-cols-[48px_minmax(0,1fr)_auto] items-center gap-3.5 border-b border-[var(--color-border-soft)] py-3">
+            <div key={agent.id} className="grid grid-cols-[48px_minmax(0,1fr)] items-start gap-x-3.5 gap-y-2 sm:grid-cols-[48px_minmax(0,1fr)_auto] sm:items-center border-b border-[var(--color-border-soft)] py-3">
               <span className="h-12 w-12 overflow-hidden rounded-xl">
                 <CoverArt id={agent.slug} variant="icon" className="h-full w-full" />
               </span>
@@ -90,14 +90,16 @@ export function AgentHubList({ query }: { query: string }) {
                   {formatAgentDisplayName(display)}
                 </span>
                 <span className="block truncate text-sm text-[var(--color-text-muted)]">{agent.description}</span>
-                <span className="mt-1 block"><ServiceChips services={agentServiceIds(display)} /></span>
-                <span className="mt-0.5 block text-xs text-[var(--color-text-muted)]">
-                  Agent · <span className={agent.mode === "write" ? "text-[var(--color-warning)]" : ""}>{agent.mode === "write" ? "Makes changes after your approval" : "Read only"}</span>
-                  {installed ? " · Installed" : ""}
-                  {licenseMissing ? <span className="text-[var(--color-warning)]"> · License required</span> : null}
+                <AgentNeedChips needs={agentNeeds(agent, activeTenant)} listing />
+                <span className="mt-1 flex flex-wrap items-center gap-1">
+                  <Badge tone={agent.mode === "write" ? "warning" : "neutral"}>
+                    {agent.mode === "write" ? "Makes changes" : "Read-only"}
+                  </Badge>
+                  {installed ? <span className="text-xs text-[var(--color-text-muted)]">Installed</span> : null}
+                  {licenseMissing ? <span className="text-xs text-[var(--color-warning)]">License required</span> : null}
                 </span>
               </button>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="col-start-2 flex shrink-0 flex-wrap items-center gap-1 sm:col-start-3">
                 {installed ? (
                   <Button size="sm" variant="ghost" onClick={() => openAgent(agent.slug)}>Open</Button>
                 ) : (
