@@ -8,7 +8,7 @@ import { ServiceLogo, ServiceMark } from "../components/ServiceMark";
 import { useToast } from "../components/Toast";
 import { IconCheck, IconLogo } from "../components/icons";
 import { DeviceTile } from "../components/DeviceTile";
-import { MICROSOFT_STEP_COPY, NOT_CONNECTED_COPY } from "../copy";
+import { MICROSOFT_STEP_COPY, NOT_CONNECTED_COPY, ONBOARDING_COPY } from "../copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import {
   AVAILABLE_SERVICES,
@@ -145,7 +145,7 @@ export function MicrosoftStepScreen({ firstRun, onClose, onChooseAgent, onFinish
 
   return (
     <div
-      className="scan-screen microsoft-step flex h-full w-full flex-col bg-[var(--color-bg)] text-[var(--color-text)]"
+      className="scan-screen microsoft-step relative flex h-full w-full flex-col bg-[var(--color-bg)] text-[var(--color-text)]"
       data-motion={reduced ? "reduced" : "full"}
       data-phase={connectedTenant ? "connected" : "choosing"}
     >
@@ -155,9 +155,13 @@ export function MicrosoftStepScreen({ firstRun, onClose, onChooseAgent, onFinish
       >
         <IconLogo size={21} className="text-[var(--color-text)]" />
         <span className="font-serif text-md font-medium">OpenAdminOS</span>
-        <span className="ml-auto truncate text-xs text-[var(--color-text-muted)]">{organization?.name ?? "No organization"}</span>
+        <span className="ml-auto truncate text-xs text-[var(--color-text-muted)] xl:max-w-52">{organization?.name ?? "No organization"}</span>
       </header>
-      {firstRun ? <div className="px-4 pb-2"><OnboardingSteps current={1} /></div> : null}
+      {firstRun ? (
+        <nav aria-label={ONBOARDING_COPY.stepsLabel} className="pointer-events-none flex shrink-0 justify-center px-4 pb-2 xl:absolute xl:left-1/2 xl:top-[26px] xl:-translate-x-1/2 xl:-translate-y-1/2 xl:p-0">
+          <OnboardingSteps current={1} />
+        </nav>
+      ) : null}
       <main id="main-content" aria-labelledby="microsoft-step-heading" className="min-h-0 flex-1 overflow-y-auto">
         <div className="scan-grid mx-auto grid min-h-full w-full max-w-[1180px] grid-cols-1 items-center gap-x-8 gap-y-6 px-6 py-6 min-[860px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] min-[860px]:px-12 min-[1000px]:gap-x-12">
           <MicrosoftStage picked={new Set(pickedIds)} connected={connectedIds} partial={partialIds} justConnected={Boolean(connectedTenant)} onToggle={toggle} />

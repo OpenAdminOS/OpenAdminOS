@@ -247,8 +247,8 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
     const options = openOptionsRef.current;
     openOptionsRef.current = undefined;
     setOpen(false);
-    options?.onClose?.();
     setOpenOptions(undefined);
+    options?.onClose?.();
     setIntent(null);
     setError(null);
     clearPendingIntent();
