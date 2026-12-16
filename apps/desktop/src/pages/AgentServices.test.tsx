@@ -40,8 +40,8 @@ describe("agents by service", () => {
     });
 
     const catalog = await screen.findByLabelText("Agent catalog");
-    expect(within(catalog).getByLabelText("Services: Defender")).toBeInTheDocument();
-    expect(within(catalog).getByLabelText("Services: Entra")).toBeInTheDocument();
+    expect(within(catalog).getByText("Defender connected")).toBeInTheDocument();
+    expect(within(catalog).getByText("Entra connected")).toBeInTheDocument();
     expect(within(catalog).getByText("Inactive devices")).toBeInTheDocument();
   });
 
@@ -272,9 +272,9 @@ describe("agents with service needs", () => {
     expect(row("Secure score prioritizer").innerHTML).not.toContain("color-warning");
     // No shield tile and no usage boilerplate on the row.
     expect(row("Guest review").querySelector(".calm-row-icon")).toBeNull();
-    expect(within(row("Guest review")).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(row("Guest review")).getByRole("button", { name: "Run Guest review" })).toHaveTextContent(/^Run$/);
     expect(within(row("Script draft")).getAllByText("No service needed")[0]).toHaveClass("sr-only");
-    expect(within(row("Script draft")).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(row("Script draft")).getByRole("button", { name: "Run Script draft" })).toHaveTextContent(/^Run$/);
   });
 
   it("opens the service dialog for the missing part from the row action", async () => {

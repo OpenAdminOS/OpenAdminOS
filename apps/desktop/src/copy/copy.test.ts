@@ -42,7 +42,11 @@ describe("v0.4 copy catalog", () => {
 
   it("recommends a daily reader and separates consent from scoped coverage", () => {
     expect(SETUP_COPY.dailyRole).toContain("Global Reader");
-    expect(SETUP_COPY.consentRole).toMatch(/Global Administrator.*only needed once/);
+    expect(SETUP_COPY.consentRole).toMatch(/at least the Cloud Application Administrator role.*once/);
+    expect(SETUP_COPY.openAdminOSAppPoints("fixture")).toContain(
+      "An admin with at least the Cloud Application Administrator role approves once for the tenant.",
+    );
+    expect(SETUP_COPY.readOnlyNote).toMatch(/when a run starts/);
     expect(SETUP_COPY.scopedRoles).toMatch(/Security Reader.*Conditional Access Administrator.*Intune Administrator/);
     expect(SETUP_COPY.scopedRoles).toContain("reduced coverage");
     expect(SETUP_COPY.dailyRole + SETUP_COPY.consentRole + SETUP_COPY.scopedRoles).not.toContain("\u2014");

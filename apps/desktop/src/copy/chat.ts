@@ -108,20 +108,24 @@ export const NOT_CONNECTED_COPY = {
   connect: (services: string) => `Connect ${services}`,
   connectTenant: "Connect Microsoft 365",
   add: (service: string) => `Add ${service}`,
-  ownRegistration: "Use our own app registration",
+  ownRegistration: "Use your own app registration",
   askAdmin: "Ask an admin to approve",
   askAdminCopied: "Message with the admin consent link copied. Send it to an admin who can approve the permissions.",
-  askAdminFailed: "The message could not be copied. Select the link below and copy it yourself.",
+  askAdminFailed: "The message could not be copied. Select the message below and copy it yourself.",
   fine:
     "Read-only and delegated: OpenAdminOS can only read what these permissions and your own role allow. An admin with at least the Cloud Application Administrator role approves them once for the tenant.",
   resolvedTitle: (services: string, tenant: string) => `${services} connected for ${tenant}`,
   resolvedTenantTitle: (tenant: string) => `${tenant} connected`,
   resolvedBody: "Nothing is sent until you ask again.",
   askAgain: "Ask again",
-  adminMessage: (input: { services: string; permissions: string; link: string }) =>
+  adminMessage: (input: { services: string; permissions: string; link: string; configuredPermissions?: boolean }) =>
     [
-      `Please approve read-only access for OpenAdminOS in our Microsoft 365 tenant. It needs these delegated Microsoft Graph permissions for ${input.services}: ${input.permissions}.`,
-      "They are read-only. OpenAdminOS can only read what both these permissions and the signed-in admin's own role allow. Approving needs at least the Cloud Application Administrator role.",
+      input.configuredPermissions
+        ? "Please review the Microsoft Graph permissions configured for our own app registration for OpenAdminOS and grant admin consent."
+        : `Please approve read-only access for OpenAdminOS in our Microsoft 365 tenant. It needs these delegated Microsoft Graph permissions for ${input.services}: ${input.permissions}.`,
+      input.configuredPermissions
+        ? "Approving delegated Microsoft Graph permissions needs at least the Cloud Application Administrator role."
+        : "They are read-only. OpenAdminOS can only read what both these permissions and the signed-in admin's own role allow. Approving needs at least the Cloud Application Administrator role.",
       `Open this link, sign in, review the permissions and accept: ${input.link}`,
       "After you accept, the browser opens http://localhost, which can show that the page cannot be reached. The approval is saved all the same.",
     ].join("\n\n"),

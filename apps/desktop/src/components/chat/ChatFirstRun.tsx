@@ -6,8 +6,6 @@ import { copyTextToClipboard } from "../../shared/clipboard";
 import {
   AVAILABLE_SERVICES,
   BASELINE_SCOPES,
-  OPENADMINOS_APP_CLIENT_ID,
-  adminConsentUrl,
   availableScopeSet,
   formatServiceList,
   partLabel,
@@ -23,6 +21,7 @@ import {
 import { actionLabel, actionNote, optionsFromProviders, preselect, type ChoiceOption } from "../../setup/model-choice";
 import { ModelChoiceList } from "../ModelChoiceList";
 import { useSetupFlow } from "../../setup/SetupFlowContext";
+import { adminApprovalMessage } from "../../setup/admin-approval";
 import { useAppState } from "../../state";
 import { McpServerDialog } from "../marketplace/McpServerDialog";
 import { ServiceAccessDialog } from "../ServiceAccess";
@@ -352,26 +351,6 @@ export function notConnectedResolved(notConnected: IntuneChatNotConnected, activ
   if (notConnected.tenantId && notConnected.tenantId !== activeTenant.id) return false;
   const available = availableScopeSet(activeTenant);
   return notConnected.partIds.every((id) => servicePartById(id)?.scopes.every((scope) => available.has(scope.name)) ?? true);
-}
-
-/** The message and admin consent link an admin who cannot consent sends to one who can. */
-export function adminApprovalMessage(notConnected: IntuneChatNotConnected, tenant: TenantRecord | undefined): string {
-  const parts = notConnected.partIds.flatMap((id) => {
-    const part = servicePartById(id);
-    return part ? [part] : [];
-  });
-  const scopes = [...new Set(parts.flatMap((part) => part.scopes.map((scope) => scope.name)))];
-  const signIn = notConnected.reason === "no-tenant" ? [...BASELINE_SCOPES] : [];
-  const services = formatServiceList(servicesOfParts(notConnected.partIds).map((service) => service.title)) || "Microsoft 365";
-  return NOT_CONNECTED_COPY.adminMessage({
-    services,
-    permissions: [...scopes, ...signIn].join(", ") || BASELINE_SCOPES.join(", "),
-    link: adminConsentUrl({
-      clientId: tenant?.appRegistration?.clientId ?? OPENADMINOS_APP_CLIENT_ID,
-      partIds: notConnected.partIds,
-      ...(tenant && notConnected.reason !== "no-tenant" ? { tenant: tenant.id } : {}),
-    }),
-  });
 }
 
 /**
