@@ -78,10 +78,12 @@ describe("Connect Microsoft 365, the second onboarding step", () => {
     renderGate(bridge);
 
     const steps = await screen.findByRole("list", { name: "Setup steps" });
+    expect(steps.parentElement).toHaveClass("max-[641px]:sr-only");
     expect(within(steps).getByText("Model").closest("li")).toHaveAttribute("aria-current", "step");
     await toMicrosoftStep(user);
 
     const after = screen.getByRole("list", { name: "Setup steps" });
+    expect(after.parentElement).toHaveClass("max-[641px]:sr-only");
     expect(within(after).getByText("Microsoft 365").closest("li")).toHaveAttribute("aria-current", "step");
     expect(within(after).getByText("Model").closest("li")).toHaveTextContent("Model, done");
     expect(bridge.completeFirstRunScan).toHaveBeenCalledOnce();
