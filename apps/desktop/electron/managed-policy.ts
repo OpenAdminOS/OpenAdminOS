@@ -693,7 +693,10 @@ function parseDeviceControlPolicy(
       policy[field] = field === "portals" || valid ? [...new Set(entries)] : [];
       if (field === "blockedApps" && !valid) invalidApps = true;
     } else {
-      issue(`"${key}" does not read "${field}". Use portal, desktop, blockedApps, hostedCaptures, portals${key === "macosMcp" ? " or browserElementPicks" : ""}.`, keyPosition);
+      const fields = key === "macosMcp"
+        ? "portal, desktop, blockedApps, hostedCaptures, portals or browserElementPicks"
+        : "portal, desktop, blockedApps, hostedCaptures or portals";
+      issue(`"${key}" does not read "${field}". Use ${fields}.`, keyPosition);
     }
   }
   if (invalidApps) policy.desktop = "off";

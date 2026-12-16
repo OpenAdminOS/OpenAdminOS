@@ -151,6 +151,10 @@ describe("policy parsing", () => {
     const windows = await load({ [MACHINE]: '{"windowsMcp":{"browserElementPicks":true}}' });
     assert.equal(windows?.values.windowsMcp?.browserElementPicks, undefined);
     assert.equal(windows?.issues[0]?.key, "windowsMcp");
+    assert.equal(
+      windows?.issues[0]?.message,
+      '"windowsMcp" does not read "browserElementPicks". Use portal, desktop, blockedApps, hostedCaptures or portals.',
+    );
   });
 
   it("reports invalid privacy values and merges valid locks by file precedence", async () => {
