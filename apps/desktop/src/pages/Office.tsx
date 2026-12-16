@@ -20,7 +20,6 @@ import "../styles/office.css";
 import { PersonaEditor } from "../components/office/PersonaEditor";
 import { useOfficeFullscreen } from "../components/office/useOfficeFullscreen";
 import { TeamInbox, PersonaConversation } from "../components/office/TeamInbox";
-import { formatOfficeError } from "../components/office/officeCopy";
 
 const isActive = (r?: RunRecord) =>
   r && ["queued", "running", "awaiting-confirmation"].includes(r.status);
@@ -168,9 +167,7 @@ export default function Office() {
     >
       {(error || stateError || office.error || fullscreen.error) && (
         <div className="office-error" role="alert">
-          {formatOfficeError(
-            error || stateError?.message || office.error || fullscreen.error,
-          )}
+          {error || stateError?.message || office.error || fullscreen.error}
           <Button size="sm" variant="secondary" onClick={() => void act(refresh)}>
             Refresh team
           </Button>
@@ -586,7 +583,7 @@ export default function Office() {
               </div>
               {selected.lastError && (
                 <p className="office-error" role="alert">
-                  {formatOfficeError(selected.lastError)}
+                  {selected.lastError}
                 </p>
               )}
               <h3>
@@ -715,9 +712,7 @@ export default function Office() {
                       ?.displayName ?? "Disconnected tenant"}{" "}
                     · {date(m.startedAt)}
                   </small>
-                  {m.error && (
-                    <p className="office-error">{formatOfficeError(m.error)}</p>
-                  )}
+                  {m.error && <p className="office-error">{m.error}</p>}
                   {m.runIds.map((id) => {
                     const r = state.runs.find((r) => r.id === id);
                     return r ? (
@@ -733,7 +728,7 @@ export default function Office() {
                           {r.changeState ? ` · ${r.changeState} findings` : ""}
                         </span>
                         <p>
-                          {formatOfficeError(r.error) ??
+                          {r.error ??
                             r.summary ??
                             (isActive(r)
                               ? "Work is in progress. Open the run for live steps."
@@ -772,7 +767,7 @@ export default function Office() {
           persona={editing === "new" ? undefined : editing}
           state={state}
           busy={busy}
-          error={formatOfficeError(error) ?? ""}
+          error={error}
           onClose={() => {
             if (!busy) {
               setEditing(undefined);
