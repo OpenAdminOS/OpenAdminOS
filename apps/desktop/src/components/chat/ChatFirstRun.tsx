@@ -77,7 +77,7 @@ export function ModelChoice({
     }
     const option = options.find((entry) => entry.providerId === done.providerId);
     if (!option) {
-      // The check completed without a row to offer (signed out, not installed): say so, and keep focus in the choice.
+      // The check completed without a row to offer: say so, and keep focus in the choice.
       setAnnouncement(MODEL_CHOICE_COPY.checkedAgainNotOffered(done.name));
       heading.current?.focus();
       return;
