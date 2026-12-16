@@ -1,13 +1,13 @@
 {
-  "updatedAt": "2026-12-16T07:00:44.245Z",
+  "updatedAt": "2026-12-16T08:00:43.834Z",
   "agents": {
     "find-inactive-devices": {
-      "installs": 42,
-      "installs7d": 2
+      "installs": 43,
+      "installs7d": 3
     },
     "intune-device-posture-auditor": {
-      "installs": 17,
-      "installs7d": 2
+      "installs": 18,
+      "installs7d": 3
     },
     "offboarding-agent": {
       "installs": 28,
@@ -18,28 +18,28 @@
       "installs7d": 6
     },
     "os-update-posture": {
-      "installs": 30,
-      "installs7d": 1
+      "installs": 31,
+      "installs7d": 2
     },
     "tenant-health-report": {
-      "installs": 43,
-      "installs7d": 1
-    },
-    "user-license-overview": {
       "installs": 44,
       "installs7d": 2
     },
-    "conditional-access-explainer": {
-      "installs": 72,
+    "user-license-overview": {
+      "installs": 45,
       "installs7d": 3
+    },
+    "conditional-access-explainer": {
+      "installs": 73,
+      "installs7d": 4
     },
     "dormant-app-registrations": {
-      "installs": 50,
-      "installs7d": 3
+      "installs": 51,
+      "installs7d": 4
     },
     "risky-sign-in-triage": {
-      "installs": 30,
-      "installs7d": 2
+      "installs": 31,
+      "installs7d": 3
     },
     "secure-score-prioritizer": {
       "installs": 36,
@@ -54,8 +54,8 @@
       "installs7d": 0
     },
     "tenant-change-audit": {
-      "installs": 26,
-      "installs7d": 1
+      "installs": 27,
+      "installs7d": 2
     },
     "team-evidence-review": {
       "installs": 23,
