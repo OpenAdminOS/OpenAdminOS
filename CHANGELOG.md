@@ -4,6 +4,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
+
+- Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.
+
 - Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
 
 - Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.

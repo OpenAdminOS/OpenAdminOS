@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { ConfigureAgentModal } from "./ConfigureAgentModal";
@@ -128,18 +128,36 @@ it("shows update notes and disables Start while precheck directs the admin to a 
     version: "2.0.0", manifestUrl: "https://contoso.invalid/manifest.yaml", manifestSha256: "0".repeat(64),
     changes: "Choose settings by name.",
   } };
+  const refusal = { ok: false as const, error: { field: "group", message: "Add a second approver." } };
+  let finishCheck: (result: typeof refusal) => void = () => undefined;
   const bridge = makeMockBridge({
     getAgentManifest: vi.fn(async () => ({ kind: "agent-template" as const, manifest, sourceText: "", settingsPrecheck: true })),
-    precheckAgent: vi.fn(async () => ({ ok: false as const, error: { field: "group", message: "Add a second approver." } })),
+    precheckAgent: vi.fn(async (_slug, _tenant, values) => values?.group === "approver-group"
+      ? { ok: true as const, actionsCount: 1, summary: "Ready", skipped: [] }
+      : new Promise<typeof refusal>(resolve => { finishCheck = resolve; })),
   }, createMockAppState({ installedAgents: [installed] }));
   renderRoute(<AgentDetail />, { path: "/agents/:slug", route: "/agents/fixture-agent", bridge });
   expect(await screen.findByText(/Choose settings by name/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Dry run" })).toHaveAttribute("data-variant", "primary");
   expect(screen.getByRole("button", { name: "Run agent" })).toHaveAttribute("data-variant", "secondary");
-  await user.click(screen.getByRole("button", { name: "Dry run" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Add a second approver.");
-  expect(screen.getByRole("button", { name: "Start dry run" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "Fix in settings" }));
+  const opener = screen.getByRole("button", { name: "Dry run" });
+  await user.click(opener);
+  const review = await screen.findByRole("dialog", { name: "Review dry run" });
+  await waitFor(() => expect(within(review).getByRole("button", { name: "Close" })).toHaveFocus());
+  expect(within(review).getByRole("button", { name: "Start dry run" })).toBeDisabled();
+  finishCheck(refusal);
+  expect(await within(review).findByRole("alert")).toHaveTextContent("Add a second approver.");
+  const fix = within(review).getByRole("button", { name: "Fix in settings" });
+  expect(fix).toHaveFocus();
+  await user.click(fix);
   const picker = await screen.findByRole("combobox", { name: /Approvers/ });
   await waitFor(() => expect(picker).toHaveFocus());
+  await user.type(picker, "approver-group");
+  await user.click(screen.getByRole("button", { name: "Use ID" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start dry run" })).toHaveFocus());
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(opener).toHaveFocus();
+  expect(bridge.precheckAgent).toHaveBeenLastCalledWith(agent.slug, mockTenant.id, expect.objectContaining({ group: "approver-group" }));
+  expect(bridge.startRun).not.toHaveBeenCalled();
 });

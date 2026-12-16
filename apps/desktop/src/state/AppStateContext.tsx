@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import {
+  activeOrganizationOf,
   type ConnectTenantOptions,
   deriveTrustState,
   providerCatalog,
@@ -37,6 +38,8 @@ import {
   type TenantCleanupSummary,
   type TenantRecord,
 } from "../shared/openAdminOS";
+
+type TenantConnected = (tenant: TenantRecord, organizationId: string | null) => void;
 
 interface AppStateContextValue {
   state: AppState;
@@ -67,7 +70,7 @@ interface AppStateContextValue {
   confirmRun: (runId: string, phrase: string) => Promise<RunRecord>;
   rejectRun: (runId: string) => Promise<RunRecord>;
   cancelRun: (runId: string) => Promise<RunRecord>;
-  connectTenant: (options?: ConnectTenantOptions) => Promise<TenantRecord | undefined>;
+  connectTenant: (options?: ConnectTenantOptions, onConnected?: TenantConnected) => Promise<TenantRecord | undefined>;
   /** Resolves with the new state, so callers can show a tenant probe warning. */
   addTenantAccess: (tenantId: string, partIds: string[]) => Promise<AppState>;
   /** Resolves with the new state, so callers can show a tenant probe warning. */
@@ -80,7 +83,7 @@ interface AppStateContextValue {
   getRequestedScopes: () => Promise<RequestedScope[]>;
   setActiveTenant: (id: string) => Promise<void>;
   /** Make an organization active, or choose "No organization" with null. */
-  setActiveOrganization: (id: string | null) => Promise<void>;
+  setActiveOrganization: (id: string | null, onActivated?: (id: string | null) => void) => Promise<void>;
   renameOrganization: (id: string, name: string) => Promise<void>;
   assignAgentSchedule: (slug: string, organizationId: string) => Promise<void>;
   dismissOrganizationMigrationNotice: () => Promise<void>;
@@ -533,7 +536,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     return api.getRequestedScopes();
   }, []);
 
-  const connectTenant = useCallback(async (options?: ConnectTenantOptions) => {
+  const connectTenant = useCallback(async (options?: ConnectTenantOptions, onConnected?: TenantConnected) => {
     const api = getOpenAdminOSApi();
     if (!api) {
       const fallbackError = new Error(
@@ -545,10 +548,11 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     setError(null);
     try {
       const nextState = await api.connectTenant(options);
+      const tenant = nextState.tenants.find((entry) => entry.id === nextState.activeTenantId);
+      if (tenant && onConnected) onConnected(tenant, activeOrganizationOf(nextState)?.id ?? null);
       setState(nextState);
       setRegistryAgents(nextState.registryAgents);
-      const id = nextState.activeTenantId;
-      return id ? nextState.tenants.find((tenant) => tenant.id === id) : undefined;
+      return tenant;
     } catch (caughtError) {
       const tenantError = toError(caughtError);
       setError(tenantError);
@@ -642,12 +646,13 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     }
   }, []);
 
-  const setActiveOrganization = useCallback(async (id: string | null) => {
+  const setActiveOrganization = useCallback(async (id: string | null, onActivated?: (id: string | null) => void) => {
     const api = getOpenAdminOSApi();
     if (!api) return;
     setError(null);
     try {
       const nextState = await api.setActiveOrganization(id);
+      onActivated?.(activeOrganizationOf(nextState)?.id ?? null);
       setState(nextState);
       setRegistryAgents(nextState.registryAgents);
     } catch (caughtError) {

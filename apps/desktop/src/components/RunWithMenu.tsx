@@ -30,6 +30,7 @@ export function RunWithMenu({
   onRun,
   disabled = false,
   variant = "primary",
+  label = "Run agent",
 }: {
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
@@ -37,9 +38,11 @@ export function RunWithMenu({
   onRun: (choice?: RunWithChoice) => void;
   disabled?: boolean;
   variant?: "primary" | "secondary";
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const focusMenuTrigger = () => ref.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
 
   useEffect(() => {
     if (!open) return;
@@ -67,7 +70,7 @@ export function RunWithMenu({
         onClick={() => onRun()}
         disabled={disabled}
       >
-        Run agent
+        {label}
       </Button>
     );
   }
@@ -78,7 +81,7 @@ export function RunWithMenu({
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
-        ref.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
+        focusMenuTrigger();
       }
     }}>
       <Button
@@ -89,7 +92,7 @@ export function RunWithMenu({
         disabled={disabled}
         className="!rounded-r-none !pr-3"
       >
-        Run agent
+        {label}
       </Button>
       <Button
         variant={variant}
@@ -111,6 +114,7 @@ export function RunWithMenu({
         >
           <button
             onClick={() => {
+              focusMenuTrigger();
               onRun();
               setOpen(false);
             }}
@@ -176,6 +180,7 @@ export function RunWithMenu({
                           <button
                             key={model}
                             onClick={() => {
+                              focusMenuTrigger();
                               onRun({ providerId: provider.id, model });
                               setOpen(false);
                             }}

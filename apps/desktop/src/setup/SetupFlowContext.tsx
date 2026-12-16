@@ -37,7 +37,8 @@ const SOFT_TIMEOUT_MS = 180_000;
 /** Options of an entry point that shows its own result after a connect, such as the Microsoft 365 onboarding step. */
 export interface SetupOpenOptions {
   /** Called with the connected tenant instead of the dialog's ready step; the dialog closes. */
-  onConnected?: (tenant: TenantRecord) => void;
+  onConnected?: (tenant: TenantRecord, organizationId: string | null) => void;
+  onClose?: () => void;
   summarizePickedServices?: boolean;
   initialApp?: SignInChoice;
 }
@@ -95,7 +96,7 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
   const attemptIdRef = useRef(0);
   const restoredRef = useRef(false);
   // Set by an entry point that shows its own result after a connect.
-  const onConnectedRef = useRef<SetupOpenOptions["onConnected"]>(undefined);
+  const openOptionsRef = useRef<SetupOpenOptions>(undefined);
 
   const activeTenant = state.activeTenantId
     ? state.tenants.find((tenant) => tenant.id === state.activeTenantId)
@@ -149,7 +150,8 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
   const beginFlow = useCallback(
     (nextIntent: PendingIntent | null, requestedStage?: SetupStage, partIds?: readonly string[], options?: SetupOpenOptions) => {
       attemptIdRef.current += 1;
-      onConnectedRef.current = options?.onConnected;
+      openOptionsRef.current?.onClose?.();
+      openOptionsRef.current = options;
       setIntent(nextIntent);
       setError(null);
       setEditOptions(undefined);
@@ -242,9 +244,11 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
   const closeFlow = useCallback(() => {
     const wasWaiting = stage === "waiting" || stage === "timeout";
     attemptIdRef.current += 1;
-    onConnectedRef.current = undefined;
+    const options = openOptionsRef.current;
+    openOptionsRef.current = undefined;
     setOpen(false);
     setOpenOptions(undefined);
+    options?.onClose?.();
     setIntent(null);
     setError(null);
     clearPendingIntent();
@@ -258,21 +262,22 @@ export function SetupFlowProvider({ children }: { children: ReactNode }) {
     setError(null);
     setStage("waiting");
     try {
-      const tenant = await connectTenant(options);
+      let returnedToEntryPoint = false;
+      const tenant = await connectTenant(options, (connected, organizationId) => {
+        const onConnected = openOptionsRef.current?.onConnected;
+        if (attemptId !== attemptIdRef.current || !onConnected || intent) return;
+        returnedToEntryPoint = true;
+        openOptionsRef.current = undefined;
+        setConnectedTenant(connected);
+        setOpen(false);
+        setOpenOptions(undefined);
+        onConnected(connected, organizationId);
+      });
       if (attemptId !== attemptIdRef.current) {
         if (tenant) toast.success(SETUP_COPY.lateSuccess(tenant.displayName));
         return;
       }
-      const onConnected = onConnectedRef.current;
-      if (tenant && onConnected && !intent) {
-        // The entry point shows what was connected itself.
-        onConnectedRef.current = undefined;
-        setConnectedTenant(tenant);
-        setOpen(false);
-        setOpenOptions(undefined);
-        onConnected(tenant);
-        return;
-      }
+      if (returnedToEntryPoint) return;
       setConnectedTenant(tenant);
       // Intent-less flows (first run, status strip, Settings) continue into
       // provider selection when no provider is connected yet, so a fresh

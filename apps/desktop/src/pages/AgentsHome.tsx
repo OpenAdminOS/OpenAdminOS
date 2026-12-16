@@ -10,7 +10,6 @@ import { hasLicenseShortfall } from "../components/marketplace/AgentHubList";
 import { NewAgentModal } from "../components/NewAgentModal";
 import { SchedulesPausedNotice } from "../components/SchedulesPausedNotice";
 import { useToast } from "../components/Toast";
-import { ServiceAccessDialog } from "../components/ServiceAccess";
 import { AgentNeedChips } from "../components/AgentNeedChips";
 import { AGENT_COPY, SCHEDULE_ORGANIZATION_COPY, SERVICE_COPY } from "../copy";
 import { reportDestinations, resultDestinations, targetlessDestinations } from "../shared/delivery-destinations";
@@ -106,7 +105,6 @@ export default function AgentsHome() {
   const organizations = resolveOrganizations(state);
   const activeOrganization = activeOrganizationOf(state);
   const schedulesPaused = !activeOrganization;
-  const [access, setAccess] = useState<{ serviceId: ServiceId; partIds?: string[] } | null>(null);
 
   // Run due now and Run all scheduled run only the schedules of the active
   // organization; the others wait for their organization.
@@ -356,42 +354,8 @@ export default function AgentsHome() {
     });
   };
 
-  const runAgent = async (agent: AgentSummary, needs: AgentNeeds) => {
-    if (needs.action.kind === "connect-service") {
-      setAccess({ serviceId: needs.action.serviceId });
-      return;
-    }
-    if (needs.action.kind === "add-part") {
-      setAccess({ serviceId: needs.action.serviceId, partIds: [needs.action.partId] });
-      return;
-    }
-    // Without an organization the preflight names the services the agent
-    // needs, and runs an agent that calls no service API.
-    if (!activeTenant) {
-      navigate(`/agents/${encodeURIComponent(agent.slug)}/confirm`);
-      return;
-    }
-    if (
-      !requireTenantAndProvider(
-        createPendingIntent({
-          kind: "agent-run",
-          slug: agent.slug,
-          returnTo: `/agents/${encodeURIComponent(agent.slug)}`,
-        }),
-      )
-    ) {
-      return;
-    }
-    if (agent.mode === "write") {
-      navigate(`/agents/${encodeURIComponent(agent.slug)}/confirm`);
-      return;
-    }
-    try {
-      const run = await startRun(agent.slug);
-      navigate(`/runs/${run.id}`);
-    } catch (caught) {
-      toast.error(caught instanceof Error ? caught.message : String(caught));
-    }
+  const reviewRun = (slug: string) => {
+    navigate({ pathname: `/agents/${encodeURIComponent(slug)}/confirm`, search: location.search });
   };
 
   function installedAgentMenu(row: LibraryRow): MenuEntry[] {
@@ -671,7 +635,7 @@ export default function AgentsHome() {
                       aria-label={needs.action.kind === "run" ? `Run ${formatAgentDisplayName(row.display)}` : undefined}
                       disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
                       title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
-                      onClick={() => void runAgent(row.installed, needs)}
+                      onClick={() => reviewRun(row.slug)}
                     >
                       {needs.action.label}
                     </Button>
@@ -713,15 +677,6 @@ export default function AgentsHome() {
           ) : null}
         </div>
       </section>
-      {activeTenant ? (
-        <ServiceAccessDialog
-          tenant={activeTenant}
-          serviceId={access?.serviceId ?? null}
-          {...(access?.partIds ? { initialPartIds: access.partIds } : {})}
-          open={access !== null}
-          onClose={() => setAccess(null)}
-        />
-      ) : null}
       <NewAgentModal open={addFlow === "agent"} onClose={closeAddFlow} />
       {editingInvalid ? (
         <NewAgentModal

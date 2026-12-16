@@ -583,6 +583,30 @@ function SettingsPageSection({
   );
 }
 
+export function RunProviderSettings({ onSelection }: {
+  onSelection: (id: ProviderId, model?: string | null) => void;
+}) {
+  const { state, loading, setActiveProvider, setActiveModel, refresh } = useAppState();
+  return (
+    <ProvidersSection
+      policy={state.managedPolicy}
+      providers={state.providers}
+      activeProviderId={state.activeProviderId}
+      activeModelByProviderId={state.activeModelByProviderId}
+      showLocalModels={!loading}
+      onSetActiveProvider={async id => {
+        await setActiveProvider(id);
+        onSelection(id);
+      }}
+      onSetActiveModel={async (id, model) => {
+        await setActiveModel(id, model);
+        onSelection(id, model);
+      }}
+      onProviderConfigSaved={refresh}
+    />
+  );
+}
+
 function ProvidersSection({
   policy,
   providers,
