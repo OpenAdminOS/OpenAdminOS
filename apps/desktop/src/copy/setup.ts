@@ -25,7 +25,7 @@ export const SETUP_COPY = {
   timeoutBody:
     "The sign-in has not completed. The browser tab may have been closed, or the sign-in may still be in progress.",
   providerTitle: "Pick an LLM provider",
-  providerBody: "Answers need an LLM. Local providers keep tenant data and prompts on this device.",
+  providerBody: "Answers need an LLM. Local providers keep tenant data and prompts on this device, or on machines you paired over an encrypted link.",
   providerRequired: "Your pending action needs a working provider before it can run.",
   connectedTitle: "Tenant connected",
   cancelled: "Sign-in cancelled. Nothing was connected.",

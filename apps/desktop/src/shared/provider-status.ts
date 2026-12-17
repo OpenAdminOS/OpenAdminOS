@@ -30,8 +30,9 @@ export function providerDisplayStatus(provider: ProviderSummary): ProviderDispla
   if (cli === "signed-out" || cli === "check-required" || cli === "access-denied" || cli === "unsupported-version") return cli;
   if (provider.id === "azure-openai") return provider.status === "error" ? "unavailable" : "not-configured";
   if (provider.id === "apple-foundation") return "unavailable";
-  if (provider.id === "ollama" || provider.id === "lm-studio" || provider.id === "lemonade") {
+  if (provider.id === "ollama" || provider.id === "lm-studio" || provider.id === "lemonade" || provider.id === "machines") {
     if (provider.status === "connected" || provider.status === "error") return "no-model";
+    if (provider.id === "machines") return "no-model";
     if (provider.installed) return "not-running";
   }
   if (provider.status === "not-installed" || cli === "not-installed") return "not-installed";

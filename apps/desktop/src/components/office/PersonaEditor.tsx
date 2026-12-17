@@ -7,7 +7,7 @@ import type {
   RegistryAgentSummary,
 } from "../../shared/openAdminOS";
 import { providerModelLabel } from "../../shared/openAdminOS";
-import { modelTrustNote } from "../../copy";
+import { modelTrustNote, pairedInferenceCopy } from "../../copy";
 import { useAppState } from "../../state";
 import { useSetupFlow } from "../../setup/SetupFlowContext";
 import { Button } from "../Button";
@@ -656,7 +656,7 @@ export function PersonaEditor({
                     </p>
                   )}
                   <p className="team-data-boundary">
-                    {provider?.isLocal
+                    {provider?.id === "machines" ? pairedInferenceCopy(provider) : provider?.isLocal
                       ? "Local provider · Tenant context stays on this device."
                       : `${provider?.name ?? "Hosted provider"} · Assigned tenant context leaves this device. You will review this before adding your teammate.`}
                   </p>
@@ -774,7 +774,7 @@ export function PersonaEditor({
                           <dt>Data destination</dt>
                           <dd>
                             {provider?.name} ·{" "}
-                            {provider?.isLocal
+                            {provider?.id === "machines" ? pairedInferenceCopy(provider) : provider?.isLocal
                               ? "Local, stays on this device"
                               : "Hosted, leaves this device"}
                           </dd>

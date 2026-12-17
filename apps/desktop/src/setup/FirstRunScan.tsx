@@ -15,7 +15,7 @@ import { ModelChoiceList } from "../components/ModelChoiceList";
 import { ProviderLogo, providerLogoKind } from "../components/ProviderLogo";
 import { IconLogo } from "../components/icons";
 import { DeviceTile } from "../components/DeviceTile";
-import { MICROSOFT_STEP_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, ONBOARDING_COPY, deriveToolHostsCopy, providerDataLocationDetail } from "../copy";
+import { MICROSOFT_STEP_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, ONBOARDING_COPY, deriveToolHostsCopy, pairedInferenceCopy, providerDataLocationDetail } from "../copy";
 import { LocalModelRecommendations } from "../pages/LocalModelRecommendations";
 import { chatToolHosts } from "../state/data-boundary";
 import { activeOrganizationOf, type FirstRunCheckpoint, type ModelScanOutcome, type ModelScanProbe, type ModelScanResult, type ProviderId, type ProviderSummary, type RunRecord } from "../shared/openAdminOS";
@@ -1053,7 +1053,9 @@ function ScanResult({
       </div>
     );
   }
-  const note = chosen?.where === "local" && chosen.action === "open" ? localLine : actionNote(chosen);
+  const note = chosen?.providerId === "machines" && chosen.action === "open"
+    ? pairedInferenceCopy()
+    : chosen?.where === "local" && chosen.action === "open" ? localLine : actionNote(chosen);
   const starting = chosen && startingId === chosen.providerId;
   return (
     <div className="scan-rise">

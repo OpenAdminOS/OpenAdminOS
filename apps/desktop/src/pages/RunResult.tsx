@@ -40,7 +40,7 @@ import {
   StatusDot,
   type MenuEntry,
 } from "../components/ui";
-import { ORGANIZATION_COPY, RERUN_COPY, userFacingErrorReason } from "../copy";
+import { ORGANIZATION_COPY, RERUN_COPY, pairedInferenceCopy, userFacingErrorReason } from "../copy";
 import { Modal, ModalHeader } from "../components/Modal";
 import { createPendingIntent } from "../setup/pending-intent";
 import { useSetupFlow } from "../setup/SetupFlowContext";
@@ -127,7 +127,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
     activeTenant: runTenant,
     model: run.model,
   });
-  const runTrust = derivedTrust;
+  const runTrust = run.providerId === "machines" ? { ...derivedTrust, detail: pairedInferenceCopy(runProvider) } : derivedTrust;
   const displayName = agent
     ? formatAgentDisplayName(agent)
     : agentNameForRun(run, state.installedAgents);

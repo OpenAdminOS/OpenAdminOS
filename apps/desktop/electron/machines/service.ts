@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os";
 import { createServer as createTlsServer, type TlsOptions, type TLSSocket } from "node:tls";
 
 import type { MachineHello, MachinePairingToken, MachineRecord, MachinesStatus } from "@openadminos/agent-sdk";
+import { MACHINE_SHARING_BLOCKED } from "@openadminos/agent-sdk";
 import {
   encodeMachineToken, MACHINE_PING_INTERVAL_MS, MACHINE_PING_MISSES, MACHINE_TOKEN_LIFETIME_MS,
   machineFailureCopy, machineHealth, parseMachineToken, validMachineHost, validMachineSecret,
@@ -13,6 +14,7 @@ import {
 
 import { validPairId } from "./config.js";
 import type { MachineIdentity } from "./identity.js";
+import { LLAMA_INSTALL_TIMEOUT_MS, LlamaDownloadDisabledError } from "./llama-release.js";
 import { isModelServer, localHardware, MODEL_TARGETS, parseHello, type TunnelTarget } from "./protocol.js";
 import {
   connectMachine, LINK_ERROR, listen, MACHINE_ALPN, MachineLinkError, PAIRING_ALPN, peerFingerprint,
@@ -24,7 +26,6 @@ const LOOPBACK = "127.0.0.1";
 const HEARTBEAT_TIMEOUT_MS = MACHINE_PING_INTERVAL_MS * MACHINE_PING_MISSES;
 const TOKEN_FAILURE = machineFailureCopy({ kind: "token-expired" });
 const PAIR_FAILURE = "The pairing secret was refused. Copy a new token from Share this machine, then try again.";
-const SHARING_BLOCKED = "Your organization's policy blocks sharing this machine. Ask IT to change the policy before turning on sharing.";
 const MAX_CONNECTIONS = 64;
 const MAX_RECORDS = 64;
 const REVOCATION_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -48,14 +49,17 @@ interface MachineHost {
   load(): Promise<MachinesConfig>;
   save(config: MachinesConfig): Promise<void>;
   identity(): Promise<MachineIdentity>;
-  hello(): Promise<MachineHello>;
+  hello(localAddress?: string): Promise<MachineHello>;
   sharingAllowed(): boolean;
   now?(): number;
   port?: number;
   socketTimeoutMs?: number;
   resolveBindHost?(host: string): Promise<string>;
-  // Reserved for a future RPC server started and owned by this app.
+  startRpc?(): Promise<void>;
   rpcPort?(): number | undefined;
+  stopRpc?(): void;
+  workerOffline?(id: string, name: string): void;
+  workersChanged?(): void;
 }
 
 interface PairingState {
@@ -105,6 +109,7 @@ export class MachinesService {
   private readonly accepted = new Map<Socket, string | undefined>();
   private readonly outgoing = new Map<string, AbortController>();
   private readonly workerControls = new Map<string, TLSSocket>();
+  private rpcOwner?: { control: TLSSocket; sockets: Set<TLSSocket> };
   private readonly live = new Map<string, Partial<MachineRecord>>();
   private readonly tunnels = new Map<string, Map<TunnelTarget, ActiveTunnel>>();
 
@@ -196,7 +201,7 @@ export class MachinesService {
   async enable(host: string): Promise<MachinesStatus> {
     await this.start();
     await this.exclusive(async () => {
-      if (!this.host.sharingAllowed()) throw new Error(SHARING_BLOCKED);
+      if (!this.host.sharingAllowed()) throw new Error(MACHINE_SHARING_BLOCKED);
       if (!validMachineHost(host)) throw new Error("Enter a local network address or hostname, then try again.");
       if (this.listener && this.config.share?.host === host) return;
       if (this.listener) throw new Error("Turn off Share this machine before changing its network address.");
@@ -230,7 +235,7 @@ export class MachinesService {
     await this.start();
     return this.exclusive(async () => {
       const now = this.now();
-      if (!this.host.sharingAllowed()) throw new Error(SHARING_BLOCKED);
+      if (!this.host.sharingAllowed()) throw new Error(MACHINE_SHARING_BLOCKED);
       const share = this.config.share;
       if (!this.listener || !share) throw new Error("Turn on Share this machine before creating a pairing token.");
       if (this.config.peers.some(peer => peer.role === "coordinator")) {
@@ -339,11 +344,13 @@ export class MachinesService {
       throw new Error("The pairing removal could not be saved. Check that the app data folder is writable, then try again.");
     }
     this.outgoing.get(peer.id)?.abort();
+    if (peer.role === "worker") this.host.workerOffline?.(peer.id, this.live.get(peer.id)?.name ?? peer.name);
     this.live.delete(peer.id);
     for (const [socket, id] of this.accepted) {
       if (id === peer.id && socket !== except) socket.destroy();
     }
     this.closeTunnels(peer.id);
+    if (peer.role === "worker") this.host.workersChanged?.();
   }
 
   private async openListener({ host, port }: ShareConfig): Promise<number> {
@@ -413,6 +420,7 @@ export class MachinesService {
     this.enrolled = undefined;
     this.tlsOptions = undefined;
     this.listeningPort = null;
+    this.releaseRpc();
     for (const socket of this.accepted.keys()) socket.destroy();
   }
 
@@ -484,7 +492,7 @@ export class MachinesService {
     }
     token.inFlight = true;
     try {
-      const local = await this.host.hello();
+      const local = await this.host.hello(socket.localAddress);
       await this.exclusive(async () => {
         if (this.token !== token || token.expires <= this.now() || socket.destroyed ||
             !this.host.sharingAllowed() || this.config.peers.length >= MAX_RECORDS || this.addingFingerprint === fingerprint ||
@@ -512,13 +520,21 @@ export class MachinesService {
   }
 
   private markOnline(peer: MachineRecord, hello: MachineHello, rttMs?: number): void {
+    const previous = this.live.get(peer.id);
     this.live.set(peer.id, { status: "online", name: hello.name, hello, rttMs, lastSeen: new Date(this.now()).toISOString() });
+    if (peer.role === "worker" && (previous?.status !== "online" || previous.name !== hello.name ||
+        previous.hello?.readyServers.join(",") !== hello.readyServers.join(","))) this.host.workersChanged?.();
   }
 
   private markOffline(id: string, error?: string): void {
-    if (!this.config.peers.some(peer => peer.id === id)) return;
+    const peer = this.config.peers.find(peer => peer.id === id);
+    if (!peer) return;
     const previous = this.live.get(id);
     this.live.set(id, { ...previous, status: "offline", rttMs: undefined, error });
+    if (peer.role === "worker" && previous?.status === "online") {
+      this.host.workerOffline?.(id, previous.name ?? peer.name);
+      this.host.workersChanged?.();
+    }
   }
 
   private async servePeer(socket: TLSSocket, peer: SavedPeer): Promise<void> {
@@ -534,7 +550,7 @@ export class MachinesService {
       return;
     }
     if (frame.type === "tunnel") {
-      await this.serveTunnel(socket, frame.target);
+      await this.serveTunnel(socket, frame.target, peer.id);
       return;
     }
     if (frame.type !== "hello") {
@@ -542,13 +558,18 @@ export class MachinesService {
       return;
     }
     const remote = parseHello(frame.hello);
-    let local = await this.host.hello();
+    let local = await this.host.hello(socket.localAddress);
     if (socket.destroyed) return;
-    this.workerControls.get(peer.id)?.destroy();
+    const previous = this.workerControls.get(peer.id);
+    if (previous) {
+      if (this.rpcOwner?.control === previous) this.releaseRpc();
+      previous.destroy();
+    }
     this.workerControls.set(peer.id, socket);
     socket.once("close", () => {
       if (this.workerControls.get(peer.id) !== socket) return;
       this.workerControls.delete(peer.id);
+      if (this.rpcOwner?.control === socket) this.releaseRpc();
       this.markOffline(peer.id);
     });
     this.markOnline(peer, remote);
@@ -568,7 +589,7 @@ export class MachinesService {
       // Keep the probe out of the round-trip measurement and bound its frequency.
       if (performance.now() >= nextProbe) {
         nextProbe = performance.now() + MACHINE_PING_INTERVAL_MS;
-        void this.host.hello().then(hello => { local = hello; }).catch(() => socket.destroy());
+        void this.host.hello(socket.localAddress).then(hello => { local = hello; }).catch(() => socket.destroy());
       }
     }
   }
@@ -648,12 +669,52 @@ export class MachinesService {
     }
   }
 
-  private async serveTunnel(remote: TLSSocket, target: unknown): Promise<void> {
-    const port = isModelServer(target) ? MODEL_TARGETS[target].port : target === "rpc" ? this.host.rpcPort?.() : undefined;
+  private releaseRpc(): void {
+    const owner = this.rpcOwner;
+    if (!owner) return;
+    this.rpcOwner = undefined;
+    for (const socket of owner.sockets) socket.destroy();
+    this.host.stopRpc?.();
+  }
+
+  private async rpcTunnelPort(remote: TLSSocket, id: string): Promise<number | undefined> {
+    const control = this.workerControls.get(id);
+    if (!control || control.destroyed || !this.host.startRpc || !this.host.rpcPort) return undefined;
+    if (this.rpcOwner && this.rpcOwner.control !== control) return undefined;
+    const owner = this.rpcOwner ??= { control, sockets: new Set() };
+    owner.sockets.add(remote);
+    remote.setTimeout(LLAMA_INSTALL_TIMEOUT_MS + 35_000);
+    const release = () => {
+      owner.sockets.delete(remote);
+      if (this.rpcOwner === owner && owner.sockets.size === 0) this.releaseRpc();
+    };
+    remote.once("close", release);
+    try {
+      await this.host.startRpc();
+      if (remote.destroyed || this.rpcOwner !== owner || control.destroyed) return undefined;
+      return this.host.rpcPort();
+    } catch (error) {
+      release();
+      if (error instanceof LlamaDownloadDisabledError) throw error;
+      return undefined;
+    }
+  }
+
+  private async serveTunnel(remote: TLSSocket, target: unknown, id: string): Promise<void> {
+    let port: number | undefined;
+    try {
+      port = isModelServer(target) ? MODEL_TARGETS[target].port
+        : target === "rpc" ? await this.rpcTunnelPort(remote, id) : undefined;
+    } catch (error) {
+      if (!(error instanceof LlamaDownloadDisabledError)) throw error;
+      endWithFrame(remote, '{"type":"llama-download-disabled"}\n');
+      return;
+    }
     if (!port) {
       endWithFrame(remote, '{"type":"target-refused"}\n');
       return;
     }
+    remote.setTimeout(this.host.socketTimeoutMs ?? SOCKET_TIMEOUT_MS);
     const local = createConnection({ host: LOOPBACK, port, allowHalfOpen: true });
     local.on("error", () => local.destroy());
     remote.once("close", () => { if (!remote.readableEnded) local.destroy(); });
@@ -673,7 +734,7 @@ export class MachinesService {
     pipeTunnel(local, remote);
   }
 
-  async openTunnel(id: string, target: TunnelTarget): Promise<{ port: number; close(): void }> {
+  async openTunnel(id: string, target: TunnelTarget, onTunnelFailure?: (phase: "connect" | "disconnect", reason?: "llama-download-disabled") => void): Promise<{ port: number; close(): void }> {
     await this.start();
     return this.exclusive(async () => {
       const peer = this.config.peers.find(entry => entry.id === id && entry.role === "worker");
@@ -690,12 +751,26 @@ export class MachinesService {
         }
       }
       const sockets = new Set<Socket>();
+      const connectedRpc = new Set<Socket>();
       const server = createServer({ allowHalfOpen: true }, local => {
         local.pause();
         sockets.add(local);
         local.once("close", () => sockets.delete(local));
         local.on("error", () => local.destroy());
-        void this.connectTunnel(peer, target, local, sockets).catch(() => local.destroy());
+        const connected = (remote: TLSSocket) => {
+          if (target !== "rpc") return;
+          connectedRpc.add(remote);
+          remote.once("close", () => {
+            connectedRpc.delete(remote);
+            if (server.listening && connectedRpc.size === 0) onTunnelFailure?.("disconnect");
+          });
+        };
+        void this.connectTunnel(peer, target, local, sockets, connected).catch(error => {
+          if (!local.destroyed && server.listening) {
+            onTunnelFailure?.("connect", error instanceof LlamaDownloadDisabledError ? "llama-download-disabled" : undefined);
+          }
+          local.destroy();
+        });
       });
       server.maxConnections = MAX_CONNECTIONS;
       const tunnel = { server, sockets };
@@ -713,7 +788,9 @@ export class MachinesService {
     });
   }
 
-  private async connectTunnel(peer: MachineRecord, target: TunnelTarget, local: Socket, sockets: Set<Socket>): Promise<void> {
+  private async connectTunnel(
+    peer: MachineRecord, target: TunnelTarget, local: Socket, sockets: Set<Socket>, connected: (remote: TLSSocket) => void,
+  ): Promise<void> {
     const abort = new AbortController();
     const cancel = () => abort.abort();
     local.once("close", cancel);
@@ -722,9 +799,12 @@ export class MachinesService {
     remote.once("close", () => sockets.delete(remote));
     try {
       writeFrame(remote, { type: "tunnel", id: peer.id, target });
-      const response = await readFrame(remote);
+      if (target === "rpc") remote.setTimeout(0);
+      const response = await readFrame(remote, target === "rpc" ? LLAMA_INSTALL_TIMEOUT_MS + 35_000 : SOCKET_TIMEOUT_MS);
+      if (target === "rpc" && response.type === "llama-download-disabled") throw new LlamaDownloadDisabledError();
       if (response.type !== "tunnel-ready" || local.destroyed) throw new Error(LINK_ERROR);
       remote.setTimeout(0);
+      connected(remote);
       pipeTunnel(local, remote);
       // The TLS connection is now owned by the two stream lifecycles.
       local.off("close", cancel);

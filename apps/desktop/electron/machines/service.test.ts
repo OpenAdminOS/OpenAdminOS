@@ -10,10 +10,18 @@ import { encodeMachineToken, MACHINE_TOKEN_LIFETIME_MS, parseMachineToken } from
 
 import { sanitizeMachinesConfig } from "./config.js";
 import { createMachineIdentity, loadMachineIdentity } from "./identity.js";
+import { LlamaDownloadDisabledError } from "./llama-release.js";
 import { MachinesService, type MachinesConfig } from "./service.js";
 import { connectMachine, listen, MACHINE_ALPN, PAIRING_ALPN, readFrame, writeFrame } from "./transport.js";
 
-function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; socketTimeoutMs?: number; config?: MachinesConfig } = {}) {
+function machine(name: string, opts: {
+  rpc?: number;
+  allowed?: () => boolean;
+  startRpc?: () => Promise<void>;
+  stopRpc?: () => void;
+  socketTimeoutMs?: number;
+  config?: MachinesConfig;
+} = {}) {
   const identity = createMachineIdentity();
   let time = Date.now();
   let saved = JSON.stringify(opts.config ?? { peers: [], revoked: [] });
@@ -28,6 +36,7 @@ function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; so
     identity: async () => identity, hello: async () => hello,
     sharingAllowed: opts.allowed ?? (() => true), port: 0, socketTimeoutMs: opts.socketTimeoutMs,
     now: () => time, rpcPort: () => opts.rpc,
+    ...(opts.rpc ? { startRpc: opts.startRpc ?? (async () => undefined), stopRpc: opts.stopRpc } : {}),
   });
   return {
     service, identity, hello,
@@ -116,6 +125,27 @@ test("TLS worker gates application traffic by pin and tokens are single use, exp
   await assert.rejects(coordinator.add(replacement.token), /Too many pairing attempts/);
 });
 
+test("the paired worker returns a download refusal to the coordinator", { timeout: 12_000 }, async t => {
+  const worker = machine("worker", {
+    rpc: 1,
+    startRpc: async () => { throw new LlamaDownloadDisabledError(); },
+  }).service();
+  const coordinator = machine("coordinator").service();
+  t.after(() => { worker.stop(); coordinator.stop(); });
+  await worker.enable("127.0.0.1");
+  const record = await coordinator.add((await worker.issueToken()).token);
+  await until(async () => (await coordinator.list())[0]?.status === "online");
+
+  let refusal: string | undefined;
+  const tunnel = await coordinator.openTunnel(record.id, "rpc", (phase, reason) => {
+    if (phase === "connect") refusal = reason ?? "unknown";
+  });
+  const local = createConnection({ port: tunnel.port, host: "127.0.0.1" });
+  t.after(() => local.destroy());
+  await until(async () => refusal !== undefined);
+  assert.equal(refusal, "llama-download-disabled");
+});
+
 test("the worker releases idle and terminal TLS connections with an open peer write half", { timeout: 4_000 }, async t => {
   const worker = machine("worker", { socketTimeoutMs: 200 }).service();
   t.after(() => worker.stop());
@@ -142,15 +172,18 @@ test("the worker releases idle and terminal TLS connections with an open peer wr
 });
 
 test("loopback tunnel forwards bytes, closes on revocation and preserves peer records on restart", { timeout: 18_000 }, async t => {
-  // Use the reserved RPC slot with an app-owned ephemeral port to avoid a fixed-port dependency.
+  // Use an app-owned ephemeral stand-in for the lazily launched RPC child.
+  let connected = 0;
   const endpoint = createServer({ allowHalfOpen: true }, socket => {
+    connected++;
     let chunks = "";
     socket.on("data", chunk => { chunks += chunk.toString(); });
     socket.on("end", () => socket.end(`echo ${chunks}`));
   });
   t.after(() => { endpoint.close(); });
   const rpc = await listen(endpoint, "127.0.0.1", 0);
-  const workerHost = machine("worker", { rpc });
+  let stopped = 0;
+  const workerHost = machine("worker", { rpc, stopRpc: () => { stopped++; } });
   const worker = workerHost.service();
   const coordinatorHost = machine("coordinator");
   const coordinator = coordinatorHost.service();
@@ -177,6 +210,7 @@ test("loopback tunnel forwards bytes, closes on revocation and preserves peer re
   const chunks: Buffer[] = [];
   for await (const chunk of local) chunks.push(chunk);
   assert.equal(Buffer.concat(chunks).toString(), "echo local model bytes");
+  await until(async () => stopped === 1);
 
   const revokedStream = createConnection({ port: tunnel.port, host: "127.0.0.1" });
   t.after(() => revokedStream.destroy());
@@ -188,8 +222,10 @@ test("loopback tunnel forwards bytes, closes on revocation and preserves peer re
     });
   });
   revokedStream.write("more bytes");
+  await until(async () => connected === 2);
   await restartedWorker.remove(record.id);
   await streamClosed;
+  await until(async () => stopped === 2);
   await until(async () => (await restarted.list()).length === 0);
   await assert.rejects(restarted.openTunnel(record.id, "rpc"), /not paired/);
   const refused = createConnection({ port: tunnel.port, host: "127.0.0.1" });

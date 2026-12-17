@@ -83,6 +83,8 @@ export interface OpenAiCompatibleModel {
 }
 
 export interface OpenAiCompatibleProviderOptions {
+  /** Optional direct transport for all requests to a paired machine. */
+  fetchImpl?: typeof fetch;
   /** Optional direct transport for image-bearing requests to the on-device server. */
   imageFetch?: typeof fetch;
   endpoint?: string;
@@ -161,8 +163,9 @@ export function createOpenAiCompatibleLlm(
   const readModelList = async (signal: AbortSignal, callerSignal: AbortSignal | undefined, imageCatalog = false) => {
     let response: Response;
     try {
-      response = imageCatalog && options.imageFetch
-        ? await options.imageFetch(modelsUrl, { signal, redirect: "error" })
+      const send = options.fetchImpl ?? (imageCatalog ? options.imageFetch : undefined);
+      response = send
+        ? await send(modelsUrl, { signal, redirect: "error" })
         : await fetchLocal(modelsUrl, { signal });
     } catch (error) {
       throw requestError(error, modelsUrl, callerSignal);
@@ -255,7 +258,7 @@ export function createOpenAiCompatibleLlm(
       }
 
       const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
-      const send = images ? options.imageFetch ?? fetch : fetch;
+      const send = options.fetchImpl ?? (images ? options.imageFetch : undefined) ?? fetch;
       let response: Response;
       try {
         await ensureListed(model, Boolean(images), controller.signal, opts.signal);
@@ -313,7 +316,7 @@ export function createOpenAiCompatibleLlm(
       }
 
       const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
-      const send = images ? options.imageFetch ?? fetch : fetch;
+      const send = options.fetchImpl ?? (images ? options.imageFetch : undefined) ?? fetch;
       let response: Response;
       try {
         await ensureListed(model, Boolean(images), controller.signal, opts.signal);
