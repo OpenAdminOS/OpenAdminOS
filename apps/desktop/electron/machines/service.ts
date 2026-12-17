@@ -683,6 +683,7 @@ export class MachinesService {
     if (this.rpcOwner && this.rpcOwner.control !== control) return undefined;
     const owner = this.rpcOwner ??= { control, sockets: new Set() };
     owner.sockets.add(remote);
+    remote.setTimeout(LLAMA_INSTALL_TIMEOUT_MS + 35_000);
     const release = () => {
       owner.sockets.delete(remote);
       if (this.rpcOwner === owner && owner.sockets.size === 0) this.releaseRpc();
@@ -706,13 +707,14 @@ export class MachinesService {
         : target === "rpc" ? await this.rpcTunnelPort(remote, id) : undefined;
     } catch (error) {
       if (!(error instanceof LlamaDownloadDisabledError)) throw error;
-      remote.end('{"type":"llama-download-disabled"}\n');
+      endWithFrame(remote, '{"type":"llama-download-disabled"}\n');
       return;
     }
     if (!port) {
       endWithFrame(remote, '{"type":"target-refused"}\n');
       return;
     }
+    remote.setTimeout(this.host.socketTimeoutMs ?? SOCKET_TIMEOUT_MS);
     const local = createConnection({ host: LOOPBACK, port, allowHalfOpen: true });
     local.on("error", () => local.destroy());
     remote.once("close", () => { if (!remote.readableEnded) local.destroy(); });
