@@ -43,8 +43,6 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
 
-- Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
-
 - Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
 
 - Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.

@@ -373,7 +373,6 @@ working directories, and the Vercel postbuild mirror must expose traced
 `web/content` Markdown files, `web/public` images, and missing website
 `node_modules` packages at repository-root paths.
 
-
 The IndexNow key lives in `web/public/<key>.txt` and is served at the
 canonical site's root. After a successful Vercel Production deployment, the
 IndexNow workflow compares the deployed commit with its first parent and
