@@ -33,7 +33,7 @@ npm run build:macos-mcp-helper -w @openadminos/desktop
 node scripts/live-check-desktop-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
 ```
 
-Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 60 seconds to respond to each prompt and 60 seconds for the expected event.
+Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 120 seconds to respond to each prompt and 120 seconds for the expected event.
 
 | Prompt | Expected result |
 | --- | --- |
