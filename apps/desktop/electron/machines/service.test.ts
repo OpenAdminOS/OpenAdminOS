@@ -14,10 +14,17 @@ import { LlamaDownloadDisabledError } from "./llama-release.js";
 import { MachinesService, type MachinesConfig } from "./service.js";
 import { connectMachine, listen, MACHINE_ALPN, PAIRING_ALPN, readFrame, writeFrame } from "./transport.js";
 
-function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; startRpc?: () => Promise<void>; stopRpc?: () => void } = {}) {
+function machine(name: string, opts: {
+  rpc?: number;
+  allowed?: () => boolean;
+  startRpc?: () => Promise<void>;
+  stopRpc?: () => void;
+  socketTimeoutMs?: number;
+  config?: MachinesConfig;
+} = {}) {
   const identity = createMachineIdentity();
   let time = Date.now();
-  let saved = JSON.stringify({ peers: [], revoked: [] });
+  let saved = JSON.stringify(opts.config ?? { peers: [], revoked: [] });
   const hello: MachineHello = {
     name, os: "test", appVersion: "0.8.1", llamaBuild: null,
     hardware: { totalMemoryBytes: 16 * 1024 ** 3, unifiedMemory: false, gpus: [] },
@@ -27,7 +34,7 @@ function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; st
     load: async () => sanitizeMachinesConfig(JSON.parse(saved)),
     save: async next => { saved = JSON.stringify(next); },
     identity: async () => identity, hello: async () => hello,
-    sharingAllowed: opts.allowed ?? (() => true), port: 0,
+    sharingAllowed: opts.allowed ?? (() => true), port: 0, socketTimeoutMs: opts.socketTimeoutMs,
     now: () => time, rpcPort: () => opts.rpc,
     ...(opts.rpc ? { startRpc: opts.startRpc ?? (async () => undefined), stopRpc: opts.stopRpc } : {}),
   });
@@ -139,6 +146,31 @@ test("the paired worker returns a download refusal to the coordinator", { timeou
   assert.equal(refusal, "llama-download-disabled");
 });
 
+test("the worker releases idle and terminal TLS connections with an open peer write half", { timeout: 4_000 }, async t => {
+  const worker = machine("worker", { socketTimeoutMs: 200 }).service();
+  t.after(() => worker.stop());
+  await worker.enable("127.0.0.1");
+  const { token } = await worker.issueToken();
+  const address = parseMachineToken(token);
+  const identity = createMachineIdentity();
+
+  const idle = await connectMachine(address, identity, PAIRING_ALPN);
+  t.after(() => idle.destroy());
+  assert.equal(idle.allowHalfOpen, true);
+  idle.resume();
+  await once(idle, "end");
+  assert.equal(idle.writableEnded, false);
+
+  const rejected = await connectMachine(address, identity, PAIRING_ALPN);
+  t.after(() => rejected.destroy());
+  writeFrame(rejected, { type: "pair", secret: Buffer.alloc(16, 1).toString("base64url") });
+  assert.equal((await readFrame(rejected)).type, "secret-refused");
+  assert.equal(rejected.writableEnded, false);
+  await until(() => new Promise((resolve, reject) => {
+    worker["listener"]!.getConnections((error, count) => error ? reject(error) : resolve(count === 0));
+  }));
+});
+
 test("loopback tunnel forwards bytes, closes on revocation and preserves peer records on restart", { timeout: 18_000 }, async t => {
   // Use an app-owned ephemeral stand-in for the lazily launched RPC child.
   let connected = 0;
@@ -246,4 +278,21 @@ test("expired revocations are removed from storage and their certificates are no
       socket.destroy();
     }
   }, /did not answer/);
+});
+
+
+test("startup timestamps legacy revocations and the heartbeat prunes them at expiry", { timeout: 10_000 }, async t => {
+  const revoked: MachinesConfig["revoked"][number] = {
+    id: "00000000-0000-0000-0000-000000000001", name: "worker", host: "127.0.0.1",
+    port: 8093, role: "worker", certificateFingerprint: "ab".repeat(32),
+    pairedAt: "2026-12-17T00:00:00.000Z", lastSeen: null, status: "offline",
+  };
+  const host = machine("coordinator", { config: { peers: [], revoked: [revoked] } });
+  const service = host.service();
+  t.after(() => service.stop());
+  await service.start();
+  const timestamp = host.savedConfig().revoked[0]?.revokedAt;
+  assert.equal(typeof timestamp, "number");
+  host.advance(30 * 24 * 60 * 60_000);
+  await until(async () => host.savedConfig().revoked.length === 0);
 });

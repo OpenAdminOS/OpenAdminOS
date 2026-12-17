@@ -18,6 +18,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { useAppState } from "../state";
+import { pairedInferenceCopy } from "../copy/trust";
 import { Button } from "../components/Button";
 import {
   resolveProviderDefaultModel,
@@ -197,21 +198,22 @@ export function Nova({
     state.activeModelByProviderId,
   ).model;
   const reasoning = providerForModel(reasoningEndpoint, reasoningModel);
-  const hostedReasoningDisclosure = reasoning && !reasoning.isLocal
+  const reasoningDisclosure = reasoning?.id === "machines" ? pairedInferenceCopy(reasoning)
+    : reasoning && !reasoning.isLocal
     ? state.activeTenantId
       ? `Your question and relevant tenant context go to ${reasoning.name} for reasoning.`
       : `Your question, recent turns and documentation passages go to ${reasoning.name} for reasoning.`
     : "";
-  const publicHostedDisclosure = ["Audio and Nova’s instructions go to OpenAI.", hostedReasoningDisclosure, "No organization data is shared."].filter(Boolean).join(" ");
+  const publicHostedDisclosure = ["Audio and Nova’s instructions go to OpenAI.", reasoningDisclosure, "No organization data is shared."].filter(Boolean).join(" ");
   const trustDisclosure = mode === "openai"
     ? state.activeTenantId
-      ? ["Hosted voice · Audio, relevant tenant context, public web searches, Nova instructions and confirmed notes go to OpenAI.", hostedReasoningDisclosure].filter(Boolean).join(" ")
+      ? ["Hosted voice · Audio, relevant tenant context, public web searches, Nova instructions and confirmed notes go to OpenAI.", reasoningDisclosure].filter(Boolean).join(" ")
       : `Hosted voice · ${publicHostedDisclosure}`
     : [localSpeech?.source === "servers"
       ? "Local voice · audio goes to your loopback services."
-      : "Local voice · audio stays on this device.", hostedReasoningDisclosure].filter(Boolean).join(" ");
+      : "Local voice · audio stays on this device.", reasoningDisclosure].filter(Boolean).join(" ");
   const consentDisclosure = state.activeTenantId
-    ? `Allow audio, relevant tenant context and public web research queries to the selected hosted providers for this session. Your Nova instructions and this organization's confirmed notes, when set, go to OpenAI too. ${hostedReasoningDisclosure}`.trim()
+    ? `Allow audio, relevant tenant context and public web research queries to the selected hosted providers for this session. Your Nova instructions and this organization's confirmed notes, when set, go to OpenAI too. ${reasoningDisclosure}`.trim()
     : `Allow hosted processing for this session. ${publicHostedDisclosure}`;
   const reasoningReady =
     reasoning?.status === "connected" &&
