@@ -51,8 +51,8 @@ try {
   // The landing set renders a 2560 x 1600 window, so it must run on the Xvfb
   // display with room for the window frame (xvfb-run -s "-screen 0 2880x1800x24").
   // Force X11 so a Wayland session cannot clamp it to its own screen size.
-  if ((landing || redaction || rbac || deviceControl || modelFit) && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
-  if ((redaction || rbac || deviceControl || modelFit) && process.platform === "linux") electronArgs.push("--disable-gpu");
+  if ((landing || redaction || rbac || deviceControl || modelFit || machines) && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
+  if ((redaction || rbac || deviceControl || modelFit || machines) && process.platform === "linux") electronArgs.push("--disable-gpu");
   electron = spawn(createRequire(import.meta.url)("electron"), electronArgs, {
     cwd: root,
     env: {
