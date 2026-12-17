@@ -1,7 +1,7 @@
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
-import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isRemoteBackedModel, providerForModel, resolveRunModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -87,7 +87,7 @@ import {
 import { csvCell } from "../shared/csv";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
-import { ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
+import { FirstRunChatActions, ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
 import { isProviderReady } from "../shared/provider-detection";
 import {
   chatSendReducer,
@@ -106,6 +106,7 @@ import { MODEL_FIT_RESEND, modelFitChoices, type ModelFitChoice } from "../share
 import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { currentReturnTo, useSetupFlow } from "../setup/SetupFlowContext";
 import { Badge, DataTable, IconButton, Menu, SegmentedControl } from "../components/ui";
+import { DeviceControlIntro, DeviceControlReviews } from "../components/chat/DeviceControlCards";
 import { AnswerBody, FollowUpChip, SourceList, StepSkeleton, StepSummary, StepTimeline } from "../components/chat/ChatSteps";
 import { MultiTenantTile, TenantTile } from "../components/TenantTile";
 import { openNovaPanel } from "../shared/nova-panel";
@@ -235,7 +236,6 @@ function IntuneChatContent() {
   } = useParams<{ conversationId?: string; workspaceId?: string }>();
   const {
     state,
-    startRun,
     refresh,
     loading,
     setActiveProvider,
@@ -284,7 +284,6 @@ function IntuneChatContent() {
       setError(caught instanceof Error ? caught.message : String(caught)),
     );
   };
-  const [runningAgentSlug, setRunningAgentSlug] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chatProgress, setChatProgress] = useState<ChatProgressState | null>(null);
   const [progressAssistantMessageId, setProgressAssistantMessageId] = useState<string | null>(null);
@@ -713,11 +712,26 @@ function IntuneChatContent() {
         ? conversationIdOverride
         : activeConversationId;
     const requestedAgentMatch = matchComposerAgent(content, state.installedAgents);
+    if (requestedAgentMatch?.extraInstructions) {
+      writeChatDraft(targetConversationId, content);
+      setInput(content);
+      setError(null);
+      setNotice(
+        `${formatAgentDisplayName(requestedAgentMatch.agent)} runs without extra instructions. Remove the text after the agent name and send again, or send the text as a normal chat message.`,
+      );
+      return;
+    }
+    if (requestedAgentMatch) {
+      const requestedAgent = requestedAgentMatch.agent;
+      clearChatDraft(targetConversationId);
+      setInput("");
+      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
+      return;
+    }
     // With a tenant the setup flow gates the send as before. With nothing
-    // connected, a question needs only a model; agents and multi-tenant
-    // questions still need a tenant.
+    // connected, a question needs only a model unless it spans organizations.
     const needsTenantSetup =
-      Boolean(activeTenant) || Boolean(requestedAgentMatch) || shouldUseMultiTenantFlow(content, scopeMode);
+      Boolean(activeTenant) || shouldUseMultiTenantFlow(content, scopeMode);
     if (
       needsTenantSetup &&
       !requireTenantAndProvider(
@@ -737,43 +751,6 @@ function IntuneChatContent() {
       setInput(content);
       setError(null);
       setNotice(FIRST_RUN_CHAT_COPY.noModelSendNotice);
-      return;
-    }
-    if (requestedAgentMatch?.extraInstructions) {
-      writeChatDraft(targetConversationId, content);
-      setInput(content);
-      setError(null);
-      setNotice(
-        `${formatAgentDisplayName(requestedAgentMatch.agent)} runs without extra instructions. Remove the text after the agent name and send again, or send the text as a normal chat message.`,
-      );
-      return;
-    }
-    if (requestedAgentMatch) {
-      const requestedAgent = requestedAgentMatch.agent;
-      clearChatDraft(targetConversationId);
-      setInput("");
-      const model = resolveRunModel({
-        provider: endpoint,
-        preferredModel: requestedAgent.preferredModel,
-        activeModelByProviderId: state.activeModelByProviderId,
-      }).model;
-      if (requestedAgent.mode === "write" || (endpoint?.id === "ollama" && isRemoteBackedModel(endpoint, model))) {
-        navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
-        return;
-      }
-      setRunningAgentSlug(requestedAgent.slug);
-      setError(null);
-      setNotice(null);
-      try {
-        const run = await startRun(requestedAgent.slug);
-        await refresh();
-        navigate(`/runs/${run.id}`);
-      } catch (caught) {
-        setInput(content);
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        setRunningAgentSlug(null);
-      }
       return;
     }
     if (shouldUseMultiTenantFlow(content, scopeMode)) {
@@ -1633,58 +1610,10 @@ function IntuneChatContent() {
     }
   };
 
-  const handleRunAgent = async (
-    slug: string,
-    conversationId: string,
-    messageId: string,
-    dryRun = false,
-  ) => {
-    if (
-      !requireTenantAndProvider(
-        createPendingIntent({
-          kind: "agent-run",
-          slug,
-          ...(dryRun ? { dryRun: true } : {}),
-          returnTo: currentReturnTo(location.pathname, location.search),
-        }),
-      )
-    ) {
-      return;
-    }
-    const matchedAgent = state.installedAgents.find((agent) => agent.slug === slug);
-    if (matchedAgent?.mode === "write") {
-      navigate(`/agents/${encodeURIComponent(slug)}/confirm`, dryRun ? {
-        state: {
-          resumePendingIntent: createPendingIntent({
-            kind: "agent-run", slug, dryRun: true,
-            returnTo: currentReturnTo(location.pathname, location.search),
-          }),
-        },
-      } : undefined);
-      return;
-    }
-    setRunningAgentSlug(slug);
-    setError(null);
-    setNotice(null);
-    try {
-      const run = await startRun(slug, {
-        ...(dryRun ? { dryRun: true } : {}),
-        source: {
-          type: "intune-chat",
-          conversationId,
-          messageId,
-        },
-      });
-      if (window.openAdminOS) {
-        setMessages(await window.openAdminOS.getIntuneChatMessages(conversationId));
-      }
-      await refresh();
-      navigate(`/runs/${run.id}`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setRunningAgentSlug(null);
-    }
+  const handleRunAgent = (slug: string, conversationId: string, messageId: string, dryRun = false) => {
+    navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
+      state: { runChoice: { dryRun, source: { type: "intune-chat", conversationId, messageId } } },
+    });
   };
 
   const handleEditPrompt = (message: IntuneChatMessage) => {
@@ -2247,6 +2176,7 @@ function IntuneChatContent() {
             {!activeTenant && modelReady ? (
               <NoTenantChatHome state={state} disabled={sending} onAsk={(question) => void handleSend(question, null)} />
             ) : null}
+            <FirstRunChatActions />
             {!activeTenant ? null : (
             <div className="mt-5 space-y-1.5">
             {starterGroups.map((group) => (
@@ -2409,7 +2339,6 @@ function IntuneChatContent() {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
-                          runningAgentSlug={runningAgentSlug}
                           onRun={(slug, dryRun) => void handleRunAgent(slug, message.conversationId, message.id, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
@@ -2444,6 +2373,7 @@ function IntuneChatContent() {
                 ) : null}
               </div>
             )}
+            {activeConversation ? <DeviceControlReviews key={activeConversation.id} conversationId={activeConversation.id} /> : null}
             <div ref={messagesEndRef} />
           </div>
         </div>
@@ -2481,6 +2411,7 @@ function IntuneChatContent() {
               onDismissError={() => setError(null)}
               onDismissNotice={() => setNotice(null)}
             />
+            {activeConversation && state.deviceControlToolsOffered ? <DeviceControlIntro /> : null}
             {renderComposer("docked")}
           </div>
         </div>
@@ -2647,7 +2578,7 @@ function ChatComposer({
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
+    if (value) textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
   }, [textareaRef, value]);
 
   useEffect(() => {
@@ -3035,14 +2966,14 @@ function ComposerModelPopover({
   }, []);
 
   return (
-    <details ref={detailsRef} className="group relative" onToggle={() => placeMenu()}>
+    <details ref={detailsRef} className="group relative min-w-0" onToggle={() => placeMenu()}>
       <summary
         aria-label={`Model: ${activeLabel ?? activeProvider?.name ?? "No model"}`}
         aria-disabled={disabled}
         onClick={(event) => {
           if (disabled) event.preventDefault();
         }}
-        className={`flex h-8 max-w-[240px] cursor-pointer list-none items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${disabled ? "pointer-events-none opacity-50" : ""}`}
+        className={`flex h-8 max-w-[240px] cursor-pointer list-none max-sm:max-w-[130px] items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${disabled ? "pointer-events-none opacity-50" : ""}`}
       >
         {providerForModel(activeProvider, activeModel)?.isLocal === false ? <IconCloud size={12} /> : <IconLock size={12} />}
         <span className="truncate">{activeLabel ?? activeProvider?.name ?? "Choose model"}</span>
@@ -3402,7 +3333,7 @@ function ComposerScopePopover({
   }, []);
 
   return (
-    <details ref={detailsRef} className="group relative">
+    <details ref={detailsRef} className="group relative min-w-0">
       <summary
         aria-label={`Scope: ${label}`}
         aria-disabled={disabled}
@@ -3416,7 +3347,7 @@ function ComposerScopePopover({
             event.preventDefault();
           }
         }}
-        className={`flex h-8 max-w-[260px] cursor-pointer list-none items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${
+        className={`flex h-8 max-w-[260px] cursor-pointer list-none max-sm:max-w-[140px] items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${
           disabled ? "pointer-events-none opacity-50" : ""
         }`}
       >
@@ -4720,7 +4651,12 @@ function ChatMessageBubble({
           <StepSummary message={message} details={<AnswerDetails message={message} />} />
         </>
       )}
-      {displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {message.status === "failed" && message.error === displayContent ? (
+        <div role="alert" className="rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
+          {message.error}
+        </div>
+      ) : displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {!progress && message.redaction ? <AnswerRedaction disclosure={message.redaction} /> : null}
       {message.dataTables?.map((table, index) => <ChatAnswerTable key={index} table={table} />)}
       <AnswerSources trace={message.toolTrace ?? []} />
       {!progress && displayContent ? <SourceList message={message} content={displayContent} /> : null}
@@ -4799,7 +4735,7 @@ function AnswerScopeDisclosure({
       // The reason stays with the stored answer after a reload; the choices live only with the request that failed.
       <div data-model-fit-reason="" className="mb-2.5 rounded-lg bg-[var(--color-surface)] px-3 py-2 text-sm ring-1 ring-[var(--color-border)]">
         <span className="font-medium text-[var(--color-text)]">{MODEL_FIT_COPY.title(message.modelFit, modelFitModelName(message.modelFit), "chat")}.</span>{" "}
-        <span className="text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(message.modelFit, modelFitModelName(message.modelFit), "chat")}</span>
+        <span className="text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(message.modelFit, modelFitModelName(message.modelFit), "chat", message.status === "completed")}</span>
       </div>
     ) : null}
     {docsOnly ? null : (
@@ -4826,6 +4762,51 @@ function AnswerScopeDisclosure({
       </div>
     ) : null}
     </>
+  );
+}
+
+export function AnswerRedaction({ disclosure }: { disclosure: NonNullable<IntuneChatMessage["redaction"]> }) {
+  const count = disclosure.replacements.length + (disclosure.withheld ?? 0);
+  return (
+    <details className="group/redaction my-3 min-w-0 max-w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[length:calc(var(--text-answer)-1px)]">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 break-words font-medium text-[var(--color-text-soft)] [&::-webkit-details-marker]:hidden">
+        <IconChevronRight size={12} aria-hidden="true" className="shrink-0 group-open/redaction:rotate-90" />
+        <span>{count} {count === 1 ? "value" : "values"} replaced · View what was sent</span>
+      </summary>
+      <div className="mt-2 space-y-3 break-words text-[var(--color-text-muted)]">
+        <p>Prompt and system text passed to the provider. The key stays on this device.</p>
+        {disclosure.truncated && <p>Some calls are omitted because this answer reached the local recording limit.</p>}
+        {disclosure.replacements.length > 0 && (
+          <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+            <thead>
+              <tr className="border-b border-[var(--color-border)]">
+                <th scope="col" className="w-[36%] pb-1 pr-2 font-medium">Pseudonym</th>
+                <th scope="col" className="pb-1 font-medium">Real value (on this device only)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {disclosure.replacements.map(({ token, value }) => (
+                <tr key={token}>
+                  <td className="py-1 pr-2 align-top"><code className="rounded border border-[var(--color-border)] px-1 font-mono">{token}</code></td>
+                  <td className="py-1 align-top">{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {disclosure.calls.map((call, index) => (
+          <div key={index} className="space-y-1">
+            {disclosure.calls.length > 1 && <h4 className="font-medium">Call {index + 1} of {disclosure.calls.length}</h4>}
+            <p className="font-medium">Prompt</p>
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{call.prompt}</pre>
+            {call.system !== undefined && <>
+              <p className="font-medium">System instructions</p>
+              <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{call.system}</pre>
+            </>}
+          </div>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -5135,6 +5116,11 @@ function chatResourceLabel(resource: GraphCacheResourceKind): string {
     mobileAppConfigurations: "App configuration policies",
     mobileApps: "Intune apps",
     roleScopeTags: "Scope tags",
+    intuneRoleDefinitions: "Intune role definitions",
+    intuneRoleAssignments: "Intune role assignments",
+    operationApprovalPolicies: "Intune Multi Admin Approval policies",
+    rbacPimEligible: "PIM eligible role schedules",
+    rbacPimActive: "PIM active role schedules",
     signIns: "Sign-in logs",
     troubleshootingEvents: "Troubleshooting events",
     users: "Users",
@@ -5257,12 +5243,10 @@ function mergeSuggestedAgents(
 
 function SuggestedAgentsBlock({
   suggestions,
-  runningAgentSlug,
   onRun,
   onDismiss,
 }: {
   suggestions: UnifiedAgentSuggestion[];
-  runningAgentSlug: string | null;
   onRun: (slug: string, dryRun?: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -5274,8 +5258,8 @@ function SuggestedAgentsBlock({
         const detailsOpen = detailsSlug === suggestion.slug;
         return (
           <div key={suggestion.slug} className="rounded-[14px] px-4 py-3 font-sans text-base text-[var(--color-text-soft)] ring-1 ring-[var(--color-border)]">
-            <div className="flex items-center gap-4">
-              <div className="min-w-0 flex-1 leading-5">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="min-w-0 flex-[1_1_220px] leading-5">
                 <span className="font-medium text-[var(--color-text)]">{suggestion.name}</span>{" "}
                 <Badge tone={suggestion.mode === "write" ? "warning" : "info"}>
                   {suggestion.mode === "write" ? "Write agent" : "Read agent"}
@@ -5301,21 +5285,16 @@ function SuggestedAgentsBlock({
               >
                 Details
               </Button>
-              {suggestion.mode === "write" ? (
-                <Button size="sm" variant="secondary" disabled={runningAgentSlug === suggestion.slug} onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
-              ) : null}
               <Button
                 size="sm"
-                variant="secondary"
-                disabled={runningAgentSlug === suggestion.slug}
+                variant={suggestion.mode === "write" ? "primary" : "secondary"}
                 onClick={() => onRun(suggestion.slug)}
               >
-                {runningAgentSlug === suggestion.slug
-                  ? "Starting"
-                  : suggestion.mode === "write"
-                    ? "Review change"
-                    : "Run agent"}
+                {suggestion.mode === "write" ? "Prepare changes" : "Run agent"}
               </Button>
+              {suggestion.mode === "write" ? (
+                <Button size="sm" variant="secondary" onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
+              ) : null}
               <IconButton
                 size="sm"
                 label="Dismiss suggested agent"

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, realpathSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { load as parseYaml } from "js-yaml";
 import { fileURLToPath } from "node:url";
@@ -67,6 +67,7 @@ import {
   agentTemplateToRegistrySummary,
 } from "./agent-template.js";
 import { scriptAgentTemplateToModule } from "./script-agent.js";
+import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
 import {
   disposeBuiltConnectors,
   noSecrets,
@@ -90,9 +91,11 @@ export {
   recordOllamaModelList,
   refreshOllamaModelFamily,
   resolveOllamaEndpoint,
+  ollamaModelName,
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
 export { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
+export { CodexCliError } from "./codex-failure.js";
 export {
   createClaudeCodeLlm,
   createClaudeCodeProcessEnv,
@@ -996,6 +999,7 @@ async function failPhase(
     finishedAt,
     summary: `${input.agent.name} failed: ${message}`,
     error: message,
+    ...(error instanceof Error && "field" in error && typeof error.field === "string" ? { errorField: error.field } : {}),
     ...(accessDenial ? { accessDenial } : {}),
     ...(failureReason ? { failureReason } : {}),
     graphDenialChecked: true,
@@ -1278,6 +1282,19 @@ export async function loadAgentModule(
   }
   const manifest = parseAgentTemplate(readFileSync(yamlPath, "utf8"));
   if (manifest.execution?.kind === "script") {
+    if (agent.slug === "intune-rbac-hardener" && manifest.descriptor.id === agent.slug &&
+        (!agent.registryPath || agent.registryPath === "agents/intune-rbac-hardener")) {
+      const agentsRoot = findBundledScriptAgentsRoot();
+      const bundledDir = join(agentsRoot, agent.slug);
+      const auditorDir = join(agentsRoot, "intune-rbac-auditor");
+      const files = [join(bundledDir, "manifest.yaml"), join(bundledDir, "agent.mjs"),
+        join(bundledDir, "plan.mjs"), ...["access.mjs", "collect.mjs", "broker.mjs"].map(name => join(auditorDir, name))];
+      if (agentDir === bundledDir && files.every(file => existsSync(file) && realpathSync(file) === file) &&
+          manifest.skills.filter(skill => skill.format === "write").every(skill =>
+            skill.settings.scopes?.includes("DeviceManagementRBAC.ReadWrite.All"))) {
+        return scriptAgentTemplateToModule(manifest, agentDir, {}, intuneRbacWritePolicy(agentDir, auditorDir));
+      }
+    }
     return scriptAgentTemplateToModule(manifest, agentDir);
   }
   return agentTemplateToModule(manifest);
@@ -1287,7 +1304,7 @@ export async function loadAgentModule(
  * Optional override directory for OTA-updated agent manifests. When set,
  * `resolveAgentDirectory` checks `<dir>/<slug>/manifest.yaml` before the
  * bundled tree, so an over-the-air update applied from the public registry
- * takes precedence over the manifest shipped with the app. Set once at
+ * takes precedence for non-script agents. Set once at
  * desktop startup via `setAgentUpdatesDir`. Defaults to undefined (no
  * override) so runtime tests and the CLI continue to read straight from
  * the bundled tree.
@@ -1353,7 +1370,15 @@ function resolveAgentDirectory(agent: AgentSummary | RegistryAgentSummary): stri
     if (existsSync(overrideDir) && statSync(overrideDir).isDirectory()) {
       const overrideManifest = join(overrideDir, "manifest.yaml");
       if (existsSync(overrideManifest)) {
-        return overrideDir;
+        // Only manifests are downloaded. Script code ships with the app.
+        try {
+          if (parseAgentTemplate(readFileSync(overrideManifest, "utf8")).execution?.kind !== "script") {
+            return overrideDir;
+          }
+        } catch {
+          // Keep the override so the caller can report the manifest error.
+          return overrideDir;
+        }
       }
     }
   }
@@ -1393,8 +1418,15 @@ function isAbsolutePath(value: string): boolean {
   return /^[/\\]/.test(value) || /^[A-Za-z]:[/\\]/.test(value);
 }
 
-function findAgentsRoot(): string {
-  for (const startPath of getSearchStartPaths()) {
+function findBundledScriptAgentsRoot(): string {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  return findAgentsRoot(resourcesPath
+    ? [resourcesPath, dirname(fileURLToPath(import.meta.url))]
+    : [dirname(fileURLToPath(import.meta.url))]);
+}
+
+function findAgentsRoot(startPaths = getSearchStartPaths()): string {
+  for (const startPath of startPaths) {
     let currentPath = resolve(startPath);
 
     while (true) {
@@ -1546,3 +1578,11 @@ export { cliSpawn } from "./cli-invocation.js";
 
 export { classifyNetworkFailure, type NetworkFailureKind } from "./network-failure.js";
 export { describeModelServerCheckFailure, modelServerHttpFailure } from "./model-server-check-failure.js";
+
+export { lookupDirectory } from "./directory-settings.js";
+export * from "./redaction.js";
+export * from "./canonical-egress.js";
+export * from "./redaction-stopwords.js";
+export * from "./ollama-model-management.js";
+
+export * from "./lm-studio-model-management.js";

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 13,
+  "revision": 25,
   "agents": [
     {
       "id": "compliance-overview",
@@ -133,6 +133,89 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-device-posture-auditor/manifest.yaml",
       "manifestSha256": "620c88c0e0d6ed279c22fdba45f7ea7317fe7a75b8311167003723190ab6c712"
+    },
+    {
+      "id": "intune-rbac-auditor",
+      "slug": "intune-rbac-auditor",
+      "name": "Intune RBAC & Blast-Radius Auditor",
+      "description": "Reviews effective Intune device access, approval coverage, and scoped hardening options.",
+      "version": "0.1.0",
+      "mode": "read",
+      "category": "devices",
+      "tier": "agent",
+      "requiresEntraTier": "free",
+      "author": {
+        "name": "OpenAdminOS",
+        "handle": "openadminos",
+        "verified": true
+      },
+      "scopes": [
+        "DeviceManagementManagedDevices.Read.All",
+        "DeviceManagementRBAC.Read.All",
+        "DeviceManagementScripts.Read.All",
+        "DeviceManagementApps.Read.All",
+        "RoleManagement.Read.Directory",
+        "User.Read.All",
+        "AuditLog.Read.All",
+        "DeviceManagementConfiguration.Read.All",
+        "GroupMember.Read.All",
+        "Application.Read.All"
+      ],
+      "services": [
+        "intune",
+        "entra"
+      ],
+      "minAppVersion": "0.8.0",
+      "execution": {
+        "kind": "script",
+        "sandbox": "mxc",
+        "entrypoint": "agent.mjs",
+        "containment": "process",
+        "timeoutMs": 180000
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-auditor/manifest.yaml",
+      "manifestSha256": "09d685eb01c35a4b3aceb6cab4fbc2e3181337dc22a3abdb063d04dc01333488"
+    },
+    {
+      "id": "intune-rbac-hardener",
+      "slug": "intune-rbac-hardener",
+      "name": "Intune RBAC Hardener",
+      "description": "Creates safer Intune admin roles, scope tags and approval rules. A default run adds one role: Server Operations (No Wipe).",
+      "changes": "Review and undo eligible custom roles, role assignments, and approval policies created by a completed run.",
+      "version": "0.1.4",
+      "mode": "write",
+      "category": "devices",
+      "tier": "agent",
+      "requiresEntraTier": "free",
+      "author": {
+        "name": "OpenAdminOS",
+        "handle": "openadminos",
+        "verified": true
+      },
+      "scopes": [
+        "DeviceManagementRBAC.Read.All",
+        "RoleManagement.Read.Directory",
+        "User.Read.All",
+        "GroupMember.Read.All",
+        "DeviceManagementRBAC.ReadWrite.All"
+      ],
+      "services": [
+        "intune",
+        "entra"
+      ],
+      "minAppVersion": "0.8.2-nightly.20261208120000",
+      "execution": {
+        "kind": "script",
+        "sandbox": "mxc",
+        "entrypoint": "agent.mjs",
+        "containment": "process",
+        "timeoutMs": 180000
+      },
+      "writeLimits": {
+        "maxActions": 8
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
+      "manifestSha256": "7b375090cb6c84c3303b0bd8ca225e0f8c7d5f84f56d0c7e8da893182ef001d1"
     },
     {
       "id": "offboarding-agent",

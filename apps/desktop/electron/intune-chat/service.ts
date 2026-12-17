@@ -1,3 +1,8 @@
+import { providerDataLocation } from "../../src/copy/trust.js";
+import type { DeviceControlApproval } from "@openadminos/agent-sdk";
+import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
+import type { RedactionScope } from "../hosted-redaction.js";
+import type { RedactionDisclosure } from "@openadminos/agent-sdk";
 import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheListLimitNotice } from "./cache-table.js";
 import type { ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import { hostedOllamaDestination, providerForModel } from "@openadminos/agent-sdk";
@@ -166,7 +171,7 @@ import {
   selfTrainingCandidateFromPrompt,
   type PlannedChatContext,
 } from "./planner.js";
-import { executeIntuneChatTool, isTenantTool, mcpPrivateTermsForTenant, type IntuneChatToolContext, type McpChatContext, type SplashtopChatContext, type SophosChatContext } from "./tools.js";
+import { executeIntuneChatTool, isTenantTool, mcpPrivateTermsForTenant, type IntuneChatToolContext, type McpChatContext, type SplashtopChatContext, type SophosChatContext, type PortalChatContext, type DesktopChatContext } from "./tools.js";
 import {
   CitationRegistry,
   MICROSOFT_GRAPH,
@@ -191,7 +196,7 @@ import {
   type DocsIndexPassage,
 } from "./chat-steps.js";
 import { TenantValueIndex } from "./tenant-values.js";
-import { chatModelFitFailure, guardModelFitLlm, loopFailureIssue, ModelFitOffers, ModelOverrideError, repeatedFailureIssue, resolveChatTurnProvider } from "./model-fit.js";
+import { chatModelFitFailure, guardModelFitLlm, loopFailureIssue, ModelFitOffers, ModelOverrideError, repeatedFailureIssue, resolveChatTurnProvider, type ModelFitOffer } from "./model-fit.js";
 import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 
 type WorkspacePromptContextPayload = {
@@ -228,6 +233,16 @@ const NO_TENANT_SCOPE: TenantRecord = Object.freeze({
 
 const NO_TENANT_GRAPH_REFUSAL =
   "No organization is active, so Chat reads no tenant data. Connect Microsoft 365 to answer this.";
+
+function asksAboutThisDesktop(content: string): boolean {
+  if (/\b(?:desktop app|file explorer|start menu|open windows|finder)\b/i.test(content)) return true;
+  return /\b(?:(?:windows|macos) mcp|(?:this|my|local) (?:windows (?:device|pc)|mac(?:book)?|device|pc|computer|desktop))\b/i.test(content) &&
+    !/\b(?:tenant|intune|entra|defender for endpoint|managed devices)\b/i.test(content);
+}
+
+function asksForManagedPortal(content: string): boolean {
+  return /\b(?:portal|(?:windows|macos) mcp)\b/i.test(content);
+}
 
 /**
  * Plans a question with the previous one as context when it reads as a
@@ -487,7 +502,7 @@ export interface ChatServiceHost {
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   /** With a binding, the model is built only for that endpoint (see ProviderEndpointBinding in state.ts). */
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" }): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" }, redaction?: RedactionScope): Promise<RunLlmApi>;
   buildGraph(
     pinnedTenantId?: string,
     agentScopes?: string[],
@@ -520,12 +535,16 @@ export interface ChatServiceHost {
    */
   mcpChatContext?(tenant: TenantRecord): Promise<McpChatContext | undefined>;
   listMcpServers?(): Promise<McpServerSummary[]>;
+  sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   /**
    * The Splashtop connection of the organization that holds this tenant,
    * for a Chat answer. Undefined when it has none.
    */
-  sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   splashtopChatContext?(tenant: TenantRecord): Promise<SplashtopChatContext | undefined>;
+  /** Managed portal tools for this conversation and model destination. */
+  desktopChatMode?(): Promise<"read" | "write" | undefined>;
+  desktopChatContext?(conversationId: string, provider: DeviceControlApproval["provider"]): Promise<DesktopChatContext | undefined>;
+  portalChatContext?(tenant: TenantRecord, conversationId: string, provider: DeviceControlApproval["provider"]): Promise<PortalChatContext | undefined>;
   /** Appends a hosted-provider consent to the audit log. The Chat database keeps it either way. */
   recordHostedProviderConsent?(record: HostedProviderConsentAuditRecord): void;
   readonly appVersion: string;
@@ -687,8 +706,8 @@ export class IntuneChatService {
    * starts closing, and stops with its signal. Agent Team does the same in
    * its host; runs stop through their lease-cancelled controller.
    */
-  private async tenantLlm(providerId: ProviderId, model: string | undefined, tenantIds: readonly string[], binding?: { endpoint: string | undefined; scope?: "model-fit" }): Promise<RunLlmApi> {
-    const llm = await this.host.buildLlm(providerId, model, binding);
+  private async tenantLlm(providerId: ProviderId, model: string | undefined, tenantIds: readonly string[], binding?: { endpoint: string | undefined; scope?: "model-fit" }, redaction: RedactionScope = { tenantIds }): Promise<RunLlmApi> {
+    const llm = await this.host.buildLlm(providerId, model, binding, redaction);
     const writable = this.host.tenantWritable;
     if (!writable) return llm;
     const signalOf = this.host.tenantSignal;
@@ -863,6 +882,7 @@ export class IntuneChatService {
     remember?: boolean;
     scope: "single-tenant-chat" | "multi-tenant-chat";
     workspaceContext?: WorkspacePromptContextSummary;
+    modelFitOffer?: Pick<ModelFitOffer, "reason" | "failed">;
   }): void {
     const primaryTenantId = input.tenantIds[0];
     const store = this.host.intelligenceStore;
@@ -878,6 +898,12 @@ export class IntuneChatService {
         ...(input.model ? { model: input.model } : {}),
         acknowledgedAt: input.acknowledgedAt,
         remember: input.remember === true,
+        ...(input.modelFitOffer ? {
+          trigger: "model-fit",
+          modelFitReason: input.modelFitOffer.reason,
+          failedProviderId: input.modelFitOffer.failed.providerId,
+          ...(input.modelFitOffer.failed.model ? { failedModel: input.modelFitOffer.failed.model } : {}),
+        } : {}),
         ...(input.workspaceContext
           ? { workspaceContext: input.workspaceContext }
           : {}),
@@ -1302,7 +1328,9 @@ export class IntuneChatService {
     }
 
     const summary = buildMultiTenantSummary(comparisons);
+    const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
     const { text: assistantText, error: assistantError } = await this.buildMultiTenantAssistantText({
+      disclosure,
       tenantIds: [activeTenant.id, ...preflight.resolvedTenantIds],
       prompt: content,
       providerId,
@@ -1361,6 +1389,7 @@ export class IntuneChatService {
       createdAt: now,
     };
     const assistantMessage: IntuneChatMessage = {
+      ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: `msg_${randomUUID()}`,
       conversationId: conversation.id,
       role: "assistant",
@@ -1763,6 +1792,7 @@ export class IntuneChatService {
   }
 
   private async buildMultiTenantAssistantText(input: {
+    disclosure: RedactionDisclosure;
     /** Every tenant whose data is in the prompt. */
     tenantIds: readonly string[];
     prompt: string;
@@ -1773,7 +1803,7 @@ export class IntuneChatService {
     comparisons: MultiTenantChatJob["comparisons"];
   }): Promise<{ text: string; error?: string }> {
     const deterministic = summarizeMultiTenantResult(input.summary, input.comparisons);
-    const built = await this.tenantLlm(input.providerId, input.model, input.tenantIds);
+    const built = await this.tenantLlm(input.providerId, input.model, input.tenantIds, undefined, { tenantIds: input.tenantIds, disclosure: input.disclosure });
     const llm = withTenantDataOutputFilter(input.provider ? this.protectLocalOllama(built, input.provider, input.model) : built);
     if (!llm.available) return { text: deterministic };
     try {
@@ -1801,8 +1831,10 @@ export class IntuneChatService {
       })).text.trim(), prompt);
       return { text: text || deterministic };
     } catch (error) {
+      if (error instanceof CodexCliError) console.warn("[codex] Completion failed", error.detail);
       const message = error instanceof Error ? error.message : String(error);
       const text = `${deterministic}\n\nThe selected LLM provider failed while summarizing this multi-tenant result. ${message}`;
+      if (error instanceof HostedRedactionResidueError) return { text: message, error: message };
       // Other provider failures keep the deterministic summary as the answer.
       return isReasoningWithoutAnswerError(error) ? { text, error: message } : { text };
     }
@@ -2275,14 +2307,22 @@ export class IntuneChatService {
     // before any model call, so those questions keep the refresh before the answer.
     // With nothing connected, an explicit docs request is not left to the model's classification.
     const docsWithoutTenant = noTenant && !planned.hasWriteIntent && isExplicitDocsRequest(content);
+    const desktop = toolsOffered && provider
+      ? await this.host.desktopChatContext?.(conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const desktopQuestion = Boolean(desktop && asksAboutThisDesktop(content));
     const roadmapQuestion = asksAboutMicrosoftRoadmap(content);
     // A local model never writes the answer to a question code has computed: code renders it, with no model
     // call, so no prose can contradict or pad the counts. The cache refreshes first, as for direct answers.
     // Always investigative keeps the loop the admin chose.
     const localCodeAnswer = provider?.isLocal === true && !roadmapQuestion && structured !== undefined && store.getChatInvestigationSettings().mode !== "always-agentic";
-    const lazyRefresh = toolsOffered && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
+    const lazyRefresh = toolsOffered && !desktopQuestion && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
     const veto = docsWithoutTenant ? undefined : docsVeto(content, history);
-    const answerPlan = await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...(docsWithoutTenant ? { forceDocs: true } : {}), steps });
+    const answerPlan = await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...((docsWithoutTenant || desktopQuestion) ? { forceDocs: true } : {}), steps });
     const accessBlock = accessBlockTiming(restriction.blocked, answerPlan, lazyRefresh, noTenant);
     let accessBlockedMessage = accessBlock.now;
     const provenance = new PromptProvenance();
@@ -2377,6 +2417,7 @@ export class IntuneChatService {
     let usedDeterministic = false;
     let assistantStatus: IntuneChatMessage["status"] = "completed";
     let assistantError: string | undefined;
+    let redactionBlocked = false;
     let engineNotice: string | undefined;
     let responseModel = selectedModel;
     let toolTrace: IntuneChatMessage["toolTrace"];
@@ -2398,7 +2439,14 @@ export class IntuneChatService {
     };
     // Attached workspace context is read by the model; no direct answer from the cache stands in for it.
     // Neither does one after a model answer, whose memory may hold a standing instruction code cannot apply.
-    const directDeviceAnswer = !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
+    const portal = toolsOffered && !noTenant && provider
+      ? await this.host.portalChatContext?.(tenant, conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const directDeviceAnswer = !desktopQuestion && !(portal && asksForManagedPortal(content)) && !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
       ? codeAnswer() ?? await voiceDeviceEvidenceAnswer(content, cacheStatus, this.buildChatToolContext(tenant), answerGeneratedAt, () => {}, entry => { (toolTrace ??= []).push(entry); }, this.host.timestampLocale) ??
         voiceAppPlatformCountAnswer(
           content, cacheStatus,
@@ -2407,13 +2455,15 @@ export class IntuneChatService {
         )
       : undefined;
     const namedAgent = persisted.installedAgents.find(a => [a.name, a.slug].some(n => n.toLowerCase() === content.toLowerCase()));
+    const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
+    const redaction = { conversationId: conversation.id, tenantIds: noTenant ? [] : [tenant.id], disclosure };
     if (namedAgent) {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
-    } else if (planned.hasWriteIntent) {
+    } else if (planned.hasWriteIntent && portal?.mode !== "write" && desktop?.mode !== "write") {
       assistantContent = writeIntentBlockedMessage(agentSuggestions);
       responseModel = undefined;
-    } else if (accessBlockedMessage) {
+    } else if (accessBlockedMessage && !desktopQuestion) {
       assistantContent = accessBlockedMessage;
       responseModel = undefined;
     } else if (answerPlan?.roadmapUnavailable) {
@@ -2424,7 +2474,7 @@ export class IntuneChatService {
       responseModel = undefined;
     } else {
       // Tenant work goes through the model egress choke point; a send with no tenant has none to close.
-      const built = noTenant ? await this.host.buildLlm(providerId, selectedModel) : await this.tenantLlm(providerId, selectedModel, [tenant.id]);
+      const built = noTenant ? await this.host.buildLlm(providerId, selectedModel, undefined, redaction) : await this.tenantLlm(providerId, selectedModel, [tenant.id], undefined, redaction);
       const llm = withTenantDataOutputFilter(gateHostedLlm(this.protectLocalOllama(built, provider, selectedModel), verifyConsent));
       const withMemory = conversationMemory
         ? `Conversation so far (earliest first, may be truncated):\n${fenceTenantData(conversationMemory, "chat:history")}\n\nCurrent question: ${content}`
@@ -2495,12 +2545,12 @@ export class IntuneChatService {
             providerId,
             model: selectedModel ?? llm.defaultModel,
           });
-          const mcp = answerPlan.mcp;
+          const mcp = { ...answerPlan.mcp, ...(portal ? { portal } : {}), ...(desktop ? { desktop } : {}) };
           if (capability.enabled) {
             const tenantObservations = new TenantValueIndex();
             const toolSteps = toolStepHooks(steps, mcp.mcp, answerModel.providerName);
-            const indexLater = indexWaits(answerPlan.sources, lazyRefresh);
-            const documentation = indexLater || answerPlan.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
+            const indexLater = !desktopQuestion && indexWaits(answerPlan.sources, lazyRefresh);
+            const documentation = desktopQuestion || indexLater || answerPlan.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
             // In auto mode a local model in Chat gets the compact budget. Always investigative keeps the full loop.
             const localChat = provider?.isLocal === true && investigationSettings.mode === "auto";
             const agentic = await this.rememberingTenantValues(conversation.id, tenantObservations, async () => runAgenticChat({
@@ -2512,7 +2562,8 @@ export class IntuneChatService {
               documentation,
               ...(indexLater ? { documentationFallback: (reason?: string) => this.searchDocsIndex(modelQuestion, steps, reason) } : {}),
               questionKind: answerPlan.sources.kind,
-              requiredServerIds: answerPlan.sources.requiredServerIds,
+              requiredServerIds: desktopQuestion ? [] : answerPlan.sources.requiredServerIds,
+              desktopQuestion,
               ...(lazyRefresh ? modelClassification(veto, answerPlan.kind, loadTenantData) : noTenant ? noTenantUpgrade(answerPlan.kind, loadTenantData) : {}),
               tenant,
               ...(noTenant ? { noTenant: true } : {}),
@@ -2527,6 +2578,7 @@ export class IntuneChatService {
               generatedAt: answerGeneratedAt,
               maxTokens: chatBudget.maxTokens,
               onToolStart: (event) => toolSteps.start(event.tool, event.params),
+              onDesktopWaiting: toolSteps.waiting,
               onToolSending: (event) => toolSteps.sending(event.tool, event.params),
               onToolFinish: (event) => {
                 toolSteps.finish(event.traceEntry);
@@ -2580,9 +2632,14 @@ export class IntuneChatService {
             responseModel = undefined;
           } else {
             assistantStatus = "failed";
+            if (caught instanceof CodexCliError) console.warn("[codex] Completion failed", caught.detail);
             assistantError = caught instanceof Error ? caught.message : String(caught);
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
-            assistantContent = [roadmapFailure, `The selected LLM provider failed while answering this chat message. ${assistantError}`].filter(Boolean).join(" ");
+            redactionBlocked = caught instanceof HostedRedactionResidueError;
+            const failureMessage = caught instanceof CodexCliError
+              ? assistantError
+              : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
+            assistantContent = redactionBlocked ? assistantError : [roadmapFailure, failureMessage].filter(Boolean).join(" ");
           }
         }
       }
@@ -2608,10 +2665,11 @@ export class IntuneChatService {
       tableNotices.add(cacheListLimitNotice(computed.dataTable.totalCount));
     }
     const assistantMessage: IntuneChatMessage = {
+      ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: `msg_${randomUUID()}`,
       conversationId: conversation.id,
       role: "assistant",
-      content: cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
+      content: redactionBlocked ? assistantContent : cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
       status: assistantStatus,
       createdAt: new Date().toISOString(),
       providerId,
@@ -2812,6 +2870,7 @@ export class IntuneChatService {
         acknowledgedAt: input.hostedProviderConsent.acknowledgedAt,
         remember: input.hostedProviderConsent.remember,
         scope: "single-tenant-chat",
+        ...(fitOffer ? { modelFitOffer: fitOffer } : {}),
         ...(workspaceContext?.summary
           ? { workspaceContext: workspaceContext.summary }
           : {}),
@@ -2899,17 +2958,25 @@ export class IntuneChatService {
     // before any model call, so those questions keep the refresh before the answer.
     // With nothing connected, an explicit docs request is not left to the model's classification.
     const docsWithoutTenant = noTenant && !planned.hasWriteIntent && isExplicitDocsRequest(content);
+    const desktop = toolsOffered && !options.voice && !options.scope && !options.scheduledConsent && provider
+      ? await this.host.desktopChatContext?.(conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const desktopQuestion = Boolean(desktop && asksAboutThisDesktop(content));
     const roadmapQuestion = !options.voice && asksAboutMicrosoftRoadmap(content);
     // A local model never writes the answer to a question code has computed: code renders it, with no model
     // call, so no prose can contradict or pad the counts. The cache refreshes first, as for direct answers.
     // Always investigative keeps the loop the admin chose.
     const localCodeAnswer = !options.voice && provider?.isLocal === true && !roadmapQuestion && structured !== undefined && store.getChatInvestigationSettings().mode !== "always-agentic";
-    const lazyRefresh = toolsOffered && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
+    const lazyRefresh = toolsOffered && !desktopQuestion && (!directResources || roadmapQuestion) && !planned.hasWriteIntent && !docsWithoutTenant && !localCodeAnswer;
     const veto = docsWithoutTenant ? undefined : docsVeto(content, history);
     // Voice keeps its own bounded tool set and no source plan; MCP tools are Chat only.
     const answerPlan = options.voice
       ? undefined
-      : await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...(docsWithoutTenant ? { forceDocs: true } : {}), steps });
+      : await this.planAnswer({ content, planned, tenant, conversationId: conversation.id, toolsOffered, roadmapQuestion, modelClassifies: lazyRefresh, ...(veto ? { veto } : {}), ...((docsWithoutTenant || desktopQuestion) ? { forceDocs: true } : {}), steps });
     const accessBlock = accessBlockTiming(restriction.blocked, answerPlan, lazyRefresh, noTenant);
     let accessBlockedMessage = accessBlock.now;
     const provenance = new PromptProvenance();
@@ -3168,6 +3235,7 @@ export class IntuneChatService {
     let usedDeterministic = false;
     let assistantStatus: IntuneChatMessage["status"] = "completed";
     let assistantError: string | undefined;
+    let redactionBlocked = false;
     let engineNotice: string | undefined;
     let modelFit: ModelFitIssue | undefined;
     // The model this turn runs on: the selected one, or the adapter's own default when none is named
@@ -3216,7 +3284,14 @@ export class IntuneChatService {
     };
     // Attached workspace context is read by the model; no direct answer from the cache stands in for it.
     // Neither does one after a model answer, whose memory may hold a standing instruction code cannot apply.
-    const directVoiceAnswer = roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
+    const portal = toolsOffered && !options.scope && !options.scheduledConsent && !noTenant && provider
+      ? await this.host.portalChatContext?.(tenant, conversation.id, {
+        name: provider.name,
+        kind: provider.isLocal ? "local" : "hosted",
+        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
+      })
+      : undefined;
+    const directVoiceAnswer = desktopQuestion || (portal && asksForManagedPortal(content)) || roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
       ? undefined
       : codeAnswer() ?? await voiceDeviceEvidenceAnswer(
           content, cacheStatus, this.buildChatToolContext(tenant, options.signal), answerGeneratedAt,
@@ -3234,15 +3309,17 @@ export class IntuneChatService {
           this.host.timestampLocale,
         );
     const namedAgent = persisted.installedAgents.find(a => [a.name, a.slug].some(n => n.toLowerCase() === content.toLowerCase()));
+    const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
+    const redaction = { conversationId: conversation.id, tenantIds: noTenant ? [] : [tenant.id], disclosure };
     if (namedAgent) {
       assistantContent = `${namedAgent.name} is an installed ${namedAgent.mode === "read" ? "read-only" : "write"} agent. Use its Run button to review and start it. Nothing has been started.${namedAgent.mode === "write" ? " Its change plan still requires confirmation." : ""}`;
       responseModel = undefined;
       emitDelta(assistantContent);
-    } else if (planned.hasWriteIntent) {
+    } else if (planned.hasWriteIntent && portal?.mode !== "write" && desktop?.mode !== "write") {
       assistantContent = writeIntentBlockedMessage(agentSuggestions);
       responseModel = undefined;
       emitDelta(assistantContent);
-    } else if (accessBlockedMessage) {
+    } else if (accessBlockedMessage && !desktopQuestion) {
       assistantContent = accessBlockedMessage;
       responseModel = undefined;
       emitDelta(assistantContent);
@@ -3258,7 +3335,7 @@ export class IntuneChatService {
       // Tenant work goes through the model egress choke point; a send with no tenant has none to close.
       let built: RunLlmApi;
       try {
-        built = noTenant ? await this.host.buildLlm(providerId, selectedModel, options.providerBinding) : await this.tenantLlm(providerId, selectedModel, [tenant.id], options.providerBinding);
+        built = noTenant ? await this.host.buildLlm(providerId, selectedModel, options.providerBinding, redaction) : await this.tenantLlm(providerId, selectedModel, [tenant.id], options.providerBinding, redaction);
       } catch (error) {
         if (turn.switchedFrom && error instanceof Error && error.name === "ProviderEndpointChangedError") {
           throw new ModelOverrideError("The provider's settings changed after you chose it, so nothing was sent. Send the question again.");
@@ -3375,9 +3452,10 @@ export class IntuneChatService {
             providerId,
             model: selectedModel ?? llm.defaultModel,
           });
-          const mcp = answerPlan?.mcp ?? {};
+          const mcp = { ...answerPlan?.mcp, ...(portal ? { portal } : {}), ...(desktop ? { desktop } : {}) };
           const tenantObservations = new TenantValueIndex();
-          if (capability.enabled || options.webSearch) {
+          // A screen answer can quote captured content. Keep it out of tool-enabled prompts.
+          if (!voiceContext?.usesScreenReference && (capability.enabled || options.webSearch)) {
             sendProgress({
               message: "Investigative mode started.",
               stage: "running-tools",
@@ -3390,10 +3468,10 @@ export class IntuneChatService {
               },
             });
             const toolSteps = toolStepHooks(steps, mcp.mcp, answerModel.providerName);
-            const indexLater = answerPlan ? indexWaits(answerPlan.sources, lazyRefresh) : false;
+            const indexLater = !desktopQuestion && !!answerPlan && indexWaits(answerPlan.sources, lazyRefresh);
             const documentation = options.voice
               ? options.webSearch ? [] : await this.retrieveDocumentationSafely(modelQuestion)
-              : indexLater || answerPlan?.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
+              : desktopQuestion || indexLater || answerPlan?.sources.kind === "tenant" ? [] : await this.searchDocsIndex(modelQuestion, steps);
             // In auto mode a local model in Chat gets the compact budget. Always investigative keeps the full loop.
             const localChat = provider?.isLocal === true && !options.voice && investigationSettings.mode === "auto";
             const agentic = await this.rememberingTenantValues(conversation.id, tenantObservations, async () => runAgenticChat({
@@ -3404,7 +3482,8 @@ export class IntuneChatService {
               modelStep: modelStepHooks(steps, answerModel, mcp.mcp),
               documentation,
               ...(indexLater ? { documentationFallback: (reason?: string) => this.searchDocsIndex(modelQuestion, steps, reason) } : {}),
-              ...(answerPlan ? { questionKind: answerPlan.sources.kind, requiredServerIds: answerPlan.sources.requiredServerIds } : {}),
+              ...(answerPlan ? { questionKind: answerPlan.sources.kind, requiredServerIds: desktopQuestion ? [] : answerPlan.sources.requiredServerIds } : {}),
+              desktopQuestion,
               ...(answerPlan && lazyRefresh ? modelClassification(veto, answerPlan.kind, loadTenantData) : answerPlan && noTenant ? noTenantUpgrade(answerPlan.kind, loadTenantData) : {}),
               tenant,
               ...(noTenant ? { noTenant: true } : {}),
@@ -3423,6 +3502,12 @@ export class IntuneChatService {
               // The final answer streams as it arrives; the stored answer below replaces it.
               ...(options.voice ? {} : { onAnswerText: (text: string, learn: boolean) => emitLive(relabelUnverifiedLearn(text, learn)) }),
               onToolSending: (event) => toolSteps.sending(event.tool, event.params),
+              onDesktopWaiting: (message) => {
+                toolSteps.waiting(message);
+                progressToolSteps = progressToolSteps.map((step, index) =>
+                  index === progressToolSteps.length - 1 ? { ...step, label: message } : step);
+                sendProgress({ message, stage: "running-tools" });
+              },
               onToolStart: (event) => {
                 toolSteps.start(event.tool, event.params);
                 const stepId = `tool-${progressToolSteps.length + 1}-${event.tool}`;
@@ -3527,10 +3612,8 @@ export class IntuneChatService {
                 assistantContent = assistantError;
                 emitDelta(assistantContent);
               } else {
-                // The local model could not do this request (a prompt too large for its context, a
-                // reasoning-only reply), or failed the investigation often enough that Chat stops trying
-                // it: the answer carries the model fit offer. Nothing goes elsewhere unless
-                // the admin chooses it.
+                // Prefer this turn's failure when it qualifies for a model fit offer.
+                // Otherwise keep the offer for a model that failed repeatedly.
                 if (!options.voice && !options.scope) modelFit = loopFailureIssue(agentic, provider, fitModel) ?? (agentic.reason !== "context-limit" && agentic.reason !== "provider-unavailable" && agenticModelHasFailedRepeatedly(providerId, fitModel) ? repeatedFailureIssue(provider, fitModel) : undefined);
                 if ((!options.voice && provider.isLocal) || roadmapQuestion) {
                   computed = provider.isLocal && !roadmapQuestion && !accessBlock.deferred && answerPlan?.sources.kind !== "docs" && structured && planned.resources.includes(structured.resource)
@@ -3586,17 +3669,20 @@ export class IntuneChatService {
             emitDelta(assistantContent);
           } else {
             assistantStatus = "failed";
+            if (caught instanceof CodexCliError) console.warn("[codex] Completion failed", caught.detail);
             assistantError = turn.switchedFrom && caught instanceof Error && caught.name === "ProviderEndpointChangedError"
               ? "The provider's settings changed after you chose it, so nothing was sent with the new settings. Send the question again."
               : caught instanceof Error ? caught.message : String(caught);
             // Nova (voice or a follow-up's scope) never gets an offer: it cannot take an override.
             // A reply with reasoning and no answer has its own cause, whatever its text (a model name) matches.
-            modelFit = options.voice || options.scope || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
-            assistantContent = assistantContent.trim()
-              ? `${assistantContent.trim()}\n\nThe selected LLM provider failed while answering this chat message. ${assistantError}`
+            modelFit = options.voice || options.scope || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
+            redactionBlocked = caught instanceof HostedRedactionResidueError;
+            const failureMessage = caught instanceof CodexCliError
+              ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
+            assistantContent = redactionBlocked ? assistantError : [assistantContent.trim(), failureMessage].filter(Boolean).join("\n\n");
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
-            if (roadmapFailure) assistantContent = `${roadmapFailure} ${assistantContent}`;
+            if (roadmapFailure && !redactionBlocked) assistantContent = `${roadmapFailure} ${assistantContent}`;
           }
         }
       }
@@ -3620,16 +3706,16 @@ export class IntuneChatService {
 
     const webFailures = (toolTrace ?? []).filter(t => t.tool === "web_search" && t.error);
     const searched = (toolTrace ?? []).some(t => t.tool === "web_search" && !t.error);
-    if (webFailures.length && !searched) {
+    if (!redactionBlocked && webFailures.length && !searched) {
       assistantStatus = "failed";
       assistantError = `Public web research could not be verified. ${webFailures[0]!.error}`;
       assistantContent = assistantError;
       emitDelta(assistantContent, "");
-    } else if (webFailures.length) {
+    } else if (!redactionBlocked && webFailures.length) {
       assistantContent += "\n\nSome public searches failed; the web evidence is incomplete. See What ran for details.";
     }
     const webSources = [...new Map((toolTrace ?? []).flatMap(t => t.webSources ?? []).map(source => [source.url, source])).values()];
-    if (webSources.length) {
+    if (!redactionBlocked && webSources.length) {
       assistantContent += "\n\nPublic web sources:\n" + webSources.map(source =>
         `- [${source.title.replace(/[\[\]\\\n\r]/g, " ") || "Source"}](<${source.url.replace(/>/g, "%3E")}>)`
       ).join("\n");
@@ -3656,10 +3742,11 @@ export class IntuneChatService {
       tableNotices.add(cacheListLimitNotice(computed.dataTable.totalCount));
     }
     const assistantMessage: IntuneChatMessage = {
+      ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: assistantId,
       conversationId: conversation.id,
       role: "assistant",
-      content: cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
+      content: redactionBlocked ? assistantContent : cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
       status: assistantStatus,
       createdAt: new Date().toISOString(),
       providerId,
@@ -4149,10 +4236,14 @@ export class IntuneChatService {
    */
   private async noTenantRoute(content: string, persisted: ChatPersistedState, provider: ProviderSummary, model: string | undefined): Promise<{ reachesModel: boolean }> {
     const planned = planChatContext(content);
-    if (planned.hasWriteIntent) return { reachesModel: false };
     if (persisted.installedAgents.some((agent) => [agent.name, agent.slug].some((name) => name.toLowerCase() === content.toLowerCase()))) return { reachesModel: false };
-    const docsWithoutTenant = isExplicitDocsRequest(content);
     const toolsOffered = resolveAgenticCapability({ mode: this.host.requireIntelligenceStore().getChatInvestigationSettings().mode, provider, providerId: provider.id, ...(model ? { model } : {}) }).enabled;
+    if (toolsOffered && asksAboutThisDesktop(content)) {
+      const mode = await this.host.desktopChatMode?.();
+      if (mode && (!planned.hasWriteIntent || mode === "write")) return { reachesModel: true };
+    }
+    if (planned.hasWriteIntent) return { reachesModel: false };
+    const docsWithoutTenant = isExplicitDocsRequest(content);
     const directResources = voiceDeviceEvidenceIntent(content) || Boolean(voiceResourcesForQuestion(content));
     if (toolsOffered && !directResources && !docsWithoutTenant) return { reachesModel: true };
     if (docsWithoutTenant) return { reachesModel: true };

@@ -31,6 +31,18 @@ const LM_STUDIO: OpenAiCompatibleServer = {
   noModelsDetail: "LM Studio server is running but no models are loaded.",
   contextOverflowMessage: lmStudioContextOverflowMessage,
   stringErrors: true,
+  async acceptsImages(endpoint, model) {
+    const base = endpoint.replace(/\/v1\/?$/, "").replace(/\/$/, "");
+    const url = `${base}/api/v0/models`;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(LM_STUDIO_LOOKUP_TIMEOUT_MS), redirect: "error" });
+      if (!response.ok || isRefusedRedirect(response, url)) return false;
+      const catalog = await response.json() as { data?: { id?: string; type?: string }[] };
+      return Array.isArray(catalog?.data) && catalog.data.some(item => item?.id === model && item.type === "vlm");
+    } catch {
+      return false;
+    }
+  },
 };
 
 /** Room left for the answer when the caller sets no token limit. */

@@ -350,6 +350,11 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/desktop/native/windows-mcp/global.json
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
@@ -453,8 +458,13 @@ jobs:
           $compiler = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $compiler) { throw "Visual Studio C++ x64 tools are required to build Whisper." }
 
-      - name: Build signed NSIS installer
+      - name: Build the required Windows MCP helper and signed NSIS installer
+        env:
+          OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"
         run: npm run dist -w @openadminos/desktop -- --win --x64 --publish never
+
+      - name: Smoke test the packaged Windows MCP helper
+        run: node scripts/smoke-windows-mcp-helper.mjs apps/desktop/release/win-unpacked/resources/native/windows-mcp/oaos-windows-mcp.exe
 
       - name: Smoke test the packaged Whisper sidecar
         shell: pwsh
@@ -529,6 +539,13 @@ jobs:
               throw "Whisper sidecar signing failed: $($whisperSignature.Status)."
             }
 
+            $helper = 'apps/desktop/release/win-unpacked/resources/native/windows-mcp/oaos-windows-mcp.exe'
+            $helperSignature = Get-AuthenticodeSignature -FilePath $helper
+            if ($helperSignature.Status -ne 'Valid' -or $helperSignature.SignerCertificate.GetNameInfo(
+                [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $expectedPublisher) {
+              throw "Windows MCP helper signing failed: $($helperSignature.Status)."
+            }
+
             # The sign hook deliberately skips the bundled MXC SDK binaries so
             # they keep Microsoft's Authenticode signature instead of ours.
             # Prove that assumption here: every one of them must still carry a
@@ -597,6 +614,7 @@ jobs:
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       APPLE_TEAM_ID: "D259ULY2B4"
       OPENADMINOS_REQUIRE_APPLE_FOUNDATION_HELPER: "1"
+      OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -732,6 +750,25 @@ jobs:
           if [ -n "${CSC_LINK:-}" ]; then
             codesign --verify --strict --verbose=2 "$helper"
           fi
+
+      - name: Verify macOS MCP helper was packaged
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper="$(find apps/desktop/release -path '*/OpenAdminOS.app/Contents/Resources/native/macos-mcp/oaos-macos-mcp' -type f -print -quit)"
+          if [ -z "$helper" ] || [ ! -x "$helper" ]; then
+            echo "::error::The packaged macOS MCP helper is missing or is not executable."
+            exit 1
+          fi
+          if [ -z "${CSC_LINK:-}" ]; then
+            echo "::error::The macOS MCP helper requires a configured signing identity."
+            exit 1
+          fi
+          codesign --verify --strict --verbose=2 "$helper"
+          signature="$(codesign -dv --verbose=4 "$helper" 2>&1)"
+          grep -Eq '^Authority=Developer ID Application:' <<< "$signature"
+          grep -Eq 'flags=0x[[:xdigit:]]+\([^)]*runtime' <<< "$signature"
+          node scripts/smoke-macos-mcp-helper.mjs "$helper"
 
       - name: Verify MXC macOS executor was packaged
         shell: bash

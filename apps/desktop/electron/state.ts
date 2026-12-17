@@ -1,3 +1,24 @@
+import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
+import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
+import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
+import type { GatewayDeviceTool } from "./gateway/device-control.js";
+import type { GatewayRedactionContext } from "./gateway/redaction.js";
+import type { GatewayClientIdentity } from "./gateway/server.js";
+import { directFetch } from "./retrieval/direct-fetch.js";
+import { DesktopControlSession } from "./device-control/desktop/session.js";
+import { desktopHelperPath, DesktopMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";
+import { permitsDesktopCapture } from "./device-control/desktop-policy.js";
+import { desktopToolDefinitions, desktopTools, isDesktopCaptureTool, type DesktopTool } from "./device-control/desktop/tools.js";
+import { createDeviceControl } from "./device-control/index.js";
+import type { DeviceControlInteraction } from "./device-control/interaction.js";
+import { DeviceControlRefusal } from "./device-control/refusal.js";
+import { PORTAL_NAMES } from "./device-control/portals.js";
+import { z } from "zod";
+import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlOrigin, LlmImage } from "@openadminos/agent-sdk";
+import { isOllamaCloudModel, isRemoteBackedModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
+import { collectRedactionValues, HostedRedactionSession, withHostedRedaction, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
+import { readRedactionPreferences, resolveRedactionSettings, type RedactionPreferences, type RedactionScope } from "./hosted-redaction.js";
+import { redactSupportSecrets } from "./support-issue-format.js";
 import type { ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { activeModelProvider, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { OfficeService } from "./office.js";
@@ -83,6 +104,8 @@ import {
   listAllRegistryAgentsWithIssues,
   listRegisteredConnectors,
   loadAgentManifestPreview,
+  loadAgentModule,
+  lookupDirectory,
   noSecrets,
   noopLlm,
   parseAgentTemplate,
@@ -207,6 +230,13 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   deriveTrustState,
+  agentServiceIds,
+  missingServicesForAgent,
+  agentSettingError,
+  DIRECTORY_PICKER_SCOPES,
+  type AgentSettingsPrecheck,
+  type AgentSettingsSuggestions,
+  type DirectoryLookup,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
@@ -250,12 +280,14 @@ import {
   type AgentTeamsDelivery,
   type AgentWhatsAppWebDelivery,
   type AppState,
+  type FirstRunCheckpoint,
   isManagedSettingLocked,
   managedLockedModel,
   managedNovaMemoryOff,
   managedProviderAllowed,
   managedPublicReferenceAllowed,
   type ManagedPolicyStatus,
+  type ManagedPolicyValues,
   type EffectiveNovaProfile,
   type NovaProfile,
   type NovaProfileView,
@@ -340,7 +372,9 @@ import {
 import { IntuneChatService, chatToolUseStatus, type IntuneChatStreamOptions } from "./intune-chat/service.js";
 import { mcpChatServerOf, mcpChatToolName, mcpPrivateTermsForTenant, type McpChatContext, type McpChatServer, type McpChatTool } from "./intune-chat/tools.js";
 import { TenantValueIndex } from "./intune-chat/tenant-values.js";
-import { MCP_CATALOG, mcpHost, type McpCatalogEntry } from "./mcp/catalog.js";
+import { desktopPlatform, MACOS_DESKTOP_MINIMUM_REASON, macosDesktopSupported, effectiveDesktopMode, effectivePortalMode, effectivePortals, eligibleDesktopMode, eligiblePortalMode, VERIFIED_DESKTOP_CONTROL_PLATFORMS, VERIFIED_DEVICE_CONTROL_PLATFORMS } from "./device-control/policy.js";
+import { portalToolDefinitions } from "./device-control/tools.js";
+import { LOCAL_MCP_CATALOG, MCP_CATALOG, mcpHost, type LocalMcpCatalogEntry, type McpCatalogEntry } from "./mcp/catalog.js";
 import type { ConnectSophosInput, PrepareSophosChangeInput } from "@openadminos/agent-sdk";
 import { listSophosTargets, prepareSophosPlan, recheckSophosTarget, verifySophosAcceptance } from "./sophos/plans.js";
 import { isSophosId, isSophosRegionHost } from "@openadminos/agent-sdk";
@@ -352,12 +386,13 @@ import { runSplashtopRead } from "./splashtop/reads.js";
 import { SplashtopService } from "./splashtop/service.js";
 import { listSplashtopChangeTargets } from "./splashtop/targets.js";
 import { MemorySplashtopTokenStore, SafeStorageSplashtopTokenStore, type SplashtopTokenStore } from "./splashtop/token-store.js";
-import type { SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
+import type { DesktopChatContext, PortalChatContext, SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
 import { isAllowedTool, McpHost, type McpToolInfo } from "./mcp/host.js";
 import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
 import { GatewayService, type GatewayConfig, type GatewayConfigContext } from "./gateway/service.js";
 import {
+  fetchLoopback,
   RetrievalIndex,
   ollamaEmbedQuery,
   type RetrievalStatus,
@@ -446,7 +481,23 @@ import { filterClosedTenantChanges, sanitizeTenantRemovals, tenantCleanupPending
 export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
+function parseFirstRunCheckpoint(value: unknown): FirstRunCheckpoint | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { step, organizationId, agentId, runId } = value as Record<string, unknown>;
+  if (step === "model" || step === "microsoft") return { step };
+  if (typeof organizationId !== "string" || organizationId.length > 128 || !organizationId.trim()) return undefined;
+  if (step === "agent" && agentId === undefined) return { step, organizationId };
+  if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(agentId)) return undefined;
+  if (step === "agent" || step === "review") return { step, organizationId, agentId };
+  if (step === "result" && typeof runId === "string" && runId.length > 0 && runId.length <= 128) {
+    return { step, organizationId, agentId, runId };
+  }
+  return undefined;
+}
+
 interface PersistedState {
+  localModelSpeeds?: Partial<Record<LocalModelRuntime, Record<string, LocalModelSpeedMeasurement>>>;
+  redaction?: RedactionPreferences;
   activeProviderId: ProviderId;
   /**
    * Whether the user ever picked a provider. Only `false` lets the host
@@ -464,6 +515,7 @@ interface PersistedState {
   firstRunScan?: "pending";
   /** The first launch went to provider setup before Connect Microsoft 365; it shows later, once. */
   firstRunMicrosoftStep?: "pending";
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** The one-time removal of pilot mode's sample tenant happened; a one-line notice says so once. */
   sampleDataRemovedNotice?: true;
   /**
@@ -524,6 +576,7 @@ interface PersistedState {
    * and stored nowhere. Off by default.
    */
   gateway?: GatewayConfig;
+  deviceControlIntroSeen?: boolean;
   /**
    * Enables experimental MXC-backed code execution for preview script
    * agents. Undefined means "no saved preference yet" so the host may
@@ -644,7 +697,7 @@ function missingMcpTools(entry: McpCatalogEntry, tools: readonly McpToolInfo[]):
 /** Keeps only catalog servers with a well-formed tool list. */
 function sanitizeMcpServers(
   value: unknown,
-  catalog: readonly McpCatalogEntry[],
+  catalog: readonly { id: string }[],
 ): Record<string, PersistedMcpServer> | undefined {
   if (!isPlainRecordValue(value)) return undefined;
   const sanitized: Record<string, PersistedMcpServer> = {};
@@ -963,6 +1016,10 @@ function runAuditEvents(run: RunRecord, context: AuditLogContext): AuditLogEvent
       },
     });
   }
+  const { clientId, clientName } = run.deviceControl ?? {};
+  if (clientId && clientName) {
+    return events.map(event => gatewayAudit(event, { kind: "gateway", clientId, clientName }));
+  }
   return events;
 }
 
@@ -1185,6 +1242,7 @@ function compareAuditEvents(left: AuditLogEventSeed, right: AuditLogEventSeed): 
     "graph-write": 4,
     gateway: 5,
     nova: 6,
+    "device-control": 7,
   };
   const sourceDiff = sourceOrder[left.source] - sourceOrder[right.source];
   if (sourceDiff !== 0) return sourceDiff;
@@ -1736,6 +1794,14 @@ export interface AppStateStoreOptions {
   tenantDrainMs?: number;
   /** Test hook: MCP servers to offer instead of the built-in catalog. */
   mcpCatalog?: readonly McpCatalogEntry[];
+  deviceControlPlatform?: NodeJS.Platform;
+  macosVersion?: string;
+  deviceControlInteraction?: DeviceControlInteraction;
+  deviceControlCapture?: boolean;
+  desktopControlEnvironment?: Pick<HelperOptions, "isPackaged" | "appPath"> & {
+    isAppFocused(): boolean;
+    readPolicy?(): Promise<ManagedPolicyValues | undefined>;
+  };
   /** The IT policy file read at launch (managed-policy.ts). Enforced here, whatever the renderer shows. */
   managedPolicy?: ManagedPolicyStatus;
   /** Test hook: fixture transport for the Sophos Central API. */
@@ -1904,6 +1970,7 @@ export class AppStateStore {
   private readonly openNovaDatabaseAt: (path: string) => import("node:sqlite").DatabaseSync;
   private novaFollowUpsFiring = false;
   /** The fingerprint of each run as last recorded in the audit log. */
+  private readonly redactionMaps = new Map<string, RedactionEntry[]>();
   private readonly auditedRuns = new Map<string, string>();
   /** Whether events stored before the audit log existed were imported in this process. */
   private auditLogImported = false;
@@ -1923,6 +1990,20 @@ export class AppStateStore {
   private readonly mcpHost: McpHost;
   /** Counts uninstalls per server, so an install that was connecting meanwhile is not written back. */
   private readonly mcpUninstalls = new Map<string, number>();
+  private readonly deviceControlInteraction?: DeviceControlInteraction;
+  private readonly deviceControlCapture: boolean;
+  private readonly desktopControlEnvironment: AppStateStoreOptions["desktopControlEnvironment"];
+  private desktopController?: { key: string; origin: DeviceControlOrigin; eligible(state: PersistedState): boolean; session: DesktopControlSession };
+  private deviceControlQuitting = false;
+  private portalController?: {
+    key: string;
+    origin: DeviceControlOrigin;
+    eligible(state: PersistedState): boolean;
+    stop: ReturnType<typeof createDeviceControl>["stop"];
+    run(tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]>;
+  };
+  private readonly macosVersion?: string;
+  private deviceControlPlatform: NodeJS.Platform;
   private readonly mcpCatalog: readonly McpCatalogEntry[];
   private readonly managedPolicy: ManagedPolicyStatus | undefined;
   /** The Splashtop connection of each organization; see splashtop/service.ts. */
@@ -2071,6 +2152,11 @@ export class AppStateStore {
     } catch {
       // Logged by novaStores; Settings, Nova and Nova's answers say notes and follow-ups are unavailable.
     }
+    this.deviceControlInteraction = typeof options === "string" ? undefined : options.deviceControlInteraction;
+    this.deviceControlCapture = typeof options !== "string" && options.deviceControlCapture === true;
+    this.desktopControlEnvironment = typeof options === "string" ? undefined : options.desktopControlEnvironment;
+    this.macosVersion = typeof options === "string" ? undefined : options.macosVersion;
+    this.deviceControlPlatform = (typeof options === "string" ? undefined : options.deviceControlPlatform) ?? process.platform;
     this.mcpCatalog = (typeof options === "string" ? undefined : options.mcpCatalog) ?? MCP_CATALOG;
     this.managedPolicy = typeof options === "string" ? undefined : options.managedPolicy;
     const splashtopOptions: Partial<AppStateStoreOptions> = typeof options === "string" ? {} : options;
@@ -2124,7 +2210,7 @@ export class AppStateStore {
       ...(!host.llmFactory ? { verifyLocalOllamaModel: ollamaModelIsOnDevice } : {}),
       providerTarget: (providerId) => host.providerTarget(providerId),
       now: () => host.clock(),
-      buildLlm: (providerId, model, binding) => host.buildLlm(providerId, model, binding),
+      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
       buildGraph: (pinnedTenantId, agentScopes) =>
         host.buildGraph(pinnedTenantId, agentScopes),
       startRun: (agentSlug, options) => host.startRun(agentSlug, options),
@@ -2134,6 +2220,9 @@ export class AppStateStore {
       mcpChatContext: (tenant) => host.mcpChatContext(tenant),
       listMcpServers: () => host.listMcpServers(),
       sophosChatContext: (tenant) => host.sophosChatContext(tenant),
+      portalChatContext: (tenant, conversationId, provider) => host.portalControlContext(tenant.id, { kind: "chat", conversationId }, provider),
+      desktopChatContext: (conversationId, provider) => host.desktopControlContext({ kind: "chat", conversationId }, provider),
+      desktopChatMode: async () => (await host.desktopChatConfiguration())?.mode,
       splashtopChatContext: (tenant) => host.splashtopChatContext(tenant),
       recordHostedProviderConsent: (consent) => host.recordHostedProviderConsent(consent),
       appVersion: this.appVersion,
@@ -2214,7 +2303,7 @@ export class AppStateStore {
       providerTarget: (providerId) => host.providerTarget(providerId),
       providerCanRun: (provider) => host.providerCanRun(provider),
       validateOfficeApproval: run => host.officeService.validateApproval(run),
-      buildLlm: (providerId, model, binding) => host.buildLlm(providerId, model, binding),
+      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
       readConnectorConfigs: () => host.readConnectorConfigs(),
@@ -2243,6 +2332,7 @@ export class AppStateStore {
         const persisted = await host.read();
         return persisted.tenants.find((entry) => entry.id === tenantId)?.displayName;
       },
+      withRedaction: (tenantId, clientId, work) => this.withGatewayRedaction(tenantId, clientId, work),
       executeReadTool: (tenantId, name, input) =>
         this.chatService.executeReadTool(tenantId, name, input),
       queueExternalProposal: async (input) => {
@@ -2266,6 +2356,15 @@ export class AppStateStore {
           initiator: "gateway",
           details: { ...event.details },
         }]),
+      deviceControl: {
+        tools: (tenantId, client) => this.gatewayDeviceTools(tenantId, client),
+        stop: clientId => this.stopGatewayDeviceControl(clientId),
+        audit: (tenantId, client, details) => this.recordAuditDurably([{
+          id: randomUUID(), timestamp: this.clock().toISOString(), type: `gateway.device-control.${details.event}`,
+          source: "gateway", initiator: "gateway", tenantId,
+          details: { ...details, clientId: client.id, clientName: client.name },
+        }]),
+      },
       log: (message, metadata) =>
         console.info("[gateway]", message, metadata ?? ""),
     });
@@ -2323,7 +2422,7 @@ export class AppStateStore {
           ? resolveOllamaEndpoint().replace(/\/$/, "")
           : undefined;
         const llm = withTenantDataOutputFilter(await this.buildLlm(p.providerId, model,
-          localOllamaEndpoint ? { endpoint: localOllamaEndpoint } : undefined));
+          localOllamaEndpoint ? { endpoint: localOllamaEndpoint } : undefined, { tenantIds: [p.tenantId], sessionKey: `office:${p.id}` }));
 
         if (!llm.available) throw new Error("The assigned provider is unavailable. Open provider settings.");
         this.tenantLifecycle.assertWritable(p.tenantId, "agent team question");
@@ -2706,7 +2805,82 @@ export class AppStateStore {
     return this.gatewayService.revokeClient(clientId);
   }
 
+  async setGatewayClientDeviceControl(clientId: string, enabled: boolean) {
+    return this.gatewayService.setClientDeviceControl(clientId, enabled);
+  }
+
+  private gatewayDeviceControlAllowed(state: PersistedState, origin: DeviceControlOrigin, gatewayTenantId?: string): boolean {
+    if (origin.kind === "chat") return true;
+    const gateway = gatewayConfigOf(state);
+    return gateway.enabled && gatewayTenantId !== undefined && gateway.boundTenantId === gatewayTenantId &&
+      gateway.clients.some(client => client.id === origin.clientId && client.tokenHash && client.deviceControl);
+  }
+
+  private async stopGatewayDeviceControl(clientId?: string): Promise<void> {
+    const matches = (origin: DeviceControlOrigin) => origin.kind === "gateway" && (!clientId || origin.clientId === clientId);
+    for (const notice of this.deviceControlInteraction?.permissionNotices() ?? []) {
+      if (matches(notice.origin)) this.deviceControlInteraction?.clearPermissionNotice(notice.origin);
+    }
+    const desktop = this.desktopController;
+    if (desktop && matches(desktop.origin)) await desktop.session.stop("gateway-access-changed");
+    const portal = this.portalController;
+    if (portal && matches(portal.origin)) await portal.stop("organization-changed");
+  }
+
+  private async gatewayDeviceTools(tenantId: string, client: GatewayClientIdentity): Promise<GatewayDeviceTool[]> {
+    const origin = { kind: "gateway", clientId: client.id, clientName: client.name } as const;
+    const provider = { name: client.name, kind: "hosted", destination: `${client.name} (paired client)` } as const;
+    const [portal, desktop] = await Promise.all([
+      this.portalControlContext(tenantId, origin, provider),
+      this.desktopControlContext(origin, provider, tenantId),
+    ]);
+    const result: GatewayDeviceTool[] = [];
+    if (portal) {
+      for (const definition of portalToolDefinitions(portal.mode)) {
+        const tool = portal.tools.find(candidate => candidate.name.endsWith(`__${definition.name}`));
+        if (!tool) continue;
+        result.push({
+          name: definition.name, description: tool.description, schema: definition.inputSchema,
+          call: async (input, signal) => {
+            const output = await portal.call(tool.name, input, signal);
+            return { content: [
+              { type: "text", text: output.content },
+              ...(output.awaitingRunIds?.length ? [{
+                type: "text" as const, text: JSON.stringify({ awaitingRunIds: output.awaitingRunIds }),
+              }] : []),
+            ] };
+          },
+        });
+      }
+    }
+    if (desktop) {
+      const tools = desktop.captureTool ? [...desktop.tools, desktop.captureTool] : desktop.tools;
+      for (const tool of tools) {
+        const name = tool.name.split("__").at(-1) as DesktopTool;
+        result.push({
+          name, description: tool.description, schema: desktopTools[name],
+          call: async (input, signal) => {
+            let image: LlmImage | undefined;
+            const output = await desktop.call(tool.name, input, signal, undefined, captured => { image = captured; });
+            return { content: [
+              { type: "text", text: fenceTenantData(output, "third-party:desktop-control") },
+              ...(image ? [{ type: "image" as const, data: image.base64, mimeType: image.mimeType }] : []),
+            ] };
+          },
+        });
+      }
+    }
+    return result;
+  }
+
+  private requireDeviceControlOrigin(origin: DeviceControlOrigin): void {
+    const other = [this.portalController?.origin, this.desktopController?.origin].some(owner => owner &&
+      (origin.kind === "gateway" || owner.kind === "gateway") && originKey(origin) !== originKey(owner));
+    if (other) throw otherDeviceControlSession();
+  }
+
   async startGatewayIfEnabled(): Promise<void> {
+    await this.serialize(async () => this.pruneGatewayRedactionMaps(gatewayConfigOf(await this.read())));
     await this.gatewayService.startIfEnabled();
   }
 
@@ -2725,7 +2899,7 @@ export class AppStateStore {
 
   /** The catalog, without public references the IT policy file does not allow. */
   private mcpServerSummaries(persisted: PersistedState): McpServerSummary[] {
-    return this.mcpCatalog.filter((entry) => managedPublicReferenceAllowed(this.managedPolicy, entry.id)).map((entry) => {
+    const remote: McpServerSummary[] = this.mcpCatalog.filter((entry) => managedPublicReferenceAllowed(this.managedPolicy, entry.id)).map((entry) => {
       const installed = persisted.mcpServers?.[entry.id];
       const missingTools = installed ? missingMcpTools(entry, installed.tools) : [];
       return {
@@ -2757,6 +2931,387 @@ export class AppStateStore {
         ...(missingTools.length > 0 ? { missingTools } : {}),
       };
     });
+    const local = LOCAL_MCP_CATALOG.map((entry): McpServerSummary => {
+      const mode = effectivePortalMode(entry.id, this.managedPolicy?.values);
+      const desktopMode = effectiveDesktopMode(entry.id, this.managedPolicy?.values);
+      const matchesDevice = entry.platform === this.deviceControlPlatform;
+      const desktopSurface: "available" | "not in this build" = matchesDevice ||
+        (entry.id === "windows" && this.deviceControlPlatform !== "darwin") ? "available" : "not in this build";
+      const tooOld = matchesDevice && entry.id === "macos" && !this.deviceControlCapture && !macosDesktopSupported(this.macosVersion);
+      const desktopUnavailableReason = tooOld ? MACOS_DESKTOP_MINIMUM_REASON
+        : !this.deviceControlCapture && !VERIFIED_DESKTOP_CONTROL_PLATFORMS.includes(entry.id)
+          ? "Chat desktop control is pending platform verification. Check for an OpenAdminOS update."
+          : undefined;
+      const allowedPortals = effectivePortals(entry.id, this.managedPolicy?.values);
+      const installed = persisted.mcpServers?.[entry.id];
+      return {
+        ...entry,
+        installed: installed !== undefined,
+        enabled: installed?.enabled === true,
+        installedAt: installed?.installedAt,
+        availableOnThisDevice: matchesDevice,
+        surfaces: {
+          ...entry.surfaces,
+          desktop: desktopSurface,
+        },
+        blockedByIt: mode === "off" && desktopMode === "off",
+        ...(desktopSurface === "available" ? {
+          desktopMode, ...(desktopUnavailableReason ? { desktopUnavailableReason } : {}),
+        } : {}),
+        ...(!this.deviceControlCapture && !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(entry.id)
+          ? { portalUnavailableReason: "Chat portal control is pending platform verification. Check for an OpenAdminOS update." } : {}),
+        portals: entry.portals.filter((portal) => allowedPortals.some((allowed) => allowed === portal.id)),
+        tools: installed && mode !== "off" ? portalToolDefinitions(mode).map(({ name, description }) => ({ name, description })) : [],
+      };
+    });
+    return [...remote, ...local];
+  }
+
+  private permittedDesktop(persisted: PersistedState, policy = this.managedPolicy?.values) {
+    if (this.deviceControlQuitting) return undefined;
+    const platform = desktopPlatform(this.deviceControlPlatform);
+    if (!platform) return;
+    const install = persisted.mcpServers?.[platform];
+    const environment = this.desktopControlEnvironment;
+    const activeTenant = persisted.tenants.find(tenant => tenant.id === persisted.activeTenantId);
+    return eligibleDesktopMode({
+      platform: this.deviceControlPlatform, installed: install !== undefined, enabled: install?.enabled === true,
+      macosVersion: this.deviceControlCapture ? "14.0" : this.macosVersion,
+      helperExists: !!environment && existsSync(desktopHelperPath({ ...environment, platform: this.deviceControlPlatform })),
+      pilot: Boolean(activeTenant && isLegacySampleTenant(activeTenant)), policy,
+      capture: this.deviceControlCapture,
+    });
+  }
+
+  private async desktopChatConfiguration() {
+    const interaction = this.deviceControlInteraction;
+    const environment = this.desktopControlEnvironment;
+    const appDataDir = this.userDataPath;
+    if (!interaction || !environment || !appDataDir || this.deviceControlCapture) return;
+    const state = await this.read();
+    if (!this.permittedDesktop(state)) return;
+    const platform = desktopPlatform(this.deviceControlPlatform);
+    if (!platform) return;
+    const readPolicy = async () => environment.readPolicy ? await environment.readPolicy() : this.managedPolicy?.values;
+    const policy = await readPolicy().catch((): ManagedPolicyValues => ({
+      windowsMcp: { desktop: "off" }, macosMcp: { desktop: "off" },
+    }));
+    const mode = this.permittedDesktop(state, policy ?? {});
+    if (mode) return { state, interaction, environment, appDataDir, readPolicy, policy, mode, platform };
+  }
+
+  private async desktopControlContext(
+    origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"], gatewayTenantId?: string,
+  ): Promise<DesktopChatContext | undefined> {
+    const configuration = await this.desktopChatConfiguration();
+    if (!configuration) return;
+    const { state, interaction, environment, appDataDir, readPolicy, policy, mode, platform } = configuration;
+    if (!this.gatewayDeviceControlAllowed(state, origin, gatewayTenantId)) return;
+    const blocked = (values: ManagedPolicyValues | undefined) =>
+      (platform === "macos" ? values?.macosMcp : values?.windowsMcp)?.blockedApps ?? [];
+    const blockedApps = blocked(policy);
+    const policyKey = (values: ManagedPolicyValues | undefined) =>
+      JSON.stringify([effectiveDesktopMode(platform, values), blocked(values), permitsDesktopCapture(provider, values, platform)]);
+    const expectedPolicy = policyKey(policy);
+    const tenantId = state.activeTenantId;
+    const key = JSON.stringify([tenantId, originKey(origin), provider, expectedPolicy]);
+    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform);
+    const tools = definitions.filter(tool => !isDesktopCaptureTool(tool.name));
+    const captureTool = definitions.find(tool => isDesktopCaptureTool(tool.name));
+    const eligible = (latest = this.lastReadSnapshot) =>
+      latest?.activeTenantId === tenantId && latest !== undefined && this.gatewayDeviceControlAllowed(latest, origin, gatewayTenantId) && this.permittedDesktop(latest, policy ?? {}) === mode;
+    const prefix = `mcp__${platform}__`;
+    return {
+      mode, tools, captureTool, platform,
+      call: async (tool, params, signal, waiting, attach) => {
+        if (!tool.startsWith(prefix)) throw new DeviceControlRefusal("unknown-tool", "Choose a desktop tool listed in Chat.");
+        signal?.throwIfAborted();
+        if (!eligible(await this.read())) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
+        while (this.portalController || (this.desktopController && this.desktopController.key !== key)) {
+          this.requireDeviceControlOrigin(origin);
+          if (this.portalController) await this.portalController.stop();
+          else await this.desktopController?.session.stop("replaced");
+          signal?.throwIfAborted();
+        }
+        if (!eligible()) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
+        let session = this.desktopController?.session;
+        if (!session) {
+          const created = new DesktopControlSession({
+            mode, platform, interaction, appDataDir, provider, origin, eligible, captureAllowed: Boolean(captureTool),
+            isAppFocused: environment.isAppFocused,
+            verifyPolicy: async () => policyKey(await readPolicy()) === expectedPolicy,
+            startHelper: () => DesktopMcpHelperClient.start({
+              ...environment, platform: this.deviceControlPlatform, blockedApps,
+            }),
+            audit: event => this.recordAuditDurably([gatewayAudit(event, origin, gatewayTenantId)]),
+            onStopped: () => { if (this.desktopController?.session === created) this.desktopController = undefined; },
+          });
+          session = created;
+          this.desktopController = { key, origin, eligible, session };
+        }
+        const ownedSession = session;
+        const abort = () => { void ownedSession.stop(origin.kind === "chat" ? "chat-cancelled" : "gateway-cancelled").catch(error => console.error("[device-control] Desktop stop failed", error)); };
+        signal?.addEventListener("abort", abort, { once: true });
+        try {
+          return await session.call(tool.slice(prefix.length), params, waiting, attach);
+        } finally {
+          signal?.removeEventListener("abort", abort);
+        }
+      },
+    };
+  }
+
+  setDeviceControlCapturePlatform(platform: "win32" | "darwin"): void {
+    if (!this.deviceControlCapture) throw new Error("The capture platform can only be set in screenshot mode.");
+    this.deviceControlPlatform = platform;
+  }
+
+  seedDeviceControlCaptureConversation(content: string, tenantId: string): string {
+    if (!this.deviceControlCapture) throw new Error("Chat fixtures can only be seeded in screenshot mode.");
+    const store = this.requireIntelligenceStore();
+    const id = `chat_${randomUUID()}`;
+    const now = this.clock().toISOString();
+    store.createConversation({ id, title: content, tenantId, now });
+    store.insertMessage({
+      id: `msg_${randomUUID()}`, conversationId: id, role: "user", content, status: "completed", createdAt: now,
+    });
+    return id;
+  }
+
+  recordDeviceControlConfirmation(entry: ConfirmationAudit): void {
+    const event: AuditLogEventSeed = {
+      id: randomUUID(), timestamp: this.clock().toISOString(), source: "device-control",
+      type: entry.outcome === "refused" ? "device-control.decision-refused" : "device-control.decision",
+      details: entry.outcome === "refused"
+        ? { outcome: entry.outcome, reason: entry.reason }
+        : { outcome: entry.outcome, requestId: entry.requestId, kind: entry.kind, decisionSource: entry.decisionSource },
+    };
+    this.recordAuditDurably([entry.outcome === "refused" ? event : gatewayAudit(event, entry.origin)]);
+  }
+
+  async recheckDeviceControlPermissions(id: string): Promise<void> {
+    const interaction = this.deviceControlInteraction;
+    if (!interaction) throw new Error("Open Chat in the main window to check device control permissions.");
+    await interaction.recheckPermissions(id, async () => {
+      const configuration = await this.desktopChatConfiguration();
+      if (configuration?.platform !== "macos") {
+        throw new DeviceControlRefusal("desktop-unavailable", "macOS MCP desktop control is unavailable. Check the Marketplace install and IT policy, then try again.");
+      }
+      const helper = await DesktopMcpHelperClient.start({
+        ...configuration.environment, platform: "darwin", blockedApps: configuration.policy?.macosMcp?.blockedApps ?? [],
+      });
+      try {
+        return await helper.recheckPermissions();
+      } finally {
+        await helper.stop();
+      }
+    }, result => {
+      try {
+        const { origin, ...details } = result;
+        this.recordAuditDurably([gatewayAudit({
+          id: randomUUID(), timestamp: this.clock().toISOString(), source: "device-control",
+          type: "device-control.permission-recheck",
+          details: { mcpId: "macos", scope: "This device", surface: "desktop", ...details },
+        }, origin)]);
+      } catch {
+        throw new DeviceControlRefusal("audit", "The permission check could not be saved to the audit log. Check app data folder permissions and free space, then try again.");
+      }
+    });
+  }
+
+  stopDeviceControlForQuit(): Promise<void> | undefined {
+    this.deviceControlQuitting = true;
+    return this.desktopController?.session.stop("app-quit") ?? this.portalController?.stop("app-quit");
+  }
+
+  private permittedPortal(persisted: PersistedState, tenantId?: string) {
+    if (this.deviceControlQuitting) return;
+    const entry = LOCAL_MCP_CATALOG.find((local) => local.platform === this.deviceControlPlatform);
+    if (!entry || !tenantId || persisted.activeTenantId !== tenantId) return;
+    const tenant = persisted.tenants.find((candidate) => candidate.id === tenantId);
+    const organization = organizationForTenant(persisted.organizations ?? [], tenantId);
+    if (!tenant || organization?.connections.microsoft365?.tenantId !== tenantId) return;
+    const install = persisted.mcpServers?.[entry.id];
+    const mode = eligiblePortalMode({
+      installed: install !== undefined, enabled: install?.enabled === true,
+      organizationConnected: this.tenantLifecycle.isWritable(tenantId), pilot: isLegacySampleTenant(tenant),
+      platform: entry.id, policy: this.managedPolicy?.values,
+    });
+    if (mode) return { entry, organization, mode };
+  }
+
+  private async portalControlContext(
+    tenantId: string, origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"],
+  ): Promise<PortalChatContext | undefined> {
+    const interaction = this.deviceControlInteraction;
+    if (!interaction || !this.userDataPath || this.deviceControlCapture) return;
+    const appDataDir = this.userDataPath;
+    const state = await this.read();
+    if (!this.gatewayDeviceControlAllowed(state, origin, tenantId)) return;
+    const eligibility = this.permittedPortal(state, tenantId);
+    if (!eligibility || !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(eligibility.entry.id)) return;
+    const { entry, organization, mode } = eligibility;
+    const mcp = { id: entry.id, name: entry.name };
+    const tools = portalToolDefinitions(mode).map(({ name, description, inputSchema }) => ({
+      name: mcpChatToolName(entry.id, name), description, inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
+    }));
+    const key = JSON.stringify([organization.id, originKey(origin), provider]);
+    let owner: typeof this.portalController;
+    let core: ReturnType<typeof createDeviceControl> | undefined;
+    let requestId: string | undefined;
+    let stopping: Promise<void> | undefined;
+    let active: Extract<ActiveDeviceControlSession, { surface: "portal" }> | undefined;
+    const pendingRegistrations = new Set<Promise<unknown>>();
+    const eligible = (latest: PersistedState) => {
+      const current = this.permittedPortal(latest, tenantId);
+      return current?.organization.id === organization.id && current.mode === mode &&
+        this.gatewayDeviceControlAllowed(latest, origin, tenantId);
+    };
+    const stillEligible = () => !stopping && this.portalController === owner &&
+      this.lastReadSnapshot !== undefined && eligible(this.lastReadSnapshot);
+    const stop: NonNullable<typeof owner>["stop"] = (reason) => {
+      stopping ??= Promise.resolve().then(async () => {
+        if (requestId) interaction.clearSession(requestId);
+        await core?.stop(reason);
+      }).finally(() => {
+        if (this.portalController === owner) this.portalController = undefined;
+      });
+      return stopping;
+    };
+    const controller = () => createDeviceControl({
+      platform: entry.id, appDataDir, confirmAllInput: origin.kind === "gateway", policy: this.managedPolicy?.values,
+      activeOrganization: () => stillEligible() ? { id: organization.id, tenantId, verifiedDomains: [] } : undefined,
+      audit: (event) => this.recordAuditDurably([gatewayAudit(event, origin, tenantId)]),
+      runs: {
+        park: async (proposal, signal) => {
+          const registration = this.runService.portalRuns.park(origin.kind === "gateway"
+            ? { ...proposal, initiator: "gateway", clientId: origin.clientId, clientName: origin.clientName }
+            : proposal, signal);
+          pendingRegistrations.add(registration);
+          try {
+            return await registration;
+          } finally {
+            pendingRegistrations.delete(registration);
+          }
+        },
+      },
+      approveSession: async (request) => {
+        requestId = request.sessionId;
+        if (!stillEligible()) return false;
+        return interaction.approve({
+          sessionId: request.sessionId, mcp, surface: "portal",
+          target: { kind: "portal", id: request.portal, name: PORTAL_NAMES[request.portal] },
+          portal: { id: request.portal, name: PORTAL_NAMES[request.portal] },
+          mode, organization: { id: organization.id, name: organization.name }, provider, ...originFields(origin),
+        });
+      },
+      confirmClick: ({ sessionId: _sessionId, portal, ...preview }) => {
+        if (!active || !stillEligible()) return false;
+        return interaction.confirm({ ...preview, session: active, ...originFields(origin), portal: { id: portal, name: PORTAL_NAMES[portal] } });
+      },
+      onSessionChanged: (session) => {
+        if (session.hasStopped) {
+          interaction.clearSession(session.id);
+          active = undefined;
+          if (this.portalController === owner && origin.kind === "gateway") {
+            void stop().catch(error => console.error("[device-control] Portal stop failed", error));
+          }
+          return;
+        }
+        active = {
+          id: session.id, mcp, mode, surface: "portal",
+          target: { kind: "portal", id: session.portal, name: PORTAL_NAMES[session.portal] }, organization: { id: organization.id, name: organization.name }, ...originFields(origin),
+          portal: { id: session.portal, name: PORTAL_NAMES[session.portal] }, startedAt: session.startedAt,
+        };
+        interaction.setSession(active, reason => stop(reason ?? "stopped-by-admin"), session.windowBounds);
+      },
+    });
+    const run = async (tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]> => {
+      signal?.throwIfAborted();
+      this.requireDeviceControlOrigin(origin);
+      while (this.desktopController || (this.portalController && this.portalController !== owner)) {
+        this.requireDeviceControlOrigin(origin);
+        if (this.portalController?.key === key) return this.portalController.run(tool, params, signal);
+        if (tool !== "portal_open") throw new DeviceControlRefusal("no-session", "Open and allow a portal in this Chat first.");
+        if (this.desktopController) await this.desktopController.session.stop("replaced");
+        else await this.portalController?.stop();
+        signal?.throwIfAborted();
+      }
+      if (stopping || this.deviceControlQuitting) {
+        throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask Chat to open the portal again.");
+      }
+      const opening = !core || this.portalController !== owner;
+      if (opening) {
+        core = controller();
+        owner = { key, origin, eligible, stop, run };
+        this.portalController = owner;
+      }
+      signal?.throwIfAborted();
+      const abort = () => { void stop().catch((error: unknown) => console.error("[device-control] Portal stop failed", error)); };
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        const content = await core!.callTool(tool, params);
+        await Promise.allSettled([...pendingRegistrations]);
+        const snapshot = await this.read();
+        if (stopping && origin.kind === "gateway") {
+          throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask the client to try again.");
+        }
+        if (!stillEligible()) throw new DeviceControlRefusal("organization", "Portal access changed. Re-open the portal from the active organization.");
+        const awaitingRunIds = active ? snapshot.runs.filter((candidate) =>
+          candidate.deviceControl?.sessionId === active?.id && candidate.status === "awaiting-confirmation").map(({ id }) => id) : [];
+        return { content, ...(awaitingRunIds.length ? { awaitingRunIds } : {}) };
+      } catch (error) {
+        if (opening && !active && origin.kind === "gateway") await stop();
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
+    };
+    return {
+      mode, tools,
+      call: (tool, params, signal) => run(tool.slice(`mcp__${entry.id}__`.length), params, signal),
+    };
+  }
+
+  async getDeviceControlIntroSeen(): Promise<boolean> {
+    return (await this.read()).deviceControlIntroSeen === true;
+  }
+
+  async setDeviceControlIntroSeen(): Promise<void> {
+    await this.serialize(async () => {
+      const current = await this.read();
+      if (!current.deviceControlIntroSeen) await this.write({ ...current, deviceControlIntroSeen: true });
+    });
+  }
+
+  private requireLocalMcpAllowed(entry: LocalMcpCatalogEntry): void {
+    if (entry.platform !== this.deviceControlPlatform) {
+      const os = entry.platform === "win32" ? "Windows" : "macOS";
+      throw new Error(`${entry.name} runs on ${os}. Install it from the Marketplace on a ${os} device.`);
+    }
+    if (effectivePortalMode(entry.id, this.managedPolicy?.values) === "off" &&
+        effectiveDesktopMode(entry.id, this.managedPolicy?.values) === "off") {
+      throw new ManagedPolicyError(`${entry.name} portal control is blocked by IT. Ask IT to enable it.`);
+    }
+  }
+
+  private async connectLocalMcp(entry: LocalMcpCatalogEntry, requireInstalled: boolean, acknowledged: boolean): Promise<McpServerSummary[]> {
+    this.requireLocalMcpAllowed(entry);
+    await this.serialize(async () => {
+      const current = await this.read();
+      if (current.mcpServers?.[entry.id]) return;
+      if (requireInstalled) throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
+      if (!acknowledged) throw new Error("Review and acknowledge portal control in the Marketplace, then install again.");
+      await this.write({
+        ...current,
+        mcpServers: {
+          ...current.mcpServers,
+          [entry.id]: { enabled: true, installedAt: this.clock().toISOString(), tools: [] },
+        },
+      });
+    });
+    this.emitStateChanged("mcp-servers-changed");
+    return this.listMcpServers();
   }
 
   async listMcpServers(): Promise<McpServerSummary[]> {
@@ -2767,8 +3322,9 @@ export class AppStateStore {
    * Connects, lists tools live and records the install. A failed connect
    * throws the host's designed message and records nothing.
    */
-  async installMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    return this.connectMcpServer(serverId, false);
+  async installMcpServer(serverId: string, acknowledged = false): Promise<McpServerSummary[]> {
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    return local ? this.connectLocalMcp(local, false, acknowledged) : this.connectMcpServer(serverId, false);
   }
 
   /** Reconnects an installed server and refreshes its tool list. */
@@ -2788,7 +3344,8 @@ export class AppStateStore {
   }
 
   async checkMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    return this.connectMcpServer(serverId, true);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    return local ? this.connectLocalMcp(local, true, false) : this.connectMcpServer(serverId, true);
   }
 
   private async connectMcpServer(serverId: string, requireInstalled: boolean): Promise<McpServerSummary[]> {
@@ -2833,7 +3390,8 @@ export class AppStateStore {
   }
 
   async uninstallMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    this.requireMcpCatalogEntry(serverId);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    if (!local) this.requireMcpCatalogEntry(serverId);
     await this.serialize(async () => {
       this.mcpUninstalls.set(serverId, (this.mcpUninstalls.get(serverId) ?? 0) + 1);
       const current = await this.read();
@@ -2844,21 +3402,24 @@ export class AppStateStore {
         await this.write(next);
       }
       // Answers already running lose the server's tools before anything else can call them.
-      await this.mcpHost.revoke(serverId, "uninstalled");
+      if (!local) await this.mcpHost.revoke(serverId, "uninstalled");
     });
     this.emitStateChanged("mcp-servers-changed");
     return this.listMcpServers();
   }
 
   async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<McpServerSummary[]> {
-    const entry = this.requireMcpCatalogEntry(serverId);
-    if (enabled) this.requireMcpServerAllowed(entry);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    const remote = local ? undefined : this.requireMcpCatalogEntry(serverId);
+    if (enabled && local) this.requireLocalMcpAllowed(local);
+    if (enabled && remote) this.requireMcpServerAllowed(remote);
+    const name = local?.name ?? remote?.name;
     await this.serialize(async () => {
       const current = await this.read();
       const existing = current.mcpServers?.[serverId];
-      if (!existing) throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
+      if (!existing) throw new Error(`${name} is not installed. Install it from the Marketplace first.`);
       await this.write({ ...current, mcpServers: { ...current.mcpServers, [serverId]: { ...existing, enabled } } });
-      if (!enabled) await this.mcpHost.revoke(serverId, "disabled");
+      if (!enabled && !local) await this.mcpHost.revoke(serverId, "disabled");
     });
     this.emitStateChanged("mcp-servers-changed");
     return this.listMcpServers();
@@ -3960,6 +4521,7 @@ export class AppStateStore {
           this.tenantLifecycle.phase(tenantId) === "open",
       });
       await this.write({ ...persisted, gateway });
+      this.pruneGatewayRedactionMaps(gateway);
       return gateway;
     });
     this.emitStateChanged("gateway-config-changed");
@@ -4203,6 +4765,7 @@ export class AppStateStore {
     );
     const state: AppState = {
       activeProviderId: activeProvider?.id ?? "ollama",
+      redaction: this.redactionSettings(persisted, [persisted.activeTenantId]),
       appVersion: this.appVersion,
       providers,
       registryAgents,
@@ -4234,6 +4797,10 @@ export class AppStateStore {
         ...(activeModel ? { model: activeModel } : {}),
       }),
     };
+    const portal = this.permittedPortal(persisted, persisted.activeTenantId);
+    state.deviceControlToolsOffered = Boolean(state.chatToolUse?.available &&
+      (this.permittedDesktop(persisted) ||
+        (portal && (this.deviceControlCapture || VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(portal.entry.id)))));
     if (persisted.activeModelByProviderId) {
       state.activeModelByProviderId = persisted.activeModelByProviderId;
     }
@@ -4266,6 +4833,7 @@ export class AppStateStore {
     }
     if (persisted.firstRunScan === "pending") state.firstRunScanPending = true;
     if (persisted.firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStepPending = true;
+    if (persisted.firstRunCheckpoint) state.firstRunCheckpoint = persisted.firstRunCheckpoint;
     if (persisted.sampleDataRemovedNotice === true) state.sampleDataRemoved = true;
     const autoSelection = persisted.providerAutoSelection;
     if (
@@ -4344,6 +4912,7 @@ export class AppStateStore {
       return {
         ...preview,
         isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+        settingsPrecheck: await this.hasSettingsPrecheck(registryAgent, preview),
       };
     }
     // Fall back to an installed agent for the rare case where it's no
@@ -4358,7 +4927,14 @@ export class AppStateStore {
     return {
       ...preview,
       isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+      settingsPrecheck: await this.hasSettingsPrecheck(installed, preview),
     };
+  }
+
+  private async hasSettingsPrecheck(agent: AgentSummary | RegistryAgentSummary, preview: AgentManifestPreview) {
+    if (preview.manifest.execution?.kind !== "script" || preview.manifest.descriptor.mode !== "write") return false;
+    const module = await loadAgentModule(agent).catch(() => undefined);
+    return module?.mode === "write" && !!module.precheckSettings;
   }
 
   async listAgents(): Promise<AgentSummary[]> {
@@ -4878,6 +5454,25 @@ export class AppStateStore {
       await this.write(rest);
     });
     this.emitStateChanged("first-run-microsoft-step-completed");
+    return this.getAppState();
+  }
+
+  async saveFirstRunCheckpoint(value: unknown): Promise<AppState> {
+    const checkpoint = parseFirstRunCheckpoint(value);
+    if (value !== null && !checkpoint) throw new Error("The first run checkpoint is invalid.");
+    await this.serialize(async () => {
+      const current = await this.read();
+      const next = { ...current };
+      delete next.firstRunCheckpoint;
+      if (checkpoint) {
+        next.firstRunCheckpoint = checkpoint;
+        if (next.firstRunScan === "pending") this.scanResultsServed = true;
+        delete next.firstRunScan;
+        delete next.firstRunMicrosoftStep;
+      }
+      await this.write(next);
+    });
+    this.emitStateChanged("first-run-checkpoint-changed");
     return this.getAppState();
   }
 
@@ -6071,8 +6666,10 @@ export class AppStateStore {
   }
 
   /** Public voice reasoning uses only the session's model and endpoint. */
-  async novaPublicModel(providerId: ProviderId, model: string | undefined, endpoint: string | undefined, isLocal: boolean): Promise<RunLlmApi> {
-    const llm = await this.buildLlm(providerId, model, { endpoint });
+  async novaPublicModel(providerId: ProviderId, model: string | undefined, endpoint: string | undefined, isLocal: boolean, sessionId?: string): Promise<RunLlmApi> {
+    const llm = await this.buildLlm(providerId, model, { endpoint }, sessionId
+      ? { tenantIds: [], sessionKey: `nova:${sessionId}` }
+      : undefined);
     if (!isLocal || providerId !== "ollama" || this.llmFactory) return llm;
     return {
       ...llm,
@@ -6105,7 +6702,10 @@ export class AppStateStore {
     while (agents.length && Buffer.byteLength(novaCommandInstructions + prompt, "utf8") > budget) { agents.pop(); prompt = encode(); }
     if (Buffer.byteLength(novaCommandInstructions + prompt, "utf8") > budget)
       throw new Error("This command exceeds the reasoning model's input budget. Repeat it as one shorter request.");
-    const llm = await this.buildLlm(options.scope.providerId, options.scope.model);
+    const llm = await this.buildLlm(options.scope.providerId, options.scope.model, undefined, {
+      tenantIds: options.scope.tenantId ? [options.scope.tenantId] : [],
+      ...(options.scope.sessionId ? { sessionKey: `nova:${options.scope.sessionId}` } : {}),
+    });
     await check();
     const result = await llm.complete({ system: novaCommandInstructions, prompt,
       maxTokens: 400, temperature: 0, signal: options.signal });
@@ -6325,6 +6925,128 @@ export class AppStateStore {
       await this.write(nextState);
     });
     this.connectorConfigCache.set(WHATSAPP_WEB_CONNECTOR_ID, defaultConfig);
+  }
+
+  private async activeSettingsTenant(tenantId: string | null) {
+    const persisted = await this.read();
+    const tenant = tenantId && persisted.activeTenantId === tenantId
+      ? persisted.tenants.find(record => record.id === tenantId) : undefined;
+    if (!tenant) throw new Error("Connect or select an organization in Connections, then try again.");
+    return tenant;
+  }
+
+  private async settingsReadGraph(tenant: TenantRecord, allowedScopes: string[]): Promise<RunGraphApi> {
+    const { createGraph } = await this.buildGraph(tenant.id, allowedScopes);
+    const graph = createGraph(() => {});
+    return {
+      ...graph,
+      listManagedDevices: async () => { throw new Error("Use a declared read for settings checks."); },
+      retireManagedDevice: async () => { throw new Error("Settings checks cannot change devices."); },
+      request: async input => {
+        await this.activeSettingsTenant(tenant.id);
+        const scopes = input.optionalScopes ?? allowedScopes;
+        if (input.method !== "GET" || !scopes.length || scopes.some(scope => !allowedScopes.includes(scope))) {
+          throw new Error("This read is outside the agent's settings permissions.");
+        }
+        const value = await graph.request({ ...input, optionalScopes: scopes });
+        await this.activeSettingsTenant(tenant.id);
+        return value;
+      },
+    };
+  }
+
+  private async installedSettingsAgent(slug: string) {
+    const agent = (await this.read()).installedAgents.find(entry => entry.slug === slug);
+    if (!agent) throw new Error("Install the agent before configuring its settings.");
+    return agent;
+  }
+
+  private async directorySetting(slug: string, field: string) {
+    const agent = await this.installedSettingsAgent(slug);
+    const preview = loadAgentManifestPreview(agent);
+    const kind = preview?.manifest.definition.settings?.find(setting => setting.id === field)?.picker;
+    const scope = kind && DIRECTORY_PICKER_SCOPES[kind];
+    if (!kind || !scope || !agent.scopes.includes(scope)) {
+      throw new Error("This agent does not declare directory read access for this setting.");
+    }
+    return { kind, scope };
+  }
+
+  async searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup> {
+    if (!tenantId) return { status: "no-tenant", message: "Connect an organization to search the directory, or paste an ID." };
+    try {
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const { kind, scope } = await this.directorySetting(slug, field);
+      if (!grantedScopeSet(tenant).has(scope)) {
+        return { status: "consent", message: "Grant read access to search the directory, or paste an ID." };
+      }
+      const graph = await this.settingsReadGraph(tenant, [scope]);
+      return { status: "ok", items: await lookupDirectory(graph, kind, query, ids) };
+    } catch (error) {
+      if (/\b403\b/.test(agentSettingError(error).message)) {
+        return { status: "consent", message: "Directory access was refused. Grant read access or ask your administrator to review your permissions." };
+      }
+      return { status: "error", message: "The directory search did not finish. Retry, check the sign-in in Connections, or paste an ID." };
+    }
+  }
+
+  async grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState> {
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const { scope } = await this.directorySetting(slug, field);
+    if (tenant.appRegistration?.kind === "custom") {
+      throw new Error(`Add ${scope} to your app registration, then choose Check again in Connections.`);
+    }
+    return this.runTenantCheck(tenant, "access", async operation => {
+      try {
+        const result = await this.tenantCheckSignIn(operation, tenant, toResourceScopes([scope]));
+        assertSignedInAccount(result, connectedAccountOf(tenant));
+        const grants = grantsFromTokenScopes(result.scopes);
+        await this.saveCheckGrants(operation, entry => mergeGrantedScopes(entry, grants));
+        operation.grants = "added";
+        return this.getAppState();
+      } catch (error) {
+        throw await this.signInFailure(error, tenant.appRegistration);
+      }
+    });
+  }
+
+  async precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null> {
+    try {
+      const agent = await this.installedSettingsAgent(slug);
+      const module = await loadAgentModule(agent);
+      if (module.mode !== "write" || !module.precheckSettings) return null;
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const services = missingServicesForAgent(tenant, agentServiceIds(agent));
+      if (services.length) {
+        return { ok: false, error: { message: `Connect ${services.map(service => service.title).join(" and ")} in Connections, then retry.` } };
+      }
+      const readScopes = this.settingsReadScopes(agent);
+      const missing = readScopes.filter(scope => !grantedScopeSet(tenant).has(scope));
+      if (missing.length) {
+        return { ok: false, error: { message: `Grant these read permissions in Connections, then retry: ${missing.join(", ")}.` } };
+      }
+      return module.precheckSettings(await this.settingsReadGraph(tenant, readScopes), settings ?? agent.settings ?? {});
+    } catch (error) {
+      return { ok: false, error: agentSettingError(error) };
+    }
+  }
+
+  async suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions> {
+    const agent = await this.installedSettingsAgent(slug);
+    const module = await loadAgentModule(agent);
+    if (module.mode !== "write" || !module.suggestSettings) return {};
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const scopes = this.settingsReadScopes(agent);
+    if (missingServicesForAgent(tenant, agentServiceIds(agent)).length ||
+        scopes.some(scope => !grantedScopeSet(tenant).has(scope))) return {};
+    const auditor = (await this.read()).installedAgents.find(entry => entry.slug === "intune-rbac-auditor");
+    return module.suggestSettings(await this.settingsReadGraph(tenant, scopes), settings, auditor?.settings ?? {});
+  }
+
+  private settingsReadScopes(agent: AgentSummary) {
+    const skills = loadAgentManifestPreview(agent)?.manifest.skills ?? [];
+    return [...new Set(skills.flatMap(skill => skill.format === "graph" && skill.settings.method === "GET"
+      ? (skill.settings.scopes ?? []).filter(scope => !/write|privilegedoperations/i.test(scope)) : []))];
   }
 
   /**
@@ -7356,6 +8078,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ...compatibleAgent,
         updateAvailable: {
           version: candidate.version,
+          changes: candidate.changes,
           manifestUrl: candidate.manifestUrl,
           manifestSha256: candidate.manifestSha256,
           minAppVersion: candidate.minAppVersion,
@@ -7893,7 +8616,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (!kept && (!input.tenantId || !keptInChat)) throw new Error(NOVA_VOICE_CONSENT_NOT_KEPT);
   }
 
-  recordNovaScreenShare(consent: boolean, details: { destination: string; width: number; height: number; engine: string; textLength: number }): void {
+  recordNovaScreenShare(consent: boolean, details: ReturnType<typeof import("./nova-screen-question.js").screenAudit>): void {
     const timestamp = this.clock().toISOString();
     this.appendAuditEvents([
       ...(consent ? [{
@@ -8014,6 +8737,32 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       forget: async (id) => changed(this.novaMemory.forget(id)),
       discardProposed: async (id) => changed(this.novaMemory.discardProposed(id)),
     };
+  }
+
+  async localModelManagementEndpoint(runtime: LocalModelRuntime = "ollama"): Promise<string | undefined> {
+    this.requireProviderAllowed(runtime);
+    return (await this.providerTarget(runtime)).endpoint;
+  }
+
+  async getLocalModelSpeeds(runtime: LocalModelRuntime): Promise<Record<string, LocalModelSpeedMeasurement>> {
+    return (await this.read()).localModelSpeeds?.[runtime] ?? {};
+  }
+
+  async saveLocalModelSpeed(runtime: LocalModelRuntime, name: string, speed: LocalModelSpeedMeasurement): Promise<void> {
+    await this.serialize(async () => {
+      const state = await this.read();
+      const key = (runtime === "ollama" ? ollamaSpeedKey : lmStudioSpeedKey)(name, speed.digest);
+      const existing = Object.entries(state.localModelSpeeds?.[runtime] ?? {}).filter(([entry]) => entry !== key).slice(-127);
+      const speeds = Object.fromEntries([...existing, [key, speed]]);
+      await this.write({ ...state, localModelSpeeds: { ...state.localModelSpeeds, [runtime]: speeds } });
+    });
+  }
+
+  async recheckLocalModelProvider(runtime: LocalModelRuntime): Promise<void> {
+    const entry = providerCatalog.find((provider) => provider.id === runtime);
+    if (!entry) return;
+    const summary = await this.checkProviderEntry(entry, undefined, undefined, { localOnly: true });
+    if (this.scanResultsServed) this.modelScanProviders.set(runtime, summary);
   }
 
   /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
@@ -9328,6 +10077,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         this.tenantLifecycle.abortClose(id);
         throw cause;
       }
+      if (gatewayUnbound) this.pruneGatewayRedactionMaps(gatewayConfigOf(next));
     });
     // A license check of the removed connection saves nothing.
     this.supersedeTenantCheck(id, "disconnected");
@@ -9518,10 +10268,84 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     return this.runService.getRun(id);
   }
 
+  private withGatewayRedaction<T>(tenantId: string, clientId: string, work: (context: GatewayRedactionContext) => T): Promise<T> {
+    return this.serialize(async () => {
+      const state = await this.read();
+      const gateway = gatewayConfigOf(state);
+      if (!gateway.enabled || gateway.boundTenantId !== tenantId ||
+          !gateway.clients.some(client => client.id === clientId && client.tokenHash)) {
+        throw new Error("The gateway pairing changed. Check Settings > Gateway and pair the client again.");
+      }
+      const store = this.requireIntelligenceStore();
+      return work({
+        settings: this.redactionSettings(state, [tenantId]),
+        values: () => [...store.redactionValues(tenantId), ...this.redactionIdentityValues(state, [tenantId])],
+        load: () => store.readGatewayRedactionMap(tenantId, clientId),
+        save: entries => store.saveGatewayRedactionMap(tenantId, clientId, entries),
+      });
+    });
+  }
+
+  private pruneGatewayRedactionMaps(gateway: GatewayConfig): void {
+    this.intelligenceStore?.pruneGatewayRedactionMaps(
+      gateway.enabled ? gateway.boundTenantId : undefined,
+      gateway.enabled ? gateway.clients.filter(client => client.tokenHash).map(client => client.id) : [],
+    );
+  }
+
+  private redactionIdentityValues(state: PersistedState, tenantIds: readonly string[]): RedactionValue[] {
+    const values: RedactionValue[] = [];
+    for (const id of tenantIds) {
+      const tenant = state.tenants.find(record => record.id === id);
+      const organization = organizationForTenant(state.organizations ?? [], id);
+      if (tenant) collectRedactionValues({
+        tenantDisplayName: tenant.displayName, id: tenant.id, userPrincipalName: tenant.username,
+        ...(organization ? { organizationName: organization.name } : {}),
+      }, "organization", value => values.push(value));
+    }
+    return values;
+  }
+
+  private redactionSettings(state: PersistedState, tenantIds: readonly (string | undefined)[]): RedactionSettings {
+    const organizations = tenantIds.map(id => organizationForTenant(state.organizations ?? [], id)?.id);
+    return resolveRedactionSettings(state.redaction, organizations, this.managedPolicy?.values.redaction);
+  }
+
+  async setRedaction(input: unknown): Promise<RedactionSettings> {
+    if (!input || typeof input !== "object") throw new Error("Choose a redaction setting and try again.");
+    const { setting, value, organizationId } = input as Partial<RedactionSettingChange>;
+    if (typeof value !== "boolean" || !setting ||
+        (setting !== "enabled" && setting !== "localModels" && !REDACTION_CATEGORIES.includes(setting))) {
+      throw new Error("Choose a valid redaction setting and try again.");
+    }
+    return this.serialize(async () => {
+      const current = await this.read();
+      const organization = organizationForTenant(current.organizations ?? [], current.activeTenantId);
+      const effective = this.redactionSettings(current, [current.activeTenantId]);
+      const preferences = readRedactionPreferences(current.redaction);
+      if (setting === "enabled") {
+        if (!organization || organizationId !== organization.id) throw new Error("The organization changed. Reopen Settings and try again.");
+        if (effective.locks.enabled) throw new ManagedPolicyError("Redaction is set by your IT department.");
+        preferences.disabledOrganizations = { ...preferences.disabledOrganizations, [organization.id]: !value };
+      } else if (setting === "localModels") {
+        if (effective.locks.localModels) throw new ManagedPolicyError("Redaction for local models is set by your IT department.");
+        preferences.localModels = value;
+      } else {
+        if (effective.locks.categories.includes(setting)) throw new ManagedPolicyError("This redaction category is set by your IT department.");
+        preferences.categories = { ...preferences.categories, [setting]: value };
+      }
+      const updated = { ...current, redaction: preferences };
+      await this.write(updated);
+      this.emitStateChanged("redaction-changed");
+      return this.redactionSettings(updated, [updated.activeTenantId]);
+    });
+  }
+
   private async buildLlm(
     providerId: ProviderId,
     model: string | undefined,
     binding?: ProviderEndpointBinding,
+    redaction?: RedactionScope,
   ): Promise<RunLlmApi> {
     // Chat, agents, Office, voice and drafts all build their model here, so the IT policy file is enforced here.
     this.requireProviderAllowed(providerId);
@@ -9545,11 +10369,92 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         throw new ProviderEndpointChangedError();
       }
     }
+    const persisted = await this.read();
+    const tenantIds = redaction?.tenantIds ?? (persisted.activeTenantId ? [persisted.activeTenantId] : []);
+    const settings = this.redactionSettings(persisted, tenantIds);
+    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
+      if (local && !settings.localModels && !localOllamaEndpoint) return base;
+      const intelligence = this.intelligenceStore;
+      const conversationId = redaction?.conversationId;
+      const mapKey = redaction?.sessionKey ? JSON.stringify([tenantIds, redaction.sessionKey]) : undefined;
+      const sessionMap = conversationId && intelligence ? {
+        load: () => intelligence.readChatRedactionMap(conversationId),
+        save: (entries: RedactionEntry[]) => intelligence.saveChatRedactionMap(conversationId, entries),
+      } : mapKey ? {
+        load: () => this.redactionMaps.get(mapKey) ?? [],
+        save: (entries: RedactionEntry[]) => {
+          this.redactionMaps.delete(mapKey);
+          this.redactionMaps.set(mapKey, entries);
+          if (this.redactionMaps.size > 64) {
+            const oldest = this.redactionMaps.keys().next().value;
+            if (oldest !== undefined) this.redactionMaps.delete(oldest);
+          }
+        },
+      } : {};
+      const identityValues = this.redactionIdentityValues(persisted, tenantIds);
+      let sourceValues: readonly (readonly RedactionValue[] | undefined)[] | undefined;
+      let combinedValues: readonly RedactionValue[] = identityValues;
+      const values = () => {
+        const current = tenantIds.map(id => intelligence?.redactionValues(id));
+        if (!sourceValues || current.some((cache, index) => cache !== sourceValues?.[index])) {
+          sourceValues = current;
+          combinedValues = [...current.flatMap(cache => cache ?? []), ...identityValues];
+        }
+        return combinedValues;
+      };
+      const wrap = (categories: RedactionCategories, hosted: boolean) => withHostedRedaction(base, new HostedRedactionSession({
+        categories, values,
+        providerName: hosted && localOllamaEndpoint ? "Ollama Cloud" : this.providerName(providerId),
+        redactSecrets: text => redactSupportSecrets(text, false),
+        ...(hosted && settings.enabled && redaction?.disclosure ? { disclosure: redaction.disclosure } : {}),
+        ...sessionMap,
+      }));
+      const disabled = Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, false])) as RedactionCategories;
+      const hosted = wrap(settings.enabled ? settings.categories : disabled, true);
+      const onDevice = settings.localModels ? wrap(settings.categories, false) : base;
+      if (!localOllamaEndpoint) return local ? onDevice : hosted;
+      const select = async (options: LlmOptions) => {
+        const actual = options.model ?? base.defaultModel;
+        const cloud = actual ? await readLocalOllamaModelCloud(actual, localOllamaEndpoint) : undefined;
+        if (options.images?.length && (cloud === undefined || cloud !== (actual === ollamaCloudModel))) {
+          throw new Error("OpenAdminOS could not confirm where this Ollama model runs. Review the selected model and try again.");
+        }
+        if (!actual || cloud !== false) return { llm: hosted, options };
+        return {
+          llm: onDevice,
+          options: {
+            ...options,
+            beforeOllamaSend: async () => {
+              await options.beforeOllamaSend?.();
+              if (await readLocalOllamaModelCloud(actual, localOllamaEndpoint) !== false) {
+                throw new Error("OpenAdminOS could not confirm that the Ollama model still runs on this device. Review the model and try again.");
+              }
+            },
+          },
+        };
+      };
+      return {
+        ...base,
+        async complete(options) {
+          const selected = await select(options);
+          return selected.llm.complete(selected.options);
+        },
+        async *stream(options) {
+          const selected = await select(options);
+          yield* selected.llm.stream(selected.options);
+        },
+      } satisfies RunLlmApi;
+    };
     if (this.llmFactory) {
       // Test seam only: it returns before the in-branch endpoint comparison
       // below, so only the check above applies to it. Production adapters
       // must be built in the branches below, not through a factory like this.
-      return await this.llmFactory(providerId, model);
+      const base = await this.llmFactory(providerId, model);
+      const local = providerId === "apple-foundation" ||
+        (providerId === "ollama" && classifyOllamaEndpoint(resolveOllamaEndpoint()).isLocal && !isOllamaCloudModel(model ?? base.defaultModel ?? "")) ||
+        (providerId === "lm-studio" && classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal) ||
+        (providerId === "lemonade" && classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal);
+      return protect(base, local);
     }
     const providers = await this.listProviders();
     const provider = providers.find((entry) => entry.id === providerId);
@@ -9567,40 +10472,53 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       requireBound(endpoint.replace(/\/$/, ""));
       // The adapter reads the model's current family from /api/tags before
       // each request, so a model replaced under its name gets its own think value.
-      return createOllamaLlm({
+      const isLocal = classifyOllamaEndpoint(endpoint).isLocal;
+      return protect(createOllamaLlm({
         endpoint,
         ...(defaultModel ? { defaultModel } : {}),
-      });
+        ...(isLocal ? { imageFetch: directFetch } : {}),
+      }), false, isLocal ? endpoint : undefined,
+        isRemoteBackedModel(provider, defaultModel) ? defaultModel : undefined);
     }
     if (providerId === "apple-foundation") {
-      return createAppleFoundationLlm({ defaultModel });
+      return protect(createAppleFoundationLlm({ defaultModel }), true);
     }
     if (providerId === "lm-studio") {
       const endpoint = resolveLmStudioEndpoint();
       requireBound(endpoint.replace(/\/$/, ""));
-      const options: { defaultModel?: string; endpoint?: string } = binding ? { endpoint } : {};
-      if (defaultModel) {
-        options.defaultModel = defaultModel;
-      }
-      return createLmStudioLlm(options);
+      const isLocal = classifyLmStudioEndpoint(endpoint).isLocal;
+      return protect(createLmStudioLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(isLocal ? { imageFetch: directFetch } : {}),
+      }), isLocal);
     }
     if (providerId === "lemonade") {
+      const endpoint = resolveLemonadeEndpoint();
+      const local = classifyLemonadeEndpoint(endpoint).isLocal;
       // A model fit binding is checked on the address the adapter is built with.
       if (binding?.scope === "model-fit" || binding?.scope === "schedule") {
-        const endpoint = resolveLemonadeEndpoint();
         requireBound(endpoint.replace(/\/$/, ""));
-        return createLemonadeLlm({ endpoint, ...(defaultModel ? { defaultModel } : {}) });
       }
-      return createLemonadeLlm(defaultModel ? { defaultModel } : {});
+      return protect(createLemonadeLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(local ? {
+          imageFetch: async (url, init) => {
+            const target = url instanceof Request ? url.url : String(url);
+            return (await fetchLoopback(target, "", init ?? {})).response;
+          },
+        } : {}),
+      }), local);
     }
     if (providerId === "anthropic") {
-      return createClaudeCodeLlm({ defaultModel });
+      return protect(createClaudeCodeLlm({ defaultModel }), false);
     }
     if (providerId === "openai") {
-      return createCodexLlm({ defaultModel });
+      return protect(createCodexLlm({ defaultModel }), false);
     }
-    if (providerId === "copilot") return createCopilotLlm({ defaultModel });
-    if (providerId === "gemini") return createGeminiLlm({ defaultModel });
+    if (providerId === "copilot") return protect(createCopilotLlm({ defaultModel }), false);
+    if (providerId === "gemini") return protect(createGeminiLlm({ defaultModel }), false);
     if (providerId === "azure-openai") {
       let options: Awaited<ReturnType<AppStateStore["azureOpenAIRuntimeOptions"]>>;
       try {
@@ -9611,7 +10529,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       }
       requireBound(`${options.endpoint.trim().replace(/\/$/, "")}#${options.deployment.trim()}`);
       if (binding?.scope === "model-fit" && model !== undefined && model.trim() !== options.deployment.trim()) throw new ProviderEndpointChangedError();
-      return createAzureOpenAiLlm(options);
+      return protect(createAzureOpenAiLlm(options), false);
     }
     return noopLlm;
   }
@@ -9759,20 +10677,41 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
             return recordTokenScopes({ accessToken: result.accessToken, scopes: result.scopes });
           };
     return {
-      createGraph: (log) => this.graphFactory
-        ? this.graphFactory({ tenantId: tenant.id, scopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
-        : createGraphAdapter({ tokenProvider, log, signal: execution?.signal,
-            // The Graph egress choke point: every request and retry for a
-            // closing tenant is refused and aborted with its signal.
-            fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
-            // Every write is in the audit log before it is sent.
-            writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
-            accessContext: (method, path) => ({
-              requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
-              entraTier: tenant.entraTier,
-              intuneLicensed: tenant.intuneLicensed,
-            }),
-          }),
+      createGraph: (log) => {
+        const adapter = (requestedScopes: string[], provideToken: typeof tokenProvider) => this.graphFactory
+          ? this.graphFactory({ tenantId: tenant.id, scopes: requestedScopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
+          : createGraphAdapter({ tokenProvider: provideToken, log, signal: execution?.signal,
+              fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
+              writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
+              accessContext: (method, path) => ({
+                requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
+                entraTier: tenant.entraTier,
+                intuneLicensed: tenant.intuneLicensed,
+              }),
+            });
+        const graph = adapter(scopes, tokenProvider);
+        return {
+          ...graph,
+          request: async ({ optionalScopes, ...request }) => {
+            if (!optionalScopes?.length) return graph.request(request);
+            const granted = grantedScopeSet(tenant);
+            if (request.method !== "GET" || optionalScopes.some(scope => !granted.has(scope))) {
+              throw new Error("Optional Graph read consent was not granted.");
+            }
+            const optionalGraph = adapter(optionalScopes, async () => {
+              const result = await acquireTokenSilent({
+                client,
+                account: connectedAccountOf(tenant),
+                authority: tenant.appRegistration?.authority,
+                scopes: optionalScopes,
+                signal: execution?.signal,
+              });
+              return recordTokenScopes({ accessToken: result.accessToken, scopes: result.scopes });
+            });
+            return optionalGraph.request(request);
+          },
+        };
+      },
       tenantId: tenant.id,
       tenantSession,
     };
@@ -9964,6 +10903,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           : undefined;
 
       const state: PersistedState = {
+        ...(parsed.redaction ? { redaction: readRedactionPreferences(parsed.redaction) } : {}),
         activeProviderId: isProviderId(parsed.activeProviderId)
           ? parsed.activeProviderId
           : defaultState.activeProviderId,
@@ -10105,6 +11045,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
                 id: record.id,
                 name: record.name,
                 createdAt: record.createdAt,
+                deviceControl: record.deviceControl === true,
                 ...(typeof record.tokenHash === "string" ? { tokenHash: record.tokenHash } : {}),
               }];
             }),
@@ -10125,6 +11066,16 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         } catch {
           // Ignore invalid legacy state. New writes validate before persistence.
         }
+      }
+      for (const runtime of ["ollama", "lm-studio"] as const) {
+        const rawSpeeds = parsed.localModelSpeeds?.[runtime];
+        if (!rawSpeeds || typeof rawSpeeds !== "object" || Array.isArray(rawSpeeds)) continue;
+        const speeds = Object.entries(rawSpeeds).slice(-128).filter(([key, speed]) =>
+          key.length > 0 && key.length <= 512 && typeof speed?.digest === "string"
+          && speed.digest.length > 0 && speed.digest.length <= 128
+          && Number.isFinite(speed.decodeTps) && speed.decodeTps > 0
+          && (runtime === "lm-studio" || (typeof speed.prefillTps === "number" && Number.isFinite(speed.prefillTps) && speed.prefillTps > 0)));
+        state.localModelSpeeds = { ...state.localModelSpeeds, [runtime]: Object.fromEntries(speeds) };
       }
       const rawActiveModels = (parsed as { activeModelByProviderId?: unknown })
         .activeModelByProviderId;
@@ -10161,10 +11112,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (Array.isArray(parsed.novaConnectorAudit)) {
         state.novaConnectorAudit = parsed.novaConnectorAudit.filter(item => typeof item?.tenantId === "string" && typeof item.timestamp === "string" && readConnectorAuditEntry(item.entry)).slice(-200);
       }
-      const mcpServers = sanitizeMcpServers((parsed as { mcpServers?: unknown }).mcpServers, this.mcpCatalog);
+      const mcpServers = sanitizeMcpServers((parsed as { mcpServers?: unknown }).mcpServers, [...this.mcpCatalog, ...LOCAL_MCP_CATALOG]);
+      if ((parsed as { deviceControlIntroSeen?: unknown }).deviceControlIntroSeen === true) state.deviceControlIntroSeen = true;
       if (mcpServers) state.mcpServers = mcpServers;
       if ((parsed as { firstRunScan?: unknown }).firstRunScan === "pending") state.firstRunScan = "pending";
       if ((parsed as { firstRunMicrosoftStep?: unknown }).firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStep = "pending";
+      const checkpoint = parseFirstRunCheckpoint(parsed.firstRunCheckpoint);
+      if (checkpoint) state.firstRunCheckpoint = checkpoint;
       if ((parsed as { sampleDataRemovedNotice?: unknown }).sampleDataRemovedNotice === true) state.sampleDataRemovedNotice = true;
       const rawConnectors = (parsed as { connectors?: unknown }).connectors;
       if (
@@ -10646,6 +11600,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       organizations: reconciled.organizations,
       installedAgents: reconciled.installedAgents,
     };
+    const checkpoint = state.firstRunCheckpoint;
+    if (checkpoint && "organizationId" in checkpoint) {
+      const organization = reconciled.organizations.find(entry => entry.id === checkpoint.organizationId);
+      if (!organization || (checkpoint.step === "result" && state.runs.some(run =>
+        run.id === checkpoint.runId && run.agentSlug === checkpoint.agentId &&
+        run.tenantId === organization.connections.microsoft365?.tenantId && run.status === "completed",
+      ))) delete state.firstRunCheckpoint;
+    }
     if (reconciled.notice) state.organizationMigration = reconciled.notice;
     else delete state.organizationMigration;
     // What the last state showed is recorded before a write, such as a
@@ -10689,6 +11651,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       });
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
+      const controller = this.portalController;
+      if (controller && !controller.eligible(state)) {
+        void controller.stop("organization-changed").catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
+      }
+      const desktop = this.desktopController;
+      if (desktop && !desktop.eligible(state)) {
+        void desktop.session.stop("policy-changed").catch(error => console.error("[device-control] Desktop stop failed", error));
+      }
       this.recordAuditLogSafely(state);
       if (this.migrationAuditInFlight) {
         this.migrationAuditInFlight = undefined;

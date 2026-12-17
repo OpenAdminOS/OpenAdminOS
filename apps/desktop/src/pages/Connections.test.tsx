@@ -383,6 +383,24 @@ describe("Connections services", () => {
     await waitFor(() => expect(addTenantAccess).toHaveBeenCalledWith("tenant-1", ["defender.incidents", "defender.score"]));
   });
 
+  it("keeps PIM out of general consent and offers it as a separate read", async () => {
+    const user = userEvent.setup();
+    const state = createMockAppState({ tenants: [partialTenant] });
+    const addTenantAccess = vi.fn(async () => state);
+    render(state, { addTenantAccess });
+
+    await user.click(await screen.findByRole("button", { name: "Add Entra access" }));
+    let dialog = screen.getByRole("dialog", { name: "Add Entra access" });
+    expect(within(dialog).getByRole("checkbox", { name: "PIM eligibility reads" })).not.toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: "Add Entra PIM eligibility reads" }));
+    dialog = screen.getByRole("dialog", { name: "Add Entra access" });
+    expect(within(dialog).getByRole("checkbox", { name: "PIM eligibility reads" })).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Continue to Microsoft" }));
+    await waitFor(() => expect(addTenantAccess).toHaveBeenCalledWith("tenant-1", ["entra.pim"]));
+  });
+
   it("adds a single missing part from its row", async () => {
     const user = userEvent.setup();
     const tenant = {

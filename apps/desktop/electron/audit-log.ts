@@ -59,7 +59,8 @@ export type AuditLogEventSource =
   | "configuration-change"
   | "graph-write"
   | "gateway"
-  | "nova";
+  | "nova"
+  | "device-control";
 
 export interface AuditLogActor {
   kind: "connected-admin" | "local-admin";

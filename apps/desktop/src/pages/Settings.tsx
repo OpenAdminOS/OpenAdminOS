@@ -1,4 +1,4 @@
-import { OLLAMA_CLOUD_NAME, isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
+import { activeOrganizationOf, REDACTION_CATEGORIES, REDACTION_EXAMPLES, type RedactionSettingChange, OLLAMA_CLOUD_NAME, isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
 import { ProviderLogo } from "../components/ProviderLogo";
 import { THEMES, useAppearance } from "../styles/appearance";
 import { useAnswerFont } from "../styles/answer-font";
@@ -72,7 +72,15 @@ import { UPDATE_UNAVAILABLE_DETAIL, isNightlyVersion } from "../shared/update-ch
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../shared/gateway-copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { isProviderImplemented } from "../shared/providers";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus, type ProviderDisplayStatus } from "../shared/provider-status";
+import { providerInstallGuideUrl } from "../shared/providers";
 import { detectedHostedProviders } from "../shared/provider-detection";
+import {
+  OFFICIAL_REGISTRY_SOURCE,
+  formatRegistrySource,
+  isOfficialRegistrySource,
+  normalizeRegistrySourceForComparison,
+} from "../shared/registry-source";
 import { DetectedHostedProviders } from "../components/provider-setup/DetectedHostedProviders";
 import { ManagedPolicyPanel, SetByItBadge } from "../components/ManagedPolicy";
 import { ScanAgainButton } from "../setup/FirstRunScan";
@@ -94,11 +102,13 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
+import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
+  type BadgeTone,
   Button as UiButton,
   KeyValue,
   SegmentedControl,
@@ -117,9 +127,6 @@ interface DriftRetentionDraft {
   neverPrune: boolean;
   keepDays: number;
 }
-
-const OFFICIAL_REGISTRY_SOURCE =
-  "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents";
 
 function settingsSectionIcon(section: SettingsSectionId) {
   switch (section) {
@@ -177,6 +184,7 @@ export default function Settings() {
   );
   const {
     state,
+    loading,
     setActiveProvider,
     setActiveModel,
     setRegistrySource,
@@ -228,6 +236,7 @@ export default function Settings() {
     setActiveSearchIndex(0);
   }, [settingsQuery]);
 
+  const showPolicyAnchor = location.hash === "#it-policy" && Boolean(state.managedPolicy);
   useEffect(() => {
     if (!SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) return;
     const root = scrollRootRef.current;
@@ -237,7 +246,8 @@ export default function Settings() {
     const applyScroll = () => {
       const heading = document.getElementById(`settings-heading-${sectionParam}`);
       if (!(heading instanceof HTMLElement)) return;
-      const sectionElement = heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
+      const policyAnchor = showPolicyAnchor ? document.getElementById("it-policy") : null;
+      const sectionElement = policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
       scrollWithinSettings(root, sectionElement);
       // Focus moves to the section once, and never away from a field the
       // admin is already using, such as the settings search.
@@ -247,7 +257,8 @@ export default function Settings() {
         document.activeElement instanceof HTMLElement &&
         document.activeElement !== document.body &&
         !root.contains(document.activeElement);
-      if (!focused && (deliberateSelectionRef.current || !elsewhere)) heading.focus({ preventScroll: true });
+      const focusTarget = policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
+      if (!focused && (deliberateSelectionRef.current || !elsewhere)) focusTarget.focus({ preventScroll: true });
       deliberateSelectionRef.current = false;
       focused = true;
     };
@@ -268,7 +279,7 @@ export default function Settings() {
       window.clearTimeout(stopObserving);
       resizeObserver?.disconnect();
     };
-  }, [sectionParam]);
+  }, [sectionParam, showPolicyAnchor]);
 
   useEffect(() => {
     const target = searchParams.get("target");
@@ -357,9 +368,9 @@ export default function Settings() {
   return (
     <>
       <PageHeader title="Settings" wide />
-      <div className="settings-page flex min-h-0 flex-1">
-        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 self-start flex-col gap-0.5 border-r border-[var(--color-border-soft)] px-3 py-5">
-          <div className="relative mb-3">
+      <div className="settings-page flex min-h-0 flex-1 max-sm:flex-col">
+        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 self-start flex-col gap-0.5 border-r border-[var(--color-border-soft)] px-3 py-5 max-sm:relative max-sm:grid max-sm:w-full max-sm:grid-cols-9 max-sm:border-r-0 max-sm:py-2">
+          <div className="relative mb-3 max-sm:col-span-9 max-sm:mb-1">
             <IconSearch
               size={13}
               aria-hidden="true"
@@ -442,14 +453,15 @@ export default function Settings() {
               key={s.id}
               onClick={() => selectSettingsTarget({ section: s.id })}
               aria-current={s.id === section ? "location" : undefined}
-              className={`flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium transition-colors ${
+              title={s.title}
+              className={`flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium transition-colors max-sm:justify-center max-sm:px-0 ${
                 s.id === section
                   ? "bg-[var(--color-active)] text-[var(--color-text)]"
                   : "text-[var(--color-text-soft)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]"
               }`}
             >
               <span className="inline-flex w-4 shrink-0 justify-center text-[var(--color-text-muted)]">{settingsSectionIcon(s.id)}</span>
-              {s.title}
+              <span className="max-sm:sr-only">{s.title}</span>
             </button>
           ))}
         </nav>
@@ -481,6 +493,7 @@ export default function Settings() {
                 providers={state.providers}
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
+                showLocalModels={!loading}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
@@ -570,11 +583,36 @@ function SettingsPageSection({
   );
 }
 
+export function RunProviderSettings({ onSelection }: {
+  onSelection: (id: ProviderId, model?: string | null) => void;
+}) {
+  const { state, loading, setActiveProvider, setActiveModel, refresh } = useAppState();
+  return (
+    <ProvidersSection
+      policy={state.managedPolicy}
+      providers={state.providers}
+      activeProviderId={state.activeProviderId}
+      activeModelByProviderId={state.activeModelByProviderId}
+      showLocalModels={!loading}
+      onSetActiveProvider={async id => {
+        await setActiveProvider(id);
+        onSelection(id);
+      }}
+      onSetActiveModel={async (id, model) => {
+        await setActiveModel(id, model);
+        onSelection(id, model);
+      }}
+      onProviderConfigSaved={refresh}
+    />
+  );
+}
+
 function ProvidersSection({
   policy,
   providers,
   activeProviderId,
   activeModelByProviderId,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -583,6 +621,7 @@ function ProvidersSection({
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -591,6 +630,7 @@ function ProvidersSection({
   // made active without the user's click.
   const detected = detectedHostedProviders(providers, activeProviderId);
   const detectedIds = new Set(detected.map((provider) => provider.id));
+  const localModelProviders = providers.filter(isLocalModelProvider);
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
@@ -611,6 +651,8 @@ function ProvidersSection({
             provider={provider}
             activeProviderId={activeProviderId}
             activeModel={activeModelByProviderId?.[provider.id]}
+            localModelProviders={localModelProviders}
+            showLocalModels={showLocalModels}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -621,11 +663,29 @@ function ProvidersSection({
   );
 }
 
+const PROVIDER_STATUS_TONES: Record<ProviderDisplayStatus, BadgeTone> = {
+  ready: "success",
+  checking: "info",
+  "not-checked": "neutral",
+  "not-installed": "neutral",
+  "not-running": "neutral",
+  "signed-out": "danger",
+  "check-required": "warning",
+  "no-model": "neutral",
+  "not-configured": "neutral",
+  "could-not-check": "danger",
+  unavailable: "neutral",
+  "access-denied": "danger",
+  "unsupported-version": "danger",
+};
+
 function ProviderRow({
   policy,
   provider,
   activeProviderId,
   activeModel,
+  localModelProviders,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -634,6 +694,8 @@ function ProviderRow({
   provider: ProviderSummary;
   activeProviderId: ProviderId;
   activeModel: string | undefined;
+  localModelProviders: ProviderSummary[];
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -656,25 +718,10 @@ function ProviderRow({
     provider.status === "connected" ||
     (provider.status === "available" && !provider.cli)
   );
-  const cliLabel = provider.cli ? ({ ready: "Connected", "check-required": "Test required", "not-installed": "Not installed", "signed-out": "Signed out", "access-denied": "Access denied", "unsupported-version": "Update required", "request-failed": "Request failed" } as const)[provider.cli.state] : undefined;
   // A hosted provider names where its prompts go, like every other surface.
   const modelProvider = providerForModel(provider, effectiveModel);
   const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
-  const status = testing
-    ? { label: "Checking", tone: "info" as const }
-    : !implemented
-      ? { label: "Coming soon", tone: "neutral" as const }
-      : provider.status === "connected"
-        ? { label: "Connected", tone: "success" as const }
-        : provider.status === "available"
-          ? provider.cli && provider.cli.state !== "ready"
-            ? { label: cliLabel ?? "Needs attention", tone: "warning" as const }
-            : { label: "Available", tone: "neutral" as const }
-          : provider.status === "error"
-            ? { label: cliLabel ?? "Error", tone: "danger" as const }
-            : provider.installed
-              ? { label: "Installed, not running", tone: "neutral" as const }
-              : { label: "Not installed", tone: "neutral" as const };
+  const status = testing ? "checking" : providerDisplayStatus(provider);
 
   const handleTest = async () => {
     setTesting(true);
@@ -702,7 +749,7 @@ function ProviderRow({
           <div className="text-base font-medium text-[var(--color-text)]">{provider.name}</div>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]" title={provider.isLocal ? undefined : providerDataLocationDetail(provider)}>{kind}</p>
         </div>
-        <Badge tone={status.tone}>{status.label}</Badge>
+        <Badge tone={PROVIDER_STATUS_TONES[status]}>{PROVIDER_STATUS_LABELS[status]}</Badge>
         {providerLocked && isActive ? <SetByItBadge /> : null}
         <label className="inline-flex items-center gap-2 text-sm text-[var(--color-text-soft)]">
           <input
@@ -738,7 +785,7 @@ function ProviderRow({
         <div className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-raised)]/30 px-5 py-4">
           <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{modelProvider.name === OLLAMA_CLOUD_NAME ? `${promptsGoTo(modelProvider)}.` : provider.description}</p>
           {/* The check's own recovery: how to start an installed runtime, or why the check failed. */}
-          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error") ? (
+          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error" || (provider.status === "connected" && provider.detail.startsWith("Connected via "))) ? (
             <p className="mt-2 max-w-[720px] text-sm leading-5 text-[var(--color-text)]">{provider.detail}</p>
           ) : null}
           {provider.cli && implemented ? (
@@ -813,6 +860,10 @@ function ProviderRow({
             <div className="mt-4"><AzureOpenAIConfigForm onSaved={onRefresh} /></div>
           ) : null}
         </div>
+      ) : null}
+      {showLocalModels && isLocalModelProvider(provider) ? (
+        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+          onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>
   );
@@ -1182,30 +1233,6 @@ function ProviderFact({ label, value }: { label: string; value: string }) {
   );
 }
 
-function providerInstallGuideUrl(providerId: ProviderId): string | undefined {
-  switch (providerId) {
-    case "ollama":
-      return "https://ollama.com/download";
-    case "apple-foundation":
-      return "https://support.apple.com/121115";
-    case "lm-studio":
-      return "https://lmstudio.ai";
-    case "lemonade":
-      return "https://lemonade-server.ai";
-    case "anthropic":
-      return "https://docs.anthropic.com/en/docs/claude-code/overview";
-    case "openai":
-      return "https://github.com/openai/codex";
-    case "copilot":
-      return "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli";
-    case "gemini":
-      return "https://geminicli.com/docs/get-started/authentication/";
-    case "azure-openai":
-      return "https://learn.microsoft.com/en-us/azure/ai-services/openai/";
-    default:
-      return undefined;
-  }
-}
 
 function ChatSettingsSectionV2() {
   const { state } = useAppState();
@@ -2097,6 +2124,7 @@ function GatewaySection({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deviceControlConfirmation, setDeviceControlConfirmation] = useState<string | null>(null);
   const [endpointCopied, setEndpointCopied] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<
     | { kind: "revoke"; clientId: string; clientName: string }
@@ -2225,6 +2253,21 @@ function GatewaySection({
           "No token was issued. Check the name, then try again.",
         ),
       );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const setDeviceControl = async (clientId: string, enabled: boolean) => {
+    const api = window.openAdminOS;
+    if (!api?.setGatewayClientDeviceControl || busyAction) return;
+    setBusyAction(`device-control:${clientId}`);
+    setError(null);
+    try {
+      setGatewayStatus(await api.setGatewayClientDeviceControl(clientId, enabled));
+      setDeviceControlConfirmation(null);
+    } catch (caught) {
+      setError(gatewayActionError("Device control access could not be changed", caught, "Check the pairing and try again."));
     } finally {
       setBusyAction(null);
     }
@@ -2387,9 +2430,7 @@ function GatewaySection({
               </div>
 
               <p className="mt-4 text-sm leading-5 text-[var(--color-text-muted)]">
-                Reads are scoped to the selected tenant. Every write is only a
-                proposal that requires typed confirmation in this app. Nothing an
-                external client sends can apply a change.
+                Reads use the selected tenant. Write proposals require typed confirmation in this app.
               </p>
 
               <div className="mt-5 flex justify-end">
@@ -2475,8 +2516,7 @@ function GatewaySection({
 
                 <p className="mt-4 text-sm leading-5 text-[var(--color-text-muted)]">
                   Reads are scoped to {boundTenant?.displayName ?? "the bound tenant"}.
-                  Every write is only a proposal that requires typed confirmation
-                  in this app. Nothing an external client sends can apply a change.
+                  Write proposals require typed confirmation in this app.
                 </p>
               </div>
 
@@ -2575,6 +2615,18 @@ function GatewaySection({
                             : `Paired ${formatDateTime(client.createdAt)}`}
                         </div>
                       </div>
+                      <Switch
+                        data-gateway-device-control
+                        className="w-auto! gap-2 py-1 [&>span>span]:text-xs"
+                        checked={client.deviceControl === true}
+                        label={`Device control: ${client.deviceControl ? "On" : "Off"}`}
+                        aria-label={`Device control for ${client.name}`}
+                        disabled={busyAction !== null || client.needsPairing || !window.openAdminOS?.setGatewayClientDeviceControl}
+                        onCheckedChange={enabled => {
+                          if (enabled) setDeviceControlConfirmation(client.id);
+                          else void setDeviceControl(client.id, false);
+                        }}
+                      />
                       <Button
                         type="button"
                         size="sm"
@@ -2591,6 +2643,15 @@ function GatewaySection({
                       >
                         {busyAction === `revoke:${client.id}` ? "Revoking…" : "Revoke"}
                       </Button>
+                      {deviceControlConfirmation === client.id ? (
+                        <div className="w-full space-y-3 rounded-lg bg-[var(--color-bg-raised)] p-3 text-sm text-[var(--color-text-soft)]">
+                          <p>{client.name} can ask to control portals and apps on this device. Each session needs your Allow in OpenAdminOS, and every action waits for your confirmation.</p>
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <Button size="sm" variant="ghost" disabled={busyAction !== null} onClick={() => setDeviceControlConfirmation(null)}>Cancel</Button>
+                            <Button size="sm" variant="primary" disabled={busyAction !== null} onClick={() => void setDeviceControl(client.id, true)}>Enable device control</Button>
+                          </div>
+                        </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
@@ -3792,6 +3853,78 @@ function PrivacySwitch({ name, enabled, disabled, locked, onChange }: {
   );
 }
 
+export function RedactionSettingsSection() {
+  const { state, refresh } = useAppState();
+  const settings = state.redaction;
+  const organization = activeOrganizationOf(state);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  if (!settings) return null;
+
+  async function save(setting: RedactionSettingChange["setting"], value: boolean) {
+    if (!window.openAdminOS) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await window.openAdminOS.setRedaction({ setting, value, ...(organization ? { organizationId: organization.id } : {}) });
+      await refresh({ rethrow: true });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The redaction setting could not be saved. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="redaction-heading" className="mb-5 rounded-[10px] bg-[var(--color-surface)] p-4 ring-1 ring-[var(--color-border)]">
+      <h3 id="redaction-heading" className="font-medium">Redaction</h3>
+      <ul className="mt-2 list-disc space-y-1 pl-4 text-sm text-[var(--color-text-muted)]">
+        <li>OpenAdminOS finds sensitive values in known fields, the local cache, and common identifier formats.</li>
+        <li>Pseudonyms stay stable within a conversation or run.</li>
+        <li>OpenAdminOS restores real values in answers on this device.</li>
+        <li>A final check blocks sending if it finds a remaining value from an enabled category.</li>
+        <li>A name typed in free text can still be sent if it is missing from the cache and matches no pattern.</li>
+      </ul>
+      <div className="mt-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 text-sm">
+            <p className="font-medium">Redact for this organization</p>
+            <p className="text-[var(--color-warning)]">Turning this off sends real names, device names and identifiers to the hosted provider.</p>
+            {!organization && <p className="text-[var(--color-text-muted)]">Select an organization to change this setting.</p>}
+          </div>
+          <PrivacySwitch name="Redact for this organization" enabled={settings.enabled} disabled={saving || !organization}
+            locked={settings.locks.enabled} onChange={value => void save("enabled", value)} />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-medium">Also replace identifiers for local models</span>
+          <PrivacySwitch name="Also replace identifiers for local models" enabled={settings.localModels} disabled={saving}
+            locked={settings.locks.localModels} onChange={value => void save("localModels", value)} />
+        </div>
+        <h4 className="text-sm font-medium">What gets replaced</h4>
+        {REDACTION_CATEGORIES.map(category => {
+          const example = REDACTION_EXAMPLES[category];
+          return (
+            <div key={category} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-soft)] pt-3">
+              <div className="min-w-0 flex-1 text-sm">
+                <p className="font-medium">{example.label}</p>
+                <p className="break-all text-[var(--color-text-muted)]">
+                  <code>{String(example.before)}</code> → <code>{example.after}</code>
+                </p>
+                {category === "scripts" && <p className="text-[var(--color-text-muted)]">Script bodies in recognized fields are withheld with a hash and size.</p>}
+                {category === "posture" && <p className="text-[var(--color-text-muted)]">Only covered fields are withheld. The model cannot answer posture questions that depend on those fields when this is on.</p>}
+              </div>
+              <PrivacySwitch name={example.label} enabled={settings.categories[category]} disabled={saving}
+                locked={settings.locks.categories.includes(category)} onChange={value => void save(category, value)} />
+            </div>
+          );
+        })}
+        <p className="border-t border-[var(--color-border-soft)] pt-3 text-sm text-[var(--color-text-muted)]">Secrets are always removed from hosted model requests.</p>
+        {error && <p role="alert" className="text-sm text-[var(--color-warning)]">{error}</p>}
+      </div>
+    </section>
+  );
+}
+
 function PrivacySection({
   trust,
   registrySource,
@@ -3945,6 +4078,7 @@ function PrivacySection({
 
   return (
     <div className="max-w-[720px]">
+      <RedactionSettingsSection />
       <div className="overflow-hidden rounded-[10px] bg-[var(--color-surface)] ring-1 ring-[var(--color-border)]">
         <SettingRow
           id="tenant-telemetry"
@@ -5061,34 +5195,6 @@ function formatBytes(bytes: number): string {
   }
   const maximumFractionDigits = unitIndex === 0 ? 0 : 1;
   return `${value.toLocaleString(undefined, { maximumFractionDigits })} ${units[unitIndex]}`;
-}
-
-function isOfficialRegistrySource(source: string): boolean {
-  return (
-    normalizeRegistrySourceForComparison(source) ===
-    normalizeRegistrySourceForComparison(OFFICIAL_REGISTRY_SOURCE)
-  );
-}
-
-function normalizeRegistrySourceForComparison(source: string): string {
-  const trimmed = source.trim();
-  if (!trimmed) return "";
-  try {
-    const url = new URL(trimmed);
-    const path = url.pathname.replace(/\/+$/, "");
-    return `${url.protocol}//${url.host}${path}`;
-  } catch {
-    return trimmed.replace(/\/+$/, "");
-  }
-}
-
-function formatRegistrySource(source: string): string {
-  try {
-    const url = new URL(source);
-    return `${url.host}${url.pathname.replace(/\/$/, "")}`;
-  } catch {
-    return source;
-  }
 }
 
 function formatFuture(iso: string): string {

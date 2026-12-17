@@ -261,6 +261,24 @@ describe("Ollama context size", () => {
   });
 
   for (const method of ["complete", "stream"] as const) {
+    it(`checks the destination before ${method} sends any prompt`, async () => {
+      const fake = await fakeOllama({ modelMax: 131072, limit: (numCtx) => numCtx ?? 16384 });
+      try {
+        const llm = createOllamaLlm({ endpoint: fake.endpoint, defaultModel: "m" });
+        const options = {
+          prompt: "Contoso device evidence",
+          beforeOllamaSend: async () => { throw new Error("The Ollama model destination changed."); },
+        };
+        await assert.rejects(async () => {
+          if (method === "complete") await llm.complete(options);
+          else for await (const _chunk of llm.stream(options)) { /* drain */ }
+        }, /Ollama model destination changed/);
+        assert.equal(fake.chats.length, 0);
+      } finally {
+        await fake.close();
+      }
+    });
+
     it(`rechecks an internal context retry from ${method} before resending the prompt`, async () => {
       const fake = await fakeOllama({ modelMax: 131072, limit: (numCtx) => numCtx ?? 16384 });
       try {
@@ -4437,4 +4455,48 @@ describe("Ollama context for an unpinned model", () => {
       globalThis.fetch = original;
     }
   });
+});
+
+it("recognizes and caches vision per model and only adds images to the user message", async () => {
+  const previous = globalThis.fetch;
+  const shows: string[] = [];
+  const payloads: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/show")) {
+      const { model } = JSON.parse(String(init?.body)) as { model: string };
+      shows.push(model);
+      return Response.json({ capabilities: model === "picture:latest" ? ["completion", "vision"] : ["completion"] });
+    }
+    assert.ok(url.endsWith("/api/chat"), url);
+    payloads.push(String(init?.body));
+    return new Response('{"model":"picture:latest","message":{"content":"OK"},"done":true}\n');
+  };
+  try {
+    let direct = 0;
+    const llm = createOllamaLlm({
+      defaultModel: "picture:latest", refreshModelFamily: false,
+      imageFetch: (input, init) => { direct++; return globalThis.fetch(input, init); },
+    });
+    assert.equal(await llm.acceptsImages?.(), true);
+    assert.equal(await llm.acceptsImages?.("picture:latest"), true);
+    assert.equal(await llm.acceptsImages?.("text:latest"), false);
+    assert.equal(await llm.acceptsImages?.("text:latest"), false);
+    assert.deepEqual(shows, ["picture:latest", "text:latest"]);
+    const options = { system: "Only supplied evidence", prompt: "Describe the capture" };
+    await llm.complete(options);
+    await llm.complete({ ...options, images: [] });
+    await llm.complete({ ...options, images: [{ mimeType: "image/png", base64: "c2FtcGxl" }] });
+    assert.equal(direct, 1);
+    assert.equal(payloads[0], payloads[1]);
+    const baseline = JSON.parse(payloads[0] ?? "") as { messages: object[] };
+    assert.deepEqual(baseline.messages, [
+      { role: "system", content: options.system }, { role: "user", content: options.prompt },
+    ]);
+    assert.deepEqual(JSON.parse(payloads[2] ?? ""), {
+      ...baseline, messages: [baseline.messages[0], { ...baseline.messages[1], images: ["c2FtcGxl"] }],
+    });
+  } finally {
+    globalThis.fetch = previous;
+  }
 });

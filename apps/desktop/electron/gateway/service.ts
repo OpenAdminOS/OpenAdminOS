@@ -10,6 +10,8 @@ import type {
 
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../../src/shared/gateway-copy.js";
 import { lookupEndpoint } from "../graph-catalog.js";
+import { GatewayDeviceRequests, type GatewayDeviceTool } from "./device-control.js";
+import type { GatewayRedactionContext } from "./redaction.js";
 import { GatewayProposalRefusedError } from "../runs.js";
 import {
   startGatewayServer,
@@ -30,6 +32,7 @@ export interface GatewayClientRecord {
   name: string;
   createdAt: string;
   tokenHash?: string;
+  deviceControl: boolean;
 }
 
 export interface GatewayConfig {
@@ -49,8 +52,8 @@ const CLIENT_NAME_MAX_LENGTH = 100;
 
 export { GATEWAY_TENANT_NOT_CONNECTED_COPY };
 
-/** A gateway refusal written to the audit log. */
-export interface GatewayAuditEvent {
+/** Gateway activity written to the audit log. */
+export type GatewayAuditEvent = {
   type: "gateway.proposal.refused";
   tenantId: string;
   timestamp: string;
@@ -62,7 +65,12 @@ export interface GatewayAuditEvent {
     actionCount: number;
     retryAfter?: string;
   };
-}
+} | {
+  type: "gateway.tool.redaction";
+  tenantId: string;
+  timestamp: string;
+  details: { clientId: string; tool: string; enabled: boolean; replacementCount: number };
+};
 
 /** What a config change may check about the state file it is written to. */
 export interface GatewayConfigContext {
@@ -87,6 +95,7 @@ export interface GatewayServiceHost {
   readLegacyToken(): Promise<string | undefined>;
   clearLegacyToken(): Promise<void>;
   tenantName(tenantId: string): Promise<string | undefined>;
+  withRedaction<T>(tenantId: string, clientId: string, work: (context: GatewayRedactionContext) => T): Promise<T>;
   executeReadTool(
     tenantId: string,
     name: string,
@@ -101,6 +110,11 @@ export interface GatewayServiceHost {
   }): Promise<{ run: RunRecord; alreadyWaiting: boolean }>;
   getRun(runId: string): Promise<RunRecord | undefined>;
   recordAudit(event: GatewayAuditEvent): void;
+  deviceControl?: {
+    tools(tenantId: string, client: GatewayClientIdentity): Promise<GatewayDeviceTool[]>;
+    stop(clientId?: string): Promise<void>;
+    audit(tenantId: string | undefined, client: GatewayClientIdentity, details: Record<string, unknown>): void;
+  };
   log(message: string, metadata?: Record<string, unknown>): void;
 }
 
@@ -127,6 +141,10 @@ export class GatewayService {
    * back a config that another writer of the state file replaced.
    */
   private configQueue: Promise<unknown> = Promise.resolve();
+
+  private readonly deviceRequests = new GatewayDeviceRequests((client, tool, reason) => {
+    this.host.deviceControl?.audit(undefined, client, { event: "refused", tool, reason });
+  });
 
   constructor(private readonly host: GatewayServiceHost) {}
 
@@ -214,6 +232,7 @@ export class GatewayService {
           name,
           createdAt: new Date().toISOString(),
           tokenHash: hashToken(token),
+          deviceControl: false,
         };
         paired = { record, token };
         return {
@@ -233,6 +252,27 @@ export class GatewayService {
         ...config,
         clients: config.clients.filter((client) => client.id !== clientId),
       }));
+      this.deviceRequests.cancel(clientId);
+      await this.host.deviceControl?.stop(clientId);
+    });
+    return this.getStatus();
+  }
+
+  async setClientDeviceControl(clientId: string, enabled: boolean): Promise<GatewayPublicStatus> {
+    await this.withConfig(async () => {
+      await this.changeConfig(config => {
+        const client = config.clients.find(entry => entry.id === clientId && entry.tokenHash);
+        if (!config.enabled || !client) {
+          throw new Error("This client is no longer paired. Refresh Gateway settings and pair it again.");
+        }
+        if (client.deviceControl === enabled) return config;
+        this.host.deviceControl?.audit(config.boundTenantId, client, { event: "opt-in", enabled });
+        return { ...config, clients: config.clients.map(entry => entry === client ? { ...client, deviceControl: enabled } : entry) };
+      });
+      if (!enabled) {
+        this.deviceRequests.cancel(clientId);
+        await this.host.deviceControl?.stop(clientId);
+      }
     });
     return this.getStatus();
   }
@@ -256,7 +296,12 @@ export class GatewayService {
     this.stops += 1;
     const server = this.server;
     this.server = undefined;
-    if (server) await server.close();
+    this.deviceRequests.cancel();
+    try {
+      await this.host.deviceControl?.stop();
+    } finally {
+      if (server) await server.close();
+    }
   }
 
   /**
@@ -278,7 +323,7 @@ export class GatewayService {
     for (const client of config.clients) {
       if (client.tokenHash && hashesEqual(presented, client.tokenHash)) match = client;
     }
-    if (match) return { kind: "client", client: { id: match.id, name: match.name } };
+    if (match) return { kind: "client", client: clientIdentity(match) };
     if (config.legacyTokenHash && hashesEqual(presented, config.legacyTokenHash)) {
       return { kind: "legacy-token" };
     }
@@ -301,7 +346,7 @@ export class GatewayService {
     const off = gatewayRefusal(config, listenerTenantId);
     if (off) return off;
     const record = config.clients.find((candidate) => candidate.id === client.id && candidate.tokenHash);
-    return record ? { kind: "client", client: { id: record.id, name: record.name } } : { kind: "unknown" };
+    return record ? { kind: "client", client: clientIdentity(record) } : { kind: "unknown" };
   }
 
   /**
@@ -413,6 +458,11 @@ export class GatewayService {
     const gatewayHost: GatewayHost = {
       tenantName: async () =>
         (await this.host.tenantName(boundTenantId)) ?? "the connected tenant",
+      withRedaction: (client, work) => this.host.withRedaction(boundTenantId, client.id, work),
+      auditRedaction: (client, tool, enabled, replacementCount) => this.host.recordAudit({
+        type: "gateway.tool.redaction", tenantId: boundTenantId, timestamp: new Date().toISOString(),
+        details: { clientId: client.id, tool, enabled, replacementCount },
+      }),
       executeReadTool: (name, input) =>
         this.host.executeReadTool(boundTenantId, name, input),
       proposeWritePlan: (client, input) => this.propose(boundTenantId, client, input),
@@ -433,6 +483,14 @@ export class GatewayService {
         };
       },
       authorize: (client) => this.authorizeClient(client, boundTenantId),
+      ...(this.host.deviceControl ? {
+        deviceControl: {
+          tools: client => this.host.deviceControl!.tools(boundTenantId, client),
+          requests: this.deviceRequests,
+          requested: (client, tool) => this.host.deviceControl!.audit(boundTenantId, client, { event: "requested", tool }),
+          refused: (client, tool, reason) => this.host.deviceControl!.audit(boundTenantId, client, { event: "refused", tool, reason }),
+        },
+      } : {}),
       log: (message, metadata) => this.host.log(message, metadata),
     };
     const server = await startGatewayServer(gatewayHost, {
@@ -457,11 +515,16 @@ function gatewayRefusal(
   return undefined;
 }
 
+function clientIdentity(client: GatewayClientRecord): GatewayClientIdentity {
+  return { id: client.id, name: client.name, ...(client.deviceControl ? { deviceControl: true } : {}) };
+}
+
 function publicClient(client: GatewayClientRecord): GatewayClientSummary {
   return {
     id: client.id,
     name: client.name,
     createdAt: client.createdAt,
+    deviceControl: client.deviceControl === true,
     ...(client.tokenHash ? {} : { needsPairing: true as const }),
   };
 }

@@ -1,3 +1,6 @@
+import { DeviceControlRefusal } from "./device-control/refusal.js";
+import type { PortalRuns, WriteDecision, WriteOutcome } from "./device-control/write-gate.js";
+import type { RedactionScope } from "./hosted-redaction.js";
 import { isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
 import { guardModelFitLlm } from "./intune-chat/model-fit.js";
 import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
@@ -103,6 +106,8 @@ export function noOrganizationRunCopy(agent: Pick<AgentSummary, "name" | "scopes
     : "uses the Microsoft 365 sign-in";
   return `No organization is active. ${agent.name} ${needs}, so it runs only in an organization where that is connected. Choose or add an organization in Connections, then run it again.`;
 }
+
+const PORTAL_REVIEW_EXPIRED_COPY = "The held portal request expired. Re-open the portal and prepare a new plan.";
 
 export const OTHER_ORGANIZATION_RUN_COPY =
   "That run belongs to an organization that is not active. Switch to it in the organization menu, then run the agent again.";
@@ -407,7 +412,7 @@ export interface RunServiceHost {
     provider: ProviderSummary | undefined,
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope): Promise<RunLlmApi>;
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   buildGraph(
@@ -454,6 +459,7 @@ export interface RunServiceHost {
 }
 
 export class RunService {
+  private readonly portalReviews = new Map<string, { signal: AbortSignal; decide(decision: WriteDecision): void }>();
   private readonly controllers = new Map<string, AbortController>();
   /** The work driving each run, so a disconnect can wait for it to stop. */
   private readonly drives = new Map<string, Promise<void>>();
@@ -600,6 +606,7 @@ export class RunService {
         existing.id === runId ? cancelled : existing,
       );
       await this.host.write({ ...persisted, runs: nextRuns });
+      if (run.origin === "device-control") this.portalReviews.get(runId)?.decide("reject");
       return cancelled;
     });
     this.host.emitStateChanged("run-cancelled", runId);
@@ -631,6 +638,34 @@ export class RunService {
       // manually, from Chat or from a schedule.
       const manifestError = this.host.agentManifestError?.(agent);
       if (manifestError) throw new Error(invalidAgentManifestCopy(agent.name, manifestError));
+      let undoOfRunId: string | undefined;
+      if (options.undoRunId !== undefined) {
+        if (agentSlug !== "intune-rbac-hardener" || options.trigger === "schedule" || options.dryRun ||
+            options.runForRealOfRunId || options.retryOfRunId || options.office || options.officeContext) {
+          throw new Error("Undo requires a fresh manual run from a completed Intune RBAC Hardener run. Open the original run and try again.");
+        }
+        const original = persisted.runs.find(run => run.id === options.undoRunId);
+        if (!original || original.agentSlug !== agentSlug || original.status !== "completed" ||
+            original.dryRun || original.undoOfRunId || !original.tenantId) {
+          throw new Error("The completed Intune RBAC Hardener run is unavailable for undo. Open the run record and try again.");
+        }
+        const completed = (original.result as { completed?: unknown } | undefined)?.completed;
+        const deletable = new Set(["role", "assignment", "scopeTag", "approvalPolicy"]);
+        const createdObjects = (Array.isArray(completed) ? completed : []).filter(entry =>
+          entry && typeof entry.objectId === "string" && /^[a-z0-9_-]+$/i.test(entry.objectId) &&
+          (deletable.has(entry.kind) || entry.kind === "scopeTagAssignment"));
+        if (!createdObjects.some(entry => deletable.has(entry.kind))) {
+          throw new Error("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.");
+        }
+        if ((options.tenantId && options.tenantId !== original.tenantId) || persisted.activeTenantId !== original.tenantId) {
+          const originalName = organizationForTenant(persisted.organizations ?? [], original.tenantId)?.name ??
+            persisted.tenants.find(tenant => tenant.id === original.tenantId)?.displayName ?? original.tenantId;
+          throw new OrganizationBoundaryError(`Undo can only run in ${originalName}, where the original run was applied. Switch to ${originalName} and try again.`);
+        }
+        undoOfRunId = original.id;
+        agent = { ...agent, settings: { __undoRunId: original.id, __undoObjects: createdObjects } };
+        options = { ...options, tenantId: original.tenantId };
+      }
       // A run reviewed with no organization does not start in one that became active since.
       if (options.expectNoTenant && persisted.activeTenantId) {
         throw new OrganizationBoundaryError("An organization became active after you reviewed this run, so it did not start. Review it again.");
@@ -708,6 +743,10 @@ export class RunService {
           ...(original.requireOnDeviceModel ? { requireOnDeviceModel: true } : {}),
         };
         inheritedEndpointBinding = original.providerEndpointBinding;
+      }
+      if (!undoOfRunId && agent.settings && ("__undoRunId" in agent.settings || "__undoObjects" in agent.settings)) {
+        const { __undoRunId, __undoObjects, ...settings } = agent.settings;
+        agent = { ...agent, settings };
       }
       assertAgentCompatible(
         withAgentCompatibility(agent, this.host.appVersion),
@@ -1003,7 +1042,8 @@ export class RunService {
       } else if (inheritedEndpointBinding) {
         queuedRun.providerEndpointBinding = inheritedEndpointBinding;
       }
-      if (options.dryRun || options.runForRealOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (undoOfRunId) queuedRun.undoOfRunId = undoOfRunId;
       if (options.runForRealOfRunId) queuedRun.runForRealOfRunId = options.runForRealOfRunId;
       queuedRun.assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
         slug: agent.slug, version: agent.version, manifest: agent.provenance?.manifestSha256,
@@ -1156,6 +1196,68 @@ export class RunService {
     return run;
   }
 
+  private async persistPendingPlan(run: RunRecord, persisted: RunPersistedState): Promise<void> {
+    run.riskAssessment ??= this.assessPlan(run, persisted);
+    await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+  }
+
+  /**
+   * Parks an in-memory browser request at the typed confirmation gate.
+   * The run's plan is for display. It never becomes a request replay.
+   */
+  readonly portalRuns: PortalRuns = {
+    park: async (input, signal) => {
+      const queuedAt = new Date().toISOString();
+      const run: RunRecord = {
+        id: `run_${randomUUID()}`, agentSlug: "device-control", origin: "device-control",
+        deviceControl: {
+          sessionId: input.sessionId, mcpId: input.mcpId, portal: input.portal,
+          ...(input.clientId && input.clientName ? { clientId: input.clientId, clientName: input.clientName } : {}),
+        },
+        tenantId: input.tenantId, status: "awaiting-confirmation", queuedAt, trigger: "manual",
+        initiator: input.initiator, summary: input.plan.summary, steps: [], logs: [],
+        plan: input.plan, riskAssessment: input.riskAssessment,
+        ...(input.dryRun ? { dryRun: true } : {}),
+      };
+      let decide!: (decision: WriteDecision) => void;
+      const decision = new Promise<WriteDecision>((resolve) => { decide = resolve; });
+      await this.host.serialize(async () => {
+        signal.throwIfAborted();
+        this.assertTenantOpen(input.tenantId);
+        const persisted = await this.host.read();
+        if (persisted.activeTenantId !== input.tenantId) {
+          throw new OrganizationBoundaryError("Select the original organization and re-open the portal before preparing a new plan.");
+        }
+        signal.throwIfAborted();
+        await this.persistPendingPlan(run, persisted);
+        this.portalReviews.set(run.id, { signal, decide });
+      });
+      if (!input.dryRun) this.host.emitStateChanged("device-control-plan-queued", run.id);
+      return {
+        runId: run.id,
+        decision,
+        finish: (outcome, summary) => this.finishPortalReview(run.id, outcome, summary),
+      };
+    },
+  };
+
+  private async finishPortalReview(runId: string, outcome: WriteOutcome, summary: string): Promise<void> {
+    this.portalReviews.delete(runId);
+    await this.host.serialize(async () => {
+      const persisted = await this.host.read();
+      const run = persisted.runs.find((candidate) => candidate.id === runId);
+      if (run?.origin !== "device-control" || !["awaiting-confirmation", "running", "rejected"].includes(run.status)) return;
+      const status = outcome === "confirm" ? "completed" : outcome === "dry-run" ? "planned" :
+        outcome === "reject" ? "rejected" : "failed";
+      const updated: RunRecord = {
+        ...run, status, summary, finishedAt: new Date().toISOString(),
+        ...(status === "failed" ? { error: summary } : {}),
+      };
+      await this.host.write({ ...persisted, runs: persisted.runs.map((candidate) => candidate.id === runId ? updated : candidate) });
+    });
+    this.host.emitStateChanged("device-control-plan-finished", runId);
+  }
+
   /**
    * Queue an external gateway proposal as a system run. The plan was
    * validated by the gateway host; it parks at the same typed
@@ -1227,8 +1329,7 @@ export class RunService {
       if (pending.length >= GATEWAY_PENDING_PROPOSALS_PER_CLIENT) {
         throw new GatewayProposalRefusedError("pending-limit", gatewayPendingLimitCopy(input.clientName), { planDigest });
       }
-      run.riskAssessment = this.assessPlan(run, persisted);
-      await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+      await this.persistPendingPlan(run, persisted);
       return undefined;
     });
     if (existing) return { run: existing, alreadyWaiting: true };
@@ -1358,7 +1459,12 @@ export class RunService {
       // A plan with no organization has no tenant to apply to, whatever is
       // active now; it is refused here so it stays exactly as it was.
       if (!run.tenantId) throw new OrganizationBoundaryError(PLAN_NO_ORGANIZATION_COPY);
-      if (boundary.activeOrganizationOnly && run.tenantId !== persisted.activeTenantId) {
+      if (run.undoOfRunId && run.tenantId !== persisted.activeTenantId) {
+        const name = organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
+          persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ?? run.tenantId;
+        throw new OrganizationBoundaryError(`Undo can only run in ${name}, where the original run was applied. Switch to ${name} and try again.`);
+      }
+      if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {
         const name =
           organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
           persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ??
@@ -1370,6 +1476,21 @@ export class RunService {
       }
 
       if (run.office) await this.host.validateOfficeApproval?.(run);
+
+      if (run.origin === "device-control") {
+        const review = this.portalReviews.get(runId);
+        if (!review || review.signal.aborted) {
+          throw new DeviceControlRefusal("review-expired", PORTAL_REVIEW_EXPIRED_COPY);
+        }
+        const now = new Date().toISOString();
+        const updated: RunRecord = {
+          ...run, status: "running", confirmedAt: now, startedAt: now, summary: "Sending the approved portal request.",
+        };
+        await this.host.write({
+          ...persisted, runs: persisted.runs.map((candidate) => candidate.id === runId ? updated : candidate),
+        });
+        return { kind: "portal" as const, updated, review };
+      }
 
       // System runs (baseline rollback, external gateway proposals) are
       // host-generated and have no installed agent behind them;
@@ -1444,6 +1565,11 @@ export class RunService {
       };
     });
 
+    if (transition.kind === "portal") {
+      transition.review.decide("confirm");
+      return transition.updated;
+    }
+
     if (transition.kind === "rollback") {
       this.trackApply(transition.updated.id, transition.updated.tenantId, () => this.driveSystemApply({ run: transition.updated }));
       this.host.recordLearningEventSafely({
@@ -1511,6 +1637,10 @@ export class RunService {
           existing.id === runId ? updated : existing,
         ),
       });
+      if (updated.origin === "device-control") {
+        this.portalReviews.get(runId)?.decide("reject");
+        return updated;
+      }
       this.host.recordLearningEventSafely({
         tenantId: updated.tenantId,
         agentSlug: updated.agentSlug,
@@ -1556,6 +1686,18 @@ export class RunService {
       const state = await this.host.read();
       const finishedAt = new Date().toISOString();
       const runs = state.runs.map((run): RunRecord => {
+        if (run.origin === "device-control") {
+          if (!["awaiting-confirmation", "running"].includes(run.status) || this.portalReviews.has(run.id)) return run;
+          return {
+            ...run,
+            status: "failed",
+            finishedAt,
+            summary: PORTAL_REVIEW_EXPIRED_COPY,
+            error: PORTAL_REVIEW_EXPIRED_COPY,
+            graphDenialChecked: true,
+            liveSummary: undefined,
+          };
+        }
         if (!["running", "queued"].includes(run.status) || this.controllers.has(run.id)) return run;
         const message = run.confirmedAt
           ? "OpenAdminOS closed during this run. Requests already sent may have completed. Review the tenant before running it again."
@@ -1594,9 +1736,7 @@ export class RunService {
     }
     let llm: RunLlmApi;
     try {
-      llm = run.providerEndpointBinding
-        ? await this.host.buildLlm(providerId, model, run.providerEndpointBinding)
-        : await this.host.buildLlm(providerId, model);
+      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` });
     } catch (error) {
       if (run.providerEndpointBinding && error instanceof Error && error.name === "ProviderEndpointChangedError") {
         throw new Error("The provider's settings changed after this run was reviewed, so nothing was sent with the new settings. Review the run again.");
@@ -1770,6 +1910,9 @@ export class RunService {
           : `The plan could not be checked against the tenant before applying, so nothing was applied. ${fresh.error ?? "Select Run again to review a fresh plan."}`, fresh.accessDenial, fresh.failureReason, fresh.failureCause);
       }
       const change = planChangeSinceReview(input.plan, fresh.plan);
+      if (change.changed && input.run.undoOfRunId) {
+        throw new Error("The tenant changed since this undo was planned. Start the undo again and review the new plan.");
+      }
       if (change.changed) throw new Error(planChangedSinceReviewCopy(change, kind, { usesModel: (fresh.usage?.calls ?? 0) > 0 }));
       controller.signal.throwIfAborted();
       // Apply gets the reviewed plan, never the fresh one, and runs its

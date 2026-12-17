@@ -1,0 +1,380 @@
+import Darwin
+import CoreFoundation
+import AppKit
+import ApplicationServices
+
+func textEndRange(_ text: String) -> CFRange {
+    CFRange(location: text.utf16.count, length: 0)
+}
+
+@MainActor
+final class Desktop {
+    private let windows: Windows
+    private let applications: AppCatalog
+    private let session: Session
+    private let liveCheck: Bool
+    private var liveCheckLaunches: [pid_t: Date] = [:]
+    private var latest: Snapshot?
+    private var elementSequence = 0
+
+    init(hello: Hello, emit: @escaping (String, String?) -> Void) {
+        let policy = AppPolicy(hello.blockedApps, allowBrowserPicks: hello.allowBrowserPicks)
+        let windows = Windows(policy: policy, parentPid: hello.parentPid)
+        self.windows = windows
+        liveCheck = hello.liveCheck
+        applications = AppCatalog(policy: policy)
+        session = Session(windows: windows, parentPid: hello.parentPid, emit: emit)
+        session.start()
+    }
+
+    var permissions: JSON {
+        let screen = CGPreflightScreenCaptureAccess()
+        return ["accessibility": AXIsProcessTrusted() ? "granted" : "denied",
+                "screenRecording": screen ? "granted" : "denied"]
+    }
+
+    func reviewPending(_ pending: Bool) { session.setReview(pending) }
+
+    func pick(timeoutMs: Int) async throws -> JSON {
+        try await Picker().run(inspecting: ElementInspector(windows: windows), timeoutMs: timeoutMs) {
+            try self.session.requireInput()
+        }
+    }
+
+    func overlay(_ key: String?) throws {
+        if let key {
+            try session.setOverlay(windows.require(key))
+        } else {
+            try session.setOverlay(nil)
+        }
+    }
+
+    func call(_ name: String, args: JSON, expectedImage: String?) async throws -> JSON {
+        switch name {
+        case "desktop_list_windows": return ["windows": windows.list()]
+        case "desktop_list_apps": return ["apps": applications.list()]
+        case "desktop_element_at_point":
+            guard let x = finiteNumber(args["x"]), let y = finiteNumber(args["y"]) else { throw Refusal.invalid }
+            let inspector = ElementInspector(windows: windows)
+            guard let hit = try inspector.hit(at: CGPoint(x: x, y: y)) else { return [:] }
+            return inspector.payload(hit)
+        case "desktop_get_selection":
+            return try ElementInspector(windows: windows).selection(windowId: args["windowId"] as? String)
+        case "desktop_launch":
+            guard let id = args["appId"] as? String else { throw Refusal.invalid }
+            try session.requireInput()
+            if let launched = try await applications.launch(id, expectedImage: expectedImage, liveCheck: liveCheck),
+               let date = launched.launched {
+                liveCheckLaunches[launched.pid] = date
+            }
+            latest = nil
+            return ["ok": true]
+        case "desktop_capture":
+            guard CGPreflightScreenCaptureAccess() else { throw Refusal.screenRecording }
+        default:
+            guard AXIsProcessTrusted() else { throw Refusal.accessibility }
+        }
+
+        guard let key = args["windowId"] as? String else { throw Refusal.invalid }
+        let liveCheckClose = name == "desktop_key" && args["key"] as? String == Catalog.liveCheckClose
+        let target: DesktopWindow
+        do {
+            target = try windows.require(key, readOnly: name == "desktop_capture")
+        } catch is Refusal where liveCheckClose {
+            throw Refusal.invalid
+        }
+        if liveCheckClose {
+            let launchedHere = liveCheckLaunches[target.pid].map { $0 == target.identity.launched } ?? false
+            guard Catalog.allowsLiveCheckClose(Catalog.liveCheckClose, liveCheck: liveCheck,
+                                               bundle: target.identity.bundle, launchedHere: launchedHere) else {
+                throw Refusal.invalid
+            }
+        }
+        switch name {
+        case "desktop_snapshot", "desktop_find":
+            return try await snapshot(target, text: args["text"] as? String, role: args["role"] as? String)
+        case "desktop_capture":
+            var outline: CGRect?
+            if let id = integer(args["outline"]) {
+                guard AXIsProcessTrusted() else { throw Refusal.accessibility }
+                outline = try selected(target, id: id, forInput: false).bounds
+            }
+            return try await Capture.read(target, element: outline, crop: Capture.requestedRect(args["rect"])) {
+                guard AXIsProcessTrusted() else { throw Refusal.accessibility }
+                try self.revalidate(target, readOnly: true)
+                let root = try AX.matchingWindow(AX.app(target.pid), target: target)
+                var check = Snapshot(target: target, root: root, foregroundGeneration: nil)
+                var id = 0
+                check.read { id += 1; return id }
+                try DesktopInputPolicy.requireCaptureSafe(secure: check.nodes.contains(where: \.secure), truncated: check.truncated)
+            }
+        case "desktop_focus":
+            try await focus(target)
+        default:
+            let result = try mutate(name, target: target, args: args)
+            latest = nil
+            return result
+        }
+        latest = nil
+        return ["ok": true]
+    }
+
+    private func revalidate(_ target: DesktopWindow, readOnly: Bool = false) throws {
+        let live = try windows.require(target.key, readOnly: readOnly)
+        guard live.identity == target.identity, live.bounds == target.bounds else { throw Refusal.stale }
+    }
+
+    private func frontmost(_ target: DesktopWindow, root: AXUIElement, app: AXUIElement) -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              let focused = AX.element(app, kAXFocusedWindowAttribute) else { return false }
+        return CFEqual(focused, root)
+    }
+
+    private func focus(_ target: DesktopWindow) async throws {
+        try session.requireInput()
+        let app = AX.app(target.pid)
+        let root = try AX.matchingWindow(app, target: target)
+        guard let running = NSRunningApplication(processIdentifier: target.pid) else { throw Refusal.stale }
+        if frontmost(target, root: root, app: app) { return }
+        try revalidate(target)
+        running.activate(options: [])
+        AXUIElementPerformAction(root, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(root, kAXMainAttribute as CFString, kCFBooleanTrue)
+        for _ in 0..<10 {
+            if frontmost(target, root: root, app: app) { return }
+            try await Task.sleep(for: .milliseconds(20))
+            try session.requireInput()
+        }
+        throw Refusal("focus-failed", "macOS kept another window in front. Bring the target forward yourself, then take a snapshot.")
+    }
+
+    private func snapshot(_ target: DesktopWindow, text: String?, role: String?) async throws -> JSON {
+        latest = nil
+        let app = AX.app(target.pid)
+        let root = try AX.matchingWindow(app, target: target)
+        let generation = frontmost(target, root: root, app: app) ? session.foregroundGeneration : nil
+        let first = elementSequence
+        elementSequence += Snapshot.maxElements
+        let request = Snapshot(target: target, root: root, foregroundGeneration: generation)
+        let state = await Task.detached {
+            var sequence = first
+            var state = request
+            state.read {
+                sequence += 1
+                return sequence
+            }
+            return state
+        }.value
+        try revalidate(target)
+        let current = try AX.matchingWindow(app, target: target)
+        guard CFEqual(current, root) else { throw Refusal.stale }
+        latest = state
+        return ["windowId": target.key, "elements": state.filtered(text: text, role: role), "truncated": state.truncated]
+    }
+
+    private func requireSnapshot(_ target: DesktopWindow) throws -> Snapshot {
+        try session.requireInput()
+        try revalidate(target)
+        guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
+              state.target.bounds == target.bounds, state.foregroundGeneration == session.foregroundGeneration,
+              frontmost(target, root: state.root, app: AX.app(target.pid)) else { throw Refusal.stale }
+        return state
+    }
+
+    private func selected(_ target: DesktopWindow, id: Int, forInput: Bool = true) throws -> SnapshotNode {
+        guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
+              state.target.bounds == target.bounds, let selected = state.nodes.first(where: { $0.id == id }),
+              let bounds = selected.bounds, AX.owned(selected.node, by: target.pid),
+              AX.bounds(selected.node) == bounds else { throw Refusal.stale }
+        if forInput {
+            let item = selected.item
+            let role = AX.role(selected.node)
+            guard selected.secure == false else { throw Refusal.secure }
+            try AX.requireWithin(selected.node, root: state.root, pid: target.pid)
+            guard AX.flag(selected.node, kAXEnabledAttribute) != false,
+                  target.bounds.contains(CGPoint(x: bounds.midX, y: bounds.midY)),
+                  selected.name == AX.name(selected.node),
+                  selected.role == role || (item != nil && selected.role == "list-item") else { throw Refusal.stale }
+        }
+        return selected
+    }
+
+    private func mutate(_ name: String, target: DesktopWindow, args: JSON) throws -> JSON {
+        if target.isFinder, name == "desktop_type" {
+            throw Refusal("not-allowed", "Enter paths and text yourself in Finder.")
+        }
+        if target.isFinder, name == "desktop_key",
+           let key = args["key"] as? String, ["Delete", "Backspace"].contains(key) {
+            throw Refusal("not-allowed", "Use Delete and Backspace yourself in Finder.")
+        }
+
+        let state = try requireSnapshot(target)
+        let node = try integer(args["elementId"]).map { try selected(target, id: $0) }
+        switch name {
+        case "desktop_invoke":
+            guard let node else { throw Refusal.invalid }
+            if target.isFinder {
+                try requireFinderItem(node)
+                if let item = node.item, item.isZip { return try item.browseArchive() }
+            }
+            try invoke(node, target: target)
+        case "desktop_type":
+            guard let node, let text = args["text"] as? String else { throw Refusal.invalid }
+            return try type(text, into: node, target: target)
+        case "desktop_key":
+            guard let key = args["key"] as? String else { throw Refusal.invalid }
+            return try sendKey(key, target: target, state: state, confirmedElementID: integer(args["confirmedElementId"]))
+        case "desktop_scroll":
+            guard let direction = args["direction"] as? String else { throw Refusal.invalid }
+            try scroll(direction, node: node, target: target, root: state.root)
+        default:
+            throw Refusal.invalid
+        }
+        return ["ok": true]
+    }
+
+    private func invoke(_ node: SnapshotNode, target: DesktopWindow) throws {
+        var raw: CFArray?
+        if AXUIElementCopyActionNames(node.node, &raw) == .success, let actions = raw as? [String] {
+            for action in [kAXPressAction, kAXConfirmAction, kAXPickAction] where actions.contains(action) {
+                _ = try requireSnapshot(target)
+                _ = try selected(target, id: node.id)
+                if target.isFinder { try requireFinderItem(node) }
+                switch AXUIElementPerformAction(node.node, action as CFString) {
+                case .success: return
+                case .actionUnsupported: continue
+                default: throw Refusal.unavailable
+                }
+            }
+        }
+        throw Refusal("not-allowed", "Choose an enabled element with an available action from a fresh snapshot.")
+    }
+
+    private func type(_ text: String, into node: SnapshotNode, target: DesktopWindow) throws -> JSON {
+        guard ["edit", "document", "combobox"].contains(node.role),
+              text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) == false else {
+            throw Refusal("not-allowed", "Choose a text field and use plain text without control characters.")
+        }
+        var settable = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(node.node, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue {
+            _ = try requireSnapshot(target)
+            _ = try selected(target, id: node.id)
+            guard AXUIElementSetAttributeValue(node.node, kAXValueAttribute as CFString, text as CFString) == .success else {
+                throw Refusal.unavailable
+            }
+            let caret = moveCaretToEnd(of: text, in: node, target: target)
+            return ["ok": true, "caret": caret ? "end" : "unchanged"]
+        }
+
+        _ = try requireSnapshot(target)
+        _ = try selected(target, id: node.id)
+        let app = AX.app(target.pid)
+        AXUIElementSetAttributeValue(node.node, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        var sent = false
+        do {
+            for chunk in unicodeChunks(text) {
+                guard let focused = AX.element(app, kAXFocusedUIElementAttribute), CFEqual(focused, node.node) else { throw Refusal.stale }
+                _ = try requireSnapshot(target)
+                _ = try selected(target, id: node.id)
+                try session.key(0, text: chunk, pid: target.pid)
+                sent = true
+            }
+        } catch {
+            if sent { latest = nil }
+            throw error
+        }
+        return ["ok": true]
+    }
+
+    private func moveCaretToEnd(of text: String, in node: SnapshotNode, target: DesktopWindow) -> Bool {
+        let attribute = kAXSelectedTextRangeAttribute as CFString
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(node.node, attribute, &settable) == .success, settable.boolValue else {
+            return false
+        }
+        var range = textEndRange(text)
+        guard let value = AXValueCreate(.cfRange, &range),
+              (try? requireSnapshot(target)) != nil,
+              (try? selected(target, id: node.id)) != nil else { return false }
+        return AXUIElementSetAttributeValue(node.node, attribute, value) == .success
+    }
+
+    private func sendKey(_ key: String, target: DesktopWindow, state: Snapshot, confirmedElementID: Int?) throws -> JSON {
+        let app = AX.app(target.pid)
+        let liveCheckClose = key == Catalog.liveCheckClose
+        let modifiers: CGEventFlags = liveCheckClose ? .maskCommand : key == "Shift+Tab" ? .maskShift : []
+        guard let code = liveCheckClose ? UInt16(13) : Catalog.keys[key],
+              let focused = AX.element(app, kAXFocusedUIElementAttribute) else { throw Refusal.stale }
+        try AX.requireWithin(focused, root: state.root, pid: target.pid)
+        guard let cached = state.nodes.first(where: { CFEqual($0.node, focused) }) else { throw Refusal.stale }
+        let node = try selected(target, id: cached.id)
+        try DesktopInputPolicy.requireKeyConfirmation(key, role: node.role, confirmed: confirmedElementID == node.id)
+        if key == "Enter" {
+            let cachedDefault = state.nodes.first { $0.states["default"] as? Bool == true }
+            let currentDefault = AX.element(state.root, kAXDefaultButtonAttribute)
+            switch (cachedDefault, currentDefault) {
+            case (nil, nil): break
+            case let (cached?, current?) where CFEqual(cached.node, current) && cached.name == AX.name(current): break
+            default: throw Refusal.stale
+            }
+        }
+        let isActivation = key == "Enter" || key == "Space"
+        if isActivation, node.states["focused"] as? Bool != true { throw Refusal.stale }
+        if target.isFinder && isActivation {
+            try requireFinderItem(node)
+            try requireSingleFinderSelection(node, root: state.root)
+        }
+        _ = try requireSnapshot(target)
+        guard let current = AX.element(app, kAXFocusedUIElementAttribute), CFEqual(current, focused) else { throw Refusal.stale }
+        if target.isFinder, isActivation, let item = node.item, item.isZip {
+            return try item.browseArchive()
+        }
+        try session.key(code, modifiers: modifiers, pid: target.pid)
+        return ["ok": true]
+    }
+
+    private func requireFinderItem(_ node: SnapshotNode) throws {
+        try FinderItem.requireOpenable(node.item)
+        let current = AX.finderItem(node.node)
+        try FinderItem.requireOpenable(current)
+        guard current == node.item else { throw Refusal.stale }
+    }
+
+    private func requireSingleFinderSelection(_ node: SnapshotNode, root: AXUIElement) throws {
+        var current = node.node
+        for _ in 0...Snapshot.maxDepth {
+            let selected = AX.elements(current, kAXSelectedChildrenAttribute) + AX.elements(current, kAXSelectedRowsAttribute)
+            if let first = selected.first {
+                if CFEqual(first, node.node), selected.allSatisfy({ CFEqual($0, first) }) { return }
+                break
+            }
+            if CFEqual(current, root) { break }
+            guard let parent = AX.element(current, kAXParentAttribute), CFEqual(current, parent) == false else { break }
+            current = parent
+        }
+        throw Refusal("not-allowed", "Select and focus one Finder item, then take a new snapshot.")
+    }
+
+    private func scroll(_ direction: String, node: SnapshotNode?, target: DesktopWindow, root: AXUIElement) throws {
+        let bounds = node?.bounds ?? target.bounds
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        let desktop = AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        guard windows.isTopWindow(target, at: point),
+              AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
+              let hit else { throw Refusal.stale }
+        try AX.requireWithin(hit, root: node?.node ?? root, pid: target.pid)
+        try AX.requireWithin(hit, root: root, pid: target.pid)
+        var current = hit
+        for depth in 0...Snapshot.maxDepth {
+            try DesktopInputPolicy.requireWheelAllowed(AX.role(current))
+            if CFEqual(current, root) { break }
+            guard depth < Snapshot.maxDepth, let ancestor = AX.element(current, kAXParentAttribute),
+                  CFEqual(current, ancestor) == false else { throw Refusal.stale }
+            current = ancestor
+        }
+        _ = try requireSnapshot(target)
+        guard windows.isTopWindow(target, at: point) else { throw Refusal.stale }
+        try session.scroll(at: point, direction: direction)
+    }
+}

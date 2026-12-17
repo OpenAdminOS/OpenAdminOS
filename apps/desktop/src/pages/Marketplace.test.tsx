@@ -2,7 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { RegistryAgentSummary } from "../shared/openAdminOS";
+import type { McpServerSummary, RegistryAgentSummary } from "../shared/openAdminOS";
+import { OFFICIAL_REGISTRY_SOURCE } from "../shared/registry-source";
 import {
   createMockAgent,
   createMockAppState,
@@ -31,6 +32,23 @@ const agents = [
   registryAgent({ id: "ca-gap", slug: "ca-gap", registryId: "ca-gap", name: "Conditional Access gaps", description: "Finds users outside MFA policies.", requiresEntraTier: "p2" }),
 ];
 
+const windows: Extract<McpServerSummary, { kind: "local" }> = {
+  id: "windows", name: "Windows MCP", kind: "local", platform: "win32",
+  publisher: "OpenAdminOS", pitch: "Portal control from this device", description: "Use managed portals.", useFor: "Use approved portals.",
+  availableOnThisDevice: true, blockedByIt: false, installed: false, enabled: false, tools: [],
+  readOnly: false, auth: "portal-sign-in", surfaces: { portal: "available", desktop: "available" }, desktopMode: "write",
+  portals: [{ id: "intune", name: "Intune" }], confirmationRules: ["Allow each session."],
+  dataDestination: "Page text follows the selected model.",
+};
+
+function expectDesktopDisclosure(dialog: ReturnType<typeof within>) {
+  expect(dialog.getByText("Portal and desktop control")).toBeInTheDocument();
+  expect(dialog.getByText("Use a managed browser in approved Microsoft admin portals, and apps on this device after you allow each one.")).toBeInTheDocument();
+  expect(dialog.getByText(`${windows.dataDestination} Window text from allowed apps stays on this device with a local model. With a hosted model it goes to that provider after redaction.`)).toBeInTheDocument();
+  expect(dialog.getByText("Allow each app before Chat controls it.")).toBeInTheDocument();
+  expect(dialog.getByText("Confirm every click, typed text, key press and app launch on this device. Installers and destructive names need a typed phrase.")).toBeInTheDocument();
+}
+
 function render(route = "/marketplace", overrides: Parameters<typeof createMockAppState>[0] = {}, bridgeOverrides = {}) {
   const bridge = makeMockBridge(bridgeOverrides, createMockAppState({
     registryAgents: agents,
@@ -44,6 +62,84 @@ function render(route = "/marketplace", overrides: Parameters<typeof createMockA
 }
 
 describe("Marketplace", () => {
+  it("names each Marketplace Install button after its agent", async () => {
+    render("/marketplace?kind=agents");
+    for (const agent of agents) {
+      expect(await screen.findByRole("button", { name: `Install ${agent.name}` })).toHaveTextContent(/^Install$/);
+    }
+  });
+
+  it("lists both platform tools and requires acknowledgement to install the matching one", async () => {
+    const macos: typeof windows = { ...windows, id: "macos", name: "macOS MCP", platform: "darwin", availableOnThisDevice: false,
+      surfaces: { portal: "available", desktop: "not in this build" }, desktopMode: undefined };
+    const installMcpServer = vi.fn(async () => [windows, macos]);
+    const user = userEvent.setup();
+    render("/marketplace?kind=mcp", { mcpServers: [windows, macos] }, { installMcpServer });
+    expect(await screen.findByText("Windows MCP")).toBeInTheDocument();
+    expect(screen.getByText("macOS MCP")).toBeInTheDocument();
+    expect(screen.getByText("Runs on macOS")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Install macOS MCP" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Windows MCP, MCP tool by OpenAdminOS" }));
+    const details = within(screen.getByRole("dialog", { name: "Windows MCP details" }));
+    expect(within(details.getByText("Desktop").closest("div")!).getByRole("definition")).toHaveTextContent("Available");
+    expectDesktopDisclosure(details);
+    await user.click(details.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Install Windows MCP" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expectDesktopDisclosure(dialog);
+    expect(dialog.getAllByText("Available")).toHaveLength(2);
+    expect(dialog.getByText("Desktop mode")).toBeInTheDocument();
+    expect(dialog.getByText("Write")).toBeInTheDocument();
+    expect(dialog.getByText("Intune")).toBeInTheDocument();
+    const install = dialog.getByRole("button", { name: "Install" });
+    expect(install).toBeDisabled();
+    expect(installMcpServer).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("checkbox", { name: /apps on this device after I allow each session, and that each desktop action waits for my confirmation/ }));
+    await user.click(install);
+    expect(installMcpServer).toHaveBeenCalledExactlyOnceWith("windows", true);
+  });
+
+  it("shows macOS desktop details, mode and the minimum version note", async () => {
+    const reason = "macOS MCP desktop control needs macOS 14 or later.";
+    const macos: typeof windows = {
+      ...windows, id: "macos", name: "macOS MCP", platform: "darwin",
+      desktopMode: "read", desktopUnavailableReason: reason,
+    };
+    const windowsOnMac: typeof windows = {
+      ...windows, availableOnThisDevice: false, surfaces: { portal: "available", desktop: "not in this build" },
+    };
+    render("/marketplace?kind=mcp", { mcpServers: [macos, windowsOnMac] });
+    expect(await screen.findByText("Runs on Windows")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "macOS MCP, MCP tool by OpenAdminOS" }));
+    const details = within(screen.getByRole("dialog", { name: "macOS MCP details" }));
+    expect(within(details.getByText("Desktop").closest("div")!).getByRole("definition")).toHaveTextContent("Available");
+    expect(details.getByText("Read only")).toBeInTheDocument();
+    expect(details.getByText(reason)).toBeInTheDocument();
+    expect(details.getByText("Allow each app before Chat controls it.")).toBeInTheDocument();
+    expect(details.getByText("Approve each window capture before it goes to a hosted model.")).toBeInTheDocument();
+  });
+
+  it.each([
+    { ...windows, desktopUnavailableReason: "Desktop control is pending verification. Check for an update." },
+    { ...windows, desktopMode: "off" as const },
+    { ...windows, availableOnThisDevice: false },
+    { ...windows, id: "macos", name: "macOS MCP", platform: "darwin" as const,
+      surfaces: { portal: "available", desktop: "not in this build" } as const, desktopMode: undefined },
+  ])("shows portal-only details for $name when desktop control is unavailable", async (server) => {
+    const user = userEvent.setup();
+    render("/marketplace?kind=mcp", { mcpServers: [server] });
+    await user.click(await screen.findByRole("button", { name: `${server.name}, MCP tool by OpenAdminOS` }));
+    const dialog = within(screen.getByRole("dialog", { name: `${server.name} details` }));
+    expect(dialog.getByText("Portal control")).toBeInTheDocument();
+    expect(dialog.getByText(server.description)).toBeInTheDocument();
+    expect(dialog.getByText(server.dataDestination)).toBeInTheDocument();
+    expect(dialog.queryByText("Allow each app before Chat controls it.")).toBeNull();
+    if ("desktopUnavailableReason" in server && server.desktopUnavailableReason) {
+      expect(dialog.getByText(server.desktopUnavailableReason)).toBeInTheDocument();
+    }
+  });
+
   it("lists the MCP servers and registry agents without prices or commerce", async () => {
     render();
     expect(await screen.findByRole("heading", { name: "Marketplace", level: 1 })).toBeInTheDocument();
@@ -69,6 +165,40 @@ describe("Marketplace", () => {
     expect(document.body.textContent).not.toMatch(/EUR|USD|\$\d|trial|Buy licence|per month|checkout|\bFree\b/i);
   });
 
+  it("shows Agents before MCP tools in Discover", async () => {
+    render();
+    const agentsShelf = await screen.findByRole("region", { name: "Agents" });
+    const mcpShelf = screen.getByRole("region", { name: "MCP tools" });
+    expect(agentsShelf.compareDocumentPosition(mcpShelf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([true, false])("shows service needs and mode with an active organization: %s", async (active) => {
+    const mixed = registryAgent({
+      name: "Device access review",
+      mode: "write",
+      services: ["intune", "entra"],
+      scopes: ["DeviceManagementManagedDevices.Read.All", "User.Read.All"],
+    });
+    render("/marketplace", {
+      registryAgents: [mixed, agents[1]!],
+      tenants: active ? [{ ...mockTenant, grantedScopes: [
+        "DeviceManagementApps.Read.All",
+      ] }] : [],
+      activeTenantId: active ? mockTenant.id : undefined,
+    });
+    const listing = await screen.findByRole("button", { name: /^Device access review/ });
+    expect(within(listing).getByText(active ? "Intune connected" : "Needs Intune")).toHaveAttribute("data-state", active ? "ok" : "missing");
+    const missingPart = "Devices and configuration, not granted";
+    if (active) {
+      expect(within(listing).getByText(missingPart)).toHaveAttribute("data-state", "missing");
+    } else {
+      expect(within(listing).queryByText(missingPart)).not.toBeInTheDocument();
+    }
+    expect(within(listing).getByText("Needs Entra")).toHaveAttribute("data-state", "missing");
+    expect(within(listing).getByText("Makes changes")).toBeInTheDocument();
+    expect(within(screen.getByRole("button", { name: /^Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();
+  });
+
   it("filters listings by search and switches kinds through the URL", async () => {
     const user = userEvent.setup();
     render();
@@ -84,6 +214,48 @@ describe("Marketplace", () => {
     expect(within(kinds).getByRole("button", { name: /Agents/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("region", { name: "MCP tools" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Spotlight" })).not.toBeInTheDocument();
+  });
+
+  it("finds both Intune RBAC agents when searching for rbac", async () => {
+    const user = userEvent.setup();
+    const rbacAgents = [
+      registryAgent({ id: "intune-rbac-auditor", slug: "intune-rbac-auditor", registryId: "intune-rbac-auditor", name: "Intune RBAC & Blast-Radius Auditor" }),
+      registryAgent({ id: "intune-rbac-hardener", slug: "intune-rbac-hardener", registryId: "intune-rbac-hardener", name: "Intune RBAC Hardener", mode: "write" }),
+    ];
+    render("/marketplace", { registryAgents: [...agents, ...rbacAgents] });
+    await user.type(await screen.findByRole("searchbox", { name: "Search the Marketplace" }), "rbac");
+
+    const catalog = within(screen.getByLabelText("Agent catalog"));
+    for (const agent of rbacAgents) expect(catalog.getByText(agent.name)).toBeInTheDocument();
+    expect(catalog.queryByText("Find inactive devices")).not.toBeInTheDocument();
+  });
+
+  it("shows a refresh warning with the formatted source, error and privacy link", async () => {
+    render("/marketplace?kind=agents", {
+      registrySource: "https://registry.example/demo/agents/",
+      registryRefreshError: "HTTP 404",
+    });
+
+    const shelf = await screen.findByRole("region", { name: "Agents" });
+    const note = within(shelf).getByRole("note");
+    expect(note).toHaveTextContent("The agent catalog could not be refreshed from registry.example/demo/agents. This list may be out of date. HTTP 404");
+    expect(within(note).getByRole("link", { name: "Change source" })).toHaveAttribute("href", "/settings/privacy");
+  });
+
+  it("shows a custom registry note with a privacy link when refresh succeeds", async () => {
+    render("/marketplace?kind=agents", { registrySource: "https://registry.example/demo/agents/" });
+
+    const shelf = await screen.findByRole("region", { name: "Agents" });
+    const note = within(shelf).getByRole("note");
+    expect(note).toHaveTextContent("Agents come from a custom registry: registry.example/demo/agents.");
+    expect(within(note).getByRole("link", { name: "Change source" })).toHaveAttribute("href", "/settings/privacy");
+  });
+
+  it("shows no registry note for the official source when refresh succeeds", async () => {
+    render("/marketplace?kind=agents", { registrySource: OFFICIAL_REGISTRY_SOURCE });
+
+    const shelf = await screen.findByRole("region", { name: "Agents" });
+    expect(within(shelf).queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("installs an MCP server after an authentication step that names the host", async () => {

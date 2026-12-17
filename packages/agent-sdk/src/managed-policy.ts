@@ -1,3 +1,4 @@
+import type { RedactionCategories } from "./redaction.js";
 import type { NovaVoiceMode, ProviderId } from "./index.js";
 
 /**
@@ -28,6 +29,9 @@ export const MANAGED_POLICY_KEYS = [
   "novaCapabilities",
   "novaMemory",
   "novaScreen",
+  "windowsMcp",
+  "macosMcp",
+  "redaction",
   "lock",
 ] as const;
 
@@ -48,6 +52,9 @@ export const MANAGED_POLICY_SETTING_KEYS = [
   "novaCapabilities",
   "novaMemory",
   "novaScreen",
+  "windowsMcp",
+  "macosMcp",
+  "redaction",
 ] as const;
 
 export type ManagedPolicySettingKey = (typeof MANAGED_POLICY_SETTING_KEYS)[number];
@@ -75,8 +82,24 @@ export interface ManagedNovaCapabilities {
   screenQuestions?: boolean;
 }
 
+export type ManagedDeviceControlMode = "off" | "read" | "write";
+
+// TODO(ugur): confirm the hosted capture default ("ask")
+export const DEFAULT_HOSTED_CAPTURES = "ask";
+
+export interface ManagedDeviceControlPolicy {
+  portal?: ManagedDeviceControlMode;
+  desktop?: ManagedDeviceControlMode;
+  blockedApps?: string[];
+  /** macOS only. Allows read-only browser inspection by the Nova element picker. */
+  browserElementPicks?: boolean;
+  hostedCaptures?: "ask" | "off";
+  portals?: string[];
+}
+
 /** The values in force after both files were read, validated and merged. */
 export interface ManagedPolicyValues {
+  redaction?: { forceOn?: true; localModels?: boolean; categories?: Partial<RedactionCategories> };
   allowedProviders?: ProviderId[];
   defaultProvider?: ProviderId;
   defaultModel?: string;
@@ -94,6 +117,8 @@ export interface ManagedPolicyValues {
   /** "off" turns Nova's notes off: none are added and none reach a prompt. */
   novaMemory?: "off";
   novaScreen?: "off" | "local" | "any";
+  windowsMcp?: ManagedDeviceControlPolicy;
+  macosMcp?: ManagedDeviceControlPolicy;
 }
 
 /** One problem in a policy file. An invalid key is not applied; the rest of the file is. */

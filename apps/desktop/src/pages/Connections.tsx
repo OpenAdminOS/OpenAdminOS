@@ -108,7 +108,7 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
     : undefined;
   const services = tenant
     ? AVAILABLE_SERVICES.map((service) => {
-        const parts = SERVICE_PARTS.filter((part) => part.service === service.id);
+        const parts = SERVICE_PARTS.filter((part) => part.service === service.id && !part.optional);
         const granted = new Set(grantedParts(tenant).map((part) => part.id));
         return {
           serviceId: service.id,
@@ -139,7 +139,7 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
     services,
     model,
     referenceHosts: chatToolHosts(state),
-    referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.logo ? [[server.host, server.logo]] : []))),
+    referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.kind !== "local" && server.logo ? [[server.host, server.logo]] : []))),
     // Until the connector list resolves, nothing is known about where
     // reports go; the map says so instead of saying nowhere.
     reportDestinations: connectors ? reportDestinations(resultDestinations(state.installedAgents, connectors)) : null,
@@ -645,7 +645,8 @@ function MicrosoftServiceRows({
         {AVAILABLE_SERVICES.map((service) => {
           const status = serviceStatus(tenant, service.id);
           const parts = SERVICE_PARTS.filter((part) => part.service === service.id);
-          const missing = parts.filter((part) => !grantedPartIds.has(part.id));
+          const standardParts = parts.filter((part) => !part.optional);
+          const missing = standardParts.filter((part) => !grantedPartIds.has(part.id));
           const missingScopes = [
             ...new Set(missing.flatMap((part) => part.scopes.map((scope) => scope.name))),
           ].filter((name) => !grantedScopeSet(tenant).has(name));
@@ -695,7 +696,7 @@ function MicrosoftServiceRows({
               </div>
               <span className="conn-row-state">
                 <ReachState tone={serviceTone(status)}>
-                  {serviceStatusText(status, parts.length - missing.length, parts.length)}
+                  {serviceStatusText(status, standardParts.length - missing.length, standardParts.length)}
                 </ReachState>
               </span>
               <span className="conn-row-action">
@@ -973,7 +974,7 @@ function PublicReferences({ state }: { state: AppState }) {
   const { refresh } = useAppState();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const installed = (state.mcpServers ?? []).filter((server) => server.installed);
+  const installed = (state.mcpServers ?? []).filter((server) => server.kind !== "local").filter((server) => server.installed);
   const toolsOff = state.chatToolUse?.available === false;
   return (
     <section aria-labelledby="connections-references" className="mt-8">

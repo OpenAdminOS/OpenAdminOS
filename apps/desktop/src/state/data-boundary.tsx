@@ -1,4 +1,4 @@
-import { activeOrganizationOf, isSophosRegionHost, providerForModel } from "@openadminos/agent-sdk";
+import { REDACTION_CATEGORIES, activeOrganizationOf, isSophosRegionHost, providerForModel } from "@openadminos/agent-sdk";
 import {
   createContext,
   useContext,
@@ -14,12 +14,13 @@ import { LOCAL_PROMPTS_COPY, deriveToolHostsCopy, modelTrustNote, deriveTrustCop
 /** Voice runs on OpenAI's own service, not Codex; the same line as PR #175. */
 const VOICE_LOCATION_DETAIL = "Processing follows your OpenAI workspace's data residency setting.";
 import { providerModelLabel, resolveProviderDefaultModel, tenantsNamedByOrganization, type AppState } from "../shared/openAdminOS";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { useAppState } from "./AppStateContext";
 
 export type DataBoundary =
   | {
       kind: "none";
-      label: "No model";
+      label: string;
       model?: undefined;
       tooltip: string;
       isVoiceHosted: false;
@@ -43,6 +44,7 @@ export type DataBoundary =
       model?: string;
       /** Who sees the prompt with this model, for a Copilot Fusion tier. */
       modelNote?: string;
+      redactionNote?: string;
       toolHosts?: string;
       toolHostsNote?: string;
       tooltip: string;
@@ -71,7 +73,7 @@ export function chatToolHosts(state: Pick<AppState, "mcpServers" | "chatToolUse"
     ...new Set(
       (state.mcpServers ?? [])
         .filter((server) => server.installed && server.enabled && !server.missingTools?.length)
-        .map((server) => server.host),
+        .flatMap((server) => server.kind === "local" ? [] : [server.host]),
     ),
   ];
 }
@@ -120,7 +122,7 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     // in scope, and keeps a local chat model honest.
     // A hosted chat model and references stay named alongside voice.
     const chatLocal = provider?.isLocal === true;
-    const chatHosted = Boolean(provider && !provider.isLocal && ["connected", "available"].includes(provider.status));
+    const chatHosted = Boolean(provider && !provider.isLocal && providerDisplayStatus(provider) === "ready");
     const hosts = toolHostsForBoundary(state);
     const chatSentence = chatHosted && provider ? ` ${promptsGoTo(provider, Boolean(activeTenant))}.` : "";
     return {
@@ -135,14 +137,14 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     };
   }
 
-  if (!provider || !["connected", "available"].includes(provider.status)) {
+  if (!provider || providerDisplayStatus(provider) !== "ready") {
     const trust = deriveTrustCopy({
       scope: { tenantNames: activeTenant ? [activeTenant.displayName] : [] },
     });
     return {
       kind: "none",
-      label: "No model",
-      tooltip: trust.confirmBody,
+      label: provider ? PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)] : "No model",
+      tooltip: provider && !provider.isLocal ? `${trust.confirmBody} ${promptsGoTo(provider)}.` : trust.confirmBody,
       isVoiceHosted: false,
     };
   }
@@ -168,14 +170,20 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
       isVoiceHosted: false,
     };
   }
+  const redaction = state.redaction;
+  const redactionNote = !redaction ? undefined : !redaction.enabled ? "Identifier redaction off"
+    : REDACTION_CATEGORIES.some(category => category !== "posture" && redaction.categories[category])
+      ? "Selected identifiers replaced before sending"
+      : "Identifier categories off";
   return {
     kind: "hosted",
+    ...(redactionNote ? { redactionNote } : {}),
     label: `Hosted · ${providerDataLocation(provider)}`,
     ...(model ? { model } : {}),
     ...(modelNote ? { modelNote } : {}),
     ...toolHosts,
     // The tooltip adds what the location depends on (the account, the workspace, the deployment type).
-    tooltip: `${trust.boundary ?? trust.strip}${providerDataLocationDetail(provider) ? ` ${providerDataLocationDetail(provider)}` : ""}${modelNote ? ` ${modelNote}.` : ""}${toolDetail}`,
+    tooltip: `${trust.boundary ?? trust.strip}${providerDataLocationDetail(provider) ? ` ${providerDataLocationDetail(provider)}` : ""}${modelNote ? ` ${modelNote}.` : ""}${redactionNote ? ` ${redactionNote}.` : ""}${toolDetail}`,
     isVoiceHosted: false,
   };
 }

@@ -71,6 +71,8 @@ export interface ScriptExitRecord {
 export interface SandboxBrokerInput {
   agent: SandboxBrokerAgentPolicy;
   ctx: RunContext;
+  allowWritePlan?: boolean;
+  validateScriptWritePlan?: (plan: WritePlan, ctx: RunContext) => Promise<void>;
 }
 
 type BrokerErrorCode =
@@ -94,6 +96,7 @@ class SandboxBrokerError extends Error {
 
 export function createSandboxBroker(input: SandboxBrokerInput): SandboxBroker {
   let writePlan: WritePlan | undefined;
+  let writePlanRevision = 0;
   // The error that answered the last brokered request, log calls aside.
   let lastFailure: unknown;
   // Every failure a brokered request answered with, kept per request id. A
@@ -115,10 +118,16 @@ export function createSandboxBroker(input: SandboxBrokerInput): SandboxBroker {
             return ok(id, await handleLlmRequest(input, request.params));
           case "connector.invoke":
             return ok(id, await handleConnectorRequest(input, request.params));
-          case "write.plan":
+          case "write.plan": {
+            const revision = ++writePlanRevision;
             writePlan = undefined;
-            writePlan = handleWritePlanRequest(input, request.params);
+            const candidate = await handleWritePlanRequest(input, request.params);
+            if (revision !== writePlanRevision) {
+              throw new SandboxBrokerError("A newer write plan replaced this request.", "policy_denied");
+            }
+            writePlan = candidate;
             return ok(id, writePlan);
+          }
           case "log":
             input.ctx.log(
               request.params.level,
@@ -202,7 +211,9 @@ async function handleGraphRequest(
     );
   }
   validateSelectSubset(operation, request);
-  return await input.ctx.graph.request(request);
+  return await input.ctx.graph.request(operation.optionalScopes?.length
+    ? { ...request, optionalScopes: operation.optionalScopes }
+    : request);
 }
 
 async function handleLlmRequest(
@@ -317,17 +328,24 @@ async function handleConnectorRequest(
   return await method(args);
 }
 
-function handleWritePlanRequest(
+async function handleWritePlanRequest(
   input: SandboxBrokerInput,
   params: WritePlan,
-): WritePlan {
+): Promise<WritePlan> {
   if (input.agent.mode !== "write") {
     throw new SandboxBrokerError(
       `Read agent "${input.agent.slug}" cannot return a write plan.`,
       "policy_denied",
     );
   }
-  validateWritePlan(params, input.agent);
+  if (!input.allowWritePlan) {
+    throw new SandboxBrokerError(
+      "Only verified bundled scripts can return a write plan.",
+      "policy_denied",
+    );
+  }
+  validateBrokeredWritePlan(params, input.agent);
+  await input.validateScriptWritePlan?.(params, input.ctx);
   return params;
 }
 
@@ -487,7 +505,7 @@ function validateSelectSubset(
   }
 }
 
-function validateWritePlan(
+export function validateBrokeredWritePlan(
   plan: WritePlan,
   agent: SandboxBrokerAgentPolicy,
 ): void {
@@ -513,6 +531,15 @@ function validateWritePlan(
   if (!Array.isArray(plan.actions)) {
     throw new SandboxBrokerError(
       `Agent "${agent.slug}" returned a plan without an actions array.`,
+      "invalid_request",
+    );
+  }
+
+  if (plan.skipped !== undefined && (!Array.isArray(plan.skipped) || plan.skipped.some(entry =>
+    !isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string" || typeof entry.reason !== "string"
+  ))) {
+    throw new SandboxBrokerError(
+      `Agent "${agent.slug}" returned invalid skipped changes. Run the agent again to review a fresh plan.`,
       "invalid_request",
     );
   }
@@ -560,7 +587,7 @@ function validateWriteActionRequest(
     );
   }
   const path = readNonEmptyString(request.path, "request.path");
-  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://")) {
+  if (!path.startsWith("/") || /[?#%\\]/.test(path) || path.includes("//") || path.split("/").some(part => part === "." || part === "..")) {
     throw new SandboxBrokerError(
       "Write action Graph path must be a relative Microsoft Graph path starting with one slash.",
       "invalid_request",

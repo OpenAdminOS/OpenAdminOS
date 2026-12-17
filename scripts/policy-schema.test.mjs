@@ -17,8 +17,9 @@ const catalog = {
   publicReferenceIds: schema.$defs.publicReferenceId.enum,
 };
 
-async function parser() {
-  return tsImport("../apps/desktop/electron/managed-policy.ts", import.meta.url);
+let parserPromise;
+function parser() {
+  return (parserPromise ??= tsImport("../apps/desktop/electron/managed-policy.ts", import.meta.url));
 }
 
 /** Problems the app reports for one machine file, after the merge checks. */
@@ -61,6 +62,8 @@ test("the schema and the app reject the same files", async () => {
     { lock: ["everything"] },
     { version: 2 },
     { telemetry: false },
+    { windowsMcp: { browserElementPicks: true } },
+    { macosMcp: { browserElementPicks: "true" } },
   ];
   for (const policy of invalid) {
     assert.equal(validate(policy), false, JSON.stringify(policy));

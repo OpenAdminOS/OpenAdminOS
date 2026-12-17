@@ -1,11 +1,25 @@
+import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
+import { LocalModelManagement } from "./local-model-management.js";
+import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
+import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
+import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
+import { DeviceControlIndicator } from "./device-control/indicator.js";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus, ManagedPolicyValues } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
+import { captureNovaElement } from "./nova-element-capture.js";
+import { DesktopMcpHelperClient } from "./device-control/desktop/helper-client.js";
+import { novaCapabilityAllowed } from "./nova-profile.js";
+import { screenPolicyRefusal } from "./nova-screen-question.js";
+import { DEFAULT_NOVA_KEY, NOVA_PICKER_KEY_CONFLICT } from "../src/shared/nova-keyboard.js";
+import { anchoredNovaBounds, elementCenter } from "./nova-element-position.js";
+import type { DesktopRect } from "./device-control/desktop/protocol.js";
 import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
-import { hostedOllamaDestination, providerForModel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { activeModelProvider, DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { readModelFitContextWindow } from "./model-fit-context.js";
 import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
@@ -252,6 +266,16 @@ const isReportIssueSmokeLaunch =
 const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER_DATA;
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
+const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
+const captureConsentModel = "claude-sonnet-5";
+const isHardenerSettingsCapture = process.env.OPENADMINOS_HARDENER_SETTINGS_CAPTURE === "1";
+const isHardenerUndoCapture = process.env.OPENADMINOS_HARDENER_UNDO_CAPTURE === "1";
+const isHardenerUndoBeforeCapture = process.env.OPENADMINOS_HARDENER_UNDO_BEFORE === "1";
+const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
+const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
+const isModelFitCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_MODEL_FIT_CAPTURE === "1";
+const modelFitCaptureAnswer = JSON.stringify({ final: true, answer: "There are 12 managed devices." });
+const redactionCaptureModel = "contoso-hosted-fixture";
 const screenshotCaptureUserData =
   process.env.OPENADMINOS_SCREENSHOT_CAPTURE_USER_DATA;
 // Website landing captures show realistic display values. Smoke tests and the
@@ -260,9 +284,9 @@ const isLandingCapture =
   isScreenshotCaptureLaunch && process.env.OPENADMINOS_LANDING_CAPTURE === "1";
 const isFirstRunCapture =
   isScreenshotCaptureLaunch && process.env.OPENADMINOS_FIRST_RUN_CAPTURE === "1";
-const smokeModelName = isLandingCapture ? "gpt-oss:20b" : "test-smoke-local-model";
-const screenshotModelName = isLandingCapture
-  ? "gpt-oss:20b"
+const smokeModelName = isLandingCapture ? "gpt-oss:20b" : isModelFitCapture ? "qwen3:8b" : "test-smoke-local-model";
+const screenshotModelName = isLandingCapture || isModelFitCapture
+  ? smokeModelName
   : "screenshot-local-model-with-a-deliberately-long-identifier";
 const screenshotCaptureOutDir = !app.isPackaged
   ? process.env.OPENADMINOS_SCREENSHOT_OUT_DIR
@@ -381,6 +405,73 @@ let mainWindowLoad: Promise<void> | undefined;
 let companionWindow: BrowserWindow | null = null;
 let menuBarTray: Tray | null = null;
 let store: AppStateStore;
+const openDeviceControlPermissionSettings = deviceControlPermissionSettings(
+  process.platform, prompt => systemPreferences.isTrustedAccessibilityClient(prompt), url => shell.openExternal(url),
+);
+
+const deviceControlInteraction = new DeviceControlInteraction(() => {
+  try {
+    deviceControlIndicator.sync();
+  } catch (error) {
+    console.error("[device-control] Device control indicator failed", error);
+    queueMicrotask(() => { void deviceControlInteraction.stopCurrent().catch((caught: unknown) =>
+      console.error("[device-control] Device control stop failed", caught)); });
+  }
+  deviceControlConfirmation.sync();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:device-control-state-changed");
+});
+const deviceControlIndicator = new DeviceControlIndicator(
+  deviceControlInteraction,
+  join(app.getAppPath(), app.isPackaged ? "dist" : "public", "device-control", "indicator.html"),
+  join(currentDir, "device-control-indicator-preload.cjs"),
+  { BrowserWindow, globalShortcut, screen },
+);
+
+const confirmationPage = "device-control-confirmation.html";
+const confirmationUrl = app.isPackaged
+  ? pathToFileURL(join(app.getAppPath(), "dist", confirmationPage)).href
+  : new URL(confirmationPage, devServerUrl).href;
+let confirmationSession: Electron.Session | undefined;
+const deviceControlConfirmation = new DeviceControlConfirmationWindow(
+  deviceControlInteraction,
+  confirmationUrl,
+  () => {
+    confirmationSession ??= session.fromPartition("device-control-confirmation");
+    confirmationSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    confirmationSession.setPermissionCheckHandler(() => false);
+    const display = mainWindow && !mainWindow.isDestroyed()
+      ? screen.getDisplayMatching(mainWindow.getBounds())
+      : screen.getPrimaryDisplay();
+    const area = display.workArea;
+    const width = 460;
+    const height = 560;
+    return new BrowserWindow({
+      x: Math.round(area.x + (area.width - width) / 2),
+      y: Math.round(area.y + (area.height - height) / 2),
+      width,
+      height,
+      useContentSize: true,
+      title: "Device control confirmation",
+      backgroundColor: NATIVE_THEME_COLORS[nativeTheme.shouldUseDarkColors ? "dark" : "light"].background,
+      alwaysOnTop: true,
+      resizable: false,
+      maximizable: false,
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: {
+        session: confirmationSession,
+        preload: join(currentDir, "device-control-confirmation-preload.cjs"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        devTools: false,
+      },
+    });
+  },
+  entry => store.recordDeviceControlConfirmation(entry),
+);
+
 /** The Nova service, once IPC is registered: settings changes check its live voice session. */
 let novaService: NovaService | undefined;
 const activeNotifications = new Set<Notification>();
@@ -680,7 +771,7 @@ interface ScreenshotRegistryEntry {
   execution?: unknown;
 }
 
-function seedScreenshotCaptureState(userDataDir: string): void {
+async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (isFirstRunCapture) {
     seedFirstRunCaptureState(userDataDir);
@@ -690,7 +781,7 @@ function seedScreenshotCaptureState(userDataDir: string): void {
   const isWebsiteCapture = process.env.OPENADMINOS_WEBSITE_CAPTURE === "1";
   const now = new Date().toISOString();
   const entries = loadScreenshotRegistryEntries();
-  const installedSlugs = new Set([
+  const installedSlugs = new Set(isRbacCapture ? ["intune-rbac-auditor", "intune-rbac-hardener"] : [
     "compliance-overview",
     "find-inactive-devices",
     "offboarding-agent",
@@ -749,16 +840,18 @@ function seedScreenshotCaptureState(userDataDir: string): void {
     ],
   };
 
+  const rbacRuns = isRbacCapture ? await buildRbacCaptureRuns() : undefined;
   writeFileSync(
     join(userDataDir, "state.json"),
     JSON.stringify(
       {
-        activeProviderId: "ollama",
+        activeProviderId: isRedactionCapture ? "anthropic" : "ollama",
+        ...((isRedactionCapture || isRbacCapture || isDeviceControlCapture || isModelFitCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
-        installedAgents,
-        runs: [
+        installedAgents: isDeviceControlCapture || isModelFitCapture ? [] : installedAgents,
+        runs: isDeviceControlCapture || isModelFitCapture ? [] : rbacRuns ?? [
           {
             id: "screenshot-write-run",
             agentSlug: "offboarding-agent",
@@ -778,13 +871,14 @@ function seedScreenshotCaptureState(userDataDir: string): void {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isWebsiteCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
-            username: isWebsiteCapture
+            displayName: isDeviceControlCapture ? "Demo workspace" : isHardenerSettingsCapture ? "Contoso Lab" : isWebsiteCapture || isRbacCapture || isModelFitCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            username: isDeviceControlCapture ? "admin@demo.invalid" : isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
             homeAccountId: isWebsiteCapture ? "contoso-home-account" : "contoso-demo-home-account",
             addedAt: now,
             entraTier: "p2",
+            ...(isHardenerSettingsCapture ? { grantedScopes: DEFAULT_GRAPH_READ_SCOPE_NAMES.map(qualifyScope) } : {}),
             ...(isLandingCapture
               ? { appRegistration: { kind: "openadminos", clientId: OPENADMINOS_APP_CLIENT_ID } }
               : {}),
@@ -1063,10 +1157,16 @@ function officeRehearsalAnswer(prompt:string): string {
 }
 
 function createIntuneChatSmokeLlm(): RunLlmApi {
+  const redactionAnswer = (prompt: string) => {
+    const identity = prompt.match(/\bUSER_\d+\b/)?.[0] ?? "adele.vance@contoso.com";
+    return `The supplied account is ${identity}. Its device status was not included in the question.`;
+  };
   return {
     available: true,
-    defaultModel: smokeModelName,
+    defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isModelFitCapture) return { text: modelFitCaptureAnswer, model: smokeModelName };
+      if (isRedactionCapture) return { text: redactionAnswer(options.prompt), model: redactionCaptureModel };
       if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
       return {
         text: "WIN-01 is stale based on cached Intune and Entra device evidence.",
@@ -1074,6 +1174,15 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isModelFitCapture) {
+        yield { delta: modelFitCaptureAnswer, accumulated: modelFitCaptureAnswer, done: true, model: smokeModelName };
+        return;
+      }
+      if (isRedactionCapture) {
+        const text = redactionAnswer(options.prompt);
+        yield { delta: text, accumulated: text, done: true, model: redactionCaptureModel };
+        return;
+      }
       if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") {
         const text=officeRehearsalAnswer(options.prompt);
         yield {delta:text,accumulated:text,done:true,model:smokeModelName};return;
@@ -1111,18 +1220,23 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
 
 function createIntuneChatSmokeProviders(): ProviderSummary[] {
   return providerCatalog.map((provider) =>
-    provider.id === "ollama"
+    provider.id === (isRedactionCapture ? "anthropic" : "ollama")
       ? {
           ...provider,
           status: "connected",
           // Landing captures show the text a connected local Ollama reports.
           detail: isLandingCapture
             ? "Running on http://localhost:11434"
+            : isRedactionCapture ? "Hosted provider fixture for screenshot capture."
             : "Deterministic local provider fixture for Electron smoke tests.",
-          models: [smokeModelName],
-          defaultModel: smokeModelName,
+          models: isModelFitCapture ? [smokeModelName, "qwen3:4b"] : [isRedactionCapture ? redactionCaptureModel : smokeModelName],
+          defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
         }
-      : { ...provider },
+      : isModelFitCapture && provider.id === "anthropic"
+        ? { ...provider, status: "connected", models: ["contoso-hosted-fixture"], defaultModel: "contoso-hosted-fixture", cli: { state: "ready" } }
+        : isDeviceControlCapture && provider.id === "anthropic"
+        ? { ...provider, status: "connected", models: [captureConsentModel], defaultModel: captureConsentModel }
+        : { ...provider },
   );
 }
 
@@ -1276,6 +1390,855 @@ async function runReportIssueSmoke(): Promise<void> {
   app.exit(0);
 }
 
+const rbacCaptureRunId = "screenshot-rbac-run";
+const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
+const rbacHardenerCaptureRunId = "screenshot-rbac-hardener-run";
+const rbacHardenerCompletedRunId = "screenshot-rbac-hardener-completed";
+const rbacHardenerUndoReviewRunId = "screenshot-rbac-hardener-undo-review";
+const rbacHardenerUndoOutcomeRunId = "screenshot-rbac-hardener-undo-outcome";
+const hardenerUndoApprovalDetail = "A second admin must approve this removal in Intune. Requests expire after 3 days.";
+const rbacHardenerDryRunId = "screenshot-rbac-hardener-planned";
+const rbacHardenerInvalidStepRunId = "screenshot-rbac-hardener-invalid-step";
+const rbacHardenerRefusalRunId = "screenshot-rbac-hardener-refusal";
+
+async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
+  const repository = join(app.getAppPath(), "..", "..");
+  const engineUrl = pathToFileURL(join(repository, "agents/intune-rbac-auditor/access.mjs")).href;
+  const fixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-contoso.mjs")).href;
+  const [{ buildAudit }, { contosoRbacEvidence, contosoRbacEvidenceWithoutPim, observedAt, settings }] = await Promise.all([
+    import(engineUrl) as Promise<typeof import("../../../agents/intune-rbac-auditor/access.mjs")>,
+    import(fixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-contoso.mjs")>,
+  ]);
+  const completedAt = new Date(observedAt).toISOString();
+  const baseRun: RunRecord = {
+    id: rbacCaptureRunId,
+    agentSlug: "intune-rbac-auditor",
+    status: "completed",
+    queuedAt: completedAt,
+    startedAt: completedAt,
+    finishedAt: completedAt,
+    tenantId: "contoso-demo-tenant",
+    steps: [],
+    logs: [],
+    result: buildAudit(contosoRbacEvidence(), settings, observedAt),
+  };
+  const coverageAudit = buildAudit(await contosoRbacEvidenceWithoutPim(), settings, observedAt);
+  const planUrl = pathToFileURL(join(repository, "agents/intune-rbac-hardener/plan.mjs")).href;
+  const hardenerFixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
+  const [{ buildPlan, buildUndoPlan }, { contosoHardenerEvidence, contosoHardenerSettings }] = await Promise.all([
+    import(planUrl) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs") & {
+      buildUndoPlan(evidence: Record<string, unknown>, objects: unknown[]): WritePlan;
+    }>,
+    import(hardenerFixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")>,
+  ]);
+  const evidence = contosoHardenerEvidence();
+  const plan = buildPlan(evidence, contosoHardenerSettings);
+  const dryPlan = buildPlan({
+    ...evidence, roleDefinitions: [{ displayName: "Server Operations (No Wipe)" }],
+  }, contosoHardenerSettings);
+  evidence.entraAssignments.pop();
+  let refusal: string;
+  try {
+    buildPlan(evidence, { ...contosoHardenerSettings, steps: "maa-role" });
+    throw new Error("The capture fixture must refuse Roles approval.");
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("two enabled human approvers")) throw error;
+    refusal = error.message;
+  }
+  const role = { id: "server-operations-role", objectId: "contoso-role-id", kind: "role", displayName: "Server Operations (No Wipe)" };
+  const { policyType, policyPlatform, approverGroupIds } = plan.actions[1]!.request!.body as Record<string, unknown>;
+  const policy = { id: "maa-deviceAction", objectId: "contoso-policy-id", kind: "approvalPolicy",
+    displayName: "Require approval for Device actions", properties: { policyType, policyPlatform, approverGroupIds } };
+  const tag = { id: "servers-scope-tag", objectId: "contoso-scope-tag-id", kind: "scopeTag", displayName: "Servers" };
+  const undoPlan = isHardenerUndoCapture && !isHardenerUndoBeforeCapture ? buildUndoPlan({
+    roleDefinitions: [{ ...role, id: role.objectId, permissions: ["ManagedDevices_Read"] }], roleAssignments: [],
+    maaPolicies: [{ ...plan.actions[1]!.request!.body as object, id: policy.objectId }],
+  }, [{ ...role, properties: { allowedResourceActions: ["ManagedDevices_Read"] } }, policy, tag]) : undefined;
+  const undoRun: RunRecord = { ...baseRun, agentSlug: "intune-rbac-hardener", undoOfRunId: rbacHardenerCompletedRunId,
+    providerId: "ollama", model: "test-smoke-local-model" };
+  const [policyDelete, roleDelete] = undoPlan?.actions ?? [];
+  return [
+    baseRun,
+    { ...baseRun, id: rbacHardenerInvalidStepRunId, agentSlug: "intune-rbac-hardener",
+      status: "failed", error: 'Step "123" is unavailable for automation.', errorField: "steps",
+      providerId: "ollama", model: "test-smoke-local-model", result: undefined },
+    { ...baseRun, id: rbacHardenerDryRunId, agentSlug: "intune-rbac-hardener",
+      dryRun: true, status: "planned", plan: dryPlan, summary: dryPlan.summary, result: undefined,
+      inputSettings: contosoHardenerSettings, providerId: "ollama", model: "test-smoke-local-model",
+      riskAssessment: { status: "complete", flags: [] } },
+    { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit },
+    { ...baseRun, id: rbacHardenerCaptureRunId, agentSlug: "intune-rbac-hardener",
+      status: "awaiting-confirmation", providerId: "ollama", model: "test-smoke-local-model", finishedAt: undefined, result: undefined, plan,
+      summary: plan.summary, riskAssessment: { status: "complete", flags: [] } },
+    { ...baseRun, id: rbacHardenerRefusalRunId, agentSlug: "intune-rbac-hardener",
+      status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
+    ...(undoPlan ? [{ ...undoRun, id: rbacHardenerUndoReviewRunId, status: "awaiting-confirmation", finishedAt: undefined,
+      summary: undoPlan.summary, plan: undoPlan, result: undefined, riskAssessment: { status: "complete", flags: [] } }, {
+      ...undoRun, id: rbacHardenerUndoOutcomeRunId, summary: "Removed 0 of 2 Intune RBAC objects. 1 already removed. 1 pending approval in Intune.",
+      result: { mode: "undo", undoOfRunId: rbacHardenerCompletedRunId,
+        completed: [], alreadyRemoved: [{ ...role, id: roleDelete!.id, name: roleDelete!.label }],
+        pendingApproval: [{ ...policy, id: policyDelete!.id, name: policyDelete!.label, detail: hardenerUndoApprovalDetail }],
+        skipped: undoPlan.skipped, failed: [], total: 2, successCount: 0, pendingApprovalCount: 1, failureCount: 0 } }] satisfies RunRecord[] : []),
+    { ...baseRun, id: rbacHardenerCompletedRunId, agentSlug: "intune-rbac-hardener",
+      status: "completed", providerId: "ollama", model: "test-smoke-local-model",
+      summary: "Applied 2 of 2 Intune RBAC changes.",
+      result: {
+        completed: [
+          { ...role, name: "Create Server Operations (No Wipe)" },
+          { ...policy, name: policy.displayName },
+        ],
+        failed: [], total: 2, successCount: 2, failureCount: 0,
+      },
+    },
+  ];
+}
+
+async function hardenerCaptureGraph() {
+  const fixture = pathToFileURL(join(app.getAppPath(), "../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
+  const { contosoHardenerEvidence, approverGroup, serverDeviceGroup } = await import(fixture) as
+    typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs");
+  const evidence = contosoHardenerEvidence();
+  const members = evidence.users.map((user, index) => ({ ...user, userPrincipalName: `approver${index + 1}@contoso.invalid` }));
+  const limitedGroupId = "01000000-0000-4000-8000-000000000004";
+  const groups = [
+    { ...evidence.groups[0], id: approverGroup, displayName: "Contoso Approvers", members, directMembers: members },
+    { ...evidence.groups[1], id: serverDeviceGroup, displayName: "Contoso Workstations", members: [], directMembers: [] },
+    { id: limitedGroupId, displayName: "Contoso Pilot Approvers", securityEnabled: true, mailEnabled: false,
+      members: members.slice(0, 1), directMembers: members.slice(0, 1) },
+  ];
+  const tag = { id: "7", displayName: "Workstations", description: "Scope tag for Contoso workstations" };
+  const collections = new Map([
+    ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
+    ["/deviceManagement/roleAssignments", []],
+    ["/deviceManagement/roleScopeTags", [tag]],
+    ["/deviceManagement/operationApprovalPolicies", evidence.maaPolicies],
+    ["/roleManagement/directory/roleDefinitions", evidence.entraDefinitions],
+    ["/roleManagement/directory/roleAssignments", evidence.entraAssignments],
+    ["/users", members],
+    ["/groups", groups],
+  ]);
+  return {
+    ...createIntuneChatSmokeGraph(),
+    async request({ method, path, query }) {
+      if (method !== "GET") throw new Error("The capture fixture only supports reads.");
+      if (path === "/groups" && query?.$search) {
+        const name = query.$search.split(":")[1]?.replaceAll('"', "").toLowerCase();
+        return { value: groups.filter(group => group.displayName.toLowerCase().includes(name ?? "")) };
+      }
+      if (collections.has(path)) return { value: collections.get(path) };
+      if (path === "/deviceManagement/roleScopeTags/7") return tag;
+      const match = /^\/groups\/([^/]+)(?:\/(members|transitiveMembers))?$/.exec(path);
+      const group = groups.find(entry => entry.id === match?.[1]);
+      if (group) return match?.[2] ? { value: group.members } : group;
+      throw new Error("No matching fixture object.");
+    },
+  } satisfies RunGraphApi;
+}
+
+async function captureHardenerSettingsScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const agent = "/agents/intune-rbac-hardener";
+  const js = (code: string) => window.webContents.executeJavaScript(code);
+  const wait = (phrase: string) => js(`(async () => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (document.body.innerText.includes(${JSON.stringify(phrase)})) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Missing hardener capture text " + ${JSON.stringify(phrase)});
+  })()`);
+  const click = (name: string) => js(`[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ${JSON.stringify(name)})?.click()`);
+  const go = (route: string, ...waitFor: string[]) =>
+    runScreenshotCaptureStep(window, { kind: "route", route, reducedMotion: true, waitFor });
+  for (const [width, height, size] of [[1440, 900, "desktop"], [390, 1420, "narrow"]] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(1);
+    const shot = async (scene: string, field?: string) => {
+      await js(`(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (innerWidth !== ${width} || innerHeight !== ${height}) throw new Error("Unexpected hardener capture viewport.");
+        if (${JSON.stringify(field ?? "")}) document.getElementById(${JSON.stringify(field ?? "")})?.scrollIntoView({ block: "center" });
+        const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+        if (dialog && dialog.scrollWidth > dialog.clientWidth + 1) throw new Error("Hardener dialog overflows horizontally.");
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${size}-${scene}.png`));
+    };
+    await go(agent, "Intune RBAC Hardener");
+    if (width === 390) await js(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+    await wait("Edit");
+    await shot("drawer");
+    await click("Dry run");
+    await wait("Ready: 1 change would be created");
+    await shot("preflight");
+    await click("Cancel");
+    await click("Edit");
+    await wait("No other settings are needed.");
+    await shot("configure");
+    await js(`for (const label of document.querySelectorAll("label")) {
+      if (["Workstation Helpdesk role", "Approval for device actions"].some(name => label.innerText.startsWith(name))) label.querySelector("input")?.click();
+    }`);
+    const pick = async (field: string, query: string, name: string) => {
+      await js(`(() => {
+        const input = document.getElementById(${JSON.stringify("setting-" + field)});
+        input.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(query)});
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await js(`(async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const option = [...document.querySelectorAll('[role="option"]')].find(item => item.firstElementChild.textContent === ${JSON.stringify(name)});
+          if (option) { option.click(); return; }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw new Error("Missing directory fixture result: " + ${JSON.stringify(name)});
+      })()`);
+    };
+    await pick("memberGroupIds", "Approvers", "Contoso Approvers");
+    await pick("workstationGroupId", "Workstations", "Contoso Workstations");
+    await pick("workstationScopeTagId", "Workstations", "Workstations");
+    await wait("Suggested");
+    if (width === 1440) {
+      await shot("configure-selected-steps", "setting-steps");
+      await shot("configure-selected", "setting-approverGroupIds");
+    } else await shot("configure-selected");
+    await pick("approverGroupIds", "Pilot", "Contoso Pilot Approvers");
+    await click("Save");
+    await wait("Found 1 enabled approver.");
+    await shot("configure-error", "setting-approverGroupIds");
+    await click("Cancel");
+    await go(`/runs/${rbacHardenerDryRunId}`, "Would create", "Already exists, skipped");
+    await shot("planned");
+    await go(`/runs/${rbacHardenerInvalidStepRunId}`, "Intune RBAC run stopped", 'Step "123"');
+    await shot("failure");
+    await click("Open hardener settings");
+    await wait("Configure Intune RBAC Hardener");
+    const focused = await js("new Promise(resolve => requestAnimationFrame(() => resolve(document.activeElement?.id)))");
+    if (focused !== "setting-steps") throw new Error("The failure link did not focus the hardening steps.");
+  }
+}
+
+async function captureHardenerUndoScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const outcomes = ["Change outcomes", "Create Server Operations (No Wipe)", ...(isHardenerUndoBeforeCapture ? [] : ["Undo changes"])];
+  const scenes = [
+    [rbacHardenerCompletedRunId, "outcomes", 1100, 1, outcomes],
+    ...(!isHardenerUndoBeforeCapture ? [
+      [rbacHardenerUndoReviewRunId, "undo-review", 2100, 0.68, ["Before", "After", "Deleted", "Skipped", "Scope tags can be used by profiles, apps and scripts that undo cannot check.", "DELETE 2 RBAC OBJECTS"]],
+      [rbacHardenerUndoOutcomeRunId, "undo-outcome", 1200, 1, ["Change outcomes", "Pending approval in Intune", hardenerUndoApprovalDetail, "Already removed"]],
+    ] as const : []),
+  ] as const;
+  for (const [runId, name, narrowHeight, desktopZoom, waitFor] of scenes) {
+    for (const [width, height, zoom, layout] of [[1440, 900, desktopZoom, "desktop"], [390, narrowHeight, 1, "narrow"]] as const) {
+      window.setContentSize(width, height);
+      window.webContents.setZoomFactor(zoom);
+      await runScreenshotCaptureStep(window, { kind: "route", route: `/runs/${runId}`, reducedMotion: true, waitFor: [...waitFor] });
+      await window.webContents.executeJavaScript(`(async () => {
+        const expand = document.querySelector('button[aria-label="Expand sidebar"]');
+        if (Boolean(expand) === (${width} !== 390)) (expand ?? document.querySelector('button[aria-label="Collapse sidebar"]'))?.click();
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1)
+          throw new Error("Unexpected hardener viewport: " + innerWidth + "x" + innerHeight);
+        const page = document.querySelector(".app-page-body");
+        if (!page) throw new Error("Missing hardener page body");
+        if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) throw new Error("Hardener page has horizontal overflow");
+        const bounds = page.getBoundingClientRect();
+        if (${runId === rbacHardenerUndoReviewRunId}) {
+          page.scrollTop = 0;
+          const field = document.getElementById("run-confirmation-phrase")?.getBoundingClientRect();
+          if (!field || field.top < bounds.top || field.bottom > bounds.bottom) throw new Error("Undo confirmation is outside the capture area");
+          return;
+        }
+        const heading = [...document.querySelectorAll("h2")].find(element => element.textContent.trim() === "Change outcomes");
+        const section = heading?.closest("section");
+        if (!section) throw new Error("Missing hardener outcomes section");
+        const target = page.scrollTop + section.getBoundingClientRect().top - bounds.top - 12;
+        if (target > page.scrollHeight - page.clientHeight) {
+          const spacer = document.createElement("div");
+          spacer.style.height = page.clientHeight + "px";
+          page.append(spacer);
+        }
+        page.scrollTop = target;
+        const visible = section.getBoundingClientRect();
+        if (Math.abs(visible.top - bounds.top - 12) > 1 || visible.bottom > bounds.bottom)
+          throw new Error("Hardener outcomes are outside the capture area at " + innerWidth + "px (scroll " + page.scrollTop + " of " + target + ")");
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${layout}-${name}.png`));
+    }
+  }
+}
+
+async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  for (const [runId, width, height, zoom, anchor, file] of [
+    [rbacCaptureRunId, 1440, 900, 0.75, "Intune RBAC audit", "desktop-summary.png"],
+    [rbacCoverageCaptureRunId, 1440, 900, 0.75, "Intune RBAC audit", "desktop-coverage-gaps.png"],
+    [rbacCaptureRunId, 1440, 2000, 1, "Active admins", "desktop-findings.png"],
+    [rbacCaptureRunId, 390, 1500, 1, "Who can wipe", "narrow-wipe.png"],
+  ] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(zoom);
+    await runScreenshotCaptureStep(window, {
+      kind: "route", route: `/runs/${runId}`, reducedMotion: true,
+      waitFor: ["Who can wipe", "Active admins", "Attack paths", "Hardening plan", "Contoso Help Desk",
+        ...(runId === rbacCoverageCaptureRunId
+          ? ["PIM eligibility not fully checked", "PIM activations not fully checked", "PIM group eligibility not fully checked",
+            "Intune scope tag assignments workstations not fully checked"]
+          : [])],
+    });
+    if (width === 390) {
+      await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+    }
+    await window.webContents.executeJavaScript(`(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1) {
+        throw new Error("Unexpected RBAC screenshot viewport: " + innerWidth + "x" + innerHeight);
+      }
+      const heading = [...document.querySelectorAll("h2, section[aria-labelledby] button")].find(
+        element => element.textContent.trim() === ${JSON.stringify(anchor)}
+      );
+      const section = heading?.closest("section");
+      const page = section?.closest(".app-page-body");
+      if (!page) throw new Error("Missing RBAC screenshot section");
+      page.scrollTop += section.getBoundingClientRect().top - page.getBoundingClientRect().top - 12;
+      if (${width} === 390) {
+        const tableViewport = section.querySelector(".overflow-x-auto");
+        if (!tableViewport || tableViewport.scrollWidth <= tableViewport.clientWidth) {
+          throw new Error("Missing narrow RBAC table scrollbar");
+        }
+        // Capture the Activity and MAA columns at the right edge of the table.
+        tableViewport.scrollLeft = tableViewport.scrollWidth;
+      }
+      if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) {
+        throw new Error("RBAC result has page-level horizontal overflow");
+      }
+    })()`);
+    await writeWindowScreenshot(window, join(outDir, file));
+  }
+  for (const [runId, width, height, zoom, waitFor, file] of [
+    [rbacHardenerCaptureRunId, 1440, 900, 0.75, ["Before", "After", "Approval requests expire after 3 days.", "APPLY 2 RBAC CHANGES"], "hardener-desktop.png"],
+    [rbacHardenerCaptureRunId, 390, 1950, 1, ["Before", "After", "Approval requests expire after 3 days.", "APPLY 2 RBAC CHANGES"], "hardener-narrow.png"],
+    [rbacHardenerRefusalRunId, 1440, 900, 1, ["Roles approval could lock out Intune RBAC administration.", "two enabled human approvers"], "hardener-roles-refused.png"],
+  ] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(zoom);
+    await runScreenshotCaptureStep(window, {
+      kind: "route", route: `/runs/${runId}`, reducedMotion: true, waitFor: [...waitFor],
+    });
+    await window.webContents.executeJavaScript(`(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (${width} === 390 && !document.querySelector('button[aria-label="Expand sidebar"]')) {
+        document.querySelector('button[aria-label="Collapse sidebar"]')?.click();
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      const expected = ${JSON.stringify(waitFor)};
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        if (expected.every(text => document.querySelector(".app-page-body")?.innerText.includes(text))) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const page = document.querySelector(".app-page-body");
+      if (!page || expected.some(text => !page.innerText.includes(text))) {
+        throw new Error("Hardener review content disappeared before capture");
+      }
+      page.scrollTop = 0;
+      if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) {
+        throw new Error("Hardener review has page-level horizontal overflow");
+      }
+      if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1) {
+        throw new Error("Unexpected hardener screenshot viewport: " + innerWidth + "x" + innerHeight);
+      }
+    })()`);
+    await writeWindowScreenshot(window, join(outDir, file));
+  }
+}
+
+const deviceControlCapturePolicy: ManagedPolicyStatus = {
+  files: [{ scope: "machine", path: "policy.json", found: true }],
+  values: { windowsMcp: { portal: "write", desktop: "write", portals: ["intune"], hostedCaptures: "ask" } },
+  sources: { windowsMcp: "machine" },
+  locked: ["windowsMcp"],
+  issues: [],
+};
+
+function syntheticDesktopConfirmationPng(outline = true): string {
+  const width = 400;
+  const height = 220;
+  const bitmap = Buffer.alloc(width * height * 4);
+  const fill = (left: number, top: number, right: number, bottom: number, color: number) => {
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) bitmap.writeUInt32LE(color, (y * width + x) * 4);
+    }
+  };
+  fill(0, 0, width, height, 0xfff4f4f4);
+  fill(0, 0, width, 34, 0xff253043);
+  fill(24, 58, 376, 86, 0xffd5dae0);
+  fill(24, 100, 232, 124, 0xffd5dae0);
+  if (outline) fill(260, 155, 376, 195, 0xffef6a24);
+  fill(263, 158, 373, 192, 0xffe6ebf0);
+  return nativeImage.createFromBitmap(bitmap, { width, height, scaleFactor: 1 }).toDataURL();
+}
+
+async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const waiting = "Waiting for your decision in the confirmation window.";
+  const waitForConfirmation = async (expected: string[], selector: string, button: string, preview = false) => {
+    const confirmation = deviceControlConfirmation.captureWindow;
+    if (!confirmation) throw new Error("The confirmation window did not open.");
+    if (confirmation.webContents.isLoading()) {
+      await new Promise<void>(resolve => confirmation.webContents.once("did-finish-load", () => resolve()));
+    }
+    await confirmation.webContents.executeJavaScript(`(async () => {
+      const expected = ${JSON.stringify(expected)};
+      const until = performance.now() + 5000;
+      while (performance.now() < until) {
+        const card = document.querySelector(${JSON.stringify(selector)});
+        const button = [...(card?.querySelectorAll("button") ?? [])].find(item => item.textContent.trim() === ${JSON.stringify(button)});
+        if (button && !button.disabled && expected.every(text => document.body.innerText.includes(text))) {
+          if (window.openAdminOS || Object.keys(window.deviceControlConfirmation).sort().join() !== "decide,list,showNext") {
+            throw new Error("The confirmation window has an unexpected IPC bridge.");
+          }
+          if (${preview}) await card.querySelector("img").decode();
+          if (card.getBoundingClientRect().bottom > innerHeight) throw new Error("The confirmation card is clipped.");
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error("The confirmation window did not show: " + expected.join(", ") + ". Visible text: " + document.body.innerText);
+    })()`);
+    return confirmation;
+  };
+  const confirmationShot = async (slug: string, expected: string[], selector: string, button: string, preview = false) => {
+    const confirmation = await waitForConfirmation(expected, selector, button, preview);
+    await writeWindowScreenshot(confirmation, join(outDir, `${slug}.png`));
+  };
+  const shot = async (slug: string, route: string, waitFor: string[], selector: string) => {
+    for (const [width, height] of [[1440, 900], [390, 900]] as const) {
+      console.info(`[screenshot-capture] preparing ${slug} at ${width}px`);
+      window.setContentSize(width, height);
+      // Let the compositor settle after switching between the two widths.
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const drawer = slug.startsWith("gateway-drawer-");
+      await runScreenshotCaptureStep(window, { kind: "route", route, waitFor: drawer ? [] : waitFor, reducedMotion: true, selector: drawer ? "[data-gateway-review]" : selector });
+      const sidebarAction = width === 390 ? "Collapse sidebar" : "Expand sidebar";
+      await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="${sidebarAction}"]')?.click()`);
+      if (slug === "marketplace") {
+        await window.webContents.executeJavaScript(`(async () => {
+          const search = document.querySelector('input[placeholder="Search listings, publishers, scopes"]');
+          if (!search) throw new Error("Missing Marketplace search field");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, "Portal control");
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+          await new Promise(resolve => setTimeout(resolve, 100));
+        })()`);
+      }
+      if (drawer) {
+        await window.webContents.executeJavaScript(`document.querySelector("[data-gateway-review]").click()`);
+        await window.webContents.executeJavaScript(`(async () => {
+          const until = performance.now() + 3000;
+          while (performance.now() < until) {
+            const card = document.querySelector(${JSON.stringify(selector)});
+            const dialog = card?.closest('[role="dialog"]');
+            if (dialog && ${JSON.stringify(waitFor)}.every(text => dialog.innerText.includes(text))) {
+              const preview = card.querySelector("img");
+              if (preview) await preview.decode();
+              return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          throw new Error("The paired client request did not open.");
+        })()`);
+      }
+      const block = slug === "marketplace" || slug === "settings-policy" ? "start" : "nearest";
+      await window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({
+        block: ${JSON.stringify(block)},
+        container: "nearest",
+      })`);
+      if (slug === "gateway-settings" && width === 390) {
+        await window.webContents.executeJavaScript(`(async () => {
+          const toggle = document.querySelector("[data-gateway-device-control]");
+          if (!toggle) throw new Error("Missing paired client device control toggle.");
+          const row = toggle.closest("li");
+          let visibleSince;
+          for (let attempt = 0; attempt < 30; attempt++) {
+            const rect = row.getBoundingClientRect();
+            if (rect.top >= 230 && rect.bottom <= innerHeight - 80) {
+              visibleSince ??= performance.now();
+              if (performance.now() - visibleSince >= 200) return;
+            } else {
+              visibleSince = undefined;
+              row.scrollIntoView({ block: "center", behavior: "instant" });
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          throw new Error("The paired client toggle is clipped.");
+        })()`);
+      }
+      if (slug === "macos-details" && width === 390) {
+        await window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.querySelector("section")?.scrollIntoView({
+          block: "end",
+          container: "nearest",
+        })`);
+      }
+      if (waitFor.includes(waiting)) {
+        await window.webContents.executeJavaScript(`(async () => {
+          const card = document.querySelector(${JSON.stringify(selector)});
+          if (!card || !card.innerText.includes(${JSON.stringify("Show confirmation window")})) {
+            throw new Error("Missing the read-only confirmation card.");
+          }
+          if (card.querySelector("input") || [...card.querySelectorAll("button")].some(button =>
+            /^(Allow|Deny|Confirm|Cancel|Send|Skip)$/.test(button.textContent.trim()))) {
+            throw new Error("The read-only card still has decision controls.");
+          }
+          const preview = card.querySelector("img");
+          if (preview) await preview.decode();
+          card.scrollIntoView({ block: "nearest", behavior: "instant" });
+        })()`);
+      }
+      await window.webContents.executeJavaScript(`document.activeElement?.blur()`);
+      await writeWindowScreenshot(window, join(outDir, `${slug}-${width}.png`));
+      if (drawer) await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Close drawer"]').click()`);
+    }
+  };
+
+  await store.setChatInvestigationMode("always-agentic");
+  await shot("marketplace", "/marketplace?kind=mcp", ["Windows MCP", "macOS MCP", "Runs on macOS"], '[data-mcp-server="windows"]');
+  await shot("details", "/marketplace?kind=mcp&server=windows", ["Confirmation rules", "Available", "Desktop mode", "Write", "Approve each window capture"], '[role="dialog"][aria-label="Windows MCP details"]');
+  await shot("install-review", "/marketplace?kind=mcp&server=windows&install=1", ["Install Windows MCP?", "each desktop action waits for my confirmation"], '[role="dialog"] input[type="checkbox"]');
+
+  await store.installMcpServer("windows", true);
+  const state = await store.getAppState();
+  const organization = state.organizations?.find(({ id }) => id === state.activeOrganizationId);
+  if (!organization) throw new Error("The device-control capture needs the demo organization.");
+  const question = "How many devices are there in Intune?";
+  await store.setChatInvestigationMode("always-deterministic");
+  // Populate the synthetic cache before the question so the answer shows only the local count.
+  await store.refreshGraphCache({ resources: ["managedDevices"] });
+  const answer = await store.sendIntuneChatMessage({ content: question, refreshIfStale: false });
+  if (answer.assistantMessage.status !== "completed" ||
+      !answer.assistantMessage.content.includes("Counted from the Intune device cache")) {
+    throw new Error("The device-control capture needs a code-computed device count.");
+  }
+  if (answer.assistantMessage.agentSuggestions?.length) {
+    throw new Error("The device-control capture conversation has an unrelated agent suggestion.");
+  }
+  await store.setChatInvestigationMode("always-agentic");
+  const conversationId = answer.conversation.id;
+  const chatOrigin = (id: string) => ({ origin: { kind: "chat" as const, conversationId: id }, conversationId: id });
+  const route = `/chat/${conversationId}`;
+  // The host seeded this conversation outside Chat, so refresh the shell's conversation list.
+  const loaded = new Promise<void>((resolve) => window.webContents.once("did-finish-load", () => resolve()));
+  window.webContents.reload();
+  await loaded;
+  await shot("chat-intro", route, [question, "Portal tools in Chat", "Ctrl+Alt+Shift+X"], '[aria-label="Portal tools in Chat"]');
+  await window.webContents.executeJavaScript(`[...document.querySelectorAll('[aria-label="Portal tools in Chat"] button')].find((button) => button.textContent.trim() === "Got it")?.click()`);
+
+  const active = {
+    id: randomUUID(), mcp: { id: "windows", name: "Windows MCP" }, surface: "portal",
+    target: { kind: "portal", id: "intune", name: "Intune" }, portal: { id: "intune", name: "Intune" },
+    mode: "write", organization: { id: organization.id, name: organization.name }, ...chatOrigin(conversationId),
+    startedAt: new Date().toISOString(),
+  } as const satisfies ActiveDeviceControlSession;
+  const approval = deviceControlInteraction.approvals.request({
+    sessionId: active.id, mcp: active.mcp, surface: active.surface, target: active.target,
+    portal: active.portal, mode: active.mode, organization: active.organization,
+    ...chatOrigin(conversationId), provider: { name: "Ollama", kind: "local" },
+  }, active.id);
+  try {
+    await shot("chat-allow", route, ["Windows MCP wants to use Intune", "left", waiting], '[aria-label="Windows MCP wants to use Intune"]');
+  } finally {
+    deviceControlInteraction.approvals.cancel(active.id);
+    await approval;
+  }
+
+  await shot("settings-policy", "/settings/providers#it-policy", ["Windows MCP portal", "Windows MCP desktop", "Windows MCP portals", "Windows MCP hosted captures", "Ask each time"], "#it-policy");
+
+  const desktop = {
+    ...active, id: randomUUID(), surface: "desktop", portal: undefined, organization: null,
+    target: { kind: "app", name: "Sample Notes", image: "SampleNotes.exe" },
+  } as const satisfies ActiveDeviceControlSession;
+  let current: string = active.id;
+  const setSession = (session: ActiveDeviceControlSession) => {
+    current = session.id;
+    deviceControlInteraction.setSession(session, async () => deviceControlInteraction.clearSession(session.id));
+  };
+  const indicatorShot = async (slug: string, expected = "Windows MCP is using Intune") => {
+    window.setContentSize(1440, 900);
+    const indicator = deviceControlIndicator.captureWindow;
+    if (!indicator) throw new Error("The device control capture indicator did not open.");
+    if (indicator.webContents.isLoading()) await new Promise<void>(resolve => indicator.webContents.once("did-finish-load", () => resolve()));
+    await indicator.webContents.executeJavaScript(`(async () => {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (document.querySelector("#activity")?.textContent === ${JSON.stringify(expected)}) return;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error("The capture indicator did not display the active session.");
+    })()`);
+    await writeWindowScreenshot(indicator, join(outDir, `${slug}.png`));
+  };
+
+  setSession(active);
+  try {
+    const click = deviceControlInteraction.clicks.request({
+      session: active, ...chatOrigin(conversationId), portal: active.portal, url: "intune.microsoft.com/devices", role: "button", name: "Retire", verb: "portal_click",
+    }, active.id);
+    try {
+      await shot("chat-confirm-click", route, ["Confirm: Retire", "Windows MCP is using Intune", waiting], '[aria-label="Confirm: Retire"]');
+      await indicatorShot("indicator");
+    } finally {
+      deviceControlInteraction.clicks.cancel(active.id);
+      await click;
+    }
+
+    deviceControlInteraction.clearSession(active.id);
+    const allow = deviceControlInteraction.approvals.request({
+      sessionId: desktop.id, mcp: desktop.mcp, surface: "desktop", target: desktop.target, mode: desktop.mode,
+      organization: null, ...chatOrigin(conversationId), provider: { name: "Ollama", kind: "local" },
+    }, desktop.id);
+    try {
+      const selector = "[data-device-control-desktop-allow]";
+      const expected = ["Windows MCP wants to use Sample Notes", "This device"];
+      await confirmationShot("confirm-window-allow", expected, selector, "Allow");
+      deviceControlConfirmation.close();
+      await shot("chat-desktop-allow", route, [...expected, waiting], selector);
+      await shot("chat-waiting", route, [...expected, waiting], selector);
+      await window.webContents.executeJavaScript(`(async () => {
+        if (Object.keys(window.openAdminOS).some(key => key.startsWith("decideDeviceControl"))) {
+          throw new Error("The main preload exposes device control decisions.");
+        }
+        const card = document.querySelector(${JSON.stringify(selector)});
+        [...card.querySelectorAll("button")].find(button => button.textContent.trim() === "Show confirmation window").click();
+      })()`);
+      const until = Date.now() + 3000;
+      while (!deviceControlConfirmation.captureWindow && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!deviceControlConfirmation.captureWindow) throw new Error("Chat did not reopen the confirmation window.");
+      const reopened = await waitForConfirmation(expected, selector, "Allow");
+      const allowButton = `[...document.querySelector(${JSON.stringify(selector)}).querySelectorAll("button")]
+        .find(button => button.textContent.trim() === "Allow")`;
+      await reopened.webContents.executeJavaScript(`${allowButton}.focus()`);
+      for (const type of ["keyDown", "keyUp"] as const) reopened.webContents.sendInputEvent({ type, keyCode: "Enter" });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const requestId = deviceControlInteraction.approvals.list()[0]?.id;
+      if (!requestId) throw new Error("Enter decided the Allow request.");
+      void reopened.webContents.executeJavaScript(`${allowButton}.click()`).catch((error: unknown) => {
+        if (!reopened.isDestroyed()) console.error("[screenshot-capture] Allow click failed", error);
+      });
+      const outcome = await Promise.race([allow, new Promise(resolve => setTimeout(resolve, 3000))]);
+      if (outcome !== "accept") throw new Error("The confirmation window did not accept the fixture request.");
+      const audit = await store.exportAuditLog({ format: "json" });
+      const { events } = JSON.parse(audit.content) as { events: Array<{ type: string; details: Record<string, unknown> }> };
+      if (!events.some(({ type, details }) => type === "device-control.decision" && details.requestId === requestId &&
+          details.outcome === "accepted" && details.decisionSource === "confirmation-window")) {
+        throw new Error("The audit log did not record the confirmation window as the source.");
+      }
+    } finally {
+      deviceControlInteraction.approvals.cancel(desktop.id);
+      await allow;
+    }
+
+    const screenshot = syntheticDesktopConfirmationPng();
+    const confirmShot = async (
+      slug: string, session: Extract<ActiveDeviceControlSession, { surface: "desktop"; conversationId: string }> & { target: DeviceControlApp },
+      fields: Pick<DeviceControlActionConfirmation, "name" | "fileName" | "fileType" | "requiresTypedPhrase" | "typedPhrase" | "noCaptureReason">,
+    ) => {
+      setSession(session);
+      const confirmation = deviceControlInteraction.actions.request({
+        sessionId: session.id, ...chatOrigin(session.conversationId), surface: "desktop", mcp: session.mcp, target: session.target,
+        verb: "desktop_invoke", role: fields.fileName ? "list-item" : "button",
+        ...(fields.noCaptureReason ? {} : { screenshot, screenshotFocus: { x: 318 / 400, y: 175 / 220 } }),
+        ...fields,
+      }, session.id);
+      try {
+        const expected = [`Confirm: ${fields.name}`, `${session.mcp.name} is controlling ${session.target.name} · Read and write`];
+        if (fields.noCaptureReason) expected.push("No capture: Screen Recording is off.");
+        const selector = "[data-device-control-desktop-action]";
+        if (slug === "chat-desktop-typed-phrase") {
+          await confirmationShot("confirm-window-typed-phrase", [`Type ${fields.typedPhrase} to confirm.`], selector, "Cancel", true);
+        }
+        if (fields.noCaptureReason) {
+          await confirmationShot("confirm-window-no-capture", ["macOS MCP · Desktop action", "No capture: Screen Recording is off."], selector, "Confirm");
+        }
+        await shot(slug, `/chat/${session.conversationId}`, [...expected, waiting], selector);
+      } finally {
+        deviceControlInteraction.actions.cancel(session.id);
+        await confirmation;
+      }
+    };
+    await confirmShot("chat-desktop-confirm", desktop, { name: "Save note", requiresTypedPhrase: false });
+    await indicatorShot("desktop-indicator", "Windows MCP is controlling Sample Notes · Read and write");
+    await confirmShot("chat-desktop-typed-phrase", {
+      ...desktop, id: randomUUID(), target: { kind: "app", name: "File Explorer", image: "explorer.exe" },
+    }, { name: "setup.msi", fileName: "setup.msi", fileType: "Windows Installer Package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.MSI" });
+    await store.setActiveProviderAndModel("anthropic", captureConsentModel);
+    const hostedLoaded = new Promise<void>(resolve => window.webContents.once("did-finish-load", () => resolve()));
+    window.webContents.reload();
+    await hostedLoaded;
+    setSession({ ...desktop, mode: "read" });
+    const consent = deviceControlInteraction.captures.request({
+      sessionId: desktop.id, ...chatOrigin(conversationId), surface: "desktop", target: desktop.target, screenshot: syntheticDesktopConfirmationPng(false),
+      provider: { name: "Claude Code", kind: "hosted", destination: "Claude Code · location set by your account" },
+    }, desktop.id);
+    try {
+      const selector = "[data-device-control-capture-consent]";
+      await confirmationShot("confirm-window-capture", ["Send this capture to Claude Code?", "Not applied to images"], selector, "Send", true);
+      await shot("chat-capture-consent", route, ["Send this capture to Claude Code?", "Not applied to images", captureConsentModel, waiting], selector);
+    } finally {
+      deviceControlInteraction.captures.cancel(desktop.id);
+      await consent;
+    }
+
+    deviceControlInteraction.clearSession(current);
+    store.setDeviceControlCapturePlatform("darwin");
+    await store.setActiveProviderAndModel("ollama", smokeModelName);
+    if (!state.activeTenantId) throw new Error("The macOS capture needs the demo organization.");
+    const openNotes = store.seedDeviceControlCaptureConversation("Open Sample Notes on this Mac.", state.activeTenantId);
+    const openInstaller = store.seedDeviceControlCaptureConversation("Open Setup.pkg in Finder.", state.activeTenantId);
+    const saveNote = store.seedDeviceControlCaptureConversation("Save the current note in Sample Notes.", state.activeTenantId);
+    const macRoute = `/chat/${openNotes}`;
+    const windowsCaptureWindow = window;
+    window = await createWindow({ show: false, waitForLoad: true, captureMacDesktop: true });
+    window.show();
+    window.focus();
+    windowsCaptureWindow.destroy();
+    await shot("macos-details", "/marketplace?kind=mcp&server=macos", ["macOS MCP", "Confirmation rules", "Available", "Desktop mode", "Write", "Approve each window capture"], '[role="dialog"][aria-label="macOS MCP details"]');
+    await store.installMcpServer("macos", true);
+    const mac = {
+      ...desktop, id: randomUUID(), ...chatOrigin(openNotes), mcp: { id: "macos", name: "macOS MCP" },
+      target: { kind: "app", name: "Sample Notes", image: "com.example.SampleNotes" },
+    } as const satisfies ActiveDeviceControlSession;
+    deviceControlInteraction.noticePermissions(chatOrigin(openNotes).origin, { accessibility: "denied", screenRecording: "denied" }, "accessibility");
+    try {
+      await shot("macos-chat-permissions", macRoute, ["macOS MCP needs permission to control this Mac", "Open Accessibility settings", "Open Screen Recording settings", "Check again"], "[data-device-control-permissions]");
+    } finally {
+      deviceControlInteraction.clearPermissionNotice(chatOrigin(openNotes).origin);
+    }
+    const macAllow = deviceControlInteraction.approvals.request({
+      sessionId: mac.id, mcp: mac.mcp, surface: "desktop", target: mac.target, mode: mac.mode,
+      organization: null, ...chatOrigin(openNotes), provider: { name: "Ollama", kind: "local" },
+    }, mac.id);
+    try {
+      await shot("macos-chat-desktop-allow", macRoute, ["macOS MCP wants to use Sample Notes", "com.example.SampleNotes", waiting], "[data-device-control-desktop-allow]");
+    } finally {
+      deviceControlInteraction.approvals.cancel(mac.id);
+      await macAllow;
+    }
+    await confirmShot("macos-chat-typed-phrase", {
+      ...mac, id: randomUUID(), ...chatOrigin(openInstaller), target: { kind: "app", name: "Finder", image: "com.apple.finder" },
+    }, { name: "Setup.pkg", fileName: "Setup.pkg", fileType: "Installer package", requiresTypedPhrase: true, typedPhrase: "OPEN SETUP.PKG" });
+    await confirmShot("macos-chat-confirm-no-capture", { ...mac, ...chatOrigin(saveNote) }, {
+      name: "Save note", requiresTypedPhrase: false, noCaptureReason: "screen-recording-denied",
+    });
+    await indicatorShot("macos-desktop-indicator", "macOS MCP is controlling Sample Notes · Read and write");
+
+    deviceControlInteraction.clearSession(current);
+    await store.enableGateway({ boundTenantId: state.activeTenantId, port: 0 });
+    try {
+      const { client } = await store.pairGatewayClient({ name: "Sample Client" });
+      await shot("gateway-settings", "/settings/gateway", ["Sample Client", "Device control: Off"], "[data-gateway-device-control]");
+      await store.setGatewayClientDeviceControl(client.id, true);
+      const origin = { kind: "gateway", clientId: client.id, clientName: client.name } as const;
+      const provider = { name: client.name, kind: "hosted", destination: "Sample Client (paired client)" } as const;
+      const sessionId = randomUUID();
+      const request = deviceControlInteraction.approvals.request({
+        origin, sessionId, mcp: desktop.mcp, surface: "desktop", target: desktop.target,
+        mode: "write", organization: null, provider,
+      }, sessionId);
+      try {
+        const selector = "[data-device-control-desktop-allow]";
+        const expected = ["Requests from paired clients", "From Sample Client via gateway", "Windows MCP wants to use Sample Notes", waiting];
+        const extra = ["Sample Editor", "Sample Calendar"].map(name => {
+          const id = randomUUID();
+          return { id, pending: deviceControlInteraction.approvals.request({
+            origin, sessionId: id, mcp: desktop.mcp, surface: "desktop", target: { ...desktop.target, name },
+            mode: "write", organization: null, provider,
+          }, id) };
+        });
+        try {
+          await confirmationShot("confirm-window-queue", ["1 of 3", "Windows MCP wants to use Sample Notes"], selector, "Allow");
+        } finally {
+          for (const { id } of extra) deviceControlInteraction.approvals.cancel(id);
+          await Promise.all(extra.map(({ pending }) => pending));
+        }
+        await shot("gateway-drawer-allow", route, expected, selector);
+        await shot("gateway-drawer-waiting", route, expected, selector);
+      } finally {
+        deviceControlInteraction.approvals.cancel(sessionId);
+        await request;
+      }
+
+      const capture = deviceControlInteraction.captures.request({
+        origin, sessionId, mcp: desktop.mcp, surface: "desktop", target: desktop.target,
+        screenshot: syntheticDesktopConfirmationPng(false), provider,
+      }, sessionId);
+      try {
+        await shot("gateway-drawer-capture", route, ["Requests from paired clients", "Send this capture to Sample Client?", provider.destination, waiting], "[data-device-control-capture-consent]");
+      } finally {
+        deviceControlInteraction.captures.cancel(sessionId);
+        await capture;
+      }
+    } finally {
+      await store.disableGateway();
+    }
+  } finally {
+    deviceControlInteraction.clearSession(current);
+  }
+}
+
+async function captureModelFitScreenshots(window: BrowserWindow): Promise<void> {
+  const question = "Which managed devices are not compliant?";
+  const composer = 'textarea[role="combobox"]';
+  window.setContentSize(1440, 900);
+  await store.setChatInvestigationMode("always-agentic");
+  await store.refreshGraphCache({ resources: ["managedDevices"] });
+  await runScreenshotCaptureStep(window, {
+    kind: "route", route: "/chat", waitFor: ["Contoso"], selector: composer, reducedMotion: true,
+  });
+  await window.webContents.executeJavaScript(`(() => {
+    const input = document.querySelector(${JSON.stringify(composer)});
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(question)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  const route = await window.webContents.executeJavaScript(`(async () => {
+    const send = document.querySelector('button[aria-label="Send"]');
+    if (!send || send.disabled) throw new Error("Chat could not send the fixture question.");
+    send.click();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (location.hash.startsWith("#/chat/")) return location.hash.slice(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Chat did not open the fixture conversation.");
+  })()`);
+  const baseline = process.env.OPENADMINOS_MODEL_FIT_CAPTURE_BASELINE === "1";
+  const answer = "Counted from the Intune device cache";
+  await runScreenshotCaptureStep(window, {
+    kind: "route", route, waitFor: [answer, ...(baseline ? [] : ["Ask this again with"])], reducedMotion: true,
+  });
+  const state = await window.webContents.executeJavaScript('[innerWidth, innerHeight, Boolean(document.querySelector("[data-model-fit]"))]');
+  if (state[0] !== 1440 || state[1] !== 900 || state[2] === baseline) {
+    throw new Error(`Model fit capture has an unexpected size or offer state: ${JSON.stringify(state)}.`);
+  }
+  const scrollToAnswer = () => window.webContents.executeJavaScript(`(() => {
+    const transcript = document.querySelector('[role="log"][aria-label="Conversation"]');
+    transcript.scrollTo({ top: transcript.scrollHeight, behavior: "instant" });
+  })()`);
+  await scrollToAnswer();
+  await captureScreenshotPng(window, baseline ? "app/chat-cached-fallback.png" : "app/chat-model-fit-offer.png");
+  if (baseline) return;
+
+  await window.webContents.executeJavaScript(`(async () => {
+    const hosted = [...document.querySelectorAll("[data-model-fit] button")]
+      .find(button => button.textContent.includes("Run with Claude Code"));
+    if (!hosted) throw new Error("Chat did not offer the hosted fixture.");
+    hosted.click();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const dialog = document.querySelector('[role="dialog"]');
+      if (dialog?.textContent.includes("Asked for every request. Nothing is remembered.")) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Chat did not open the per-request confirmation.");
+  })()`);
+  await scrollToAnswer();
+  await captureScreenshotPng(window, "app/chat-model-fit-confirmation.png");
+}
+
 async function runScreenshotCapture(): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (!screenshotCaptureOutDir) {
@@ -1288,6 +2251,97 @@ async function runScreenshotCapture(): Promise<void> {
 
   window.show();
   window.focus();
+  if (isDeviceControlCapture) {
+    await captureDeviceControlScreenshots(window, screenshotCaptureOutDir);
+    app.exit(0);
+    return;
+  }
+  if (isRbacCapture) {
+    const capture = isHardenerUndoCapture ? captureHardenerUndoScreenshots
+      : isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots;
+    await capture(window, screenshotCaptureOutDir);
+    app.exit(0);
+    return;
+  }
+  if (isModelFitCapture) {
+    await withOfficeSmokeOllama(smokeModelName, () => captureModelFitScreenshots(window));
+    app.exit(0);
+    return;
+  }
+  if (isRedactionCapture) {
+    const state = await store.getAppState();
+    if (!state.activeTenantId) throw new Error("The redaction capture needs a Contoso tenant.");
+    await store.setChatInvestigationMode("always-deterministic");
+    const result = await store.sendIntuneChatMessage({
+      content: "Explain what can be inferred from this account name alone: adele.vance@contoso.com",
+      refreshIfStale: false,
+      hostedProviderConsent: {
+        tenantId: state.activeTenantId, providerId: "anthropic", model: redactionCaptureModel,
+        acknowledgedAt: new Date().toISOString(),
+      },
+    });
+    if (result.assistantMessage.status !== "completed") {
+      throw new Error(result.assistantMessage.error ?? "The fixture model did not return an answer.");
+    }
+    const route = `/chat/${result.conversation.id}`;
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      let viewport: readonly number[] = [];
+      for (let attempt = 0; attempt < 20; attempt++) {
+        window.setContentSize(width, height);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        window.webContents.invalidate();
+        await window.webContents.capturePage();
+        viewport = await window.webContents.executeJavaScript("[innerWidth, innerHeight]");
+        if (viewport[0] === width && viewport[1] === height) break;
+      }
+      if (viewport[0] !== width || viewport[1] !== height) {
+        throw new Error(`Redaction capture size mismatch: requested ${width}x${height}, received ${viewport.join("x")}.`);
+      }
+      if (width === 390) {
+        await window.webContents.executeJavaScript(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+      }
+      await runScreenshotCaptureStep(window, {
+        kind: "route", route, waitFor: ["The supplied account is adele.vance@contoso.com"], reducedMotion: true,
+      });
+      const opened = await window.webContents.executeJavaScript(`(async () => {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const disclosure = [...document.querySelectorAll("details")].find(
+          panel => panel.querySelector("summary")?.textContent?.includes("View what was sent")
+        );
+        if (!disclosure) return false;
+        disclosure.open = true;
+        const transcript = disclosure.closest('[role="log"]');
+        if (${width} === 390 && transcript) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const top = disclosure.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+          transcript.scrollTo({ top: transcript.scrollTop + top - 118, behavior: "instant" });
+          const key = disclosure.querySelector("table");
+          if (!key || key.getBoundingClientRect().bottom > transcript.getBoundingClientRect().bottom) {
+            throw new Error("The pseudonym key is outside the narrow Chat viewport.");
+          }
+        }
+        if ([disclosure, transcript].some(element => element && element.scrollWidth > element.clientWidth + 1)) {
+          throw new Error("The Chat transcript overflows horizontally.");
+        }
+        return true;
+      })()`);
+      if (!opened) throw new Error("The redaction inspector was not available.");
+      await captureScreenshotPng(window, `app/chat-${width}x${height}.png`);
+      await runScreenshotCaptureStep(window, {
+        kind: "route", route: "/settings/privacy", waitFor: ["Redact for this organization"], reducedMotion: true,
+      });
+      await window.webContents.executeJavaScript(`(async () => {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const heading = document.getElementById("redaction-heading");
+        const pane = heading?.closest(".app-page-body");
+        if (!heading || !pane) throw new Error("The Redaction section was not available.");
+        pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 20;
+      })()`);
+      await captureScreenshotPng(window, `app/settings-${width}x${height}.png`);
+    }
+    app.exit(0);
+    return;
+  }
   if (isFirstRunCapture) {
     await captureFirstRunShots(window, screenshotCaptureOutDir);
     app.exit(0);
@@ -1608,7 +2662,7 @@ async function screenshotCaptureStepScript(
     );
     if (!close) return;
     close.click();
-    await waitFor(() => !document.querySelector(".fixed"), "modal close", 4000);
+    await waitFor(() => !close.isConnected, "modal close", 4000);
   };
   const resetScroll = () => {
     window.scrollTo(0, 0);
@@ -3607,6 +4661,9 @@ function isAllowedAppNavigation(url: string): boolean {
 }
 
 function requireTrustedIpcSender(event: IpcMainInvokeEvent): void {
+  if (confirmationSession && event.sender.session === confirmationSession) {
+    throw new Error("Open the main window to use this action.");
+  }
   const senderUrl = event.senderFrame?.url || event.sender.getURL();
   if (!isAllowedAppNavigation(senderUrl)) {
     throw new Error("Rejected IPC call from an untrusted renderer frame.");
@@ -3774,6 +4831,7 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
   }
   if (value.runForRealOfRunId !== undefined) options.runForRealOfRunId = requireBoundedString(value.runForRealOfRunId, "startRun.runForRealOfRunId", 256);
   if (value.retryOfRunId !== undefined) options.retryOfRunId = requireBoundedString(value.retryOfRunId, "startRun.retryOfRunId", 256);
+  if (value.undoRunId !== undefined) options.undoRunId = requireBoundedString(value.undoRunId, "startRun.undoRunId", 256);
   if (value.tenantId !== undefined) {
     options.tenantId = requireBoundedString(value.tenantId, "startRun.tenantId", 256);
   }
@@ -5147,6 +6205,7 @@ function installSecurityGuards(): void {
     contents.on("will-attach-webview", (event) => {
       event.preventDefault();
     });
+    if (confirmationSession && contents.session === confirmationSession) return;
     contents.setWindowOpenHandler(({ url }) => {
       openExternalUrl(url);
       return { action: "deny" };
@@ -5379,7 +6438,9 @@ function armMainWindowRevealFallback(window: BrowserWindow, show: boolean): void
 
 let officeWindowMode: ReturnType<typeof officeFullscreen> | undefined;
 
-async function createWindow({ show = true, route, persistState = true, waitForLoad = false }: { show?: boolean; route?: string; persistState?: boolean; waitForLoad?: boolean } = {}) {
+async function createWindow({
+  show = true, route, persistState = true, waitForLoad = false, captureMacDesktop = false,
+}: { show?: boolean; route?: string; persistState?: boolean; waitForLoad?: boolean; captureMacDesktop?: boolean } = {}) {
   const persisted = await loadWindowState();
   const initialThemeColors =
     NATIVE_THEME_COLORS[nativeTheme.shouldUseDarkColors ? "dark" : "light"];
@@ -5400,8 +6461,8 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
-    minWidth: isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isFirstRunCapture
+    minWidth: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
+    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture || isModelFitCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
@@ -5442,11 +6503,15 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
     autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {
       preload: join(currentDir, "preload.cjs"),
-      additionalArguments: chatDateTimeArguments(),
+      additionalArguments: [
+        ...chatDateTimeArguments(),
+        ...(isDeviceControlCapture ? [captureMacDesktop ? "--openadminos-mac-device-control-capture" : "--openadminos-device-control-capture"] : []),
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       devTools: !app.isPackaged,
+      ...((isRedactionCapture || isDeviceControlCapture) ? { backgroundThrottling: false } : {}),
       webviewTag: false,
     },
   });
@@ -5503,7 +6568,7 @@ async function createWindow({ show = true, route, persistState = true, waitForLo
     : createdWindow.loadURL(initialRoute ? `${devServerUrl}/#${initialRoute}` : devServerUrl);
   if (isIntuneChatSmokeLaunch) void loadPromise.then(runIntuneChatSmoke).catch(failIntuneChatSmoke);
   if (isReportIssueSmokeLaunch) void loadPromise.then(runReportIssueSmoke).catch(failReportIssueSmoke);
-  if (isScreenshotCaptureLaunch) void loadPromise.then(runScreenshotCapture).catch(failScreenshotCapture);
+  if (isScreenshotCaptureLaunch && !captureMacDesktop) void loadPromise.then(runScreenshotCapture).catch(failScreenshotCapture);
   if (waitForLoad) {
     try {
       await loadPromise;
@@ -5532,9 +6597,48 @@ const novaUsesWayland = process.platform === "linux" &&
   app.commandLine.getSwitchValue("ozone-platform") !== "x11" &&
   (process.env.XDG_SESSION_TYPE === "wayland" || Boolean(process.env.WAYLAND_DISPLAY));
 const novaWindowShortcut = new NovaWindowShortcut(globalShortcut, () => { void showOrToggleNovaBubble(); }, novaUsesWayland);
+let pickNovaElement: (() => Promise<void>) | undefined;
+const novaElementPickerShortcut = new NovaWindowShortcut(globalShortcut, () => { void pickNovaElement?.(); });
+let pickerHelper: { policyKey: string; client: Promise<DesktopMcpHelperClient> } | undefined;
+let pickerAbort: AbortController | undefined;
+let pickerQuitting = false;
+let pickerRevision = 0;
+
+function stopNovaPickerHelper() {
+  pickerAbort?.abort();
+  const previous = pickerHelper;
+  pickerHelper = undefined;
+  if (previous) void previous.client.then(client => client.stop(), () => {});
+}
+
+function novaPickerHelper(policy: ManagedPolicyValues["macosMcp"], policyKey: string): Promise<DesktopMcpHelperClient> {
+  if (pickerHelper?.policyKey === policyKey) return pickerHelper.client;
+  const previous = pickerHelper;
+  const client = (previous ? previous.client.then(old => old.stop(), () => {}) : Promise.resolve())
+    .then(() => DesktopMcpHelperClient.startPicker({ isPackaged: app.isPackaged, appPath: app.getAppPath() }, policy));
+  const session = pickerHelper = { policyKey, client };
+  const clear = () => { if (pickerHelper === session) pickerHelper = undefined; };
+  void client.then(helper => {
+    helper.once("closed", () => { clear(); void helper.stop(); });
+    helper.on("event", event => {
+      if (event.type === "session-locked") void helper.stop();
+    });
+  }, clear);
+  return client;
+}
 let novaStartupNotification: Notification | undefined;
 let novaRegistrationRevision = 0;
 const novaWindowSession = new NovaWindowSession();
+type NovaElementPreview = Extract<import("@openadminos/agent-sdk").NovaScreenResponse, { status: "preview" }>;
+let novaElementPreview: NovaElementPreview | undefined;
+let discardNovaScreenOwner: ((ownerId: number) => void) | undefined;
+let novaBubbleAnchored = false;
+
+function sendNovaElementPreview() {
+  if (!novaBubbleReady || !novaBubble?.isVisible() || !novaElementPreview) return;
+  novaBubble.webContents.send("openadminos:app-state-changed", { reason: "nova-element-preview", novaElementPreview });
+  novaElementPreview = undefined;
+}
 
 function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: string) {
   if (window && !window.isDestroyed()) window.webContents.send("openadminos:app-state-changed", { reason });
@@ -5542,8 +6646,66 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 
 function hideNovaBubble() {
   novaBubbleTogglePending = false;
+  if (novaBubble && !novaBubble.isDestroyed()) discardNovaScreenOwner?.(novaBubble.webContents.id);
+  novaElementPreview = undefined;
   sendNovaWindowEvent(novaBubble, "nova-bubble-hidden");
   novaBubble?.hide();
+}
+
+async function ensureNovaBubble(bounds: DesktopRect) {
+  if (novaBubble && !novaBubble.isDestroyed()) return novaBubble;
+  const bubble = novaBubble = new BrowserWindow({
+    ...bounds, title: "Nova", show: false, frame: false, alwaysOnTop: true,
+    resizable: false, skipTaskbar: true, backgroundColor: "#1c1917",
+    ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
+    webPreferences: {
+      preload: join(currentDir, "nova-bubble-preload.cjs"), contextIsolation: true,
+      nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, webviewTag: false,
+    },
+  });
+  if (process.platform === "darwin") bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  bubble.setContentProtection(true);
+  bubble.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  bubble.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedAppNavigation(url)) event.preventDefault();
+  });
+  bubble.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.key === "Escape") {
+      event.preventDefault();
+      hideNovaBubble();
+    }
+  });
+  const id = bubble.webContents.id;
+  const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
+  bubble.webContents.once("destroyed", release);
+  bubble.webContents.on("render-process-gone", () => bubble.destroy());
+  bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
+    if (!isSameDocument && isMainFrame) {
+      novaBubbleReady = false;
+      release();
+    }
+  });
+  let positionSave: ReturnType<typeof setTimeout> | undefined;
+  bubble.on("move", () => {
+    clearTimeout(positionSave);
+    if (novaBubbleAnchored) return;
+    const { x, y } = bubble.getBounds();
+    const destination = screen.getDisplayMatching(bubble.getBounds());
+    positionSave = setTimeout(() => {
+      if (novaBubbleAnchored) return;
+      void writeFile(join(app.getPath("userData"), `nova-bubble-${destination.id}.json`), JSON.stringify({ x, y }))
+        .catch(error => console.warn("[nova] Could not save bubble position", error));
+    }, 300);
+  });
+  bubble.on("closed", () => {
+    discardNovaScreenOwner?.(id);
+    novaBubble = undefined;
+    novaBubbleReady = false;
+    novaElementPreview = undefined;
+  });
+  if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
+  else await bubble.loadURL(`${devServerUrl}/#/nova-bubble`);
+  return bubble;
 }
 
 async function showOrToggleNovaBubble() {
@@ -5571,54 +6733,8 @@ async function showOrToggleNovaBubble() {
       y: Math.max(y, Math.min(y + height - h, position.y)),
       width: w, height: h,
     };
-    if (!novaBubble) {
-      const bubble = novaBubble = new BrowserWindow({
-        ...bounds, title: "Nova", show: false, frame: false, alwaysOnTop: true,
-        resizable: false, skipTaskbar: true, backgroundColor: "#1c1917",
-        ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
-        webPreferences: {
-          preload: join(currentDir, "nova-bubble-preload.cjs"), contextIsolation: true,
-          nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, webviewTag: false,
-        },
-      });
-      if (process.platform === "darwin") bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      bubble.setContentProtection(true);
-      bubble.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      bubble.webContents.on("will-navigate", (event, url) => {
-        if (!isAllowedAppNavigation(url)) event.preventDefault();
-      });
-      bubble.webContents.on("before-input-event", (event, input) => {
-        if (input.type === "keyDown" && input.key === "Escape") {
-          event.preventDefault();
-          hideNovaBubble();
-        }
-      });
-      const id = bubble.webContents.id;
-      const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
-      bubble.webContents.once("destroyed", release);
-      bubble.webContents.on("render-process-gone", () => bubble.destroy());
-      bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
-        if (!isSameDocument && isMainFrame) {
-          novaBubbleReady = false;
-          release();
-        }
-      });
-      let positionSave: ReturnType<typeof setTimeout> | undefined;
-      bubble.on("move", () => {
-        clearTimeout(positionSave);
-        const { x, y } = bubble.getBounds();
-        const destination = screen.getDisplayMatching(bubble.getBounds());
-        positionSave = setTimeout(() => {
-          void writeFile(join(app.getPath("userData"), `nova-bubble-${destination.id}.json`), JSON.stringify({ x, y }))
-            .catch(error => console.warn("[nova] Could not save bubble position", error));
-        }, 300);
-      });
-      bubble.on("closed", () => { novaBubble = undefined; novaBubbleReady = false; });
-      if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
-      else await bubble.loadURL(`${devServerUrl}/#/nova-bubble`);
-    }
-    const bubble = novaBubble;
-    if (!bubble) return;
+    const bubble = await ensureNovaBubble(bounds);
+    novaBubbleAnchored = false;
     bubble.setBounds(bounds);
     bubble.show();
     if (novaBubbleReady && novaBubbleTogglePending) {
@@ -5639,7 +6755,22 @@ async function registerNovaKey(startup = false, saved?: import("@openadminos/age
   try {
     const view = saved ?? await store?.handleNovaProfile({ action: "get" });
     if (revision !== novaRegistrationRevision) return;
-    if (view) novaWindowShortcut.update(view.effective.globalShortcut);
+    if (view) {
+      const pickerKey = process.platform === "darwin" ? view.effective.elementPickerShortcut ?? null : null;
+      const novaKey = view.effective.globalShortcut === undefined ? DEFAULT_NOVA_KEY : view.effective.globalShortcut;
+      if (novaKey && novaKey === novaElementPickerShortcut.activeKey) novaElementPickerShortcut.update(null);
+      novaWindowShortcut.update(novaKey);
+      if (pickerKey && pickerKey === novaWindowShortcut.activeKey) {
+        novaElementPickerShortcut.update(null);
+        novaElementPickerShortcut.error = NOVA_PICKER_KEY_CONFLICT;
+      } else {
+        novaElementPickerShortcut.update(pickerKey);
+      }
+      if (!pickerKey) {
+        ++pickerRevision;
+        stopNovaPickerHelper();
+      }
+    }
   } catch (error) {
     if (revision !== novaRegistrationRevision) return;
     console.warn("[nova] Could not update the shortcut", error);
@@ -6293,7 +7424,7 @@ function registerStorelessIpcHandlers(): void {
   );
 }
 
-function registerIpcHandlers() {
+function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus | undefined>) {
   ipcMain.handle(
     "openadminos:get-companion-snapshot",
     handleTrusted(() => getCompanionSnapshot()),
@@ -6302,7 +7433,7 @@ function registerIpcHandlers() {
     "openadminos:get-companion-launch-settings",
     handleTrusted(() => getCompanionLaunchSettings()),
   );
-  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey })));
+  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey, novaElementPickerRegisteredShortcut: novaElementPickerShortcut.activeKey })));
   ipcMain.handle(
     "openadminos:get-scheduler-launch-settings",
     handleTrusted(() => getSchedulerLaunchSettings()),
@@ -6440,6 +7571,7 @@ function registerIpcHandlers() {
     ),
   );
   ipcMain.handle("openadminos:complete-first-run-microsoft-step", handleTrusted(() => store.completeFirstRunMicrosoftStep()));
+  ipcMain.handle("openadminos:save-first-run-checkpoint", handleTrusted((_event, checkpoint: unknown) => store.saveFirstRunCheckpoint(checkpoint)));
   ipcMain.handle("openadminos:dismiss-sample-data-removed-notice", handleTrusted(() => store.dismissSampleDataRemovedNotice()));
   ipcMain.handle("openadminos:refresh-providers", handleTrusted(() => store.refreshProviders()));
   ipcMain.handle(
@@ -6529,6 +7661,33 @@ function registerIpcHandlers() {
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
+    endpoint: () => store.localModelManagementEndpoint(runtime),
+    readSpeeds: () => store.getLocalModelSpeeds(runtime),
+    saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
+    recheckProvider: async () => {
+      await store.recheckLocalModelProvider(runtime);
+      if (runtime === "ollama") sendNovaWindowEvent(mainWindow, "ollama-model-pulled");
+    },
+    changed: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:local-model-change", snapshot);
+    },
+  }, runtime === "ollama" ? readOllamaDisk : readLmStudioDisk, runtime);
+  const localModels = { ollama: manageLocalModels("ollama"), "lm-studio": manageLocalModels("lm-studio") };
+  function localModelService(runtime: unknown) {
+    if (runtime === undefined || runtime === "ollama") return localModels.ollama;
+    if (runtime === "lm-studio") return localModels[runtime];
+    throw new Error("Choose Ollama or LM Studio.");
+  }
+  ipcMain.handle("openadminos:get-local-model-recommendations",
+    handleTrusted((_event, refresh: unknown, runtime: unknown) => localModelService(runtime).get(refresh === true)));
+  ipcMain.handle("openadminos:start-local-model-action",
+    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown) => {
+      if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
+      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action);
+    }));
+  ipcMain.handle("openadminos:cancel-local-model-action",
+    handleTrusted((_event, ref: unknown, runtime: unknown) => localModelService(runtime).cancel(requireBoundedString(ref, "catalog model", 256))));
   ipcMain.handle(
     "openadminos:get-model-fit-context-window",
     handleTrusted(async (_event, providerId: unknown, model: unknown) => {
@@ -6710,10 +7869,110 @@ function registerIpcHandlers() {
     join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx"),
   );
   const screenWindows = () => [mainWindow, novaBubble];
-  const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, join(
-    app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
-    "native", "apple-foundation-helper", "openadminos-apple-foundation-helper",
-  )));
+  const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
+    "native", "apple-foundation-helper", "openadminos-apple-foundation-helper");
+  const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, appleScreenHelper));
+  discardNovaScreenOwner = novaScreen.discardOwner;
+  async function pickerPolicy(local: boolean) {
+    const [policy, profile] = await Promise.all([
+      readDevicePolicy().catch(() => { throw new Error("Nova could not read the IT policy. Check Managed policy in Settings, then retry."); }),
+      store.novaProfile(),
+    ]);
+    if (policy?.issues.some(issue => issue.key === undefined || ["macosMcp", "novaScreen", "novaCapabilities"].includes(issue.key)))
+      throw new Error("Nova could not read the IT policy for element picking. Check Managed policy in Settings, then retry.");
+    if (policy?.values.macosMcp?.desktop === "off")
+      throw new Error("macOS desktop access is off because of IT policy. Ask IT to enable it before picking elements.");
+    const refusal = screenPolicyRefusal(policy?.values.novaScreen, true, local) ??
+      screenPolicyRefusal(profile.policy?.values.novaScreen, true, local);
+    if (refusal) throw new Error(refusal);
+    if (!profile.effective.capabilities.screenQuestions || !novaCapabilityAllowed(profile.profile, policy, "screenQuestions")) {
+      throw new Error(profile.effective.locked.capabilities.screenQuestions || policy?.values.novaCapabilities?.screenQuestions === false
+        ? "Screen questions are off because of IT policy. Ask IT to enable them before picking elements."
+        : "Screen questions are off. Turn them on in Settings, Nova, before picking elements.");
+    }
+    return { key: profile.effective.elementPickerShortcut, policy: policy?.values.macosMcp };
+  }
+
+  if (process.platform === "darwin") {
+    const notify = (body: string) => new Notification({ title: "Nova element picker", body }).show();
+    pickNovaElement = async () => {
+      if (novaBubbleOpening || pickerQuitting) return;
+      if (novaBubble?.isVisible()) {
+        notify("Close the Nova panel, then start the element picker again.");
+        return;
+      }
+      novaBubbleOpening = true;
+      novaBubbleTogglePending = false;
+      novaBubbleAnchored = true;
+      const abort = pickerAbort = new AbortController();
+      const revision = pickerRevision;
+      let discard: (() => void) | undefined;
+      try {
+        const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+        const initial = anchoredNovaBounds({ ...display.workArea, width: 0, height: 0 }, display.workArea);
+        const bubble = await ensureNovaBubble(initial).catch(() => {
+          novaBubble?.destroy();
+          throw new Error("Nova could not open the floating panel. Start the element picker again.");
+        });
+        const owner = bubble.webContents;
+        const ownerId = owner.id;
+        let anchor: DesktopRect | undefined;
+        let macosPolicy: ManagedPolicyValues["macosMcp"];
+        let policyKey: string | undefined;
+        let pickedAt: bigint | undefined;
+        const result = await novaScreen(owner, { action: "capture" }, async (_sender, signal) => {
+          const combined = AbortSignal.any([signal, abort.signal]);
+          if (combined.aborted || policyKey === undefined) return { status: "cancelled" };
+          const helper = await novaPickerHelper(macosPolicy, policyKey);
+          return captureNovaElement(helper, appleScreenHelper, combined, rect => {
+            anchor = rect;
+            if (!app.isPackaged) pickedAt = process.hrtime.bigint();
+          }).catch((error: unknown) => {
+            if (combined.aborted) return { status: "cancelled" as const };
+            throw error;
+          });
+        }, async local => {
+          const settings = await pickerPolicy(local);
+          if (!settings.key || abort.signal.aborted || revision !== pickerRevision)
+            throw new Error("The element picker was turned off. Turn it on in Settings, Nova, to pick another element.");
+          const nextPolicyKey = JSON.stringify([
+            [...(settings.policy?.blockedApps ?? [])].sort(), settings.policy?.browserElementPicks === true,
+          ]);
+          if (policyKey !== undefined && policyKey !== nextPolicyKey)
+            throw new Error("The IT policy for element picking changed. Pick the element again.");
+          macosPolicy = settings.policy;
+          policyKey = nextPolicyKey;
+        });
+        if (result.status === "permission") {
+          notify("Allow OpenAdminOS in System Settings, Privacy and Security, Screen Recording, then restart and try again.");
+        }
+        if (result.status !== "preview") return;
+        discard = () => novaScreen.discardOwner(ownerId);
+        if (!anchor || bubble.isDestroyed() || abort.signal.aborted) return;
+        // The helper and Electron both use macOS global points here. OCR dimensions are pixels.
+        const target = screen.getDisplayNearestPoint(elementCenter(anchor));
+        bubble.setBounds(anchoredNovaBounds(anchor, target.workArea));
+        novaElementPreview = result;
+        bubble.showInactive();
+        if (!app.isPackaged && pickedAt !== undefined && result.element) {
+          console.info("[nova-picker]", JSON.stringify({ app: result.element.appName, contextSource: result.element.contextSource,
+            pickToShowMs: Number(process.hrtime.bigint() - pickedAt) / 1e6 }));
+        }
+        sendNovaElementPreview();
+        discard = undefined;
+      } catch (error) {
+        if (!abort.signal.aborted)
+          notify(error instanceof Error ? error.message : "The element picker closed. Start it again.");
+      } finally {
+        if (discard) {
+          novaElementPreview = undefined;
+          discard();
+        }
+        pickerAbort = undefined;
+        novaBubbleOpening = false;
+      }
+    };
+  }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
   ipcMain.handle("openadminos:nova", handleTrusted((event, input: import("@openadminos/agent-sdk").NovaRequest, streamId?: unknown) => {
@@ -6755,12 +8014,19 @@ function registerIpcHandlers() {
       hide: hideNovaBubble,
       other: async (action, fromBubble) => {
         if (action === "shortcut-error" && !fromBubble) return novaWindowShortcut.error;
+        if (action === "element-picker-shortcut-error" && !fromBubble && process.platform === "darwin") {
+          const state = await store.getAppState();
+          const provider = activeModelProvider(state.providers.find(entry => entry.id === state.activeProviderId), state.activeModelByProviderId);
+          await pickerPolicy(provider?.isLocal === true);
+          return novaElementPickerShortcut.error;
+        }
         if (action === "microphone-settings" && process.platform === "darwin") {
           await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
           return;
         }
         if (action === "ready" && fromBubble) {
           novaBubbleReady = true;
+          sendNovaElementPreview();
           if (novaBubble?.isVisible() && novaBubbleTogglePending) {
             novaBubbleTogglePending = false;
             sendNovaWindowEvent(novaBubble, "nova-bubble-toggle");
@@ -7106,9 +8372,12 @@ function registerIpcHandlers() {
   );
   ipcMain.handle(
     "openadminos:install-mcp-server",
-    handleTrusted((_event, serverId: unknown) =>
-      store.installMcpServer(requireBoundedString(serverId, "serverId", 64)),
-    ),
+    handleTrusted((_event, serverId: unknown, acknowledged: unknown) => {
+      if (acknowledged !== undefined && typeof acknowledged !== "boolean") {
+        throw new Error("Review and acknowledge portal control in the Marketplace, then install again.");
+      }
+      return store.installMcpServer(requireBoundedString(serverId, "serverId", 64), acknowledged === true);
+    }),
   );
   ipcMain.handle(
     "openadminos:check-mcp-server",
@@ -7129,6 +8398,41 @@ function registerIpcHandlers() {
       return store.setMcpServerEnabled(requireBoundedString(serverId, "serverId", 64), enabled);
     }),
   );
+  const handleDeviceControl = (channel: string, arity: number | readonly number[], call: (...args: unknown[]) => unknown) => {
+    ipcMain.handle(`openadminos:${channel}`, handleTrusted((event, ...args: unknown[]) => {
+      validateDeviceControlIpc(event, mainWindow?.webContents, args.length, arity);
+      return call(...args);
+    }));
+  };
+  handleDeviceControl("set-gateway-client-device-control", 2, (clientId, enabled) => {
+    if (typeof clientId !== "string" || !/^client_[a-f0-9]{12}$/.test(clientId) || typeof enabled !== "boolean") {
+      throw new Error("This client setting is invalid. Refresh Gateway settings and try again.");
+    }
+    return store.setGatewayClientDeviceControl(clientId, enabled);
+  });
+  handleDeviceControl("show-device-control-confirmation", 0, () => deviceControlConfirmation.show());
+  ipcMain.handle("openadminos:confirmation-show-next", (event, ...args: unknown[]) =>
+    deviceControlConfirmation.showNext(event, args));
+  ipcMain.handle("openadminos:confirmation-decide", (event, ...args: unknown[]) =>
+    deviceControlConfirmation.decide(event, args));
+  for (const kind of ["approval", "click-confirmation", "action-confirmation", "capture-consent"]) {
+    ipcMain.handle(`openadminos:decide-device-control-${kind}`, () => deviceControlConfirmation.refuseDecision());
+  }
+  handleDeviceControl("list-device-control-approvals", 0, () => deviceControlInteraction.approvals.list());
+  handleDeviceControl("list-device-control-click-confirmations", 0, () => deviceControlInteraction.clicks.list());
+  handleDeviceControl("list-device-control-permission-notices", 0, () => deviceControlInteraction.permissionNotices());
+  handleDeviceControl("open-device-control-permission-settings", 1, permission => openDeviceControlPermissionSettings(permission));
+  handleDeviceControl("recheck-device-control-permissions", 1, id => store.recheckDeviceControlPermissions(deviceControlIpcId(id)));
+  handleDeviceControl("list-device-control-capture-consents", 0, () => deviceControlInteraction.captures.list());
+  handleDeviceControl("list-device-control-action-confirmations", 0, () => deviceControlInteraction.actions.list());
+  handleDeviceControl("list-device-control-sessions", 0, () => deviceControlInteraction.sessions());
+  handleDeviceControl("stop-device-control-session", 1, (id) => deviceControlInteraction.stop(deviceControlIpcId(id)));
+  handleDeviceControl("get-device-control-intro-seen", 0, () => store.getDeviceControlIntroSeen());
+  handleDeviceControl("set-device-control-intro-seen", 0, () => store.setDeviceControlIntroSeen());
+  ipcMain.handle("openadminos:portal-indicator-stop", (event, ...args: unknown[]) => {
+    if (args.length) throw new Error("Use Stop in the device control indicator to end the session.");
+    return deviceControlIndicator.stopFromRenderer(event);
+  });
   ipcMain.handle(
     "openadminos:connect-sophos",
     handleTrusted((_event, input: unknown) => {
@@ -7319,6 +8623,7 @@ function registerIpcHandlers() {
     "openadminos:get-audit-log-status",
     handleTrusted(() => store.getAuditLogStatus()),
   );
+  ipcMain.handle("openadminos:set-redaction", handleTrusted((_event, input: unknown) => store.setRedaction(input)));
   ipcMain.handle(
     "openadminos:get-self-training-settings",
     handleTrusted(() => store.getSelfTrainingSettings()),
@@ -7759,6 +9064,23 @@ function registerIpcHandlers() {
     store.getAgentManifest(requireAgentSlug(slug, "slug")),
   ),
   );
+  ipcMain.handle("openadminos:directory-search", handleTrusted((_event, slug, field, tenantId, query, ids) => {
+    if (!Array.isArray(ids) || ids.length > 40 || typeof query !== "string" || query.length > 160) {
+      throw new Error("Enter a shorter query or look up fewer directory objects.");
+    }
+    return store.searchDirectory(requireAgentSlug(slug, "slug"), requireBoundedString(field, "setting", 120),
+      tenantId === null ? null : requireBoundedString(tenantId, "tenantId", 256), query,
+      ids.map(id => requireBoundedString(id, "directory identifier", 320)));
+  }));
+  ipcMain.handle("openadminos:directory-consent", handleTrusted((_event, slug, field, tenantId) =>
+    store.grantDirectoryAccess(requireAgentSlug(slug, "slug"), requireBoundedString(field, "setting", 120),
+      requireBoundedString(tenantId, "tenantId", 256))));
+  ipcMain.handle("openadminos:agent-settings-precheck", handleTrusted((_event, slug, tenantId, settings) =>
+    store.precheckAgent(requireAgentSlug(slug, "slug"), tenantId === null ? null : requireBoundedString(tenantId, "tenantId", 256),
+      settings === null ? null : validateJsonRecord(settings, "agent settings", 50_000))));
+  ipcMain.handle("openadminos:agent-settings-suggest", handleTrusted((_event, slug, tenantId, settings) =>
+    store.suggestAgentSettings(requireAgentSlug(slug, "slug"), requireBoundedString(tenantId, "tenantId", 256),
+      validateJsonRecord(settings, "agent settings", 50_000))));
   ipcMain.handle(
     "openadminos:update-agent-settings",
     handleTrusted((_event, slug: unknown, values: unknown) =>
@@ -8187,7 +9509,7 @@ if (!gotLock) {
     seedIntuneChatSmokeState(userDataDir);
     seedReportIssueSmokeState(userDataDir);
     try {
-      seedScreenshotCaptureState(userDataDir);
+      await seedScreenshotCaptureState(userDataDir);
     } catch (error) {
       if (isScreenshotCaptureLaunch) {
         failScreenshotCapture(error);
@@ -8196,17 +9518,19 @@ if (!gotLock) {
       throw error;
     }
 
-    // The IT policy file is read once per launch, before anything reads the
-    // provider or the public references. Smoke and capture launches use
-    // their fixtures, never a policy on the machine that runs them.
+    // Read IT policy before providers or public references start. Windows
+    // desktop control checks for policy changes while it has a live session.
+    // Smoke and capture launches use their fixtures.
+    const readDevicePolicy = () => loadManagedPolicy({
+      paths: resolveManagedPolicyPaths({ packaged: app.isPackaged }),
+      providerIds: providerCatalog.map((provider) => provider.id),
+      publicReferenceIds: MCP_CATALOG.map((entry) => entry.id),
+    });
     const managedPolicy =
-      isFirstRunCapture || isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
+      isDeviceControlCapture ? deviceControlCapturePolicy
+        : isFirstRunCapture || isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
         ? undefined
-        : await loadManagedPolicy({
-            paths: resolveManagedPolicyPaths({ packaged: app.isPackaged }),
-            providerIds: providerCatalog.map((provider) => provider.id),
-            publicReferenceIds: MCP_CATALOG.map((entry) => entry.id),
-          }).catch((error: unknown) => {
+        : await readDevicePolicy().catch((error: unknown) => {
             console.error("[policy] the IT policy file could not be read", error);
             return undefined;
           });
@@ -8226,6 +9550,7 @@ if (!gotLock) {
       connectorConfigLookup: (id) => store.getConnectorConfigCached(id),
     });
 
+    const settingsCaptureGraph = isRbacCapture && isHardenerSettingsCapture ? await hardenerCaptureGraph() : undefined;
     store = new AppStateStore({
       filePath: join(userDataDir, "state.json"),
       chatDateTimeLocale,
@@ -8247,6 +9572,23 @@ if (!gotLock) {
         !app.isPackaged && process.env.OPENADMINOS_ALLOW_DEV_REGISTRY_SOURCE === "1",
       sandboxedCodeDefault: launchSandboxedCodeDefault,
       ...(managedPolicy ? { managedPolicy } : {}),
+      deviceControlInteraction,
+      desktopControlEnvironment: {
+        appPath: app.getAppPath(), isPackaged: app.isPackaged,
+        isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+        ...(!(isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch) ? {
+          async readPolicy() {
+            const status = await readDevicePolicy();
+            // The desktop cannot tell whether an unreadable file adds a restriction.
+            if (status?.issues.some(issue => issue.key === undefined)) {
+              return { windowsMcp: { desktop: "off" as const }, macosMcp: { desktop: "off" as const } };
+            }
+            return status?.values;
+          },
+        } : {}),
+      },
+      ...(process.platform === "darwin" ? { macosVersion: process.getSystemVersion() } : {}),
+      ...(isDeviceControlCapture ? { deviceControlPlatform: "win32", deviceControlCapture: true } : {}),
       openBrowser: async (url: string) => {
         await shell.openExternal(url);
       },
@@ -8280,7 +9622,7 @@ if (!gotLock) {
           }
         : isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
         ? {
-            graphFactory: () => createIntuneChatSmokeGraph(),
+            graphFactory: () => settingsCaptureGraph ?? createIntuneChatSmokeGraph(),
             llmFactory: () => createIntuneChatSmokeLlm(),
             providerListFactory: () => createIntuneChatSmokeProviders(),
           }
@@ -8305,7 +9647,7 @@ if (!gotLock) {
     );
     await store.recoverInterruptedRuns();
     applySandboxedCodeEnabled(await store.getSandboxedCodeEnabled());
-    registerIpcHandlers();
+    registerIpcHandlers(readDevicePolicy);
     if (!isScreenshotCaptureLaunch) void registerNovaKey(true).catch(error => console.warn("[nova] Could not report shortcut startup status", error));
     void store.processPendingRunDeliveries();
     debugStartupLog("registered ipc handlers");
@@ -8453,7 +9795,23 @@ if (!gotLock) {
   });
 }
 
+let deviceControlQuitStarted = false;
+app.on("before-quit", (event) => {
+  if (deviceControlQuitStarted) return;
+  const stopping = store?.stopDeviceControlForQuit();
+  if (!stopping) return;
+  event.preventDefault();
+  void stopping.catch(error => console.error("[device-control] Stop on quit failed", error)).finally(() => {
+    deviceControlQuitStarted = true;
+    app.quit();
+  });
+});
+
 app.on("will-quit", () => {
+  deviceControlIndicator.close();
+  deviceControlConfirmation.close();
+  pickerQuitting = true;
+  stopNovaPickerHelper();
   globalShortcut.unregisterAll();
   store?.stopEmbeddingModelDownload();
 });

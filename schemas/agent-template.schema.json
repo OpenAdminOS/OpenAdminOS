@@ -32,6 +32,7 @@
         },
         "name": { "type": "string", "minLength": 1 },
         "description": { "type": "string", "minLength": 1 },
+        "changes": { "type": "string", "minLength": 1, "maxLength": 300 },
         "version": {
           "type": "string",
           "pattern": "^\\d+\\.\\d+\\.\\d+(-[\\w.-]+)?$",
@@ -247,6 +248,10 @@
               "type": "object",
               "additionalProperties": false,
               "required": ["method", "path", "scopes"],
+              "anyOf": [
+                { "properties": { "scopes": { "minItems": 1 } } },
+                { "required": ["optionalScopes"] }
+              ],
               "properties": {
                 "method": {
                   "type": "string",
@@ -272,9 +277,14 @@
                   "additionalProperties": { "type": "string" },
                   "description": "Extra request headers (e.g. `ConsistencyLevel: eventual` for advanced query usage)."
                 },
-                "scopes": {
+                "optionalScopes": {
                   "type": "array",
                   "minItems": 1,
+                  "items": { "type": "string" },
+                  "description": "Previously consented scopes for an optional MXC read."
+                },
+                "scopes": {
+                  "type": "array",
                   "items": { "type": "string" },
                   "description": "Graph permissions required by this call. Surfaced to the user at sign-in and audited by the qa-graph harness."
                 }
@@ -565,6 +575,20 @@
       }
     },
 
+    "settingCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setting", "includes"],
+      "properties": {
+        "setting": { "type": "string", "minLength": 1 },
+        "includes": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+          ]
+        }
+      }
+    },
     "templateSetting": {
       "type": "object",
       "additionalProperties": false,
@@ -580,8 +604,29 @@
         "default": {},
         "description": { "type": "string" },
         "hint": { "type": "string" },
-        "required": { "type": "boolean" }
-      }
+        "required": { "type": "boolean" },
+        "picker": { "enum": ["entra-group", "entra-user", "intune-scope-tag"] },
+        "multiple": { "type": "boolean" },
+        "showWhen": { "$ref": "#/$defs/settingCondition" },
+        "requiredWhen": { "$ref": "#/$defs/settingCondition" },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": {
+              "value": { "type": "string", "minLength": 1, "pattern": "^[^,]+$" },
+              "label": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" }
+            }
+          }
+        }
+      },
+      "not": { "required": ["picker", "options"] },
+      "if": { "anyOf": [{ "required": ["picker"] }, { "required": ["options"] }, { "required": ["multiple"] }] },
+      "then": { "properties": { "type": { "const": "string" } } }
     },
 
     "templateTrigger": {

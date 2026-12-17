@@ -16,7 +16,10 @@ import { addCacheTable, cacheMobileAppAssignments, cacheTableAnswer, chatCacheTa
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import { executeIntuneChatTool } from "./tools.js";
-import { TENANT_DATA_INSTRUCTIONS } from "@openadminos/runtime";
+import { resolveRedactionSettings } from "../hosted-redaction.js";
+import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
+import { fencePortalOutput } from "../device-control/snapshot.js";
+import { HostedRedactionSession, TENANT_DATA_INSTRUCTIONS, withHostedRedaction } from "@openadminos/runtime";
 import { VOICE_ANSWER_INSTRUCTIONS } from "./voice-context.js";
 import { NOVA_PROFILE_BLOCK_END } from "../nova-profile.js";
 
@@ -1171,7 +1174,7 @@ describe("stop during a streamed reply", () => {
 // context; the Splashtop set is read-only and MCP servers are reference
 // servers, and a side-effecting tool added there needs its own test.
 describe("the tool set behind Nova shortcuts and follow-ups", () => {
-  const READ_TOOLS = new Set(["list_cached_resources", "query_cache", "count_cached", "find_graph_endpoint", "graph_get", "refresh_resource", "query_drift", "web_search"]);
+  const READ_TOOLS = new Set(["list_cached_resources", "query_cache", "count_cached", "find_graph_endpoint", "graph_get", "refresh_resource", "query_drift", "resolve_intune_access", "web_search"]);
   const WRITE_ASKS = ["send_message", "connector_send", "start_run", "run_agent", "remember_note", "create_follow_up", "graph_post", "retire_managed_device"];
 
   for (const voice of [true, false]) {
@@ -1414,4 +1417,211 @@ it("deduplicates cached tables by snapshot freshness and coverage", () => {
   assert.equal(addCacheTable(tables, { ...table, refreshedAt: "2026-11-24T11:00:00Z" }), true);
   assert.equal(addCacheTable(tables, { ...table, refreshedAt: "2026-11-24T12:00:00Z" }), false);
   assert.equal(tables.length, 3);
+});
+
+it("keeps local portal text on device and redacts it at the hosted dispatch boundary", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-observation-"));
+  const store = seededStore(dir);
+  const email = "fixture-user@example.test";
+  try {
+    for (const local of [false, true]) {
+      const prompts: string[] = [];
+      const tool = "mcp__windows__portal_snapshot";
+      const base: RunLlmApi = {
+        available: true,
+        async complete({ prompt }) {
+          prompts.push(prompt);
+          return {
+            text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the portal." }),
+            model: "fixture",
+          };
+        },
+        async *stream() {},
+      };
+      const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+        categories: resolveRedactionSettings(undefined, [], undefined).categories,
+        redactSecrets: (text) => text,
+      }));
+      let executed = 0;
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        providerIsLocal: local,
+        question: "Read the visible portal.",
+        tools: {
+          ...toolContext(store),
+          portal: {
+            mode: "read",
+            tools: [{ name: tool, description: "Read the current portal.", inputSchema: { type: "object" } }],
+            async call() {
+              executed++;
+              return { content: fencePortalOutput({ account: email }) };
+            },
+          },
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(executed, 1);
+      assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+      assert.equal(prompts[1]?.includes(email), local);
+      assert.match(prompts[1]!, /<tenant_data source="third-party:managed-portal"/);
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+for (const platform of ["windows", "macos"] as const) {
+  it(`fences ${platform} desktop observations and applies hosted redaction`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-observation-"));
+    const store = seededStore(dir);
+    const email = "fixture-user@example.test";
+    const device = "FIXTURE-LAPTOP-1";
+    try {
+      for (const [local, noTenant] of [[false, false], [false, true], [true, false]] as const) {
+        const prompts: string[] = [];
+        const tool = `mcp__${platform}__desktop_list_windows` as const;
+        const base: RunLlmApi = {
+          available: true,
+          async complete({ prompt, system }) {
+            prompts.push(prompt);
+            assert.match(system ?? "", /Use desktop tools only for questions about this device/);
+            assert.ok(!system?.includes(`mcp__${platform}__desktop_capture`));
+            return {
+              text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the desktop." }),
+              model: "fixture",
+            };
+          },
+          async *stream() {},
+        };
+        const settings = resolveRedactionSettings(undefined, noTenant ? [] : ["fixture-org"], undefined);
+        const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+          categories: settings.categories,
+          values: noTenant ? [] : [{ value: device, kind: "DEVICE" }],
+          redactSecrets: text => text,
+        }));
+        let executed = 0;
+        const result = await runAgenticChat({
+          ...baseInput(store, llm),
+          providerIsLocal: local, noTenant,
+          question: "List open windows on this device.",
+          tools: {
+            ...toolContext(store),
+            desktop: {
+              mode: "read", platform, tools: desktopToolDefinitions("read", false, platform),
+              async call() {
+                executed++;
+                return { windows: [{ title: `${device} ${email}` }] };
+              },
+            },
+          },
+        });
+        assert.equal(result.ok, true);
+        assert.equal(executed, 1);
+        assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+        assert.equal(prompts[1]?.includes(email), local);
+        assert.equal(prompts[1]?.includes(device), local || noTenant);
+        assert.ok(prompts[1]?.includes(`<tenant_data source="third-party:${platform}-desktop"`));
+      }
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+it("reports a held portal write as waiting and keeps its run link in the local trace", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-review-"));
+  const store = seededStore(dir);
+  const tool = "mcp__macos__portal_submit";
+  const run = "run_fixture_portal";
+  try {
+    let calls = 0;
+    const llm: RunLlmApi = {
+      available: true,
+      async complete({ prompt }) {
+        if (calls++ === 0) return { text: JSON.stringify({ tool, params: { elementId: 7 } }), model: "fixture" };
+        assert.match(prompt, /waiting for the admin to review it in Runs/);
+        assert.doesNotMatch(prompt, new RegExp(run));
+        return { text: JSON.stringify({ final: true, answer: "The request is waiting for your review." }), model: "fixture" };
+      },
+      async *stream() {},
+    };
+    const result = await runAgenticChat({
+      ...baseInput(store, llm),
+      tools: {
+        ...toolContext(store),
+        portal: {
+          mode: "write",
+          tools: [{ name: tool, description: "Submit the selected button.", inputSchema: {} }],
+          async call() {
+            return { content: fencePortalOutput({ outcome: "Input delivered." }), awaitingRunIds: [run] };
+          },
+        },
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.toolTrace[0]?.awaitingRunIds, [run]);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("offers captures for vision models and attaches each image to one call without tracing its bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-images-"));
+  const store = seededStore(dir);
+  const responses = [
+    { tool: "mcp__windows__desktop_capture", params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_capture", params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_list_windows", params: {} },
+    { final: true, answer: "Reviewed the sample window." },
+  ];
+  try {
+    for (const [vision, permitted] of [[false, true], [true, false], [true, true]] as const) {
+      const calls: Parameters<RunLlmApi["complete"]>[0][] = [];
+      const captures: string[] = [];
+      const offered = vision && permitted;
+      const llm: RunLlmApi = {
+        available: true, acceptsImages: async () => vision,
+        async complete(options) {
+          calls.push(options);
+          assert.equal(options.system?.includes("mcp__windows__desktop_capture"), offered);
+          return { text: JSON.stringify(offered ? responses[calls.length - 1] : responses.at(-1)), model: "fixture" };
+        },
+        async *stream() {},
+      };
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        question: "Inspect this desktop window.",
+        desktopQuestion: true,
+        tools: {
+          ...toolContext(store),
+          desktop: {
+            mode: "read", tools: desktopToolDefinitions("read"),
+            captureTool: permitted ? desktopToolDefinitions("read", true).find(tool => tool.name === "mcp__windows__desktop_capture") : undefined,
+            async call(tool, _params, _signal, _waiting, attach) {
+              if (tool !== "mcp__windows__desktop_capture") return { windows: [] };
+              const base64 = Buffer.from(`synthetic-window-image-${captures.length}`).toString("base64");
+              captures.push(base64);
+              attach?.({ mimeType: "image/png", base64 });
+              return { content: "Capture of Sample Notes attached." };
+            },
+          },
+        },
+      });
+      if (!offered) {
+        assert.deepEqual(captures, []);
+        continue;
+      }
+      assert.equal(result.ok, true);
+      assert.deepEqual(calls.map(call => call.images?.map(image => image.base64)), [undefined, [captures[0]], [captures[1]], undefined]);
+      assert.match(calls[3]?.prompt ?? "", /Capture of Sample Notes attached/);
+      const persisted = JSON.stringify({ result, prompts: calls.map(call => call.prompt) });
+      for (const base64 of captures) assert.equal(persisted.includes(base64), false);
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

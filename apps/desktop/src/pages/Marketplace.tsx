@@ -1,15 +1,16 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { PageBody, PageHeader } from "../components/AppShell";
 import { IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarning } from "../components/icons";
 import { AgentHubList, matchesAgentQuery } from "../components/marketplace/AgentHubList";
 import { CoverArt, inkFor } from "../components/marketplace/CoverArt";
 import { ServiceMark } from "../components/ServiceMark";
-import { ListingTags, McpServerDialog } from "../components/marketplace/McpServerDialog";
+import { ListingTags, localMcpRestriction, McpServerDialog } from "../components/marketplace/McpServerDialog";
 import { useToast } from "../components/Toast";
-import { IconButton } from "../components/ui";
+import { Button, IconButton } from "../components/ui";
 import type { McpServerSummary } from "../shared/openAdminOS";
+import { formatRegistrySource, isOfficialRegistrySource } from "../shared/registry-source";
 import { useAppState } from "../state";
 
 type Kind = "discover" | "agents" | "mcp";
@@ -34,6 +35,7 @@ export default function Marketplace() {
   const kindParam = searchParams.get("kind");
   const kind: Kind = kindParam === "agents" || kindParam === "mcp" ? kindParam : "discover";
   const servers = state.mcpServers ?? [];
+  const publicServers = servers.filter((server) => server.kind !== "local");
   const openServerId = searchParams.get("server");
   const openServer = servers.find((server) => server.id === openServerId);
   const filtering = kind !== "discover" || query.trim() !== "";
@@ -41,6 +43,7 @@ export default function Marketplace() {
   const showSophos = matchesListing(["sophos central", "sophos fusion", "endpoint security", "connection"], query);
   const showSplashtopApi = matchesListing(SPLASHTOP_API_LISTING.terms, query);
   const toolUse = state.chatToolUse;
+  const { registrySource, registryRefreshError } = state;
 
   const setParams = (update: (next: URLSearchParams) => void) => {
     setSearchParams((current) => {
@@ -74,7 +77,7 @@ export default function Marketplace() {
     { id: "agents", label: "Agents", count: registryAgents.length },
     { id: "mcp", label: "MCP tools", count: servers.length },
   ];
-  const featured = servers[Math.min(spot, Math.max(0, servers.length - 1))];
+  const featured = publicServers[Math.min(spot, Math.max(0, publicServers.length - 1))];
   const searching = query.trim() !== "";
   const agentMatches = registryAgents.filter((agent) => matchesAgentQuery(agent, query)).length;
 
@@ -112,7 +115,7 @@ export default function Marketplace() {
         <div className="calm-page-column-wide pb-14">
           {!filtering && featured ? (
             <Spotlight
-              servers={servers}
+              servers={publicServers}
               featured={featured}
               onSelect={setSpot}
               onOpen={(id) => openListing(id)}
@@ -143,10 +146,38 @@ export default function Marketplace() {
             <h2 className="mb-4 font-serif text-2xl font-normal text-[var(--color-text)]">Results for "{query.trim()}"</h2>
           ) : null}
 
+          {kind !== "mcp" ? (
+            <Shelf
+              title="Agents"
+              note="From the community registry. Reviewed in pull requests on GitHub."
+              hidden={searching && agentMatches === 0}
+            >
+              {registryRefreshError || !isOfficialRegistrySource(registrySource) ? (
+                <div
+                  role="note"
+                  className={`mb-4 flex gap-2.5 rounded-xl px-4 py-3 text-sm ring-1 ${registryRefreshError
+                    ? "bg-[var(--color-warning-soft)] text-[var(--color-warning)] ring-[var(--color-warning)]/25"
+                    : "bg-[var(--color-surface)] text-[var(--color-text-muted)] ring-[var(--color-border-soft)]"
+                  }`}
+                >
+                  {registryRefreshError ? <IconWarning size={16} className="mt-0.5 shrink-0" /> : null}
+                  <span>
+                    {registryRefreshError
+                      ? `The agent catalog could not be refreshed from ${formatRegistrySource(registrySource)}. This list may be out of date. ${registryRefreshError}`
+                      : `Agents come from a custom registry: ${formatRegistrySource(registrySource)}.`}
+                    {" "}
+                    <Link to="/settings/privacy" className="whitespace-nowrap underline underline-offset-2">Change source</Link>
+                  </span>
+                </div>
+              ) : null}
+              <AgentHubList query={query} />
+            </Shelf>
+          ) : null}
+
           {kind !== "agents" ? (
             <Shelf
               title="MCP tools"
-              note="Public, read-only servers. Chat calls their tools with any provider."
+              note="Public references and managed portal tools for Chat."
               hidden={searching && shownServers.length === 0 && !showSplashtopApi && !showSophos}
             >
               {toolUse?.available === false && toolUse.notice ? (
@@ -162,6 +193,7 @@ export default function Marketplace() {
                     server={server}
                     toolUseNotice={toolUse?.available === false ? toolUse.notice : undefined}
                     onOpen={() => openListing(server.id)}
+                    onInstall={() => openListing(server.id, true)}
                   />
                 ))}
                 {showSplashtopApi ? <ConnectionListingCard /> : null}
@@ -170,16 +202,6 @@ export default function Marketplace() {
               {servers.length === 0 ? (
                 <p role="status" className="text-sm text-[var(--color-text-muted)]">The MCP catalog is not available in this build.</p>
               ) : null}
-            </Shelf>
-          ) : null}
-
-          {kind !== "mcp" ? (
-            <Shelf
-              title="Agents"
-              note="From the community registry. Reviewed in pull requests on GitHub."
-              hidden={searching && agentMatches === 0}
-            >
-              <AgentHubList query={query} />
             </Shelf>
           ) : null}
 
@@ -311,36 +333,59 @@ function Ledger({ server, onDark = false }: { server: McpServerSummary; onDark?:
   );
 }
 
-function McpCard({ server, toolUseNotice, onOpen }: { server: McpServerSummary; toolUseNotice?: string; onOpen: () => void }) {
+function McpCard({ server, toolUseNotice, onOpen, onInstall }: {
+  server: McpServerSummary;
+  toolUseNotice?: string;
+  onOpen: () => void;
+  onInstall: () => void;
+}) {
+  const local = server.kind === "local";
   const status = serverState(server);
+  const restriction = local ? localMcpRestriction(server) : undefined;
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={`${server.name}, MCP tool by ${server.publisher}`}
-      className="flex flex-col overflow-hidden rounded-2xl bg-[var(--color-surface)] text-left ring-1 ring-[var(--color-border-soft)] transition-shadow hover:ring-[var(--color-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
-    >
-      <span className="relative block aspect-[16/10]">
-        <CoverArt id={server.id} className="absolute inset-0 h-full w-full" />
-        <span className="absolute left-3 top-3"><ListingTags tags={["MCP tool", "Read only"]} /></span>
-      </span>
-      <span className="flex flex-1 flex-col gap-2.5 px-4 pb-4 pt-3.5">
-        <span className="flex items-center gap-2.5">
-          {server.logo ? <ServiceMark serviceId={server.logo} size="lg" /> : null}
-          <span>
-            <span className="block text-[15px] font-semibold leading-tight text-[var(--color-text)]">{server.name}</span>
-            <span className="text-sm text-[var(--color-text-muted)]">{server.publisher}</span>
+    <article data-mcp-server={server.id} className="relative flex flex-col overflow-hidden rounded-2xl bg-[var(--color-surface)] ring-1 ring-[var(--color-border-soft)] transition-shadow hover:ring-[var(--color-border)] focus-within:ring-2 focus-within:ring-[var(--color-focus)]">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={`${server.name}, MCP tool by ${server.publisher}`}
+        className="flex flex-1 flex-col text-left focus-visible:outline-none"
+      >
+        <span className={`relative block aspect-[16/10] w-full ${local ? "max-sm:aspect-auto max-sm:h-20" : ""}`}>
+          <CoverArt id={server.id} className="absolute inset-0 h-full w-full" />
+          <span className="absolute left-3 top-3"><ListingTags tags={["MCP tool", local ? "Portal control" : "Read only"]} /></span>
+        </span>
+        <span className="flex w-full flex-1 flex-col gap-2.5 px-4 pb-4 pt-3.5">
+          <span className="flex items-center gap-2.5">
+            {server.logo ? <ServiceMark serviceId={server.logo} size="lg" /> : null}
+            <span>
+              <span className="block text-[15px] font-semibold leading-tight text-[var(--color-text)]">{server.name}</span>
+              <span className="text-sm text-[var(--color-text-muted)]">{server.publisher}</span>
+            </span>
           </span>
+          <span className="text-sm text-[var(--color-text-soft)]">{server.pitch}</span>
+          {local ? (
+            <span className="text-sm text-[var(--color-text-muted)]">{server.portals.map((portal) => portal.name).join(" · ")}</span>
+          ) : <Ledger server={server} />}
+          {toolUseNotice ? <span className="text-xs leading-5 text-[var(--color-warning)]">{toolUseNotice}</span> : null}
+          {local && server.installed && server.portalUnavailableReason ? (
+            <span className="text-xs leading-5 text-[var(--color-text-muted)]">{server.portalUnavailableReason}</span>
+          ) : null}
+          {local ? null : (
+            <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-sm">
+              <span className="text-[var(--color-text-soft)]">No sign-in needed</span>
+              {status ? <span className={`whitespace-nowrap text-xs ${status.tone}`}>{status.label}</span> : null}
+            </span>
+          )}
         </span>
-        <span className="text-sm text-[var(--color-text-soft)]">{server.pitch}</span>
-        <Ledger server={server} />
-        {toolUseNotice ? <span className="text-xs leading-5 text-[var(--color-warning)]">{toolUseNotice}</span> : null}
-        <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-sm">
-          <span className="text-[var(--color-text-soft)]">No sign-in needed</span>
-          {status ? <span className={`whitespace-nowrap text-xs ${status.tone}`}>{status.label}</span> : null}
-        </span>
-      </span>
-    </button>
+      </button>
+      {local ? (
+        <div className="flex min-h-10 items-center justify-between gap-2 px-4 pb-3.5 text-sm">
+          {restriction ? <span className={server.blockedByIt ? "text-[var(--color-warning)]" : "text-[var(--color-text-muted)]"}>{restriction}</span> : null}
+          {status ? <span className={`text-xs ${status.tone}`}>{status.label}</span> : null}
+          {restriction || server.installed ? null : <Button size="sm" variant="secondary" aria-label={`Install ${server.name}`} onClick={onInstall}>Install</Button>}
+        </div>
+      ) : null}
+    </article>
   );
 }
 

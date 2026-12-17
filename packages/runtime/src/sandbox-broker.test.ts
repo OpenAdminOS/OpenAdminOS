@@ -234,6 +234,7 @@ describe("sandbox broker", () => {
       ],
     });
     const broker = createSandboxBroker({
+      allowWritePlan: true,
       agent,
       ctx: fakeContext(agent),
     });
@@ -254,6 +255,10 @@ describe("sandbox broker", () => {
       ],
     };
 
+    const unverified = createSandboxBroker({ agent, ctx: fakeContext(agent) });
+    const denied = await unverified.handle({ id: "unverified", method: "write.plan", params: plan });
+    assert.equal(denied.ok, false);
+    assert.equal(unverified.getWritePlan(), undefined);
     const response = await broker.handle({
       id: "plan-1",
       method: "write.plan",
@@ -275,6 +280,7 @@ describe("sandbox broker", () => {
       ],
     });
     const broker = createSandboxBroker({
+      allowWritePlan: true,
       agent,
       ctx: fakeContext(agent),
     });
@@ -364,6 +370,29 @@ function fakeContext(
   };
 }
 
+
+it("uses optional Graph scopes only as declared by the script manifest", async () => {
+  const agent = fakeAgent({
+    graphOperations: [
+      { method: "GET", path: "/users" },
+      { method: "GET", path: "/roleManagement/directory/roleEligibilitySchedules",
+        optionalScopes: ["RoleEligibilitySchedule.Read.Directory"] },
+    ],
+  });
+  const calls: GraphRequestInput[] = [];
+  const broker = createSandboxBroker({ agent, ctx: fakeContext(agent, {
+    graphRequest: async request => { calls.push(request); return { value: [] }; },
+  }) });
+  for (const [index, path] of ["/users", "/roleManagement/directory/roleEligibilitySchedules"].entries()) {
+    const result = await broker.handle({
+      id: String(index), method: "graph.request",
+      params: { method: "GET", path, optionalScopes: ["Directory.ReadWrite.All"] },
+    });
+    assert.equal(result.ok, true);
+  }
+  assert.equal(calls[0]?.optionalScopes, undefined);
+  assert.deepEqual(calls[1]?.optionalScopes, ["RoleEligibilitySchedule.Read.Directory"]);
+});
 
 it("returns a policy error for all sandbox Graph writes during a dry run", async () => {
   const agent = fakeAgent({ mode: "write" });

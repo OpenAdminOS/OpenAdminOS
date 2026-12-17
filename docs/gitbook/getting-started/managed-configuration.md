@@ -79,6 +79,7 @@ The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://g
 | `novaInstructions` | Text, at most 4000 characters | Standing instructions for Nova. Locked, they replace the admin's own, including instructions for one organization, which are kept and not used; unlocked, they apply until the admin writes their own. Nova's fixed safety rules always apply after them and cannot be changed by them. |
 | `novaCapabilities` | Object with `webSearch`, `connectorSends`, `startAgents`, `navigation` | What Nova may do. `false` turns an ability off whether or not the key is locked. `true` is a default the admin can change, unless the key is locked. `connectorSends` also takes a list of connector ids, the only connectors Nova may prepare messages for. An ability named twice is reported, and the more restrictive value is used. Sends and agent runs always wait for a click. |
 | `novaMemory` | `"off"` | Turns Nova's notes off. Nova adds none, and saved notes stay on the device but never reach a prompt. |
+| `macosMcp.browserElementPicks` | `true` or `false` | Allows Nova's read-only macOS element picker in browsers, including recognized preview channels. Off by default. `macosMcp.blockedApps` still applies, desktop control in browsers stays blocked, and picked text still goes through preview and consent. Set it in `policy.json` as `{"macosMcp":{"browserElementPicks":true}}`. |
 | `lock` | List of setting keys | The settings the admin cannot change in the app. Without `lock`, every setting the file sets is locked. With `"lock": []`, the file only sets defaults. |
 | `$schema` | Link | Optional. For editors. |
 
@@ -220,3 +221,37 @@ Write the file to `/etc/openadminos/policy.json` with your configuration managem
 ## Check a Deployment
 
 Open OpenAdminOS on a target device, then Settings, **Providers**. The **IT policy** panel lists the files it read (**Read** or **Not present**), each setting with **Locked** or **Default, can be changed** and the file it came from, and any problem with its line.
+
+
+### Redaction for model requests
+
+Use the `redaction` object to control which values leave the device in hosted
+text requests. A managed switch replaces the matching choice under Settings >
+Privacy > Redaction. Omitted switches remain editable.
+
+```json
+{
+  "version": 1,
+  "redaction": {
+    "forceOn": true,
+    "localModels": false,
+    "categories": {
+      "users": true,
+      "scripts": true,
+      "posture": false
+    }
+  }
+}
+```
+
+`forceOn: true` locks the organization switch on. `localModels` and each
+category accept `true` or `false`. Each provided redaction switch is enforced
+even if the top-level `lock` list omits `redaction`. The machine file takes
+precedence over the user file for the whole redaction object.
+
+The categories are `users`, `devices`, `groups`, `apps`, `policies`,
+`scripts`, `certificates`, `organization`, `network`, `hardwareIds`,
+`objectIds`, and `posture`. All default to on except `posture`. The app
+always removes recognized secrets from hosted text requests. Names typed
+in free text may be sent if they are missing from the cache and match no
+pattern.

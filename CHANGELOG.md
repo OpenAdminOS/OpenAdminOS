@@ -4,46 +4,147 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Chat now offers another model for the same question when the local model answers without checking tenant data, returns an invalid tool request, or does not finish a lookup.
+- Applied the macOS browser policy to verified preview builds, blocking desktop control and requiring the existing opt-in for read-only picks.
+- Use agent instead of workflow on the Agent Team screens.
+
+- Keep confirmation phrase instructions visible for every write plan and surface the required access action on blocked write-agent rows.
+
+- Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.
+
+- Continue from a resumed model setup to Microsoft 365 when no organization is active.
+
+- Scope first-run checkpoints to their organization, recover unavailable report selections, and clear saved progress when leaving a completed result.
+
+- Guide the first agent run with registry recommendations, permission review, a resumable checkpoint, and a result with next actions.
+
+- Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
+
+- Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.
+
+- Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
+
+- Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.
+
+- Guide local model setup in onboarding and share provider status labels across the desktop app.
+- Show agents first in Marketplace, with service readiness on listings and access, changes, and model destination in the install review.
+- Named agent actions for screen readers, made setup progress and typed confirmation instructions accessible, and added recovery actions for empty libraries, missing agents, and app version requirements.
+- Simplified Microsoft 365 setup with a service summary, clearer consent guidance, and recovery for connecting the wrong organization.
+- Fixed Microsoft 365 setup recovery and focus, permission loading and count labels, and app selection when reopening setup.
+- Show sign-in instructions and accessible copy controls for signed-out hosted CLI providers in the first-run scan and Chat model choice, with recovery steps that match each provider.
+- Documented the guided first-run decisions for Microsoft sign-in, write-agent actions, and the first report.
+- Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
+- Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
+- Fixed registry validation for Intune RBAC Hardener undo.
+- Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
+- Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
+
 ### Added
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
 
 - Added a full-size BitLocker answer screenshot with tenant, user, and device identifiers redacted to the Intune portal blog post.
 
-- Added a blog post by Ugur Koc about moving from the Intune and Entra portals to asking questions in plain language.
+- Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
 
-- Nova local voice offers hands-free conversations with interruption, a live microphone indicator, inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
+- Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.
 
-- The floating Nova window supports local voice setup, streamed playback and typed questions alongside screen questions.
+- Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.
 
-- Nova can answer questions about a screen region using on-device OCR, with an editable, byte-counted preview, per-share consent for hosted reasoning, and a question-only handoff to Chat.
+- Added on-device Ollama model recommendations, download progress, and local speed measurements in Settings.
 
-- Open Nova over other apps with a configurable system-wide shortcut for voice and typed questions, including public Microsoft questions without an organization.
-- Nova answers public Microsoft feature and how-to questions without a connected organization, using the local documentation index when available and explaining when it is missing, unavailable for search, or has no matching passages.
-- Nova local voice: download verified speech models from the panel and use the built-in Whisper and Kokoro runtimes. Type a question while setting up voice, hear the remainder with an installed device voice if synthesis fails, or select your own local servers in Settings.
+- Limited automatic desktop live-check cleanup to test editors started by the same helper instance.
+- Added PNG capture input for supported Azure OpenAI, Lemonade, and GitHub Copilot CLI models.
+- Added per-client gateway device control settings and a review drawer for portal and desktop requests, including window capture consent. Live use remains gated on platform verification.
+
+- Integrated macOS MCP desktop control with Chat approvals, Finder confirmation rules, and permission notices. Live desktop use remains gated on macOS verification.
+
+- Added the native macOS MCP desktop helper with window snapshots, capture, input safeguards and a Stop control ahead of Chat integration.
+
+- Added per-capture consent for Windows MCP window images sent from Chat to hosted vision models.
+
+- Added inline Windows MCP desktop approvals and action reviews in Chat, including capture previews and confirmation for Delete and Backspace in supported apps.
+
+- Added the Windows MCP desktop control core for Chat, with per-app Allow, action review, and a Stop control. Live desktop use remains gated on Windows verification.
+
+- Added the Windows MCP native desktop helper with window snapshots, capture, input safeguards, and a visible Stop control ahead of Chat integration. The helper resolves File Explorer items with hidden extensions and refuses scripts and shortcuts.
+
+- Added Marketplace install review, Chat portal approvals, active session controls, and IT policy details for Windows MCP and macOS MCP.
+- Added the dormant Windows and macOS portal control core with per-organization browser profiles, managed policy, and standard write review.
+- Added the desktop host for Windows MCP and macOS MCP installs, portal approvals, and Stop controls. Live portal use remains gated on platform verification.
+
+- Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
+
+- Added the Intune RBAC Hardener to review and confirm custom roles, scope tags, assignments, and approval policies.
 
 ### Changed
 
-- Clarified what Sophos Central Preview supports in Connections, Marketplace, and the service guide.
+- Blocked trailing-dot portal request hosts and added offline write-gate replay coverage for every supported portal.
+- Moved device control approvals, action confirmations, and capture consent to a separate confirmation window. Chat and the gateway drawer show pending requests and can reopen the window.
 
-- Nova plays on-device speech in shorter chunks, pronounces common Microsoft administration terms, and uses an installed system voice for non-English answers.
-- Nova selects Small for CPU-only transcription, labels Turbo as slow in Settings, trims quiet edges from recordings, and speeds up short recordings with Small.
+- Applied hosted text redaction to paired gateway clients using the bound organization's privacy settings and per-client pseudonyms.
 
-- Stable releases require approval for the exact version. Nightly builds continue automatically while stable approval is pending.
-- CI, documentation, and release workflows opt out of build-tool telemetry.
+- Clarified Windows MCP desktop permissions in Marketplace and made active session status and typed confirmations easier to read in Chat.
+
+- Made the portal approval countdown shorter and the active-session Stop control more compact in Chat.
+- Intune RBAC Hardener now plans the Server Operations (No Wipe) role by default, so a first run shows a change to review instead of failing. Nothing is written until you confirm it.
 
 ### Removed
 
 ### Fixed
 
-- Keep Chat’s privacy footer on one line and show model destinations, tool hosts, and privacy details on demand.
+- Fixed macOS screen text previews when OCR text boxes cross a crop edge.
+- Let Nova answer follow-ups based on an earlier screen answer without requiring a connected organization, and keep the latest answer readable when a speech warning is present.
+- Show the source app’s macOS icon in Nova’s element preview.
+- Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
+- Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
+- Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
+- Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.
+- Fixed the Intune RBAC Hardener failing when its saved steps setting was empty. A blank value now uses the Server Operations (No Wipe) default.
+- Fixed script agents ignoring their manifest setting defaults on normal runs.
+- Fixed the Windows MCP desktop session status in Chat to show the full app name beside Stop when space allows.
+- Fixed agent runs hanging until they were stopped when a Microsoft Graph response stalled mid-download. The request now times out and retries like other Graph timeouts.
+- Fixed Marketplace-installed script agents, such as the Intune RBAC auditor and hardener, failing with a missing entrypoint error.
+- Fixed Marketplace silently showing an outdated agent list when its registry source cannot be refreshed. It now names the source, shows the refresh error, and links to the setting that changes it.
+- Fixed the Intune RBAC audit to include scope tag auto-assignment groups and report unread assignments as coverage gaps.
+- Fixed Intune RBAC role and device scope-tag reads, and reported when unread tags make device access results an upper bound.
+- The Intune RBAC Hardener recognizes delegated approval roles with Default scope tag access and uses the Intune device and app management role type when creating roles.
+- Fixed Intune RBAC Hardener scope tag auto-assignment to use the selected security group's ID in a group assignment target.
+- The Intune RBAC Hardener requires two distinct enabled approvers for device actions and Scripts approval policies.
+
+### Security
+
+- Hardened desktop and portal control with stricter action confirmations, file opening, capture checks, and portal connection handling.
+
+## [0.8.1] - 2026-12-04
+
+Nova can answer public Microsoft questions by voice without a connected organization and read selected screen regions on-device, and OpenAdminOS redacts tenant identifiers before sending prompts to hosted models.
+
+### Added
+
+- Hosted model requests replace tenant identifiers by default, with category switches, managed policy controls, and a local Chat inspector. Blocked requests explain how to recover.
+- Nova answers public Microsoft feature and how-to questions without a connected organization, using the local documentation index when available and explaining when it cannot find relevant passages. Consent for hosted voice in this mode is saved in Chat and audit history.
+- Open the floating Nova window over other apps with a configurable system-wide shortcut to ask questions by voice or by typing.
+- Nova can answer questions about a selected screen region using on-device OCR, with an editable text preview, per-share consent for hosted reasoning, and a question-only handoff to Chat.
+- Download verified speech models from the floating Nova window and use the built-in Whisper and Kokoro runtimes for local voice. Nova streams playback and can fall back to an installed device voice if synthesis fails. You can also select your own local speech servers in Settings.
+- Nova local voice offers hands-free conversations with interruption, a live microphone indicator, an inactivity timeout, and optional response timings. Hold to talk is available in Settings > Nova.
+
+### Changed
+
+- Chat's compact privacy footer shows model destinations, tool hosts, and privacy details on demand.
+- Clarified what Sophos Central Preview supports in Connections, Marketplace, and the service guide.
+- Nova plays on-device speech in shorter chunks, pronounces common Microsoft administration terms, and uses an installed system voice for non-English answers.
+- Nova selects Small for CPU-only transcription, labels Turbo as slow in Settings, trims quiet edges from recordings, and speeds up short recordings with Small.
+- Stable releases require approval for the exact version. Nightly builds continue automatically while stable approval is pending.
+- CI, documentation, and release workflows opt out of build-tool telemetry.
+
+### Fixed
+
+- Codex CLI failures in Chat and Settings explain what failed and how to recover.
 - Nova keeps utterances together while a local answer is pending and keeps the floating microphone active when focus changes.
 - Nova keeps a live session while the floating window awaits consent, recovers when its global shortcut is unavailable, and reopens the main window for answer links and conversations.
 - Nova can repair corrupt local voice models and uses more reliable language detection for short answers.
-
 - An approved stable release can be retried from Auto-tag when its tag is on the current main commit and publication has not completed.
-
-### Security
 
 ## [0.8.0] - 2026-11-25
 

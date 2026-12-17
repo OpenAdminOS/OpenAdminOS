@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import type { TokenCacheStorage } from "@openadminos/runtime";
+import { getAgentUpdatesDir, loadAgentModule, setAgentUpdatesDir } from "@openadminos/runtime";
 import { AppStateStore } from "./state.js";
 import { DEFAULT_REGISTRY_SOURCE } from "./registry-client.js";
 
@@ -16,6 +17,60 @@ const tokenStore: TokenCacheStorage = {
 };
 
 describe("registry manifest integrity and update lifecycle", () => {
+  it("finds the bundled script entrypoint after installing the Intune RBAC auditor", async (t) => {
+    const slug = "intune-rbac-auditor";
+    const repoRoot = await findRepoRoot();
+    const index = await readFile(join(repoRoot, "agents", "index.json"), "utf8");
+    const manifest = await readFile(join(repoRoot, "agents", slug, "manifest.yaml"), "utf8");
+    t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${DEFAULT_REGISTRY_SOURCE}/index.json`) return new Response(index);
+      if (url === `${DEFAULT_REGISTRY_SOURCE}/${slug}/manifest.yaml`) return new Response(manifest);
+      return new Response("not found", { status: 404 });
+    });
+
+    const previousUpdatesDir = getAgentUpdatesDir();
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-script-install-"));
+    const store = new AppStateStore({
+      filePath: join(dir, "state.json"),
+      userDataPath: dir,
+      tokenStore,
+      statsApiUrl: "",
+      appVersion: "0.8.1",
+    });
+    try {
+      assert.equal((await store.initRegistry()).error, null);
+      const state = await store.installAgent(slug);
+      const installed = state.installedAgents.find((agent) => agent.slug === slug);
+      assert.ok(installed);
+      const overrideDir = join(dir, "agent-updates", slug);
+      assert.equal(await readFile(join(overrideDir, "manifest.yaml"), "utf8"), manifest);
+      await assert.rejects(() => stat(join(overrideDir, "agent.mjs")), { code: "ENOENT" });
+
+      const module = await loadAgentModule(installed);
+      assert.equal(module.mode, "read");
+      const entrypointFound = new Error("Reached the sandbox step after locating the entrypoint");
+      const unexpectedRequest = async () => { throw new Error("Unexpected request"); };
+      await assert.rejects(() => module.run({
+        agent: installed,
+        providerId: "ollama",
+        graph: { listManagedDevices: unexpectedRequest, retireManagedDevice: unexpectedRequest, request: unexpectedRequest },
+        llm: {
+          available: false,
+          complete: unexpectedRequest,
+          async *stream() { throw new Error("Unexpected stream"); },
+        },
+        realWrites: false,
+        log() {},
+        async step() { throw entrypointFound; },
+      }), (error) => error === entrypointFound);
+    } finally {
+      store.close();
+      setAgentUpdatesDir(previousUpdatesDir);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   for (const source of [DEFAULT_REGISTRY_SOURCE, "https://registry.example/agents"]) {
   it(`installs and updates unsigned agents with manifest integrity from ${source}`, async () => {
     const repoRoot = await findRepoRoot();

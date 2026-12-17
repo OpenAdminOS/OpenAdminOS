@@ -103,10 +103,27 @@
         "navigation": { "type": "boolean", "description": "Opening app pages on request." }
       }
     },
+    "windowsMcp": { "$ref": "#/$defs/deviceControl", "propertyNames": { "not": { "const": "browserElementPicks" } } },
+    "macosMcp": { "$ref": "#/$defs/deviceControl" },
     "novaScreen": { "enum": ["off", "local", "any"], "description": "Controls screen questions and their reasoning destination." },
     "novaMemory": {
       "enum": ["off"],
       "description": "\"off\" turns Nova's notes off: none are added, and saved notes are kept but never reach a prompt."
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forceOn": { "const": true },
+        "localModels": { "type": "boolean" },
+        "categories": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["users", "devices", "groups", "apps", "policies", "scripts", "certificates", "organization", "network", "hardwareIds", "objectIds", "posture"]
+          },
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
     },
     "lock": {
       "type": "array",
@@ -119,6 +136,21 @@
     "defaultModel": ["defaultProvider"]
   },
   "$defs": {
+    "deviceControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "portal": { "enum": ["off", "read", "write"], "default": "write" },
+        "desktop": { "enum": ["off", "read", "write"], "default": "write" },
+        "browserElementPicks": { "type": "boolean", "default": false, "description": "On macOS, allows read-only browser inspection by the Nova element picker." },
+        "blockedApps": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "hostedCaptures": { "enum": ["ask", "off"], "default": "ask" },
+        "portals": {
+          "type": "array",
+          "items": { "enum": ["intune", "entra", "m365-admin", "azure", "defender", "purview", "exchange-admin", "teams-admin"] }
+        }
+      }
+    },
     "providerId": {
       "enum": ["ollama", "apple-foundation", "lm-studio", "lemonade", "anthropic", "openai", "copilot", "gemini", "azure-openai"]
     },
@@ -126,7 +158,7 @@
       "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai"]
     },
     "settingKey": {
-      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen"]
+      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]
     }
   }
 }
