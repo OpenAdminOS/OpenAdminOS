@@ -4,18 +4,22 @@ import { DeviceControlConfirmationWindow } from "./device-control/confirmation-w
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
-import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus, ManagedPolicyValues } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
 import { captureNovaElement } from "./nova-element-capture.js";
-import { anchoredNovaBounds } from "./nova-element-position.js";
+import { DesktopMcpHelperClient } from "./device-control/desktop/helper-client.js";
+import { novaCapabilityAllowed } from "./nova-profile.js";
+import { screenPolicyRefusal } from "./nova-screen-question.js";
+import { DEFAULT_NOVA_KEY, NOVA_PICKER_KEY_CONFLICT } from "../src/shared/nova-keyboard.js";
+import { anchoredNovaBounds, elementCenter } from "./nova-element-position.js";
 import type { DesktopRect } from "./device-control/desktop/protocol.js";
 import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
-import { DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { activeModelProvider, DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { readModelFitContextWindow } from "./model-fit-context.js";
 import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
@@ -6522,11 +6526,41 @@ const novaUsesWayland = process.platform === "linux" &&
   app.commandLine.getSwitchValue("ozone-platform") !== "x11" &&
   (process.env.XDG_SESSION_TYPE === "wayland" || Boolean(process.env.WAYLAND_DISPLAY));
 const novaWindowShortcut = new NovaWindowShortcut(globalShortcut, () => { void showOrToggleNovaBubble(); }, novaUsesWayland);
+let pickNovaElement: (() => Promise<void>) | undefined;
+const novaElementPickerShortcut = new NovaWindowShortcut(globalShortcut, () => { void pickNovaElement?.(); });
+let pickerHelper: { policyKey: string; client: Promise<DesktopMcpHelperClient> } | undefined;
+let pickerAbort: AbortController | undefined;
+let pickerQuitting = false;
+let pickerRevision = 0;
+
+function stopNovaPickerHelper() {
+  pickerAbort?.abort();
+  const previous = pickerHelper;
+  pickerHelper = undefined;
+  if (previous) void previous.client.then(client => client.stop(), () => {});
+}
+
+function novaPickerHelper(policy: ManagedPolicyValues["macosMcp"], policyKey: string): Promise<DesktopMcpHelperClient> {
+  if (pickerHelper?.policyKey === policyKey) return pickerHelper.client;
+  const previous = pickerHelper;
+  const client = (previous ? previous.client.then(old => old.stop(), () => {}) : Promise.resolve())
+    .then(() => DesktopMcpHelperClient.startPicker({ isPackaged: app.isPackaged, appPath: app.getAppPath() }, policy));
+  const session = pickerHelper = { policyKey, client };
+  const clear = () => { if (pickerHelper === session) pickerHelper = undefined; };
+  void client.then(helper => {
+    helper.once("closed", () => { clear(); void helper.stop(); });
+    helper.on("event", event => {
+      if (event.type === "session-locked") void helper.stop();
+    });
+  }, clear);
+  return client;
+}
 let novaStartupNotification: Notification | undefined;
 let novaRegistrationRevision = 0;
 const novaWindowSession = new NovaWindowSession();
 type NovaElementPreview = Extract<import("@openadminos/agent-sdk").NovaScreenResponse, { status: "preview" }>;
 let novaElementPreview: NovaElementPreview | undefined;
+let discardNovaScreenOwner: ((ownerId: number) => void) | undefined;
 let novaBubbleAnchored = false;
 
 function sendNovaElementPreview() {
@@ -6541,6 +6575,7 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 
 function hideNovaBubble() {
   novaBubbleTogglePending = false;
+  if (novaBubble && !novaBubble.isDestroyed()) discardNovaScreenOwner?.(novaBubble.webContents.id);
   novaElementPreview = undefined;
   sendNovaWindowEvent(novaBubble, "nova-bubble-hidden");
   novaBubble?.hide();
@@ -6592,6 +6627,7 @@ async function ensureNovaBubble(bounds: DesktopRect) {
     }, 300);
   });
   bubble.on("closed", () => {
+    discardNovaScreenOwner?.(id);
     novaBubble = undefined;
     novaBubbleReady = false;
     novaElementPreview = undefined;
@@ -6648,7 +6684,22 @@ async function registerNovaKey(startup = false, saved?: import("@openadminos/age
   try {
     const view = saved ?? await store?.handleNovaProfile({ action: "get" });
     if (revision !== novaRegistrationRevision) return;
-    if (view) novaWindowShortcut.update(view.effective.globalShortcut);
+    if (view) {
+      const pickerKey = process.platform === "darwin" ? view.effective.elementPickerShortcut ?? null : null;
+      const novaKey = view.effective.globalShortcut === undefined ? DEFAULT_NOVA_KEY : view.effective.globalShortcut;
+      if (novaKey && novaKey === novaElementPickerShortcut.activeKey) novaElementPickerShortcut.update(null);
+      novaWindowShortcut.update(novaKey);
+      if (pickerKey && pickerKey === novaWindowShortcut.activeKey) {
+        novaElementPickerShortcut.update(null);
+        novaElementPickerShortcut.error = NOVA_PICKER_KEY_CONFLICT;
+      } else {
+        novaElementPickerShortcut.update(pickerKey);
+      }
+      if (!pickerKey) {
+        ++pickerRevision;
+        stopNovaPickerHelper();
+      }
+    }
   } catch (error) {
     if (revision !== novaRegistrationRevision) return;
     console.warn("[nova] Could not update the shortcut", error);
@@ -7311,7 +7362,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     "openadminos:get-companion-launch-settings",
     handleTrusted(() => getCompanionLaunchSettings()),
   );
-  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey })));
+  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey, novaElementPickerRegisteredShortcut: novaElementPickerShortcut.activeKey })));
   ipcMain.handle(
     "openadminos:get-scheduler-launch-settings",
     handleTrusted(() => getSchedulerLaunchSettings()),
@@ -7750,10 +7801,31 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
     "native", "apple-foundation-helper", "openadminos-apple-foundation-helper");
   const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, appleScreenHelper));
-  if (process.platform === "darwin" && !app.isPackaged && process.env.OPENADMINOS_NOVA_ELEMENT_PICKER_SPIKE === "1") {
+  discardNovaScreenOwner = novaScreen.discardOwner;
+  async function pickerPolicy(local: boolean) {
+    const [policy, profile] = await Promise.all([
+      readDevicePolicy().catch(() => { throw new Error("Nova could not read the IT policy. Check Managed policy in Settings, then retry."); }),
+      store.novaProfile(),
+    ]);
+    if (policy?.issues.some(issue => issue.key === undefined || ["macosMcp", "novaScreen", "novaCapabilities"].includes(issue.key)))
+      throw new Error("Nova could not read the IT policy for element picking. Check Managed policy in Settings, then retry.");
+    if (policy?.values.macosMcp?.desktop === "off")
+      throw new Error("macOS desktop access is off because of IT policy. Ask IT to enable it before picking elements.");
+    const refusal = screenPolicyRefusal(policy?.values.novaScreen, true, local) ??
+      screenPolicyRefusal(profile.policy?.values.novaScreen, true, local);
+    if (refusal) throw new Error(refusal);
+    if (!profile.effective.capabilities.screenQuestions || !novaCapabilityAllowed(profile.profile, policy, "screenQuestions")) {
+      throw new Error(profile.effective.locked.capabilities.screenQuestions || policy?.values.novaCapabilities?.screenQuestions === false
+        ? "Screen questions are off because of IT policy. Ask IT to enable them before picking elements."
+        : "Screen questions are off. Turn them on in Settings, Nova, before picking elements.");
+    }
+    return { key: profile.effective.elementPickerShortcut, policy: policy?.values.macosMcp };
+  }
+
+  if (process.platform === "darwin") {
     const notify = (body: string) => new Notification({ title: "Nova element picker", body }).show();
-    const pick = async () => {
-      if (novaBubbleOpening) return;
+    pickNovaElement = async () => {
+      if (novaBubbleOpening || pickerQuitting) return;
       if (novaBubble?.isVisible()) {
         notify("Close the Nova panel, then start the element picker again.");
         return;
@@ -7761,46 +7833,74 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       novaBubbleOpening = true;
       novaBubbleTogglePending = false;
       novaBubbleAnchored = true;
-      let bubble: BrowserWindow | undefined;
-      let preview: NovaElementPreview | undefined;
+      const abort = pickerAbort = new AbortController();
+      const revision = pickerRevision;
+      let discard: (() => void) | undefined;
       try {
-        const policy = await readDevicePolicy();
-        if (policy?.issues.some(issue => issue.key === undefined) || policy?.values.macosMcp?.desktop === "off")
-          throw new Error("macOS desktop access is disabled or its IT policy could not be read. Check the managed policy in Settings.");
         const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
         const initial = anchoredNovaBounds({ ...display.workArea, width: 0, height: 0 }, display.workArea);
-        bubble = await ensureNovaBubble(initial);
+        const bubble = await ensureNovaBubble(initial).catch(() => {
+          novaBubble?.destroy();
+          throw new Error("Nova could not open the floating panel. Start the element picker again.");
+        });
         const owner = bubble.webContents;
+        const ownerId = owner.id;
         let anchor: DesktopRect | undefined;
-        const result = await novaScreen(owner, { action: "capture" }, (_sender, signal) =>
-          captureNovaElement({ isPackaged: false, appPath: app.getAppPath(),
-            blockedApps: policy?.values.macosMcp?.blockedApps ?? [] }, appleScreenHelper, signal, rect => { anchor = rect; }));
+        let macosPolicy: ManagedPolicyValues["macosMcp"];
+        let policyKey: string | undefined;
+        let pickedAt: bigint | undefined;
+        const result = await novaScreen(owner, { action: "capture" }, async (_sender, signal) => {
+          const combined = AbortSignal.any([signal, abort.signal]);
+          if (combined.aborted || policyKey === undefined) return { status: "cancelled" };
+          const helper = await novaPickerHelper(macosPolicy, policyKey);
+          return captureNovaElement(helper, appleScreenHelper, combined, rect => {
+            anchor = rect;
+            if (!app.isPackaged) pickedAt = process.hrtime.bigint();
+          }).catch((error: unknown) => {
+            if (combined.aborted) return { status: "cancelled" as const };
+            throw error;
+          });
+        }, async local => {
+          const settings = await pickerPolicy(local);
+          if (!settings.key || abort.signal.aborted || revision !== pickerRevision)
+            throw new Error("The element picker was turned off. Turn it on in Settings, Nova, to pick another element.");
+          const nextPolicyKey = JSON.stringify([
+            [...(settings.policy?.blockedApps ?? [])].sort(), settings.policy?.browserElementPicks === true,
+          ]);
+          if (policyKey !== undefined && policyKey !== nextPolicyKey)
+            throw new Error("The IT policy for element picking changed. Pick the element again.");
+          macosPolicy = settings.policy;
+          policyKey = nextPolicyKey;
+        });
         if (result.status === "permission") {
           notify("Allow OpenAdminOS in System Settings, Privacy and Security, Screen Recording, then restart and try again.");
         }
         if (result.status !== "preview") return;
-        preview = result;
-        if (!anchor || bubble.isDestroyed()) return;
-        bubble.setBounds(anchoredNovaBounds(anchor, screen.getDisplayMatching(anchor).workArea));
+        discard = () => novaScreen.discardOwner(ownerId);
+        if (!anchor || bubble.isDestroyed() || abort.signal.aborted) return;
+        // The helper and Electron both use macOS global points here. OCR dimensions are pixels.
+        const target = screen.getDisplayNearestPoint(elementCenter(anchor));
+        bubble.setBounds(anchoredNovaBounds(anchor, target.workArea));
         novaElementPreview = result;
         bubble.showInactive();
-        sendNovaElementPreview();
-        preview = undefined;
-      } catch (error) {
-        notify(error instanceof Error ? error.message : "The element picker closed. Start it again.");
-      } finally {
-        if (preview && bubble && !bubble.isDestroyed()) {
-          await novaScreen(bubble.webContents, { action: "discard", id: preview.id });
+        if (!app.isPackaged && pickedAt !== undefined && result.element) {
+          console.info("[nova-picker]", JSON.stringify({ app: result.element.appName, contextSource: result.element.contextSource,
+            pickToShowMs: Number(process.hrtime.bigint() - pickedAt) / 1e6 }));
         }
+        sendNovaElementPreview();
+        discard = undefined;
+      } catch (error) {
+        if (!abort.signal.aborted)
+          notify(error instanceof Error ? error.message : "The element picker closed. Start it again.");
+      } finally {
+        if (discard) {
+          novaElementPreview = undefined;
+          discard();
+        }
+        pickerAbort = undefined;
         novaBubbleOpening = false;
       }
     };
-    try {
-      if (!globalShortcut.register("CommandOrControl+Alt+Shift+P", () => { void pick(); }))
-        notify("The Command+Option+Shift+P shortcut is in use. Free it and restart OpenAdminOS.");
-    } catch {
-      notify("macOS could not register Command+Option+Shift+P. Restart OpenAdminOS to try again.");
-    }
   }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
@@ -7843,6 +7943,12 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       hide: hideNovaBubble,
       other: async (action, fromBubble) => {
         if (action === "shortcut-error" && !fromBubble) return novaWindowShortcut.error;
+        if (action === "element-picker-shortcut-error" && !fromBubble && process.platform === "darwin") {
+          const state = await store.getAppState();
+          const provider = activeModelProvider(state.providers.find(entry => entry.id === state.activeProviderId), state.activeModelByProviderId);
+          await pickerPolicy(provider?.isLocal === true);
+          return novaElementPickerShortcut.error;
+        }
         if (action === "microphone-settings" && process.platform === "darwin") {
           await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
           return;
@@ -9633,6 +9739,8 @@ app.on("before-quit", (event) => {
 app.on("will-quit", () => {
   deviceControlIndicator.close();
   deviceControlConfirmation.close();
+  pickerQuitting = true;
+  stopNovaPickerHelper();
   globalShortcut.unregisterAll();
   store?.stopEmbeddingModelDownload();
 });

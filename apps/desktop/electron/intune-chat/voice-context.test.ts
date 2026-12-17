@@ -303,3 +303,13 @@ describe("the deterministic voice prompt", () => {
     assert.equal(deterministicChatSystemPrompt(true, true, "").includes(NOVA_PROFILE_BLOCK_END), false);
   });
 });
+
+it("keeps the previous screen turn out of tenant planning", () => {
+  const result = voiceConversationContext("Explain further", [], false, [
+    { role: "user", text: "Why is device EXAMPLE here?", source: "screen" },
+    { role: "assistant", text: "The screen lists device EXAMPLE.", source: "screen" },
+  ]);
+  assert.equal(result.planningQuestion, "Explain further");
+  assert.equal(result.usesScreenReference, true);
+  assert.match(result.history, /EXAMPLE/);
+});

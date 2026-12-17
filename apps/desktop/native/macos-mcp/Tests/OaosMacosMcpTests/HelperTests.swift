@@ -91,6 +91,28 @@ final class HelperTests: XCTestCase {
         XCTAssertFalse(policy.blocks("com.example.editor", "Other"))
     }
 
+    func testBrowserOptInOnlyAllowsReadOnlyInspection() throws {
+        let chrome = "com.google.Chrome"
+        let name = "Google Chrome"
+        let fields: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
+                            "parentPid": 1234, "blockedApps": [String]()]
+        for value in [nil, false, 1, "true"] as [Any?] {
+            var hello = fields
+            hello["allowBrowserPicks"] = value
+            let policy = AppPolicy([], allowBrowserPicks: try Hello(hello).allowBrowserPicks)
+            XCTAssertTrue(policy.blocks(chrome, name, readOnly: true))
+            XCTAssertTrue(policy.blocks(chrome, name))
+        }
+        let hello = try Hello(fields.merging(["allowBrowserPicks": true]) { _, new in new })
+        let policy = AppPolicy([], allowBrowserPicks: hello.allowBrowserPicks)
+        XCTAssertFalse(policy.blocks(chrome, name, readOnly: true))
+        XCTAssertTrue(policy.blocks(chrome, name))
+        XCTAssertTrue(policy.blocks("com.apple.Terminal", "Terminal", readOnly: true))
+        for addition in [chrome, name] {
+            XCTAssertTrue(AppPolicy([addition], allowBrowserPicks: true).blocks(chrome, name, readOnly: true))
+        }
+    }
+
     func testFinderRefusesScriptsAndSymlinks() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

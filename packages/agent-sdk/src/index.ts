@@ -1469,6 +1469,7 @@ export interface AppState {
   /** Nova's settings with defaults and the IT policy applied. */
   novaProfile?: EffectiveNovaProfile;
   novaRegisteredShortcut?: string | null;
+  novaElementPickerRegisteredShortcut?: string | null;
   /** Nova follow-ups waiting to run, on this device. */
   novaFollowUpsPending?: number;
   /** Why Nova's notes and follow-ups are unavailable on this device, when openadminos.db cannot be opened. */
@@ -2469,6 +2470,7 @@ export interface NovaActivity {
 export interface NovaConversationTurn {
   role: "user" | "assistant";
   text: string;
+  source?: "screen";
 }
 
 /**
@@ -2501,10 +2503,18 @@ export type NovaScreenRequest =
   | { action: "settings" }
   | { action: "send"; id: string; question: string; text: string; consent: boolean };
 
+export type NovaScreenContextSource = "selection" | "accessibility" | "ocr";
+
+export interface NovaScreenElementContext {
+  contextSource: NovaScreenContextSource;
+  appName: string;
+  appIcon?: string;
+}
+
 export type NovaScreenResponse =
   | { status: "cancelled" | "permission" }
   | { status: "answered"; text: string }
-  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean };
+  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean; element?: NovaScreenElementContext };
 export interface NovaLocalVoicePreferences {
   interaction: "hands-free" | "hold-to-talk";
   silenceMs: number;
@@ -2602,6 +2612,7 @@ export interface NovaInstructionRevision {
 /** Nova's settings on this device, kept in main-process state. Absent fields use the defaults. */
 export interface NovaProfile {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   /** Standing instructions, reference data for Nova that cannot override its fixed rules. */
@@ -2623,6 +2634,7 @@ export interface NovaProfile {
 /** The profile with defaults and the IT policy applied, as Nova and Settings use it. */
 export interface EffectiveNovaProfile {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   /** Undefined when the IT policy allows no voice mode. */
   voiceMode?: NovaVoiceMode;
   allowedVoiceModes: NovaVoiceMode[];
@@ -2662,6 +2674,7 @@ export interface NovaProfileView {
 
 export interface NovaProfilePatch {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   instructions?: string;
@@ -3802,7 +3815,7 @@ export interface OpenAdminOSApi {
   nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
   novaWindow(
-    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
+    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,
   ): Promise<string | undefined>;
   novaProfile(request: NovaProfileRequest): Promise<NovaProfileView>;

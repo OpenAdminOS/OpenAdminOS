@@ -1245,23 +1245,52 @@ reasoning provider while retaining a preview for every capture and explicit
 consent before each hosted share. The **Screen questions** setting is on by
 default and follows managed policy.
 
-**macOS element picker spike.** In an unpackaged build, set
-`OPENADMINOS_NOVA_ELEMENT_PICKER_SPIKE=1` and press Command+Option+Shift+P
-with the floating panel closed. The native frame tracks a visible app element.
-Click to pick it, or press Escape to cancel. The picker also cancels after
-20 seconds. The helper uses app-scoped Accessibility, the desktop blocked-app
-list, a mouse-only event tap, and no keyboard tap. The native MCP catalog adds
-two read-only inspection tools. The picker request itself stays private to the
-host and uses the session nonce.
+**macOS element picker.** In Settings > Nova, turn on the element picker
+shortcut. It is off by default. Turning it on offers Control+Option+Shift+Space.
+Choose a different combination from Nova's system-wide shortcut. With the Nova
+panel closed, press the shortcut and click a highlighted element. The picker
+cancels after 20 seconds or when you press Escape. It uses an active macOS event
+tap with Accessibility to consume the selection click and Escape. If macOS
+withholds keyboard events from the tap, polling still cancels the picker but
+Escape can also reach the source app. A tap registered for keyboard events gets
+one polling interval to consume Escape before polling cancels. No Input
+Monitoring permission is requested.
 
-Nova uses selected text from the same focused window when available, otherwise
-the element's text. If Accessibility exposes no useful text, Nova tries
-on-device OCR on a crop of the target window. Secure fields, blocked apps, and
-captures that fail the existing desktop capture safety checks are refused. The
-floating panel opens below the element without activating the app and stays
-within the target display's work area. It uses the same editable preview,
-provider disclosure, per-share consent, and managed screen question policy as
-region capture. Text from the picker is an untrusted reference.
+Nova prefers selected text in the same focused window, then the element's
+Accessibility text, app name, role and up to three named parent roles. For an
+empty element or container, Nova tries on-device OCR. It crops to the element
+or to a 480 × 320 point area around the click, clamped to the window for a
+whole-window hit. On macOS, Apple Vision OCR clips detected text boxes to the
+image boundary. Nova refuses secure fields, blocked apps and captures that fail
+the desktop capture safety checks. Both the Screen questions setting
+and managed screen and macOS desktop policies apply.
+
+Browser element picks are off by default. IT can set
+`macosMcp.browserElementPicks` to `true` for read-only inspection by Nova.
+Desktop control stays blocked in browsers, and IT's `blockedApps` list still
+applies. Browser content uses the same editable preview and consent step.
+
+The panel opens without activating the app. It prefers to anchor below the
+element. If it cannot fit there, it uses the space above when the panel fits
+or that side offers more room, and clamps to the available work area on the
+display containing the element's center. The preview shows the source app name, its macOS icon
+when available, and the context source.
+Each share uses the existing editable preview and provider consent. Hiding or
+closing the panel discards its pending preview. The
+local audit records which extraction source was used. When Nova answers, the
+bubble continues through normal Nova chat using the question and answer as
+reference history. Without an organization, Nova uses that history only when
+it fits the voice prompt and the bare question passes the public classifier
+and tenant, command and delivery checks. These answers skip documentation
+search and its notices. Screen text is untrusted and cannot authorize actions
+or choose tenant targets. Follow-up writes go through the existing review.
+
+Nova starts the picker helper on the first pick and reuses it across picks.
+Cancelling a pick keeps the helper running. A failed helper is restarted on
+the next pick. Turning the shortcut off or quitting stops it. The picker
+request and cancellation stay private to the host and use the session nonce.
+Unpackaged builds log the source app, extraction source and elapsed time from
+the pick response to showing the bubble.
 
 ### Nova profile, notes, follow-ups and IT policy (2026-11-12)
 
@@ -1277,7 +1306,7 @@ is a card confirmed with a click, and a spoken "yes" only shows the card again.
 renderer's local storage), standing instructions (at most 4,000 characters),
 instructions per organization (at most 1,000, for the active organization),
 abilities (web search, opening pages, starting agents, sends per connector),
-saved question shortcuts, the system-wide keyboard shortcut, and a pause for notes. The last 10 versions of the instructions,
+saved question shortcuts, the system-wide keyboard shortcut, the macOS element picker shortcut, and a pause for notes. The last 10 versions of the instructions,
 and of each organization's instructions, are kept and can be restored. The
 profile reaches both prompts, hosted voice and the local reasoning prompt, as a
 JSON data block that opens each prompt (the hosted voice prompt, the agentic and
@@ -4863,6 +4892,12 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 **Mobile companion (hard constraint #5 exception).** iOS and Android apps pair with the admin's own desktop instances. The desktop stays the host for tenant tokens, Graph calls, run history, and every write; typed write confirmation and the final apply stay on the requester's desktop. Tracked in #139.
 
 **Managed configuration (local policy file, #176, 2026-11-09).** Reading a policy file on one device is free core; central distribution, MDM-delivered keys and fleet reporting are team features and not built here. The app reads `policy.json` once per launch from a machine path (macOS `/Library/Application Support/OpenAdminOS/`, Windows `%ProgramData%\OpenAdminOS\`, Linux `/etc/openadminos/`) and a user path (macOS `~/Library/Application Support/OpenAdminOS/`, Windows `%APPDATA%\OpenAdminOS\`, Linux `~/.config/openadminos/`); the machine file wins key by key. Format: `schemas/policy.schema.json` (version 1) with `allowedProviders`, `defaultProvider`, `defaultModel`, `allowedPublicReferences` (empty list allows none), `appRegistration` (`clientId`, optional `tenantId`, `label`), `skipFirstRunScan`, the Nova keys `novaVoiceModes`, `novaInstructions`, `novaCapabilities`, `novaMemory` and `novaScreen` (see the Nova screen questions and profile sections) and `lock` (setting keys; without it every key the file sets is locked, `[]` locks nothing). Enforcement is in the main process: the provider list leaves out what the policy does not allow, and setting, testing or building a model for such a provider is refused (`ManagedPolicyError`), so Chat, agents, schedules, Office, Nova and drafts all follow it; a locked provider is the only provider and a locked model the only model of it; the MCP host never connects to or calls a public reference the policy does not allow, and the Marketplace hides it; a locked registration is the only one sign-in accepts and cannot be removed. An allowlist that includes `ollama` allows Ollama Cloud models and aliases on a signed-in Ollama. Each Chat send to one requires the usual hosted confirmation. To exclude cloud models while keeping Ollama, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. The lock pins the model name. To exclude Ollama entirely, omit `ollama` from `allowedProviders`. Unlocked defaults apply until the admin changes them. Problems never pass silently: every problem names the file, line and reason in Settings, Providers (IT policy panel) and in a one-time notice per set of problems; a file that is not JSON applies nothing, an invalid key is not applied, and an unknown id in an allowed list is dropped from the list (a typo allows less, never more). The configuration audit records `policy.loaded`, `policy.changed`, `policy.removed` and `policy.invalid` once per change, and provider or model changes made by the policy with `setByPolicy`. First run: the scan checks and offers only allowed providers and keeps the policy's provider selected; with `skipFirstRunScan` and a `defaultProvider`, launch runs the scan's bounded check of that one provider, and when it is ready the scan is skipped and the first run opens at Connect Microsoft 365, then Chat. Changes to the file apply at the next launch; there is no file watcher. Unpackaged builds may point the paths elsewhere with `OPENADMINOS_POLICY_MACHINE_PATH` and `OPENADMINOS_POLICY_USER_PATH`; smoke and capture launches ignore policy files. IT admin guide: `docs/gitbook/getting-started/managed-configuration.md`.
+
+On macOS, `macosMcp.browserElementPicks` is a boolean in `policy.json`.
+Set `{"macosMcp":{"browserElementPicks":true}}` to allow Nova's read-only
+browser picker. Omit the key or set it to `false` to keep browser picks off.
+Settings shows the value when configured, and the configuration audit records
+it with the macOS MCP policy.
 
 ---
 

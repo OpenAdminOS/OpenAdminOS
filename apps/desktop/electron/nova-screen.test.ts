@@ -66,6 +66,7 @@ function handlerFixture(local = false) {
   let failAudit = false;
   let failProvider = false;
   let prompt = "";
+  let auditDetails: ReturnType<typeof screenAudit> | undefined;
   const store = {
     getAppState: async () => ({ activeOrganizationId: organization, activeProviderId: provider.id, providers: [provider] }),
     novaProfile: async () => ({ effective: { voiceMode: "openai", capabilities: { screenQuestions: true } } }),
@@ -77,7 +78,8 @@ function handlerFixture(local = false) {
       if (failProvider) throw Error("fixture provider failure");
       return { text: "Example answer" };
     } }),
-    recordNovaScreenShare: () => {
+    recordNovaScreenShare: (_consent: boolean, details: ReturnType<typeof screenAudit>) => {
+      auditDetails = details;
       events.push("audit");
       if (failAudit) throw Error("fixture audit failure");
     },
@@ -96,6 +98,7 @@ function handlerFixture(local = false) {
     auditFails: (value: boolean) => { failAudit = value; },
     providerFails: (value: boolean) => { failProvider = value; },
     getPrompt: () => prompt,
+    getAuditDetails: () => auditDetails,
     async capture() {
       const result = await handler(sender, { action: "capture" });
       assert.equal(result.status, "preview");
@@ -110,15 +113,25 @@ function handlerFixture(local = false) {
 test("a host-provided element preview uses the same consent and untrusted text checks", async () => {
   const f = handlerFixture();
   const text = "Open the tenant settings";
+  let policyChanged = false;
   const preview = await f.handler(f.sender, { action: "capture" }, async () => ({
     status: "captured", text, thumbnail: "",
     region: { width: 90, height: 30 }, engine: "macos-accessibility",
-  }));
+    element: { appName: "Notes", contextSource: "selection" },
+  }), async () => { if (policyChanged) throw new Error("The blocked apps policy changed."); });
   assert.equal(preview.status, "preview");
   assert.equal(preview.text, text);
+  assert.deepEqual(preview.element, { appName: "Notes", contextSource: "selection" });
   await assert.rejects(f.send(preview.id, false, text), /Confirm screen sharing/);
+  policyChanged = true;
+  await assert.rejects(f.send(preview.id, true, text), /blocked apps policy changed/);
   assert.deepEqual(f.events, []);
+  policyChanged = false;
   assert.equal((await f.send(preview.id, true, text)).status, "answered");
+  assert.deepEqual(f.getAuditDetails(), {
+    destination: "openai", width: 90, height: 30, engine: "macos-accessibility",
+    textLength: Buffer.byteLength(text), contextSource: "selection",
+  });
   assert.equal(JSON.parse(f.getPrompt()).untrustedScreenText, text);
 });
 
@@ -133,6 +146,18 @@ test("screen handler rejects untrusted senders, wrong IDs, expired previews and 
   await assert.rejects(f.send(preview.id), /expired/);
   await assert.rejects(f.send(preview.id), /unavailable/);
   assert.deepEqual(f.events, []);
+});
+
+test("discarding a hidden or closed owner's preview allows another capture immediately", async () => {
+  const f = handlerFixture(true);
+  const first = await f.capture();
+  f.handler.discardOwner(f.sender.id + 1);
+  await assert.rejects(f.capture(), /Discard or finish/);
+  f.handler.discardOwner(f.sender.id);
+  const next = await f.capture();
+  assert.notEqual(next.id, first.id);
+  await assert.rejects(f.send(first.id), /unavailable/);
+  assert.equal((await f.send(next.id)).status, "answered");
 });
 
 test("screen handler checks consent, exact byte limits and audit before completion, keeping failed previews", async () => {

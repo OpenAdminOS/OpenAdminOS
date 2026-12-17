@@ -26,9 +26,9 @@ struct ElementInspector {
         }
     }
 
-    func hit(at point: CGPoint, cached: Hit? = nil) throws -> Hit? {
+    func hit(at point: CGPoint, cached: Hit? = nil, remember: Bool = true) throws -> Hit? {
         guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-        guard let target = try windows.window(at: point) else { return nil }
+        guard let target = try windows.window(at: point, remember: remember) else { return nil }
         var node: AXUIElement?
         let status = AXUIElementCopyElementAtPosition(AX.app(target.pid), Float(point.x), Float(point.y), &node)
         if status != .success { node = nil }
@@ -41,7 +41,28 @@ struct ElementInspector {
         return Hit(window: target, element: node, bounds: bounds, ancestry: ancestry)
     }
 
-    func payload(_ hit: Hit) -> JSON {
+    func pickPayload(_ hit: Hit, at point: CGPoint) -> JSON {
+        var result = payload(hit, parentLimit: 3)
+        result["clickPoint"] = ["x": point.x, "y": point.y]
+        result["windowBounds"] = wireBounds(hit.window.bounds)
+        result["appIconPng"] = appIconPng(pid: hit.window.pid)
+        if hit.element == nil { result["role"] = "AXWindow" }
+        return result
+    }
+
+    private func appIconPng(pid: pid_t) -> String? {
+        let size = 48
+        var rect = CGRect(x: 0, y: 0, width: size, height: size)
+        guard let icon = NSRunningApplication(processIdentifier: pid)?.icon,
+              let image = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        guard let scaled = bitmap.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: scaled).representation(using: .png, properties: [:])?.base64EncodedString()
+    }
+
+    func payload(_ hit: Hit, parentLimit: Int = 4) -> JSON {
         let target = hit.window
         let bounds = hit.bounds
         var result = details(target, bounds: bounds)
@@ -51,11 +72,10 @@ struct ElementInspector {
         result["role"] = AX.string(node, kAXRoleAttribute) ?? "AXUnknown"
         result["subrole"] = AX.string(node, kAXSubroleAttribute)
         result["secure"] = secure
-        result["parents"] = ancestry.dropFirst().prefix(4).map { parent in
-            ["role": AX.string(parent, kAXRoleAttribute) ?? "AXUnknown",
-             "name": AX.secure(parent) ? "" : AX.name(parent)]
-        }
         if !secure {
+            result["parents"] = ancestry.dropFirst().prefix(parentLimit).map { parent in
+                ["role": AX.string(parent, kAXRoleAttribute) ?? "AXUnknown", "name": AX.name(parent)]
+            }
             result["name"] = AX.name(node)
             result["title"] = AX.string(node, kAXTitleAttribute).map { cap($0) }
             if let value = AX.string(node, kAXValueAttribute) {
@@ -67,7 +87,7 @@ struct ElementInspector {
 
     func selection(windowId: String?) throws -> JSON {
         guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-        let requested = try windowId.map { try windows.require($0) }
+        let requested = try windowId.map { try windows.require($0, readOnly: true) }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               requested == nil || requested?.pid == pid else { return [:] }
         try windows.requireInspectableApp(pid)

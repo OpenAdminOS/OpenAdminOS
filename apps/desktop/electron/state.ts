@@ -8616,7 +8616,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (!kept && (!input.tenantId || !keptInChat)) throw new Error(NOVA_VOICE_CONSENT_NOT_KEPT);
   }
 
-  recordNovaScreenShare(consent: boolean, details: { destination: string; width: number; height: number; engine: string; textLength: number }): void {
+  recordNovaScreenShare(consent: boolean, details: ReturnType<typeof import("./nova-screen-question.js").screenAudit>): void {
     const timestamp = this.clock().toISOString();
     this.appendAuditEvents([
       ...(consent ? [{

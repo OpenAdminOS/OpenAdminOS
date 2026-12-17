@@ -10,6 +10,7 @@ export interface DesktopHello {
   nonce: string;
   blockedApps: string[];
   parentPid: number;
+  allowBrowserPicks?: true;
 }
 
 export type DesktopEvent =
@@ -34,6 +35,11 @@ export interface DesktopRect { x: number; y: number; width: number; height: numb
 export interface DesktopPickedElement {
   windowId: string;
   bounds: DesktopBounds;
+  windowBounds: DesktopBounds;
+  clickPoint: { x: number; y: number };
+  appName: string;
+  appIconPng?: string;
+  parents: { role: string; name: string }[];
   role: string;
   secure?: boolean;
   name?: string;
