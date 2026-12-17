@@ -125,8 +125,8 @@ export class MachinePool {
       }
       const port = await this.launch.port().catch(() => { throw new Error(POOL_FAILED); });
       const apiKey = randomBytes(32).toString("base64url");
-      const args = poolArguments(modelPath, port, apiKey, run.tunnels.map(tunnel => tunnel.port));
-      const child = this.launch.spawn(binaries.server, binaries.directory, args, join(this.cache, "server"), signal);
+      const args = poolArguments(modelPath, port, run.tunnels.map(tunnel => tunnel.port));
+      const child = this.launch.spawn(binaries.server, binaries.directory, args, join(this.cache, "server"), signal, apiKey);
       const stopped = () => {
         if (this.current === run) this.finish(this.status.state === "starting" ? POOL_FAILED
           : "The pooled model stopped. Check the machines and available memory, then start it again.");

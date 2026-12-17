@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { test } from "node:test";
 
 import type { MachineHello, MachineRecord } from "@openadminos/agent-sdk";
 
-import { poolArguments, rpcArguments } from "./llama-process.js";
+import { poolArguments, rpcArguments, spawnLlama } from "./llama-process.js";
 import { LLAMA_BUILD, verifyLlamaArchive } from "./llama-release.js";
 import { checkMachinePool, MachinePool } from "./pool.js";
 
@@ -33,12 +34,18 @@ test("the archive must match the pinned digest", async t => {
   await assert.rejects(verifyLlamaArchive(archive, expected), /did not match its pinned SHA-256/);
 });
 
-test("both llama.cpp processes bind to loopback and the coordinator requires a key", () => {
+test("both llama.cpp processes bind to loopback without credentials in their arguments", () => {
   assert.deepEqual(rpcArguments(15432), ["-H", "127.0.0.1", "-p", "15432", "-c"]);
-  assert.deepEqual(poolArguments("model.gguf", 15433, "test-key", [15432, 15434]), [
+  assert.deepEqual(poolArguments("model.gguf", 15433, [15432, 15434]), [
     "-m", "model.gguf", "--alias", "openadminos-pool", "--host", "127.0.0.1", "--port", "15433",
-    "--api-key", "test-key", "--rpc", "127.0.0.1:15432,127.0.0.1:15434", "-ngl", "999",
+    "--rpc", "127.0.0.1:15432,127.0.0.1:15434", "-ngl", "999",
   ]);
+});
+
+test("the server receives the key through LLAMA_API_KEY", async () => {
+  const script = 'process.exit(process.env.LLAMA_API_KEY === "test-key" ? 0 : 1)';
+  const child = spawnLlama(process.execPath, tmpdir(), ["-e", script], tmpdir(), AbortSignal.timeout(5_000), "test-key");
+  assert.deepEqual(await once(child, "exit"), [0, null]);
 });
 
 test("pool start refuses missing workers, offline workers, incompatible versions, slow links and insufficient capacity", () => {
@@ -70,8 +77,11 @@ test("worker drop aborts the running pool, closes the tunnel and invalidates the
   const keys: string[] = [];
   const launch = {
     port: async () => 15433,
-    spawn: (_binary: string, _cwd: string, args: string[]) => {
-      keys.push(args[args.indexOf("--api-key") + 1]!);
+    spawn: (_binary: string, _cwd: string, args: string[], _cache: string, _signal: AbortSignal, apiKey?: string) => {
+      assert.ok(apiKey);
+      assert.equal(args.includes("--api-key"), false);
+      assert.equal(args.includes(apiKey), false);
+      keys.push(apiKey);
       return new ChildProcess();
     },
     wait: async () => undefined,
@@ -81,6 +91,7 @@ test("worker drop aborts the running pool, closes the tunnel and invalidates the
   assert.equal((await pool.start({ ...input, modelPath: join(dir, "missing.gguf") })).state, "error");
   assert.equal(keys.length, 0);
   assert.equal((await pool.start(input)).state, "running");
+  assert.equal(pool.getRoute()!.apiKey, keys[0]);
   const signal = pool.getRoute()!.signal;
   pool.workerOffline(worker.id, worker.name);
   assert.equal(signal.aborted, true);
