@@ -3454,7 +3454,8 @@ export class IntuneChatService {
           });
           const mcp = { ...answerPlan?.mcp, ...(portal ? { portal } : {}), ...(desktop ? { desktop } : {}) };
           const tenantObservations = new TenantValueIndex();
-          if (capability.enabled || options.webSearch) {
+          // A screen answer can quote captured content. Keep it out of tool-enabled prompts.
+          if (!voiceContext?.usesScreenReference && (capability.enabled || options.webSearch)) {
             sendProgress({
               message: "Investigative mode started.",
               stage: "running-tools",
