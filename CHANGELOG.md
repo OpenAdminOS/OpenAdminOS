@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Name paired inference destinations in Chat, Nova and device control approvals.
+
 - Disclose paired inference destinations, keep the llama-server key out of command-line arguments, and respect Automatic network requests for pooled inference downloads.
 
 - Added Your machines as a local provider for routed models and Preview GGUF pools over encrypted links to paired machines.

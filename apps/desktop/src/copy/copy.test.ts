@@ -27,6 +27,10 @@ it("names paired inference destinations and describes what travels over the link
   expect(pairedInferenceCopy()).toBe("Inference uses your paired machines over an encrypted link.");
 });
 
+it("explains where local providers process data during setup", () => {
+  expect(SETUP_COPY.providerBody).toContain("on this device, or on machines you paired over an encrypted link.");
+});
+
 function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(stringsIn);

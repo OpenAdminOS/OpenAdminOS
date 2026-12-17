@@ -12,6 +12,26 @@ async function openNovaForTest() {
   await screen.findByText(/Contoso IT/);
 }
 
+it.each(["openai", "local"] as const)("discloses paired reasoning in %s voice mode", async mode => {
+  const state = createMockAppState({
+    activeProviderId: "machines",
+    providers: [{
+      id: "machines", name: "Your machines", description: "", models: ["routed/model"],
+      status: "connected", isLocal: true, remoteMachines: ["Studio PC"],
+    }],
+  });
+  const bridge = makeMockBridge({ nova: vi.fn(async () => ({ hasKey: true })) }, state);
+  const profile = await bridge.novaProfile!({ action: "read" });
+  vi.mocked(bridge.novaProfile!).mockResolvedValue({ ...profile, effective: { ...profile.effective, voiceMode: mode } });
+  renderRoute(<Nova />, { bridge, route: "/cache", path: "/cache" });
+  act(openNovaPanel);
+  const voice = mode === "local" ? "Local" : "Hosted";
+  expect(await screen.findByText(new RegExp(`${voice} voice ·.*Studio PC over an encrypted link`))).toBeVisible();
+  if (mode === "openai") {
+    expect(screen.getByRole("checkbox", { name: /Prompts leave this device for Studio PC over an encrypted link/ })).toBeVisible();
+  }
+});
+
 it("does not activate the microphone until consent and releases a late permission grant after Stop", async () => {
   vi.stubGlobal("URL", { revokeObjectURL: vi.fn(), createObjectURL: vi.fn() });
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});

@@ -59,6 +59,7 @@ export function ApprovalCard({ approval, onError, decide, locked }: { approval: 
   const desktop = approval.surface === "desktop";
   const destination = approval.provider.destination ?? approval.provider.name;
   const hosted = approval.provider.kind === "hosted";
+  const paired = !hosted && Boolean(approval.provider.destination);
   const countdown = useReviewCountdown(approval.expiresAt);
   const gateway = ("gateway" in approval ? approval.gateway : approval.origin.kind === "gateway");
   const recovery = gateway ? "Ask the client to try again." : desktop ? RETRY_DESKTOP : undefined;
@@ -79,10 +80,11 @@ export function ApprovalCard({ approval, onError, decide, locked }: { approval: 
         desktop ? ["App", appProperty(approval.target)] : ["Portal", <PropertyChip>{approval.portal.name}</PropertyChip>],
         ["Mode", <PropertyChip>{deviceControlMode(approval.mode)}</PropertyChip>],
         desktop ? ["Scope", <PropertyChip>This device</PropertyChip>] : ["Organization", <PropertyChip>{approval.organization.name}</PropertyChip>],
-        gateway ? ["Destination", destination] : ["Model", <><PropertyChip>{approval.provider.name}</PropertyChip><span>{hosted ? destination : "On this device"}</span></>],
+        gateway ? ["Destination", destination] : ["Model", <><PropertyChip>{approval.provider.name}</PropertyChip><span>{hosted || paired ? destination : "On this device"}</span></>],
         ["Expires", <span className="tabular-nums">{countdown.label}</span>],
       ]} />
       {hosted ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text goes to {destination}{gateway ? " under the organization’s redaction settings." : " after redaction."}</p> : null}
+      {paired ? <p className="text-pretty text-xs text-[var(--color-text-muted)]">{desktop ? "Window" : "Page"} text is included in the prompt sent for inference.</p> : null}
       {countdown.expired ? <ReviewError message={desktop ? DESKTOP_ALLOW_EXPIRED : ALLOW_EXPIRED} recovery={recovery} /> : null}
     </ReviewCard>
   );

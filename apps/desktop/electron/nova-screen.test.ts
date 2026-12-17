@@ -56,10 +56,11 @@ test("screen references go only to the tool-free prompt and never into docs sear
   });
 });
 
-function handlerFixture(local = false) {
+function handlerFixture(local = false, paired = false) {
   const sender = Object.assign(new EventEmitter(), { id: 8, isDestroyed: () => false }) as Electron.WebContents;
   const owner = { webContents: sender, isDestroyed: () => false } as Electron.BrowserWindow;
-  const provider = { id: local ? "ollama" : "openai", name: local ? "Ollama" : "OpenAI", isLocal: local, status: "connected" };
+  const provider = paired ? { id: "machines", name: "Your machines", isLocal: true, status: "connected", remoteMachines: ["Studio PC"] }
+    : { id: local ? "ollama" : "openai", name: local ? "Ollama" : "OpenAI", isLocal: local, status: "connected" };
   const events: string[] = [];
   let organization: string | undefined;
   let time = 0;
@@ -190,6 +191,14 @@ test("local reasoning requires no screen consent under hosted voice and distingu
   assert.equal(screenDestination({ ...local, isLocal: false }, "local").audit, "ollama-endpoint");
   assert.equal(screenDestination(local, "model:cloud").audit, "ollama-cloud");
   assert.equal(screenDestination({ ...local, isLocal: false }, "model:cloud").audit, "ollama-cloud");
+});
+
+test("screen previews name the paired machine and record the paired destination", async () => {
+  const f = handlerFixture(true, true);
+  const preview = await f.capture();
+  assert.equal(preview.destination, "Screen text leaves this device for Studio PC over an encrypted link");
+  assert.equal((await f.send(preview.id)).status, "answered");
+  assert.equal(f.getAuditDetails()?.destination, "machines");
 });
 
 test("region is clamped in display-local coordinates and cropped using the selected display's pixel scale", () => {

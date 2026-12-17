@@ -1,4 +1,4 @@
-import { providerDataLocation } from "../../src/copy/trust.js";
+import { pairedInferenceCopy, providerDataLocation } from "../../src/copy/trust.js";
 import type { DeviceControlApproval } from "@openadminos/agent-sdk";
 import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
 import type { RedactionScope } from "../hosted-redaction.js";
@@ -475,6 +475,16 @@ export interface ChatPersistedState {
   installedAgents: AgentSummary[];
   tenants: TenantRecord[];
   activeTenantId?: string;
+}
+
+export function approvalProvider(provider: ProviderSummary): DeviceControlApproval["provider"] {
+  const destination = provider.id === "machines" ? pairedInferenceCopy(provider)
+    : provider.isLocal ? undefined : providerDataLocation(provider);
+  return {
+    name: provider.name,
+    kind: provider.isLocal ? "local" : "hosted",
+    ...(destination ? { destination } : {}),
+  };
 }
 
 /** Said when a cache refresh meets a disconnect; nothing it read is saved. */
@@ -2308,11 +2318,7 @@ export class IntuneChatService {
     // With nothing connected, an explicit docs request is not left to the model's classification.
     const docsWithoutTenant = noTenant && !planned.hasWriteIntent && isExplicitDocsRequest(content);
     const desktop = toolsOffered && provider
-      ? await this.host.desktopChatContext?.(conversation.id, {
-        name: provider.name,
-        kind: provider.isLocal ? "local" : "hosted",
-        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
-      })
+      ? await this.host.desktopChatContext?.(conversation.id, approvalProvider(provider))
       : undefined;
     const desktopQuestion = Boolean(desktop && asksAboutThisDesktop(content));
     const roadmapQuestion = asksAboutMicrosoftRoadmap(content);
@@ -2440,11 +2446,7 @@ export class IntuneChatService {
     // Attached workspace context is read by the model; no direct answer from the cache stands in for it.
     // Neither does one after a model answer, whose memory may hold a standing instruction code cannot apply.
     const portal = toolsOffered && !noTenant && provider
-      ? await this.host.portalChatContext?.(tenant, conversation.id, {
-        name: provider.name,
-        kind: provider.isLocal ? "local" : "hosted",
-        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
-      })
+      ? await this.host.portalChatContext?.(tenant, conversation.id, approvalProvider(provider))
       : undefined;
     const directDeviceAnswer = !desktopQuestion && !(portal && asksForManagedPortal(content)) && !roadmapQuestion && !noTenant && !planned.hasWriteIntent && !accessBlockedMessage && answerPlan.sources.kind !== "docs" && !input.workspaceContext && !modelAnsweredBefore(history)
       ? codeAnswer() ?? await voiceDeviceEvidenceAnswer(content, cacheStatus, this.buildChatToolContext(tenant), answerGeneratedAt, () => {}, entry => { (toolTrace ??= []).push(entry); }, this.host.timestampLocale) ??
@@ -2959,11 +2961,7 @@ export class IntuneChatService {
     // With nothing connected, an explicit docs request is not left to the model's classification.
     const docsWithoutTenant = noTenant && !planned.hasWriteIntent && isExplicitDocsRequest(content);
     const desktop = toolsOffered && !options.voice && !options.scope && !options.scheduledConsent && provider
-      ? await this.host.desktopChatContext?.(conversation.id, {
-        name: provider.name,
-        kind: provider.isLocal ? "local" : "hosted",
-        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
-      })
+      ? await this.host.desktopChatContext?.(conversation.id, approvalProvider(provider))
       : undefined;
     const desktopQuestion = Boolean(desktop && asksAboutThisDesktop(content));
     const roadmapQuestion = !options.voice && asksAboutMicrosoftRoadmap(content);
@@ -3285,11 +3283,7 @@ export class IntuneChatService {
     // Attached workspace context is read by the model; no direct answer from the cache stands in for it.
     // Neither does one after a model answer, whose memory may hold a standing instruction code cannot apply.
     const portal = toolsOffered && !options.scope && !options.scheduledConsent && !noTenant && provider
-      ? await this.host.portalChatContext?.(tenant, conversation.id, {
-        name: provider.name,
-        kind: provider.isLocal ? "local" : "hosted",
-        ...(provider.isLocal ? {} : { destination: providerDataLocation(provider) }),
-      })
+      ? await this.host.portalChatContext?.(tenant, conversation.id, approvalProvider(provider))
       : undefined;
     const directVoiceAnswer = desktopQuestion || (portal && asksForManagedPortal(content)) || roadmapQuestion || noTenant || accessBlockedMessage || answerPlan?.sources.kind === "docs" || (!options.voice && input.workspaceContext) || modelAnsweredBefore(history)
       ? undefined

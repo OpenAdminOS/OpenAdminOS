@@ -5465,13 +5465,15 @@ function scrollLatestUserNearTop(
  */
 export function hostedComposerSentence(
   boundary: DataBoundary,
-  provider: Pick<ProviderSummary, "id" | "name" | "isLocal"> | undefined,
+  provider: Pick<ProviderSummary, "id" | "name" | "isLocal" | "remoteMachines" | "machinePoolSelected"> | undefined,
   hasOrganization: boolean,
 ): string {
   const toolNote = boundary.kind !== "none" && boundary.toolHostsNote ? ` ${boundary.toolHostsNote}` : "";
   if (boundary.kind === "hosted" && boundary.isVoiceHosted) {
-    const chat = provider && !provider.isLocal ? ` ${promptsGoTo(provider, hasOrganization)} while this model is selected.` : "";
-    return `${novaVoiceSentence(hasOrganization, provider?.isLocal ? provider.name : undefined)}${chat}${toolNote}`;
+    const paired = provider?.id === "machines";
+    const chat = paired ? ` ${pairedInferenceCopy(provider)}`
+      : provider && !provider.isLocal ? ` ${promptsGoTo(provider, hasOrganization)} while this model is selected.` : "";
+    return `${novaVoiceSentence(hasOrganization, provider?.isLocal && !paired ? provider.name : undefined)}${chat}${toolNote}`;
   }
   return hasOrganization
     ? `${provider ? promptsGoTo(provider, true) : "Prompts and tenant data go to the selected provider"} while this model is selected.${toolNote}`
