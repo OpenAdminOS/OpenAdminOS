@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { createContext, useContext, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { COMMON_COPY } from "../copy";
@@ -26,6 +26,7 @@ export function Modal({
   closeOnScrim = true,
   ariaLabel,
   ariaDescribedBy,
+  returnFocusTo,
 }: {
   open: boolean;
   onClose: () => void;
@@ -35,6 +36,7 @@ export function Modal({
   ariaLabel?: string;
   /** The id of the element that describes the dialog, such as what blocks it. */
   ariaDescribedBy?: string;
+  returnFocusTo?: RefObject<HTMLElement | null>;
 }) {
   const overlayId = useId();
   const headingId = useId();
@@ -68,9 +70,9 @@ export function Modal({
     return () => {
       window.cancelAnimationFrame(frame);
       unregister();
-      returnFocusRef.current?.focus();
+      (returnFocusTo?.current ?? returnFocusRef.current)?.focus();
     };
-  }, [open, overlayId]);
+  }, [open, overlayId, returnFocusTo]);
 
   if (!open) return null;
 
@@ -136,19 +138,21 @@ export function ModalHeader({
   onClose,
   badge,
   regularWeight = false,
+  focusHeading = false,
 }: {
   title: string;
   subtitle?: ReactNode;
   onClose: () => void;
   badge?: ReactNode;
   regularWeight?: boolean;
+  focusHeading?: boolean;
 }) {
   const headingId = useContext(ModalHeadingContext);
   return (
     <div className="flex shrink-0 items-start justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
       <div className="min-w-0">
         <div className="flex items-center gap-2.5">
-          <h2 id={headingId} className={`text-pretty text-md ${regularWeight ? "font-medium" : "font-semibold"} text-[var(--color-text)]`}>
+          <h2 id={headingId} tabIndex={focusHeading ? -1 : undefined} data-autofocus={focusHeading || undefined} className={`text-pretty text-md ${regularWeight ? "font-medium" : "font-semibold"} text-[var(--color-text)]`}>
             {title}
           </h2>
           {badge}
