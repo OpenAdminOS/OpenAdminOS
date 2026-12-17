@@ -11,6 +11,7 @@ function fakeCheck(overrides = {}) {
   const platform = overrides.platform ?? "windows";
   const image = platform === "macos" ? "com.apple.TextEdit" : "notepad.exe";
   const blocked = platform === "macos" ? "com.apple.Terminal" : "cmd.exe";
+  const discardLabel = overrides.discardLabel ?? (platform === "macos" ? "Delete" : "Don't save");
   const calls = [];
   const prompts = [];
   let helperCount = 0;
@@ -81,7 +82,7 @@ function fakeCheck(overrides = {}) {
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
-                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Delete" : "Don't save",
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: discardLabel,
                   states: { enabled: true }, secure: false }] };
               }
               const elements = [];
@@ -203,9 +204,14 @@ test("cleanup still closes the window when clearing the editor fails", async () 
   assert.ok(clear >= 0 && close > clear);
 });
 
-for (const [platform, key] of [["windows", "Alt+F4"], ["macos", "Command+W"]]) {
-  test(`cleanup uses the launching helper and invokes discard from a fresh ${platform} snapshot`, async () => {
-    const fake = fakeCheck({ platform, acceptClose: true, ask: async () => "skip" });
+for (const [platform, key, discardLabel] of [
+  ["windows", "Alt+F4", "Don't save"],
+  ["macos", "Command+W", "Don't Save"],
+  ["macos", "Command+W", "Don’t Save"],
+  ["macos", "Command+W", "Delete"],
+]) {
+  test(`cleanup uses the launching helper and invokes "${discardLabel}" from a fresh ${platform} snapshot`, async () => {
+    const fake = fakeCheck({ platform, discardLabel, acceptClose: true, ask: async () => "skip" });
     const report = await fake.run();
     assert.equal(report.steps.at(-1)?.status, "pass");
     const close = fake.calls.findIndex(([name, args]) => name === "desktop_key" && args.key === key);

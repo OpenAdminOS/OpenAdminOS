@@ -5,8 +5,8 @@ export const MARKER = "OAOS LIVE CHECK";
 export const PROTOCOL_VERSION = "2025-06-18";
 
 const TARGETS = {
-  windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4", discard: "Don't save" },
-  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: "Delete" },
+  windows: { image: "notepad.exe", blocked: ["cmd.exe", "conhost.exe"], closeKey: "Alt+F4", discard: ["Don't save"] },
+  macos: { image: "com.apple.textedit", blocked: ["com.apple.terminal"], closeKey: "Command+W", discard: ["Don't Save", "Delete"] },
 };
 const MANUAL = [
   ["real-input", "Move the mouse now"],
@@ -305,7 +305,7 @@ export async function runLiveCheck({
       if (remaining.length === 0) return;
       requireCheck(remaining.length === 1 && remaining[0].id === id && remaining[0].available && !remaining[0].elevated);
       const discard = (await snapshot(helper, id)).filter((element) => element.role === "button" &&
-        element.states?.enabled && element.name.replaceAll("’", "'") === target.discard);
+        element.states?.enabled && target.discard.includes(element.name.replaceAll("’", "'")));
       requireCheck(discard.length === 1);
       await action(helper, "desktop_invoke", { windowId: id, elementId: discard[0].id });
       requireCheck((await waitForTargetClose(helper, target)).length === 0);

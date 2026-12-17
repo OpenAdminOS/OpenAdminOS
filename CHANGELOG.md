@@ -94,6 +94,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Show the source app’s macOS icon in Nova’s element preview.
 - Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
 - Fixed macOS 27 desktop control failures caused by system overlays, small window bounds changes, and focused save sheets.
+- The macOS desktop live check accepts both “Don't Save” and “Delete” when discarding a TextEdit test document.
 - macOS desktop control lists a window only when the app's accessibility tree exposes it, so menu-bar backing windows and sheets no longer appear as extra app windows.
 - Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
