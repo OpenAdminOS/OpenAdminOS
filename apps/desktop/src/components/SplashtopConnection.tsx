@@ -1,3 +1,4 @@
+import { activeModelProvider } from "@openadminos/agent-sdk";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -146,6 +147,8 @@ export function SplashtopServiceRow({
 }
 
 function Explainer({ host, organization }: { host: string; organization: string }) {
+  const { state } = useAppState();
+  const provider = activeModelProvider(state.providers.find(entry => entry.id === state.activeProviderId), state.activeModelByProviderId);
   return (
     <>
       <section aria-labelledby="splashtop-needs" className="text-sm leading-relaxed">
@@ -157,7 +160,7 @@ function Explainer({ host, organization }: { host: string; organization: string 
       <section aria-labelledby="splashtop-goes" className="text-sm leading-relaxed">
         <h3 id="splashtop-goes" className="font-medium text-[var(--color-text)]">{SPLASHTOP_COPY.goesHeading}</h3>
         <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[var(--color-text-soft)]">
-          {SPLASHTOP_COPY.goes(host, organization).map((line) => <li key={line}>{line}</li>)}
+          {SPLASHTOP_COPY.goes(host, organization, provider).map((line) => <li key={line}>{line}</li>)}
         </ul>
       </section>
     </>

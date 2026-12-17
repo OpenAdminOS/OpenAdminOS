@@ -1629,7 +1629,7 @@ function InstallReviewFacts({ agent, preview, activeTenant }: {
           {provider ? (
             <>
               <p>{provider.name}{model ? ` · ${providerModelLabel(provider, model)}` : " · No model selected"}</p>
-              <p>{provider.isLocal ? "Stays on this device" : providerDataLocation(provider)}</p>
+              <p>{provider.id === "machines" ? pairedInferenceCopy(provider) : provider.isLocal ? "Stays on this device" : providerDataLocation(provider)}</p>
             </>
           ) : "No model selected"}
         </PreflightFact>
