@@ -66,7 +66,7 @@
     },
     "automaticNetworkRequests": {
       "enum": ["on", "off"],
-      "description": "Controls app update checks, automatic registry refreshes, documentation index and embedding model downloads, and public registry install counts."
+      "description": "Controls app update checks, automatic registry refreshes, documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and public registry install counts."
     },
     "registryInstallCounts": {
       "enum": ["on", "off"],
