@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Disclose paired inference destinations, keep the llama-server key out of command-line arguments, and respect Automatic network requests for pooled inference downloads.
+
 - Added Your machines as a local provider for routed models and Preview GGUF pools over encrypted links to paired machines.
 - Preserve saved IPv6 zone IDs for paired machines, warn about invalid pairing records, and prune expired revocations and their certificate pins.
 - Added the desktop foundation for pairing machines for local inference over pinned TLS, with loopback model tunnels, link health and a policy to block sharing.

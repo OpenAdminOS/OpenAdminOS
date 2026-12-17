@@ -13,7 +13,7 @@ import {
 
 import { validPairId } from "./config.js";
 import type { MachineIdentity } from "./identity.js";
-import { LLAMA_INSTALL_TIMEOUT_MS } from "./llama-release.js";
+import { LLAMA_INSTALL_TIMEOUT_MS, LlamaDownloadDisabledError } from "./llama-release.js";
 import { isModelServer, localHardware, MODEL_TARGETS, parseHello, type TunnelTarget } from "./protocol.js";
 import {
   connectMachine, LINK_ERROR, listen, MACHINE_ALPN, MachineLinkError, PAIRING_ALPN, peerFingerprint,
@@ -685,15 +685,23 @@ export class MachinesService {
       await this.host.startRpc();
       if (remote.destroyed || this.rpcOwner !== owner || control.destroyed) return undefined;
       return this.host.rpcPort();
-    } catch {
+    } catch (error) {
       release();
+      if (error instanceof LlamaDownloadDisabledError) throw error;
       return undefined;
     }
   }
 
   private async serveTunnel(remote: TLSSocket, target: unknown, id: string): Promise<void> {
-    const port = isModelServer(target) ? MODEL_TARGETS[target].port
-      : target === "rpc" ? await this.rpcTunnelPort(remote, id) : undefined;
+    let port: number | undefined;
+    try {
+      port = isModelServer(target) ? MODEL_TARGETS[target].port
+        : target === "rpc" ? await this.rpcTunnelPort(remote, id) : undefined;
+    } catch (error) {
+      if (!(error instanceof LlamaDownloadDisabledError)) throw error;
+      remote.end('{"type":"llama-download-disabled"}\n');
+      return;
+    }
     if (!port) {
       remote.end('{"type":"target-refused"}\n');
       return;
@@ -716,7 +724,7 @@ export class MachinesService {
     pipeTunnel(local, remote);
   }
 
-  async openTunnel(id: string, target: TunnelTarget, onTunnelFailure?: (phase: "connect" | "disconnect") => void): Promise<{ port: number; close(): void }> {
+  async openTunnel(id: string, target: TunnelTarget, onTunnelFailure?: (phase: "connect" | "disconnect", reason?: "llama-download-disabled") => void): Promise<{ port: number; close(): void }> {
     await this.start();
     return this.exclusive(async () => {
       const peer = this.config.peers.find(entry => entry.id === id && entry.role === "worker");
@@ -747,8 +755,10 @@ export class MachinesService {
             if (server.listening && connectedRpc.size === 0) onTunnelFailure?.("disconnect");
           });
         };
-        void this.connectTunnel(peer, target, local, sockets, connected).catch(() => {
-          if (!local.destroyed && server.listening) onTunnelFailure?.("connect");
+        void this.connectTunnel(peer, target, local, sockets, connected).catch(error => {
+          if (!local.destroyed && server.listening) {
+            onTunnelFailure?.("connect", error instanceof LlamaDownloadDisabledError ? "llama-download-disabled" : undefined);
+          }
           local.destroy();
         });
       });
@@ -781,6 +791,7 @@ export class MachinesService {
       writeFrame(remote, { type: "tunnel", id: peer.id, target });
       if (target === "rpc") remote.setTimeout(0);
       const response = await readFrame(remote, target === "rpc" ? LLAMA_INSTALL_TIMEOUT_MS + 35_000 : SOCKET_TIMEOUT_MS);
+      if (target === "rpc" && response.type === "llama-download-disabled") throw new LlamaDownloadDisabledError();
       if (response.type !== "tunnel-ready" || local.destroyed) throw new Error(LINK_ERROR);
       remote.setTimeout(0);
       connected(remote);

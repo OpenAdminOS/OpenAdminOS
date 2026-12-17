@@ -4093,7 +4093,7 @@ function PrivacySection({
         />
         <SettingRow
           id="automatic-network-requests"
-          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
+          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
           control={
             <PrivacySwitch
               name="Automatic network requests"

@@ -10,10 +10,11 @@ import { encodeMachineToken, MACHINE_TOKEN_LIFETIME_MS, parseMachineToken } from
 
 import { sanitizeMachinesConfig } from "./config.js";
 import { createMachineIdentity, loadMachineIdentity } from "./identity.js";
+import { LlamaDownloadDisabledError } from "./llama-release.js";
 import { MachinesService, type MachinesConfig } from "./service.js";
 import { connectMachine, listen, MACHINE_ALPN, PAIRING_ALPN, readFrame, writeFrame } from "./transport.js";
 
-function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; stopRpc?: () => void } = {}) {
+function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; startRpc?: () => Promise<void>; stopRpc?: () => void } = {}) {
   const identity = createMachineIdentity();
   let time = Date.now();
   let saved = JSON.stringify({ peers: [], revoked: [] });
@@ -28,7 +29,7 @@ function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; st
     identity: async () => identity, hello: async () => hello,
     sharingAllowed: opts.allowed ?? (() => true), port: 0,
     now: () => time, rpcPort: () => opts.rpc,
-    ...(opts.rpc ? { startRpc: async () => undefined, stopRpc: opts.stopRpc } : {}),
+    ...(opts.rpc ? { startRpc: opts.startRpc ?? (async () => undefined), stopRpc: opts.stopRpc } : {}),
   });
   return {
     service, identity, hello,
@@ -115,6 +116,27 @@ test("TLS worker gates application traffic by pin and tokens are single use, exp
     await assert.rejects(coordinator.add(wrongReplacement), /secret was refused/);
   }
   await assert.rejects(coordinator.add(replacement.token), /Too many pairing attempts/);
+});
+
+test("the paired worker returns a download refusal to the coordinator", { timeout: 12_000 }, async t => {
+  const worker = machine("worker", {
+    rpc: 1,
+    startRpc: async () => { throw new LlamaDownloadDisabledError(); },
+  }).service();
+  const coordinator = machine("coordinator").service();
+  t.after(() => { worker.stop(); coordinator.stop(); });
+  await worker.enable("127.0.0.1");
+  const record = await coordinator.add((await worker.issueToken()).token);
+  await until(async () => (await coordinator.list())[0]?.status === "online");
+
+  let refusal: string | undefined;
+  const tunnel = await coordinator.openTunnel(record.id, "rpc", (phase, reason) => {
+    if (phase === "connect") refusal = reason ?? "unknown";
+  });
+  const local = createConnection({ port: tunnel.port, host: "127.0.0.1" });
+  t.after(() => local.destroy());
+  await until(async () => refusal !== undefined);
+  assert.equal(refusal, "llama-download-disabled");
 });
 
 test("loopback tunnel forwards bytes, closes on revocation and preserves peer records on restart", { timeout: 18_000 }, async t => {

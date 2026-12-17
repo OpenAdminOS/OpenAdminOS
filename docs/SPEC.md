@@ -3434,6 +3434,10 @@ Link binds the worker to a selected local interface on TCP 8093. Pairing uses br
 
 Inference pins llama.cpp b13146 for Windows x64 Vulkan, macOS arm64 Metal and Linux x64 Vulkan. It verifies the official archive before extracting it into app data on demand. Your machines is explicitly selected. Routed model IDs use the pair UUID and runtime as the prefix, so renames and duplicate machine names cannot change the destination. The app displays machine names separately. The Preview pool uses the GGUF filename as its display label and waits for the server to report ready. Linux reports Wi-Fi when the worker can identify the physical interface. For unknown interfaces the pool shows the wired-network recommendation and applies the same under-5-ms gate.
 
+Office, run history, run review and the schedule forecast disclose paired inference. Chat groups paired models separately from on-device and hosted models. On-device recovery excludes paired providers. A named routed destination receives prompts over the encrypted link. A pool sends derived activations to its paired workers.
+
+The loopback llama-server receives its per-launch key in the child environment. The coordinator and every worker check their own Automatic network requests setting, including managed policy, before fetching the pinned release. A verified cached archive can still be used with the setting off. If a download is required, the pool reports which machine needs the setting enabled in Settings, Privacy. Pooled inference uses a GGUF file selected on the coordinator.
+
 ### Desktop renderer security
 
 The Electron renderer runs with `contextIsolation: true`, `nodeIntegration:

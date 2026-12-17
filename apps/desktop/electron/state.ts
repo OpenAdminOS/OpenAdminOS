@@ -2338,7 +2338,7 @@ export class AppStateStore {
         return host.intelligenceStore;
       },
     });
-    this.llamaRelease = new LlamaRelease(this.userDataPath);
+    this.llamaRelease = new LlamaRelease(this.userDataPath, () => this.getAutomaticNetworkRequestsEnabled());
     const llamaCache = join(this.userDataPath ?? dirname(this.filePath), "llama.cpp", "cache");
     const worker = new LlamaWorker(this.llamaRelease, join(llamaCache, "rpc"));
     this.machinesService = new MachinesService({
