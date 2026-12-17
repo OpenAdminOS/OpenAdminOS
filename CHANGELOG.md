@@ -4,6 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Chat now offers another model for the same question when the local model answers without checking tenant data, returns an invalid tool request, or does not finish a lookup.
 - Applied the macOS browser policy to verified preview builds, blocking desktop control and requiring the existing opt-in for read-only picks.
 - Use agent instead of workflow on the Agent Team screens.
 
