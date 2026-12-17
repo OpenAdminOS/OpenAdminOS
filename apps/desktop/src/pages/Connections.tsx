@@ -1,3 +1,4 @@
+import { activeModelProvider } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
@@ -51,8 +52,10 @@ import { useSetupFlow } from "../setup/SetupFlowContext";
 import { MicrosoftStepButton, useOpenMicrosoftStep } from "../setup/FirstRunScan";
 import { hostedChannel } from "../shared/providers";
 import { chatToolHosts, deriveDataBoundary, novaVoiceSentence, useAppState, useDataBoundaryOptional } from "../state";
+import { sophosToolHost } from "../state/data-boundary";
 import { ConnectorsSettingsSection } from "./Connectors";
 import { TenantCleanupNotice } from "../components/TenantCleanupNotice";
+import { SophosConnection } from "../components/SophosConnection";
 import { SplashtopServiceRow } from "../components/SplashtopConnection";
 import { SPLASHTOP_COPY } from "../copy/splashtop";
 
@@ -88,6 +91,7 @@ export interface ReachModel {
     locationDetail?: string;
   };
   referenceHosts: string[];
+  sophosHost?: string;
   /** The owner's logo for a reference host whose listing has one, such as the Splashtop Help Centers. */
   referenceLogos: Readonly<Record<string, string>>;
   /** null while the connector list loads or when it could not be loaded. */
@@ -104,7 +108,7 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
     : undefined;
   const services = tenant
     ? AVAILABLE_SERVICES.map((service) => {
-        const parts = SERVICE_PARTS.filter((part) => part.service === service.id);
+        const parts = SERVICE_PARTS.filter((part) => part.service === service.id && !part.optional);
         const granted = new Set(grantedParts(tenant).map((part) => part.id));
         return {
           serviceId: service.id,
@@ -121,19 +125,21 @@ export function buildReachModel(state: AppState, connectors?: readonly Connector
   // Hosted voice is a separate destination: the strip shows it instead of
   // the Chat model, the map shows both.
   const voiceBoundary = voiceHosted ? deriveDataBoundary(state, true) : undefined;
-  const provider = state.providers.find((entry) => entry.id === state.activeProviderId);
+  const provider = activeModelProvider(state.providers.find((entry) => entry.id === state.activeProviderId), state.activeModelByProviderId);
   const modelName = boundary.model ?? provider?.name ?? "";
   const model: ReachModel["model"] = boundary.kind === "none" || !provider
     ? { kind: "none", name: CONNECTIONS_COPY.map.modelNone }
     : boundary.kind === "local"
       ? { kind: "local", name: CONNECTIONS_COPY.map.modelLocal(modelName), modelName, providerId: provider.id, providerName: provider.name }
       : { kind: "hosted", name: CONNECTIONS_COPY.map.modelHosted(modelName), modelName, providerId: provider.id, providerName: provider.name, channel: hostedChannel(provider), promptsSentence: promptsGoTo(provider, Boolean(organization)), location: providerDataLocation(provider), ...(hostedDetail(provider, boundary.kind === "hosted" ? boundary.modelNote : undefined)) };
+  const sophosHost = sophosToolHost(state);
   return {
+    ...(sophosHost ? { sophosHost } : {}),
     ...(organization ? { organizationName: organization.name } : {}),
     services,
     model,
     referenceHosts: chatToolHosts(state),
-    referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.logo ? [[server.host, server.logo]] : []))),
+    referenceLogos: Object.fromEntries((state.mcpServers ?? []).flatMap((server) => (server.kind !== "local" && server.logo ? [[server.host, server.logo]] : []))),
     // Until the connector list resolves, nothing is known about where
     // reports go; the map says so instead of saying nowhere.
     reportDestinations: connectors ? reportDestinations(resultDestinations(state.installedAgents, connectors)) : null,
@@ -161,13 +167,13 @@ function listText(values: readonly string[]): string {
   return `${values.slice(0, -1).join(", ")} and ${values.at(-1)}`;
 }
 
-/** The map's text alternative: the same facts as one paragraph. */
 /** Where a hosted model's location depends on, plus who sees the prompt for a Copilot Fusion tier. */
 function hostedDetail(provider: Parameters<typeof providerDataLocationDetail>[0], modelNote: string | undefined): { locationDetail?: string } {
   const detail = [providerDataLocationDetail(provider), modelNote ? `${modelNote}.` : undefined].filter(Boolean).join(" ");
   return detail ? { locationDetail: detail } : {};
 }
 
+/** The map's text alternative: the same facts as one paragraph. */
 export function reachDescription(model: ReachModel): string {
   const who = model.organizationName ?? "No organization";
   const services = model.services.length > 0
@@ -179,6 +185,7 @@ export function reachDescription(model: ReachModel): string {
       : model.model.kind === "hosted"
         ? `The model is hosted: ${model.model.name}. ${model.model.promptsSentence ?? "Prompts go to the provider"}.${model.organizationName ? "" : " No tenant data is included, because no organization is active."}${model.model.locationDetail ? ` ${model.model.locationDetail}` : ""}`
         : "No model is ready.";
+  const sophos = model.sophosHost ? ` Sophos Central tool requests go to ${model.sophosHost}.` : "";
   const words = model.referenceHosts.length > 0
     ? `Words from questions go to ${listText(model.referenceHosts)}.`
     : "Words from questions go nowhere: no public reference is on.";
@@ -192,7 +199,7 @@ export function reachDescription(model: ReachModel): string {
   const voice = model.voice
     ? ` ${novaVoiceSentence(Boolean(model.organizationName))}${model.voice.model ? ` The voice model is ${model.voice.model}.` : ""}`
     : "";
-  return `${services} ${device} ${words} ${reports}${voice}`;
+  return `${services} ${device} ${words}${sophos} ${reports}${voice} ${CONNECTIONS_COPY.appTrafficDetails}`;
 }
 
 /** Below this content width the map stacks and draws no connectors. */
@@ -225,6 +232,7 @@ export function reachLinks(model: ReachModel): ReachLink[] {
     })),
     ...(model.model.kind === "hosted" ? [{ id: "prompts", direction: "out", tone: "hosted" } satisfies ReachLink] : []),
     ...(model.voice ? [{ id: "voice", direction: "out", tone: "hosted" } satisfies ReachLink] : []),
+    ...(model.sophosHost ? [{ id: "sophos", direction: "out", tone: "default" } as const] : []),
     ...model.referenceHosts.map((host): ReachLink => ({ id: `host:${host}`, direction: "out", tone: "default" })),
     ...(model.reportDestinations ?? []).map((name): ReachLink => ({ id: `report:${name}`, direction: "out", tone: "default" })),
   ];
@@ -398,7 +406,7 @@ function ReachRow({
   title: string;
   titleHint?: string;
   /** A second line, such as the documented default for a data location. */
-  detail?: string;
+  detail?: ReactNode;
   state?: ReactNode;
 }) {
   return (
@@ -408,6 +416,25 @@ function ReachRow({
       {state ?? <span />}
       {detail ? <span className="reach-row-detail">{detail}</span> : null}
     </li>
+  );
+}
+
+function NetworkCallsLink() {
+  const href = "https://openadminos.com/docs/trust-model/network-calls";
+  return (
+    <a
+      className="text-[var(--color-accent)] underline underline-offset-2"
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      onClick={(event) => {
+        if (!window.openAdminOS?.openExternal) return;
+        event.preventDefault();
+        void window.openAdminOS.openExternal(href);
+      }}
+    >
+      {CONNECTIONS_COPY.networkCallsLink}
+    </a>
   );
 }
 
@@ -470,9 +497,9 @@ function ReachMap({ model }: { model: ReachModel }) {
           <div className="reach-hub-note">{CONNECTIONS_COPY.map.deviceStays}</div>
         </div>
       </div>
-      <div className="reach-zone" data-zone="out" aria-hidden="true">
+      <div className="reach-zone" data-zone="out">
         <h3>{CONNECTIONS_COPY.map.leaves}</h3>
-        <div className="reach-group">
+        <div className="reach-group" aria-hidden="true">
           <h4>{model.organizationName ? CONNECTIONS_COPY.map.prompts : CONNECTIONS_COPY.map.promptsNoOrganization}</h4>
           <ul className="reach-rows">
             {hosted ? (
@@ -495,7 +522,7 @@ function ReachMap({ model }: { model: ReachModel }) {
           </ul>
         </div>
         {model.voice ? (
-          <div className="reach-group">
+          <div className="reach-group" aria-hidden="true">
             <h4>{CONNECTIONS_COPY.map.voice}</h4>
             <ul className="reach-rows">
               <ReachRow
@@ -507,7 +534,15 @@ function ReachMap({ model }: { model: ReachModel }) {
             </ul>
           </div>
         ) : null}
-        <div className="reach-group">
+        {model.sophosHost && (
+          <div className="reach-group" aria-hidden="true">
+            <h4>Sophos Central requests</h4>
+            <ul className="reach-rows">
+              <ReachRow linkId="sophos" mark={<ReferenceMark name="Sophos Central" />} title={model.sophosHost} />
+            </ul>
+          </div>
+        )}
+        <div className="reach-group" aria-hidden="true">
           <h4>{CONNECTIONS_COPY.map.questionWords}</h4>
           <ul className="reach-rows">
             {model.referenceHosts.length === 0 ? (
@@ -519,7 +554,7 @@ function ReachMap({ model }: { model: ReachModel }) {
             )}
           </ul>
         </div>
-        <div className="reach-group">
+        <div className="reach-group" aria-hidden="true">
           <h4>{CONNECTIONS_COPY.map.reports}</h4>
           <ul className="reach-rows" aria-busy={model.reportDestinationsState === "loading" || undefined}>
             {model.reportDestinations === null ? (
@@ -535,6 +570,15 @@ function ReachMap({ model }: { model: ReachModel }) {
                 <ReachRow key={name} linkId={`report:${name}`} mark={<ReferenceMark name={name} />} title={name} />
               ))
             )}
+          </ul>
+        </div>
+        <div className="reach-group">
+          <ul className="reach-rows">
+            <ReachRow
+              mark={<ReferenceMark name={CONNECTIONS_COPY.appTraffic} />}
+              title={CONNECTIONS_COPY.appTraffic}
+              detail={<>{CONNECTIONS_COPY.appTrafficDetails} <NetworkCallsLink /></>}
+            />
           </ul>
         </div>
       </div>
@@ -601,7 +645,8 @@ function MicrosoftServiceRows({
         {AVAILABLE_SERVICES.map((service) => {
           const status = serviceStatus(tenant, service.id);
           const parts = SERVICE_PARTS.filter((part) => part.service === service.id);
-          const missing = parts.filter((part) => !grantedPartIds.has(part.id));
+          const standardParts = parts.filter((part) => !part.optional);
+          const missing = standardParts.filter((part) => !grantedPartIds.has(part.id));
           const missingScopes = [
             ...new Set(missing.flatMap((part) => part.scopes.map((scope) => scope.name))),
           ].filter((name) => !grantedScopeSet(tenant).has(name));
@@ -651,7 +696,7 @@ function MicrosoftServiceRows({
               </div>
               <span className="conn-row-state">
                 <ReachState tone={serviceTone(status)}>
-                  {serviceStatusText(status, parts.length - missing.length, parts.length)}
+                  {serviceStatusText(status, standardParts.length - missing.length, standardParts.length)}
                 </ReachState>
               </span>
               <span className="conn-row-action">
@@ -929,7 +974,7 @@ function PublicReferences({ state }: { state: AppState }) {
   const { refresh } = useAppState();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const installed = (state.mcpServers ?? []).filter((server) => server.installed);
+  const installed = (state.mcpServers ?? []).filter((server) => server.kind !== "local").filter((server) => server.installed);
   const toolsOff = state.chatToolUse?.available === false;
   return (
     <section aria-labelledby="connections-references" className="mt-8">
@@ -1212,6 +1257,15 @@ function NoOrganization({ model, onConnect, onShowReferences }: { model: ReachMo
         <SectionHeading id="connections-leaves-now" title={CONNECTIONS_COPY.leavesNowHeading} />
         <ul className="conn-rows">
           <li className="conn-row">
+            <ReferenceMark name={CONNECTIONS_COPY.appTraffic} size="lg" />
+            <div className="min-w-0">
+              <div className="text-base font-medium text-[var(--color-text)]">{CONNECTIONS_COPY.appTraffic}</div>
+              <div className="text-sm text-[var(--color-text-muted)]">
+                {CONNECTIONS_COPY.appTrafficDetails} <NetworkCallsLink />
+              </div>
+            </div>
+          </li>
+          <li className="conn-row">
             {hosted && model.model.providerId ? <ProviderMark provider={model.model.providerId} size="lg" /> : hosted ? <ReferenceMark name={prompts.split(" ")[0] ?? ""} size="lg" /> : <ReferenceMark name="" size="lg" off />}
             <div className="min-w-0">
               <div className="text-base font-medium text-[var(--color-text)]">{CONNECTIONS_COPY.map.promptsNoOrganization}</div>
@@ -1283,7 +1337,7 @@ type ConnectionsView = "connections" | "organizations";
 
 /**
  * Connections: one page per organization. The reach map at the top shows
- * the services read into this device and everything that leaves it; the
+ * the services read into this device, destinations for Chat and runs, and app traffic. The
  * lists below are the same data, with the actions that change it. The
  * Organizations tab lists every organization and saved app registration on
  * this device. Replaces Settings, Tenants and Settings, Connectors.
@@ -1387,6 +1441,9 @@ export default function Connections() {
               <div role="tabpanel" id="connections-view-connections" aria-label={organization?.name ?? ORGANIZATION_COPY.noOrganization}>
                 {!organization ? (
                   <>
+                    {searchParams.get("connect") === "sophos" ? (
+                      <p role="status" className="mb-4 text-sm text-[var(--color-text-soft)]">Set up an organization before connecting Sophos Central.</p>
+                    ) : null}
                     {connectSplashtop ? (
                       <div role="status" className="mb-4 rounded-lg bg-[var(--color-info-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-text-soft)] ring-1 ring-[var(--color-border-soft)]">
                         {SPLASHTOP_COPY.needsMicrosoft365}
@@ -1405,6 +1462,12 @@ export default function Connections() {
                         <strong className="text-sm font-medium text-[var(--color-text)]">{CONNECTIONS_COPY.otherServicesHeading}</strong>
                         <span className="text-sm text-[var(--color-text-muted)]">{CONNECTIONS_COPY.otherServicesBody}</span>
                       </div>
+                      <SophosConnection
+                        key={organization.id}
+                        organizationId={organization.id}
+                        connection={state.sophosConnections?.find((entry) => entry.organizationId === organization.id)}
+                        focus={searchParams.get("connect") === "sophos"}
+                      />
                       <SplashtopServiceRow
                         organization={organization}
                         connection={splashtopConnection}

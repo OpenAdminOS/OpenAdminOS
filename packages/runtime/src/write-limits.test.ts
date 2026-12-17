@@ -67,6 +67,7 @@ describe("write plan limits", () => {
   ] as const) {
     it(`refuses broker ${label} overflow without accepting a plan`, async () => {
       const broker = createSandboxBroker({
+        allowWritePlan: true,
         agent: { slug: "limited-agent", mode: "write", ...(limits ? { writeLimits: limits } : {}) },
         ctx: {} as RunContext,
       });
@@ -87,7 +88,7 @@ describe("write plan limits", () => {
   });
 
   it("clears an earlier broker plan when a replacement exceeds limits", async () => {
-    const broker = createSandboxBroker({ agent: { slug: "limited-agent", mode: "write", writeLimits: { maxActions: 1 } }, ctx: {} as RunContext });
+    const broker = createSandboxBroker({ allowWritePlan: true, agent: { slug: "limited-agent", mode: "write", writeLimits: { maxActions: 1 } }, ctx: {} as RunContext });
     assert.equal((await broker.handle({ id: "first", method: "write.plan", params: plan(["graph-write"]) })).ok, true);
     assert.ok(broker.getWritePlan());
     assert.equal((await broker.handle({ id: "second", method: "write.plan", params: plan(["graph-write", "graph-write"]) })).ok, false);

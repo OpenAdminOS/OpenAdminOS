@@ -1,3 +1,4 @@
+import { PORTAL_IDS, PORTAL_NAMES } from "../device-control/portals.js";
 import type { McpServerAuth, McpServerSummary } from "@openadminos/agent-sdk";
 
 import type { BuiltinReference } from "./host.js";
@@ -222,7 +223,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
       get_recent_azure_updates: { filter: { param: "filter", fields: ["id", "baseId"], literal: "string" }, form: { kind: "slug" } },
     },
     queryHints: {
-      get_recent_m365_roadmaps: "Put a few title words in search, for example Intune or Microsoft Teams. filter takes only an OData expression such as products/any(p: p eq 'Microsoft Intune') or status eq 'Rolling out'; leave it out otherwise. To read past the records an earlier call listed, set skip to its offset plus the records it listed.",
+      get_recent_m365_roadmaps: "Put a few specific title words in search, for example Intune or Microsoft Teams. For a general Microsoft 365 roadmap question, omit search; M365 and Microsoft 365 name the whole roadmap. filter takes only an OData expression such as products/any(p: p eq 'Microsoft Intune') or status eq 'Rolling out'; leave it out otherwise. To read past the records an earlier call listed, set skip to its offset plus the records it listed.",
       get_recent_azure_updates: "Put a few title words in search, for example Retirement or Azure Monitor. filter takes only an OData expression such as tags/any(t: t eq 'Retirements'); leave it out otherwise. To read past the records an earlier call listed, set skip to its offset plus the records it listed.",
     },
     results: {
@@ -367,6 +368,36 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     ],
   },
 ];
+
+type LocalMcpSummary = Extract<McpServerSummary, { kind: "local" }>;
+
+export type LocalMcpCatalogEntry = Omit<LocalMcpSummary,
+  "availableOnThisDevice" | "blockedByIt" | "installed" | "enabled" | "tools"> & {
+  id: "windows" | "macos";
+};
+
+// Device control uses the in-process portal core. The per-OS helper slices add stdio.
+export const LOCAL_MCP_CATALOG: readonly LocalMcpCatalogEntry[] = ([
+  { id: "windows", name: "Windows MCP", platform: "win32" },
+  { id: "macos", name: "macOS MCP", platform: "darwin" },
+] as const).map(({ id, name, platform }) => ({
+  id, name, platform,
+  kind: "local",
+  publisher: "OpenAdminOS",
+  readOnly: false,
+  description: "Use a managed browser to work in approved Microsoft admin portals.",
+  pitch: "Portal control from this device",
+  useFor: "Use approved portal tools only when the admin asks to use the portal or no Graph route exists.",
+  auth: "portal-sign-in",
+  surfaces: { portal: "available", desktop: platform === "win32" ? "available" : "not in this build" },
+  portals: PORTAL_IDS.map((portal) => ({ id: portal, name: PORTAL_NAMES[portal] })),
+  confirmationRules: [
+    "Allow each portal before Chat takes control.",
+    "Confirm destructive clicks before they are sent.",
+    "Review and type the confirmation phrase before a held write is applied.",
+  ],
+  dataDestination: "The managed browser connects to the selected portal. With a hosted model, page text can go to that provider after your organization's redaction settings are applied.",
+}));
 
 export function mcpCatalogEntry(id: string): McpCatalogEntry | undefined {
   return MCP_CATALOG.find((entry) => entry.id === id);

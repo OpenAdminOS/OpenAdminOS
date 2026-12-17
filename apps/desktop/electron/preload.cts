@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 import type {
   HostPlatform,
+  LocalModelSnapshot,
+  LocalModelRuntime,
   OpenAdminOSApi,
   AgentCommunitySubmissionMetadata,
   ExportAuditLogInput,
@@ -10,6 +12,7 @@ import type {
   SaveTextFileArgs,
   SetAzureOpenAIProviderConfigInput,
   SupportBundleInput,
+  SupportIssuePreviewInput,
   SupportIssueSubmissionInput,
   StartRunOptions,
   UpdateChannel,
@@ -24,6 +27,8 @@ const activeIntuneChatStreamIds = new Set<string>();
 const activeMultiTenantChatStreamIds = new Set<string>();
 
 function detectPlatform(): HostPlatform {
+  if (process.argv.includes("--openadminos-device-control-capture")) return "windows";
+  if (process.argv.includes("--openadminos-mac-device-control-capture")) return "macos";
   const userAgent = navigator.userAgent.toLowerCase();
   if (userAgent.includes("mac os")) return "macos";
   if (userAgent.includes("windows")) return "windows";
@@ -31,8 +36,17 @@ function detectPlatform(): HostPlatform {
   return "unknown";
 }
 
+function chatDateTimeArgument(name: string): string | undefined {
+  const prefix = `--openadminos-chat-${name}=`;
+  return process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length);
+}
+
 const api: OpenAdminOSApi = {
   platform,
+  chatDateTimeLocale: {
+    locale: chatDateTimeArgument("locale"),
+    timeZone: chatDateTimeArgument("time-zone"),
+  },
   setAppearance: (theme) => ipcRenderer.invoke("openadminos:set-appearance", theme),
   getCompanionSnapshot: () =>
     ipcRenderer.invoke("openadminos:get-companion-snapshot"),
@@ -47,6 +61,8 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-release-diagnostics"),
   exportSupportBundle: (input: SupportBundleInput) =>
     ipcRenderer.invoke("openadminos:export-support-bundle", input),
+  previewSupportIssue: (input: SupportIssuePreviewInput) =>
+    ipcRenderer.invoke("openadminos:preview-support-issue", input),
   submitSupportIssue: (input: SupportIssueSubmissionInput) =>
     ipcRenderer.invoke("openadminos:submit-support-issue", input),
   writeClipboardText: (text: string) =>
@@ -68,6 +84,8 @@ const api: OpenAdminOSApi = {
   refreshRegistry: () => ipcRenderer.invoke("openadminos:refresh-registry"),
   setRegistrySource: (url: string, options?: { confirmExternalSource?: boolean }) =>
     ipcRenderer.invoke("openadminos:set-registry-source", url, options),
+  setAutomaticNetworkRequestsEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke("openadminos:set-automatic-network-requests-enabled", enabled),
   setRegistryInstallCountsEnabled: (enabled: boolean) =>
     ipcRenderer.invoke("openadminos:set-registry-install-counts-enabled", enabled),
   listProviders: () => ipcRenderer.invoke("openadminos:list-providers"),
@@ -78,6 +96,7 @@ const api: OpenAdminOSApi = {
   completeFirstRunScan: (options?: { microsoftStepPending?: boolean }) =>
     ipcRenderer.invoke("openadminos:complete-first-run-scan", options ? { microsoftStepPending: options.microsoftStepPending === true } : undefined),
   completeFirstRunMicrosoftStep: () => ipcRenderer.invoke("openadminos:complete-first-run-microsoft-step"),
+  saveFirstRunCheckpoint: (checkpoint: unknown) => ipcRenderer.invoke("openadminos:save-first-run-checkpoint", checkpoint),
   dismissSampleDataRemovedNotice: () => ipcRenderer.invoke("openadminos:dismiss-sample-data-removed-notice"),
   refreshProviders: () => ipcRenderer.invoke("openadminos:refresh-providers"),
   setActiveProviderAndModel: (providerId: ProviderId, model: string) =>
@@ -119,6 +138,21 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:send-intune-chat-message", input),
   previewIntuneChatSend: (input: { content: string }) =>
     ipcRenderer.invoke("openadminos:preview-intune-chat-send", input),
+  getProviderDestination: (providerId: ProviderId) =>
+    ipcRenderer.invoke("openadminos:get-provider-destination", providerId),
+  getLocalModelRecommendations: (refreshHardware?: boolean, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware, runtime),
+  startLocalModelAction: (ref: string, action: "download" | "measure", runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime),
+  cancelLocalModelAction: (ref: string, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:cancel-local-model-action", ref, runtime),
+  onLocalModelChange: (listener: (snapshot: LocalModelSnapshot) => void) => {
+    const handler = (_event: unknown, snapshot: LocalModelSnapshot) => listener(snapshot);
+    ipcRenderer.on("openadminos:local-model-change", handler);
+    return () => { ipcRenderer.removeListener("openadminos:local-model-change", handler); };
+  },
+  getModelFitContextWindow: (providerId: ProviderId, model: string) =>
+    ipcRenderer.invoke("openadminos:get-model-fit-context-window", providerId, model),
   streamIntuneChatMessage: (input, onEvent, options) => {
     const streamId = options?.streamId ?? crypto.randomUUID();
     let cleanedUp = false;
@@ -237,7 +271,16 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:list-multi-tenant-agent-batches"),
   getMultiTenantAgentBatch: (id: string) =>
     ipcRenderer.invoke("openadminos:get-multi-tenant-agent-batch", id),
-  nova: (input, onActivity) => {
+  nova: (input, onActivity, onAudio) => {
+    if (input.action === "speak" && onAudio) {
+      const streamId = crypto.randomUUID();
+      const handler = (_event: unknown, payload: { streamId: string; wav: Uint8Array; remainingText?: string }) => {
+        if (payload.streamId === streamId) onAudio(payload.wav, payload.remainingText);
+      };
+      ipcRenderer.on("openadminos:nova-audio", handler);
+      return ipcRenderer.invoke("openadminos:nova", input, streamId)
+        .finally(() => ipcRenderer.removeListener("openadminos:nova-audio", handler));
+    }
     if (!onActivity || input.action !== "answer") return ipcRenderer.invoke("openadminos:nova", input);
     const streamId = crypto.randomUUID();
     const handler = (_event: unknown, payload: { streamId: string; activity: import("@openadminos/agent-sdk").NovaActivity }) => {
@@ -247,12 +290,16 @@ const api: OpenAdminOSApi = {
     return ipcRenderer.invoke("openadminos:nova", input, streamId)
       .finally(() => ipcRenderer.removeListener("openadminos:nova-activity", handler));
   },
+  novaScreen: request => ipcRenderer.invoke("openadminos:nova-screen", request),
+  novaWindow: (action, conversation) => ipcRenderer.invoke("openadminos:nova-window", action, conversation),
   novaProfile: (request) => ipcRenderer.invoke("openadminos:nova-profile", request),
   novaRecords: (request) => ipcRenderer.invoke("openadminos:nova-records", request),
   startGraphCachePreload: (options) => ipcRenderer.invoke("openadminos:start-graph-cache-preload", options),
   cancelGraphCachePreload: (tenantId) => ipcRenderer.invoke("openadminos:cancel-graph-cache-preload", tenantId),
   refreshGraphCache: (options) =>
     ipcRenderer.invoke("openadminos:refresh-graph-cache", options),
+  readGraphCacheRow: (input) => ipcRenderer.invoke("openadminos:read-graph-cache-row", input),
+  browseGraphCache: (input) => ipcRenderer.invoke("openadminos:browse-graph-cache", input),
   getGraphCacheStatus: (tenantId?: string) =>
     ipcRenderer.invoke("openadminos:get-graph-cache-status", tenantId),
   getDriftTimeline: (input) =>
@@ -281,12 +328,6 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:start-baseline-rollback", input),
   getFleetDriftStatus: (input) =>
     ipcRenderer.invoke("openadminos:get-fleet-drift-status", input),
-  getUsageTelemetryPreview: () =>
-    ipcRenderer.invoke("openadminos:get-usage-telemetry-preview"),
-  setUsageTelemetryEnabled: (enabled: boolean) =>
-    ipcRenderer.invoke("openadminos:set-usage-telemetry-enabled", enabled),
-  sendUsageTelemetryTest: () =>
-    ipcRenderer.invoke("openadminos:send-usage-telemetry-test"),
   getRetrievalStatus: () =>
     ipcRenderer.invoke("openadminos:get-retrieval-status"),
   refreshRetrievalIndex: () =>
@@ -302,16 +343,40 @@ const api: OpenAdminOSApi = {
   disableGateway: () => ipcRenderer.invoke("openadminos:disable-gateway"),
   pairGatewayClient: (input) =>
     ipcRenderer.invoke("openadminos:pair-gateway-client", input),
+  setGatewayClientDeviceControl: (clientId, enabled) => ipcRenderer.invoke("openadminos:set-gateway-client-device-control", clientId, enabled),
   revokeGatewayClient: (clientId: string) =>
     ipcRenderer.invoke("openadminos:revoke-gateway-client", clientId),
-  installMcpServer: (serverId: string) =>
-    ipcRenderer.invoke("openadminos:install-mcp-server", serverId),
+  installMcpServer: (serverId, acknowledged) =>
+    ipcRenderer.invoke("openadminos:install-mcp-server", serverId, acknowledged),
+  showDeviceControlConfirmation: () => ipcRenderer.invoke("openadminos:show-device-control-confirmation"),
+  listDeviceControlApprovals: () => ipcRenderer.invoke("openadminos:list-device-control-approvals"),
+  listDeviceControlClickConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-click-confirmations"),
+  listDeviceControlPermissionNotices: () => ipcRenderer.invoke("openadminos:list-device-control-permission-notices"),
+  openDeviceControlPermissionSettings: (permission) => ipcRenderer.invoke("openadminos:open-device-control-permission-settings", permission),
+  recheckDeviceControlPermissions: (id) => ipcRenderer.invoke("openadminos:recheck-device-control-permissions", id),
+  listDeviceControlCaptureConsents: () => ipcRenderer.invoke("openadminos:list-device-control-capture-consents"),
+  listDeviceControlActionConfirmations: () => ipcRenderer.invoke("openadminos:list-device-control-action-confirmations"),
+  listDeviceControlSessions: () => ipcRenderer.invoke("openadminos:list-device-control-sessions"),
+  stopDeviceControlSession: (id) => ipcRenderer.invoke("openadminos:stop-device-control-session", id),
+  getDeviceControlIntroSeen: () => ipcRenderer.invoke("openadminos:get-device-control-intro-seen"),
+  setDeviceControlIntroSeen: () => ipcRenderer.invoke("openadminos:set-device-control-intro-seen"),
+  onDeviceControlStateChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("openadminos:device-control-state-changed", handler);
+    return () => { ipcRenderer.removeListener("openadminos:device-control-state-changed", handler); };
+  },
   checkMcpServer: (serverId: string) =>
     ipcRenderer.invoke("openadminos:check-mcp-server", serverId),
   uninstallMcpServer: (serverId: string) =>
     ipcRenderer.invoke("openadminos:uninstall-mcp-server", serverId),
   setMcpServerEnabled: (serverId: string, enabled: boolean) =>
     ipcRenderer.invoke("openadminos:set-mcp-server-enabled", serverId, enabled),
+  listSophosTargets: (organizationId: string, search: string) =>
+    ipcRenderer.invoke("openadminos:list-sophos-targets", organizationId, search),
+  prepareSophosChange: (input: unknown) => ipcRenderer.invoke("openadminos:prepare-sophos-change", input),
+  connectSophos: (input: unknown) => ipcRenderer.invoke("openadminos:connect-sophos", input),
+  testSophos: (organizationId: string) => ipcRenderer.invoke("openadminos:test-sophos", organizationId),
+  disconnectSophos: (organizationId: string) => ipcRenderer.invoke("openadminos:disconnect-sophos", organizationId),
   connectSplashtop: (input: unknown) =>
     ipcRenderer.invoke("openadminos:connect-splashtop", input),
   testSplashtop: (organizationId: string) =>
@@ -340,6 +405,14 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:clear-intune-chat-history"),
   clearGraphCache: (tenantId?: string) =>
     ipcRenderer.invoke("openadminos:clear-graph-cache", tenantId),
+  getLocalResetInfo: () => ipcRenderer.invoke("openadminos:get-local-reset-info"),
+  resetOpenAdminOS: (confirmation: string) =>
+    ipcRenderer.invoke("openadminos:reset-openadminos", confirmation),
+  getLocalResetReport: () => ipcRenderer.invoke("openadminos:get-local-reset-report"),
+  dismissLocalResetReport: () => ipcRenderer.invoke("openadminos:dismiss-local-reset-report"),
+  retryLocalReset: () => ipcRenderer.invoke("openadminos:retry-local-reset"),
+  showLocalResetDataFolder: () => ipcRenderer.invoke("openadminos:show-local-reset-data-folder"),
+  quitAfterIncompleteReset: () => ipcRenderer.invoke("openadminos:quit-after-incomplete-reset"),
   getRunHistoryRetentionSettings: () =>
     ipcRenderer.invoke("openadminos:get-run-history-retention-settings"),
   setRunHistoryRetentionSettings: (input) =>
@@ -360,6 +433,7 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-chat-investigation-settings"),
   setChatInvestigationMode: (mode) =>
     ipcRenderer.invoke("openadminos:set-chat-investigation-mode", mode),
+  setRedaction: (input) => ipcRenderer.invoke("openadminos:set-redaction", input),
   getSelfTrainingSettings: () =>
     ipcRenderer.invoke("openadminos:get-self-training-settings"),
   setSelfTrainingEnabled: (enabled: boolean) =>
@@ -535,6 +609,14 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:remove-saved-app-registration", clientId, directoryTenantId),
   getAgentManifest: (slug: string) =>
     ipcRenderer.invoke("openadminos:get-agent-manifest", slug),
+  searchDirectory: (slug, field, tenantId, query, ids) =>
+    ipcRenderer.invoke("openadminos:directory-search", slug, field, tenantId, query, ids),
+  grantDirectoryAccess: (slug, field, tenantId) =>
+    ipcRenderer.invoke("openadminos:directory-consent", slug, field, tenantId),
+  precheckAgent: (slug, tenantId, settings) =>
+    ipcRenderer.invoke("openadminos:agent-settings-precheck", slug, tenantId, settings),
+  suggestAgentSettings: (slug, tenantId, settings) =>
+    ipcRenderer.invoke("openadminos:agent-settings-suggest", slug, tenantId, settings),
   updateAgentSettings: (slug: string, values: Record<string, unknown>) =>
     ipcRenderer.invoke("openadminos:update-agent-settings", slug, values),
   updateAgentSchedule: (slug, schedule) =>

@@ -93,10 +93,16 @@ describe("policy parsing", () => {
         allowedPublicReferences: ["microsoft-learn"],
         appRegistration: { clientId: "AAAAAAAA-1111-2222-3333-444444444444", tenantId: "contoso.onmicrosoft.com", label: "Contoso IT" },
         skipFirstRunScan: true,
+        automaticNetworkRequests: "off",
+        registryInstallCounts: "on",
         novaVoiceModes: ["local"],
         novaInstructions: "Answer in short sentences.",
-        novaCapabilities: { webSearch: false, connectorSends: ["outlook"] },
+        novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
         novaMemory: "off",
+        novaScreen: "local",
+        windowsMcp: { portal: "read", portals: ["intune"], hostedCaptures: "ask" },
+        macosMcp: { desktop: "off", blockedApps: ["example"], hostedCaptures: "off" },
+        redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
       }),
     });
     assert.ok(policy);
@@ -108,10 +114,16 @@ describe("policy parsing", () => {
       allowedPublicReferences: ["microsoft-learn"],
       appRegistration: { clientId: "aaaaaaaa-1111-2222-3333-444444444444", tenantId: "contoso.onmicrosoft.com", label: "Contoso IT" },
       skipFirstRunScan: true,
+      automaticNetworkRequests: "off",
+      registryInstallCounts: "on",
       novaVoiceModes: ["local"],
       novaInstructions: "Answer in short sentences.",
-      novaCapabilities: { webSearch: false, connectorSends: ["outlook"] },
+      novaCapabilities: { webSearch: false, screenQuestions: false, connectorSends: ["outlook"] },
       novaMemory: "off",
+      novaScreen: "local",
+      windowsMcp: { portal: "read", portals: ["intune"], hostedCaptures: "ask" },
+      macosMcp: { desktop: "off", blockedApps: ["example"], hostedCaptures: "off" },
+      redaction: { forceOn: true, localModels: false, categories: { users: true, posture: false } },
     });
     // No lock list: every key the file sets is locked.
     assert.deepEqual(policy.locked, [...MANAGED_POLICY_SETTING_KEYS]);
@@ -119,6 +131,40 @@ describe("policy parsing", () => {
       { scope: "machine", path: MACHINE, found: true },
       { scope: "user", path: USER, found: false },
     ]);
+  });
+
+  it("uses only an explicit macOS browser element picks opt-in", async () => {
+    for (const [macosMcp, enabled, invalid] of [
+      [{ desktop: "read" }, false, false],
+      [{ browserElementPicks: false }, false, false],
+      [{ browserElementPicks: true }, true, false],
+      [{ browserElementPicks: "true" }, false, true],
+    ] as const) {
+      const policy = await load({ [MACHINE]: JSON.stringify({ macosMcp }) });
+      assert.equal(policy?.values.macosMcp?.browserElementPicks ?? false, enabled);
+      assert.equal(policy?.issues.length, invalid ? 1 : 0);
+      if (invalid) {
+        assert.equal(policy?.issues[0]?.key, "macosMcp");
+        assert.match(policy?.issues[0]?.message ?? "", /browserElementPicks.*must be true or false/);
+      }
+    }
+    const windows = await load({ [MACHINE]: '{"windowsMcp":{"browserElementPicks":true}}' });
+    assert.equal(windows?.values.windowsMcp?.browserElementPicks, undefined);
+    assert.equal(windows?.issues[0]?.key, "windowsMcp");
+    assert.equal(
+      windows?.issues[0]?.message,
+      '"windowsMcp" does not read "browserElementPicks". Use portal, desktop, blockedApps, hostedCaptures or portals.',
+    );
+  });
+
+  it("reports invalid privacy values and merges valid locks by file precedence", async () => {
+    const policy = await load({
+      [MACHINE]: '{"automaticNetworkRequests":"off","registryInstallCounts":false}',
+      [USER]: '{"automaticNetworkRequests":"on","registryInstallCounts":"off","lock":[]}',
+    });
+    assert.deepEqual(policy?.values, { automaticNetworkRequests: "off", registryInstallCounts: "off" });
+    assert.deepEqual(policy?.locked, ["automaticNetworkRequests"]);
+    assert.match(policy!.issues[0]!.message, /"registryInstallCounts" must be "on" or "off"/);
   });
 
   it("reports a Nova ability set twice and uses the more restrictive value, so a repeat cannot widen the policy", async () => {
@@ -314,4 +360,15 @@ describe("policy schema", () => {
     assert.deepEqual(schema.$defs.publicReferenceId!.enum, catalog.publicReferenceIds);
     assert.deepEqual(schema.$defs.settingKey!.enum, [...MANAGED_POLICY_SETTING_KEYS]);
   });
+});
+
+it("invalid hosted capture policy fails closed for both device controls", () => {
+  const parsed = parsePolicyFile("machine", MACHINE, JSON.stringify({
+    windowsMcp: { desktop: "read", hostedCaptures: true },
+    macosMcp: { hostedCaptures: "allow" },
+  }), catalog);
+  assert.deepEqual(parsed.values.windowsMcp, { desktop: "read", hostedCaptures: "off" });
+  assert.deepEqual(parsed.values.macosMcp, { hostedCaptures: "off" });
+  assert.equal(parsed.issues.length, 2);
+  assert.ok(parsed.issues.every(issue => issue.message.includes('must be "ask" or "off"')));
 });

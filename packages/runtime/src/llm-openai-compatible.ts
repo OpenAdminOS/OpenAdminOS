@@ -5,6 +5,7 @@ import type {
   LlmTokenUsage,
   RunLlmApi,
 } from "@openadminos/agent-sdk";
+import { describeModelServerCheckFailure, modelServerHttpFailure } from "./model-server-check-failure.js";
 
 /**
  * A local model server that speaks the OpenAI chat completions API
@@ -22,8 +23,8 @@ export interface OpenAiCompatibleServer {
   timeoutEnv: string;
   /** Thrown when a request has no model to use. */
   noModelMessage: string;
-  /** Probe detail when the server refuses the connection. */
-  notRunningDetail: string;
+  /** How to start the local server when it refuses the connection. */
+  startHint: string;
   /** Probe detail when the server runs but lists no usable model. */
   noModelsDetail: string;
   /** Probe detail for an HTTP status, when the server has its own copy for it. */
@@ -44,6 +45,32 @@ export interface OpenAiCompatibleServer {
    * requested id. Defaults to true.
    */
   streamNamesModel?: boolean;
+  /**
+   * The message for a request that failed because the prompt did not fit in
+   * the context the server loaded the model with, or undefined when the
+   * failure is something else. Called with the failed response's body, or
+   * the error a streamed or JSON answer carried.
+   */
+  contextOverflowMessage?: (failure: OpenAiCompatibleFailure) => Promise<string | undefined>;
+  /**
+   * Whether an `error` field that is a plain string fails the request.
+   * LM Studio 0.3.x sends its errors that way. Context overflow errors fail
+   * the request for either server. Defaults to false.
+   */
+  stringErrors?: boolean;
+  acceptsImages?: (endpoint: string, model: string) => Promise<boolean>;
+  /** Image support advertised in a server's required pre-send model list. */
+  listedModelAcceptsImages?: (entry: OpenAiCompatibleModel) => boolean;
+}
+
+export interface OpenAiCompatibleFailure {
+  endpoint: string;
+  model: string;
+  /** What the server said. */
+  detail: string;
+  /** The caller's token limit for the answer, when it set one. */
+  maxTokens?: number;
+  signal?: AbortSignal;
 }
 
 export interface OpenAiCompatibleModel {
@@ -56,6 +83,8 @@ export interface OpenAiCompatibleModel {
 }
 
 export interface OpenAiCompatibleProviderOptions {
+  /** Optional direct transport for image-bearing requests to the on-device server. */
+  imageFetch?: typeof fetch;
   endpoint?: string;
   /** Stops the request, for the first-launch scan timeout. */
   signal?: AbortSignal;
@@ -99,9 +128,8 @@ interface ChatResponse {
     completion_tokens?: number;
     total_tokens?: number;
   };
-  error?: {
-    message?: string;
-  };
+  /** An object in the OpenAI shape; older LM Studio releases send a string. */
+  error?: { message?: string; type?: string; code?: string; n_prompt_tokens?: number; n_ctx?: number } | string;
 }
 
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -130,11 +158,12 @@ export function createOpenAiCompatibleLlm(
     return new Error(`${name} not reachable at ${target}: ${describe(error)}`);
   };
 
-  const ensureListed = async (model: string, signal: AbortSignal, callerSignal: AbortSignal | undefined) => {
-    if (!server.unlistedModelMessage) return;
+  const readModelList = async (signal: AbortSignal, callerSignal: AbortSignal | undefined, imageCatalog = false) => {
     let response: Response;
     try {
-      response = await fetchLocal(modelsUrl, { signal });
+      response = imageCatalog && options.imageFetch
+        ? await options.imageFetch(modelsUrl, { signal, redirect: "error" })
+        : await fetchLocal(modelsUrl, { signal });
     } catch (error) {
       throw requestError(error, modelsUrl, callerSignal);
     }
@@ -149,20 +178,67 @@ export function createOpenAiCompatibleLlm(
     try {
       const payload = (await response.json()) as ModelsResponse;
       if (!Array.isArray(payload.data)) throw new TypeError("The model list is not an array.");
+      if (imageCatalog && payload.data.some((entry) => typeof entry?.id !== "string" || !entry.id.trim())) {
+        throw new TypeError("The model list has an unexpected shape.");
+      }
       data = payload.data;
     } catch (error) {
       // A stopped or timed-out read is that, not a missing model.
       if (error instanceof Error && error.name === "AbortError") throw requestError(error, modelsUrl, callerSignal);
       throw new Error(`${name} answered ${modelsUrl} with a model list OpenAdminOS could not read. Try again.`);
     }
-    if ((server.chatModelIds ?? allModelIds)(data).includes(model)) return;
-    throw new Error(server.unlistedModelMessage(model, data.find((entry) => entry.id === model)));
+    return data;
+  };
+
+  let listedImageModels: Set<string> | undefined;
+  let pendingImageModels: Promise<Set<string>> | undefined;
+  const getListedImageModels = (data: OpenAiCompatibleModel[]) =>
+    new Set((server.chatModelIds ?? allModelIds)(data.filter((entry) => server.listedModelAcceptsImages?.(entry))));
+  const ensureListed = async (model: string, images: boolean, signal: AbortSignal, callerSignal: AbortSignal | undefined) => {
+    if (!server.unlistedModelMessage) return;
+    const data = await readModelList(signal, callerSignal, images);
+    if (images && server.listedModelAcceptsImages) listedImageModels = getListedImageModels(data);
+    if (!(server.chatModelIds ?? allModelIds)(data).includes(model)) {
+      throw new Error(server.unlistedModelMessage(model, data.find((entry) => entry.id === model)));
+    }
+    if (images && listedImageModels && !listedImageModels.has(model)) {
+      throw new Error(`The selected ${name} model does not advertise image input. Select a model with vision support or remove the image.`);
+    }
+  };
+  const supportsImageInput = server.acceptsImages || server.listedModelAcceptsImages;
+
+  /** The server's own error for a prompt larger than the loaded context, if it is one. */
+  const contextOverflow = async (detail: string, model: string, opts: LlmOptions): Promise<Error | undefined> => {
+    if (!server.contextOverflowMessage) return undefined;
+    const message = await server.contextOverflowMessage({
+      endpoint,
+      model,
+      detail,
+      ...(typeof opts.maxTokens === "number" ? { maxTokens: opts.maxTokens } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    if (message === undefined) return undefined;
+    if (opts.signal?.aborted) return new Error(`${name} request stopped by user.`);
+    return new Error(message);
   };
 
   return {
     available: true,
     defaultModel,
     streamsIncrementally: true,
+    async acceptsImages(model = defaultModel) {
+      if (!model) return false;
+      if (!server.listedModelAcceptsImages) return (await server.acceptsImages?.(endpoint, model)) === true;
+      if (listedImageModels) return listedImageModels.has(model);
+      try {
+        const catalog = await (pendingImageModels ??= readModelList(AbortSignal.timeout(1500), undefined, true)
+          .then(getListedImageModels)
+          .finally(() => { pendingImageModels = undefined; }));
+        return (listedImageModels ??= catalog).has(model);
+      } catch {
+        return false;
+      }
+    },
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       const model = opts.model ?? defaultModel;
       if (!model) {
@@ -178,16 +254,18 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       }
 
+      const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
+      const send = images ? options.imageFetch ?? fetch : fetch;
       let response: Response;
       try {
-        await ensureListed(model, controller.signal, opts.signal);
+        await ensureListed(model, Boolean(images), controller.signal, opts.signal);
         try {
-          response = await fetch(url, {
+          response = await send(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(createChatRequestBody({ ...opts, model, stream: false })),
+            body: JSON.stringify(createChatRequestBody({ ...opts, images, model, stream: false })),
             signal: controller.signal,
-            redirect: modelServerRedirect(url),
+            redirect: images ? "error" : modelServerRedirect(url),
           });
         } catch (error) {
           throw requestError(error, url, opts.signal);
@@ -200,11 +278,13 @@ export function createOpenAiCompatibleLlm(
       if (isRefusedRedirect(response, url)) throw new Error(redirectRefusedDetail(name, url));
       if (!response.ok) {
         const detail = await response.text().catch(() => "");
-        throw new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
+        throw (await contextOverflow(detail, model, opts)) ??
+          new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
       }
       const payload = (await response.json()) as ChatResponse;
-      if (payload.error?.message) {
-        throw new Error(`${name} error: ${payload.error.message}`);
+      const payloadError = errorMessage(payload, server.stringErrors ?? false);
+      if (payloadError) {
+        throw (await contextOverflow(payloadError, model, opts)) ?? new Error(`${name} error: ${payloadError}`);
       }
       const text = payload.choices?.[0]?.message?.content;
       if (!text) {
@@ -232,16 +312,18 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       }
 
+      const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
+      const send = images ? options.imageFetch ?? fetch : fetch;
       let response: Response;
       try {
-        await ensureListed(model, controller.signal, opts.signal);
+        await ensureListed(model, Boolean(images), controller.signal, opts.signal);
         try {
-          response = await fetch(url, {
+          response = await send(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(createChatRequestBody({ ...opts, model, stream: true })),
+            body: JSON.stringify(createChatRequestBody({ ...opts, images, model, stream: true })),
             signal: controller.signal,
-            redirect: modelServerRedirect(url),
+            redirect: images ? "error" : modelServerRedirect(url),
           });
         } catch (error) {
           throw requestError(error, url, opts.signal);
@@ -257,13 +339,27 @@ export function createOpenAiCompatibleLlm(
         opts.signal?.removeEventListener("abort", abortFromCaller);
         if (isRefusedRedirect(response, url)) throw new Error(redirectRefusedDetail(name, url));
         const detail = await response.text().catch(() => "");
-        throw new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
+        throw (await contextOverflow(detail, model, opts)) ??
+          new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
       }
 
       if (!response.body) {
         clearTimeout(timer);
         opts.signal?.removeEventListener("abort", abortFromCaller);
         throw new Error(`${name} response had no body to stream.`);
+      }
+
+      // A server can return a regular JSON error even when streaming was requested.
+      if (response.headers.get("content-type")?.includes("application/json")) {
+        try {
+          const payload = (await response.json()) as ChatResponse;
+          const detail = errorMessage(payload, server.stringErrors ?? false);
+          if (detail) throw (await contextOverflow(detail, model, opts)) ?? new Error(`${name} error: ${detail}`);
+          throw new Error(`${name} returned JSON without a stream. Try again.`);
+        } finally {
+          clearTimeout(timer);
+          opts.signal?.removeEventListener("abort", abortFromCaller);
+        }
       }
 
       const reader = response.body.getReader();
@@ -302,8 +398,9 @@ export function createOpenAiCompatibleLlm(
             } catch {
               continue;
             }
-            if (payload.error?.message) {
-              throw new Error(`${name} error: ${payload.error.message}`);
+            const payloadError = errorMessage(payload, server.stringErrors ?? false);
+            if (payloadError) {
+              throw (await contextOverflow(payloadError, model, opts)) ?? new Error(`${name} error: ${payloadError}`);
             }
             if (streamNamesModel && typeof payload.model === "string" && payload.model.length > 0) {
               actualModel = payload.model;
@@ -344,16 +441,24 @@ export async function probeOpenAiCompatibleLlm(
   options: OpenAiCompatibleProviderOptions = {},
 ): Promise<OpenAiCompatibleProbeResult> {
   const { name } = server;
-  const endpoint = resolveOpenAiCompatibleEndpoint(server, options.endpoint);
+  const endpointSetting = options.endpoint === undefined && process.env[server.endpointEnv] !== undefined
+    ? server.endpointEnv
+    : undefined;
+  const resolvedEndpoint = resolveOpenAiCompatibleEndpoint(server, options.endpoint);
+  const endpoint = options.endpoint === undefined ? resolvedEndpoint.replace(/\/$/, "") : resolvedEndpoint;
   const endpointTrust = classifyOpenAiCompatibleEndpoint(name, endpoint);
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  options.signal?.addEventListener("abort", () => controller.abort(), { once: true });
+  const abortFromCaller = () => controller.abort();
+  options.signal?.addEventListener("abort", abortFromCaller, { once: true });
+  if (options.signal?.aborted) abortFromCaller();
   const url = `${endpoint.replace(/\/$/, "")}/models`;
 
+  let httpStatus: number | undefined;
   try {
     const response = await fetchLocal(url, { signal: controller.signal });
+    httpStatus = response.status;
     if (isRefusedRedirect(response, url)) {
       return { ready: false, endpoint, isLocal: endpointTrust.isLocal, models: [], status: "error", detail: redirectRefusedDetail(name, url) };
     }
@@ -364,16 +469,17 @@ export async function probeOpenAiCompatibleLlm(
         isLocal: endpointTrust.isLocal,
         models: [],
         status: "error",
-        detail:
-          server.httpStatusDetail?.(response.status) ??
-          `${name} responded with HTTP ${response.status}.`,
+        detail: modelServerHttpFailure(name, endpoint, response.status, {
+          isLocal: endpointTrust.isLocal,
+          recovery: server.httpStatusDetail?.(response.status),
+        }),
       };
     }
     const payload = (await response.json()) as ModelsResponse;
-    if (payload.data !== undefined && !Array.isArray(payload.data)) {
-      throw new TypeError("The model list is not an array.");
+    if (!Array.isArray(payload?.data) || payload.data.some((model) => typeof model?.id !== "string" || !model.id.trim())) {
+      throw new TypeError("The model list has an unexpected shape.");
     }
-    const models = (server.chatModelIds ?? allModelIds)(payload.data ?? []);
+    const models = (server.chatModelIds ?? allModelIds)(payload.data);
     return {
       ready: true,
       endpoint,
@@ -387,31 +493,25 @@ export async function probeOpenAiCompatibleLlm(
           : server.noModelsDetail,
     };
   } catch (error) {
-    // Only a refused connection means the server is not running. A timeout,
-    // a stopped check or an unreadable response is a failed check.
-    if (isConnectionRefused(error)) {
-      return {
-        ready: false,
-        endpoint,
-        isLocal: endpointTrust.isLocal,
-        models: [],
-        status: "not-running",
-        detail: server.notRunningDetail,
-      };
-    }
-    const aborted = error instanceof Error && error.name === "AbortError";
+    const { notRunning, detail } = describeModelServerCheckFailure({
+      name,
+      endpoint,
+      endpointSetting,
+      defaultPort: new URL(server.defaultEndpoint).port,
+      isLocal: endpointTrust.isLocal,
+      startHint: server.startHint,
+    }, error, { httpStatus, stopped: options.signal?.aborted });
     return {
       ready: false,
       endpoint,
       isLocal: endpointTrust.isLocal,
       models: [],
-      status: "error",
-      detail: aborted
-        ? `${name} did not respond within ${timeoutMs}ms.`
-        : `${name} answered with a response OpenAdminOS could not read.`,
+      status: notRunning ? "not-running" : "error",
+      detail,
     };
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", abortFromCaller);
   }
 }
 
@@ -478,6 +578,18 @@ export function classifyOpenAiCompatibleEndpoint(
   };
 }
 
+function errorMessage(payload: ChatResponse, stringErrors: boolean): string | undefined {
+  const { error } = payload;
+  if (typeof error === "string") {
+    return (stringErrors && error.length > 0) || /exceed_context_size_error|exceeds the available context size|context size has been exceeded/i.test(error) ? error : undefined;
+  }
+  if (error?.type === "exceed_context_size_error" || error?.code === "exceed_context_size_error") {
+    const { message, type, code, n_prompt_tokens, n_ctx } = error;
+    return JSON.stringify({ type, code, n_prompt_tokens, n_ctx, message });
+  }
+  return error?.message || undefined;
+}
+
 function allModelIds(data: OpenAiCompatibleModel[]): string[] {
   return data
     .map((model) => model.id)
@@ -487,11 +599,18 @@ function allModelIds(data: OpenAiCompatibleModel[]): string[] {
 function createChatRequestBody(
   opts: LlmOptions & { model: string; stream: boolean },
 ): Record<string, unknown> {
-  const messages: { role: string; content: string }[] = [];
+  type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+  const messages: { role: string; content: string | ContentPart[] }[] = [];
   if (opts.system) {
     messages.push({ role: "system", content: opts.system });
   }
-  messages.push({ role: "user", content: opts.prompt });
+  const content: string | ContentPart[] = opts.images?.length ? [
+    { type: "text", text: opts.prompt },
+    ...opts.images.map((image): ContentPart => ({
+      type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.base64}` },
+    })),
+  ] : opts.prompt;
+  messages.push({ role: "user", content });
 
   const body: Record<string, unknown> = {
     model: opts.model,

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,12 +20,12 @@ function view(effective: Partial<EffectiveNovaProfile> = {}, rest: Partial<NovaP
       instructions: "",
       instructionsSource: "none",
       addendum: "",
-      capabilities: { webSearch: true, startAgents: true, navigation: true },
+      capabilities: { webSearch: true, startAgents: true, navigation: true, screenQuestions: true },
       connectorSends: {},
       memoryEnabled: true,
       memoryPaused: false,
       shortcuts: [],
-      locked: { voiceMode: false, instructions: false, capabilities: { webSearch: false, startAgents: false, navigation: false }, connectorSends: false, memory: false },
+      locked: { voiceMode: false, instructions: false, capabilities: { webSearch: false, startAgents: false, navigation: false, screenQuestions: false }, connectorSends: false, memory: false },
       ...effective,
     },
     revisions: [],
@@ -36,14 +36,14 @@ function view(effective: Partial<EffectiveNovaProfile> = {}, rest: Partial<NovaP
 
 const slack = { descriptor: { id: "slack", name: "Slack" }, status: "connected", config: {} } as unknown as ConnectorSummary;
 
-function setup(initial: NovaProfileView, connectors: ConnectorSummary[] = []) {
+function setup(initial: NovaProfileView, connectors: ConnectorSummary[] = [], overrides: Parameters<typeof makeMockBridge>[0] = {}) {
   let current = initial;
   const novaProfile = vi.fn(async (request: Parameters<NonNullable<typeof window.openAdminOS>["novaProfile"]>[0]) => {
     if (request.action === "save" && request.patch.instructions !== undefined) current = view({ ...current.effective, instructions: request.patch.instructions, instructionsSource: "user" });
     if (request.action === "save" && request.patch.saveShortcut) current = view({ ...current.effective, shortcuts: [{ id: "s1", createdAt: "2026-11-12T08:00:00.000Z", ...request.patch.saveShortcut }] });
     return current;
   });
-  const bridge = makeMockBridge({ novaProfile, listConnectors: vi.fn(async () => connectors) }, createMockAppState({
+  const bridge = makeMockBridge({ novaProfile, listConnectors: vi.fn(async () => connectors), ...overrides }, createMockAppState({
     organizations: [{ id: "org-a", name: "Northwind", createdAt: "", connections: { microsoft365: { tenantId: "tenant-a" } } }],
     activeOrganizationId: "org-a",
   }));
@@ -52,6 +52,36 @@ function setup(initial: NovaProfileView, connectors: ConnectorSummary[] = []) {
 }
 
 describe("Settings, Nova", () => {
+  it("blocks a reserved shortcut and records the next valid combination", async () => {
+    const { novaProfile } = setup(view());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Record shortcut" }));
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("reserved for editing or system shortcuts");
+    expect(novaProfile).not.toHaveBeenCalledWith(expect.objectContaining({ action: "save" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Press a key combination" }), { key: "F9", code: "F9", ctrlKey: true, altKey: true });
+    await waitFor(() => expect(novaProfile).toHaveBeenCalledWith({ action: "save", patch: { globalShortcut: "Control+Alt+F9" } }));
+  });
+
+  it("offers an opt-in picker shortcut on macOS and shows its policy reason", async () => {
+    const { novaProfile } = setup(view(), [], {
+      platform: "macos",
+      novaWindow: vi.fn(async action => action === "element-picker-shortcut-error"
+        ? "macOS desktop access is off because of IT policy. Ask IT to enable it before picking elements."
+        : undefined),
+    });
+    const button = await screen.findByRole("button", { name: "Turn on picker" });
+    expect(screen.getByText(/macOS desktop access is off because of IT policy/)).toBeVisible();
+    await userEvent.click(button);
+    expect(novaProfile).toHaveBeenCalledWith({ action: "save", patch: { elementPickerShortcut: "Control+Alt+Shift+Space" } });
+  });
+
+  it("hides the picker shortcut outside macOS", async () => {
+    setup(view({ elementPickerShortcut: "Control+Alt+Shift+Space" }), [], { platform: "windows" });
+    await screen.findByRole("button", { name: "Record shortcut" });
+    expect(screen.queryByText("Element picker shortcut")).not.toBeInTheDocument();
+  });
+
   it("saves standing instructions and refuses text over the limit", async () => {
     const { novaProfile } = setup(view());
     const user = userEvent.setup();
@@ -68,7 +98,7 @@ describe("Settings, Nova", () => {
   });
 
   it("shows instructions the IT department locked as read-only", async () => {
-    setup(view({ instructions: "IT text.", instructionsSource: "policy", locked: { voiceMode: true, instructions: true, capabilities: { webSearch: true, startAgents: false, navigation: false }, connectorSends: false, memory: false }, allowedVoiceModes: ["local"], voiceMode: "local" }));
+    setup(view({ instructions: "IT text.", instructionsSource: "policy", locked: { voiceMode: true, instructions: true, capabilities: { webSearch: true, startAgents: false, navigation: false, screenQuestions: false }, connectorSends: false, memory: false }, allowedVoiceModes: ["local"], voiceMode: "local" }));
     const box = await screen.findByLabelText("Nova standing instructions");
     expect(box).toHaveAttribute("readonly");
     expect(screen.queryByRole("button", { name: "Save instructions" })).not.toBeInTheDocument();
@@ -79,7 +109,7 @@ describe("Settings, Nova", () => {
   });
 
   it("shows organization instructions read-only while the IT department locks the instructions, and the profile limits", async () => {
-    setup(view({ instructions: "IT text.", instructionsSource: "policy", locked: { voiceMode: false, instructions: true, capabilities: { webSearch: false, startAgents: false, navigation: false }, connectorSends: false, memory: false } }));
+    setup(view({ instructions: "IT text.", instructionsSource: "policy", locked: { voiceMode: false, instructions: true, capabilities: { webSearch: false, startAgents: false, navigation: false, screenQuestions: false }, connectorSends: false, memory: false } }));
     const addendum = await screen.findByLabelText(/^Nova instructions for /);
     expect(addendum).toHaveAttribute("readonly");
     expect(screen.queryByRole("button", { name: /^Save for / })).not.toBeInTheDocument();
@@ -183,7 +213,7 @@ describe("Settings, Nova, notes and follow-ups", () => {
   });
 
   it("disables the notes switch when the IT policy turns notes off", async () => {
-    setupRecords({ notes: [], followUps: [] }, view({ memoryEnabled: false, locked: { voiceMode: false, instructions: false, capabilities: { webSearch: false, startAgents: false, navigation: false }, connectorSends: false, memory: true } }));
+    setupRecords({ notes: [], followUps: [] }, view({ memoryEnabled: false, locked: { voiceMode: false, instructions: false, capabilities: { webSearch: false, startAgents: false, navigation: false, screenQuestions: false }, connectorSends: false, memory: true } }));
     expect(await screen.findByRole("switch", { name: /Use notes/ })).toBeDisabled();
     expect(screen.getByText(/Your IT department turned Nova notes off/)).toBeInTheDocument();
   });
@@ -380,7 +410,7 @@ describe("Settings, Nova, kept current", () => {
 
   it("keeps unsaved instructions when another switch is saved", async () => {
     const novaProfile = vi.fn(async (request: Parameters<NonNullable<typeof window.openAdminOS>["novaProfile"]>[0]) =>
-      request.action === "save" ? view({ capabilities: { webSearch: true, startAgents: false, navigation: true } }) : view());
+      request.action === "save" ? view({ capabilities: { webSearch: true, startAgents: false, navigation: true, screenQuestions: true } }) : view());
     const bridge = makeMockBridge({ novaProfile, listConnectors: vi.fn(async () => []) }, organizations());
     renderWithAppState(<NovaSettingsSection />, { bridge });
     const user = userEvent.setup();

@@ -1,3 +1,4 @@
+import { REDACTION_CATEGORIES, type RedactionCategory } from "@openadminos/agent-sdk";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -8,6 +9,7 @@ import {
   MANAGED_POLICY_SETTING_KEYS,
   MANAGED_POLICY_VERSION,
   type ManagedNovaCapabilities,
+  type ManagedDeviceControlPolicy,
   type ManagedPolicyAppRegistration,
   type ManagedPolicyIssue,
   type ManagedPolicyScope,
@@ -17,6 +19,8 @@ import {
   type NovaVoiceMode,
   type ProviderId,
 } from "@openadminos/agent-sdk";
+
+import { PORTAL_IDS } from "./device-control/portals.js";
 
 /**
  * Reads the IT policy file (managed configuration) from its documented
@@ -36,7 +40,7 @@ const DIRECTORY_PATTERN = /^[0-9a-zA-Z.-]{1,100}$/;
 /** The longest standing instructions for Nova, the same limit as in the app. */
 export const NOVA_INSTRUCTIONS_MAX_LENGTH = 4000;
 const NOVA_VOICE_MODES: readonly NovaVoiceMode[] = ["local", "openai"];
-const NOVA_CAPABILITY_FIELDS = ["webSearch", "connectorSends", "startAgents", "navigation"] as const;
+const NOVA_CAPABILITY_FIELDS = ["webSearch", "connectorSends", "startAgents", "navigation", "screenQuestions"] as const;
 const CONNECTOR_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export interface ManagedPolicyPath {
@@ -412,6 +416,15 @@ export function parsePolicyFile(
         result.values.skipFirstRunScan = node.value;
         result.keys.push(key);
         break;
+      case "automaticNetworkRequests":
+      case "registryInstallCounts":
+        if (node.kind !== "string" || (node.value !== "on" && node.value !== "off")) {
+          issue(`"${key}" must be "on" or "off". It is not applied.`, node, key);
+          break;
+        }
+        result.values[key] = node.value;
+        result.keys.push(key);
+        break;
       case "novaVoiceModes": {
         if (node.kind !== "array") {
           issue(`"novaVoiceModes" must be a list in [ ] such as ["local"], not ${kindName(node)}. It is not applied.`, node, key);
@@ -451,6 +464,44 @@ export function parsePolicyFile(
         }
         break;
       }
+      case "redaction": {
+        if (node.kind !== "object") {
+          issue('"redaction" must be an object.', node, key);
+          break;
+        }
+        const value: NonNullable<ManagedPolicyValues["redaction"]> = {};
+        for (const property of node.entries) {
+          const { key: name, value: entry } = property;
+          if (name === "forceOn" && entry.kind === "boolean" && entry.value) value.forceOn = true;
+          else if (name === "localModels" && entry.kind === "boolean") value.localModels = entry.value;
+          else if (name === "categories" && entry.kind === "object") {
+            value.categories = {};
+            for (const category of entry.entries) {
+              if (REDACTION_CATEGORIES.includes(category.key as RedactionCategory) && category.value.kind === "boolean") {
+                value.categories[category.key as RedactionCategory] = category.value.value;
+              } else issue("Redaction category settings must name a supported category and be true or false.", category.value, key);
+            }
+          } else issue('Use "forceOn" with true, "localModels" with true or false, or "categories" with category switches.', entry, key);
+        }
+        result.values.redaction = value;
+        result.keys.push(key);
+        break;
+      }
+      case "windowsMcp":
+      case "macosMcp": {
+        const value = parseDeviceControlPolicy(node, (message, position) => issue(message, position, key), key);
+        result.values[key] = value;
+        result.keys.push(key);
+        break;
+      }
+      case "novaScreen":
+        if (node.kind === "string" && (node.value === "off" || node.value === "local" || node.value === "any")) {
+          result.values.novaScreen = node.value;
+          result.keys.push(key);
+        } else {
+          issue('"novaScreen" must be "off", "local" or "any".', node, key);
+        }
+        break;
       case "novaMemory":
         if (node.kind !== "string" || node.value !== "off") {
           issue(`"novaMemory" can only be "off", which turns Nova's notes off. It is not applied.`, node, key);
@@ -589,6 +640,68 @@ function parseRegistration(
 // ---------------------------------------------------------------------------
 // Both files merged: the machine file wins, key by key.
 // ---------------------------------------------------------------------------
+
+function parseDeviceControlPolicy(
+  node: JsonNode,
+  issue: (message: string, position: JsonPosition) => void,
+  key: "windowsMcp" | "macosMcp",
+): ManagedDeviceControlPolicy {
+  if (node.kind !== "object") {
+    issue(`"${key}" must be an object. Portal and desktop control are off until this is corrected.`, node);
+    return { portal: "off", desktop: "off" };
+  }
+  const policy: ManagedDeviceControlPolicy = {};
+  let invalidApps = false;
+  for (const { key: field, keyPosition, value } of node.entries) {
+    if (field === "portal" || field === "desktop") {
+      if (value.kind === "string" && (value.value === "off" || value.value === "read" || value.value === "write")) {
+        policy[field] = value.value;
+      } else {
+        issue(`"${key}.${field}" must be "off", "read" or "write". This surface is off until corrected.`, value);
+        policy[field] = "off";
+      }
+    } else if (field === "hostedCaptures") {
+      if (value.kind === "string" && (value.value === "ask" || value.value === "off")) {
+        policy.hostedCaptures = value.value;
+      } else {
+        issue(`"${key}.hostedCaptures" must be "ask" or "off". Hosted captures are off until corrected.`, value);
+        policy.hostedCaptures = "off";
+      }
+    } else if (key === "macosMcp" && field === "browserElementPicks") {
+      if (value.kind === "boolean") {
+        policy.browserElementPicks = value.value;
+      } else {
+        issue('"macosMcp.browserElementPicks" must be true or false. Browser element picks are off until corrected.', value);
+        policy.browserElementPicks = false;
+      }
+    } else if (field === "portals" || field === "blockedApps") {
+      const entries: string[] = [];
+      let valid = value.kind === "array";
+      if (value.kind === "array") {
+        for (const item of value.items) {
+          if (item.kind === "string" && item.value.trim() && item.value.length <= 256 &&
+              (field !== "portals" || PORTAL_IDS.some((id) => id === item.value))) {
+            entries.push(item.value);
+          } else {
+            issue(`"${key}.${field}" has an invalid entry. Use ${field === "portals" ? PORTAL_IDS.join(", ") : "nonempty app identifiers"}.`, item);
+            valid = false;
+          }
+        }
+      } else {
+        issue(`"${key}.${field}" must be an array of strings.`, value);
+      }
+      policy[field] = field === "portals" || valid ? [...new Set(entries)] : [];
+      if (field === "blockedApps" && !valid) invalidApps = true;
+    } else {
+      const fields = key === "macosMcp"
+        ? "portal, desktop, blockedApps, hostedCaptures, portals or browserElementPicks"
+        : "portal, desktop, blockedApps, hostedCaptures or portals";
+      issue(`"${key}" does not read "${field}". Use ${fields}.`, keyPosition);
+    }
+  }
+  if (invalidApps) policy.desktop = "off";
+  return policy;
+}
 
 export interface ManagedPolicyFileRead {
   scope: ManagedPolicyScope;

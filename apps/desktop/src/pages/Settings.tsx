@@ -1,3 +1,4 @@
+import { activeOrganizationOf, REDACTION_CATEGORIES, REDACTION_EXAMPLES, type RedactionSettingChange, OLLAMA_CLOUD_NAME, isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
 import { ProviderLogo } from "../components/ProviderLogo";
 import { THEMES, useAppearance } from "../styles/appearance";
 import { useAnswerFont } from "../styles/answer-font";
@@ -66,13 +67,20 @@ import {
   type TrustState,
   type UpdateChannelSettings,
   type UpdateState,
-  type UsageTelemetryPayload,
 } from "../shared/openAdminOS";
 import { UPDATE_UNAVAILABLE_DETAIL, isNightlyVersion } from "../shared/update-channel";
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../shared/gateway-copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { isProviderImplemented } from "../shared/providers";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus, type ProviderDisplayStatus } from "../shared/provider-status";
+import { providerInstallGuideUrl } from "../shared/providers";
 import { detectedHostedProviders } from "../shared/provider-detection";
+import {
+  OFFICIAL_REGISTRY_SOURCE,
+  formatRegistrySource,
+  isOfficialRegistrySource,
+  normalizeRegistrySourceForComparison,
+} from "../shared/registry-source";
 import { DetectedHostedProviders } from "../components/provider-setup/DetectedHostedProviders";
 import { ManagedPolicyPanel, SetByItBadge } from "../components/ManagedPolicy";
 import { ScanAgainButton } from "../setup/FirstRunScan";
@@ -94,11 +102,13 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
+import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
+  type BadgeTone,
   Button as UiButton,
   KeyValue,
   SegmentedControl,
@@ -117,9 +127,6 @@ interface DriftRetentionDraft {
   neverPrune: boolean;
   keepDays: number;
 }
-
-const OFFICIAL_REGISTRY_SOURCE =
-  "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents";
 
 function settingsSectionIcon(section: SettingsSectionId) {
   switch (section) {
@@ -177,11 +184,12 @@ export default function Settings() {
   );
   const {
     state,
+    loading,
     setActiveProvider,
     setActiveModel,
     setRegistrySource,
+    setAutomaticNetworkRequestsEnabled,
     setRegistryInstallCountsEnabled,
-    setUsageTelemetryEnabled,
     refresh,
   } = useAppState();
   // An explicit refresh checks every provider in full, also right after the first-run scan.
@@ -228,6 +236,7 @@ export default function Settings() {
     setActiveSearchIndex(0);
   }, [settingsQuery]);
 
+  const showPolicyAnchor = location.hash === "#it-policy" && Boolean(state.managedPolicy);
   useEffect(() => {
     if (!SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) return;
     const root = scrollRootRef.current;
@@ -237,7 +246,8 @@ export default function Settings() {
     const applyScroll = () => {
       const heading = document.getElementById(`settings-heading-${sectionParam}`);
       if (!(heading instanceof HTMLElement)) return;
-      const sectionElement = heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
+      const policyAnchor = showPolicyAnchor ? document.getElementById("it-policy") : null;
+      const sectionElement = policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
       scrollWithinSettings(root, sectionElement);
       // Focus moves to the section once, and never away from a field the
       // admin is already using, such as the settings search.
@@ -247,7 +257,8 @@ export default function Settings() {
         document.activeElement instanceof HTMLElement &&
         document.activeElement !== document.body &&
         !root.contains(document.activeElement);
-      if (!focused && (deliberateSelectionRef.current || !elsewhere)) heading.focus({ preventScroll: true });
+      const focusTarget = policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
+      if (!focused && (deliberateSelectionRef.current || !elsewhere)) focusTarget.focus({ preventScroll: true });
       deliberateSelectionRef.current = false;
       focused = true;
     };
@@ -268,7 +279,7 @@ export default function Settings() {
       window.clearTimeout(stopObserving);
       resizeObserver?.disconnect();
     };
-  }, [sectionParam]);
+  }, [sectionParam, showPolicyAnchor]);
 
   useEffect(() => {
     const target = searchParams.get("target");
@@ -357,9 +368,9 @@ export default function Settings() {
   return (
     <>
       <PageHeader title="Settings" wide />
-      <div className="settings-page flex min-h-0 flex-1">
-        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 self-start flex-col gap-0.5 border-r border-[var(--color-border-soft)] px-3 py-5">
-          <div className="relative mb-3">
+      <div className="settings-page flex min-h-0 flex-1 max-sm:flex-col">
+        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 self-start flex-col gap-0.5 border-r border-[var(--color-border-soft)] px-3 py-5 max-sm:relative max-sm:grid max-sm:w-full max-sm:grid-cols-9 max-sm:border-r-0 max-sm:py-2">
+          <div className="relative mb-3 max-sm:col-span-9 max-sm:mb-1">
             <IconSearch
               size={13}
               aria-hidden="true"
@@ -442,14 +453,15 @@ export default function Settings() {
               key={s.id}
               onClick={() => selectSettingsTarget({ section: s.id })}
               aria-current={s.id === section ? "location" : undefined}
-              className={`flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium transition-colors ${
+              title={s.title}
+              className={`flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium transition-colors max-sm:justify-center max-sm:px-0 ${
                 s.id === section
                   ? "bg-[var(--color-active)] text-[var(--color-text)]"
                   : "text-[var(--color-text-soft)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]"
               }`}
             >
               <span className="inline-flex w-4 shrink-0 justify-center text-[var(--color-text-muted)]">{settingsSectionIcon(s.id)}</span>
-              {s.title}
+              <span className="max-sm:sr-only">{s.title}</span>
             </button>
           ))}
         </nav>
@@ -481,6 +493,7 @@ export default function Settings() {
                 providers={state.providers}
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
+                showLocalModels={!loading}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
@@ -510,11 +523,12 @@ export default function Settings() {
                 registrySource={state.registrySource}
                 registryRefreshError={state.registryRefreshError}
                 lastRegistryRefresh={state.lastRegistryRefresh}
+                automaticNetworkRequestsEnabled={state.automaticNetworkRequestsEnabled}
                 registryInstallCountsEnabled={state.registryInstallCountsEnabled}
-                usageTelemetryEnabled={state.usageTelemetryEnabled ?? false}
+                policy={state.managedPolicy}
+                onSetAutomaticNetworkRequestsEnabled={setAutomaticNetworkRequestsEnabled}
                 onSetRegistrySource={setRegistrySource}
                 onSetRegistryInstallCountsEnabled={setRegistryInstallCountsEnabled}
-                onSetUsageTelemetryEnabled={setUsageTelemetryEnabled}
               />
             </SettingsPageSection>
             <SettingsPageSection id="about" visible={visibleSectionIds.has("about")} query={settingsQuery}>
@@ -569,11 +583,36 @@ function SettingsPageSection({
   );
 }
 
+export function RunProviderSettings({ onSelection }: {
+  onSelection: (id: ProviderId, model?: string | null) => void;
+}) {
+  const { state, loading, setActiveProvider, setActiveModel, refresh } = useAppState();
+  return (
+    <ProvidersSection
+      policy={state.managedPolicy}
+      providers={state.providers}
+      activeProviderId={state.activeProviderId}
+      activeModelByProviderId={state.activeModelByProviderId}
+      showLocalModels={!loading}
+      onSetActiveProvider={async id => {
+        await setActiveProvider(id);
+        onSelection(id);
+      }}
+      onSetActiveModel={async (id, model) => {
+        await setActiveModel(id, model);
+        onSelection(id, model);
+      }}
+      onProviderConfigSaved={refresh}
+    />
+  );
+}
+
 function ProvidersSection({
   policy,
   providers,
   activeProviderId,
   activeModelByProviderId,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -582,6 +621,7 @@ function ProvidersSection({
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -590,6 +630,7 @@ function ProvidersSection({
   // made active without the user's click.
   const detected = detectedHostedProviders(providers, activeProviderId);
   const detectedIds = new Set(detected.map((provider) => provider.id));
+  const localModelProviders = providers.filter(isLocalModelProvider);
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
@@ -610,6 +651,8 @@ function ProvidersSection({
             provider={provider}
             activeProviderId={activeProviderId}
             activeModel={activeModelByProviderId?.[provider.id]}
+            localModelProviders={localModelProviders}
+            showLocalModels={showLocalModels}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -620,11 +663,29 @@ function ProvidersSection({
   );
 }
 
+const PROVIDER_STATUS_TONES: Record<ProviderDisplayStatus, BadgeTone> = {
+  ready: "success",
+  checking: "info",
+  "not-checked": "neutral",
+  "not-installed": "neutral",
+  "not-running": "neutral",
+  "signed-out": "danger",
+  "check-required": "warning",
+  "no-model": "neutral",
+  "not-configured": "neutral",
+  "could-not-check": "danger",
+  unavailable: "neutral",
+  "access-denied": "danger",
+  "unsupported-version": "danger",
+};
+
 function ProviderRow({
   policy,
   provider,
   activeProviderId,
   activeModel,
+  localModelProviders,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -633,6 +694,8 @@ function ProviderRow({
   provider: ProviderSummary;
   activeProviderId: ProviderId;
   activeModel: string | undefined;
+  localModelProviders: ProviderSummary[];
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -655,24 +718,10 @@ function ProviderRow({
     provider.status === "connected" ||
     (provider.status === "available" && !provider.cli)
   );
-  const cliLabel = provider.cli ? ({ ready: "Connected", "check-required": "Test required", "not-installed": "Not installed", "signed-out": "Signed out", "access-denied": "Access denied", "unsupported-version": "Update required", "request-failed": "Request failed" } as const)[provider.cli.state] : undefined;
   // A hosted provider names where its prompts go, like every other surface.
-  const kind = provider.isLocal ? "Local" : promptsGoTo(provider);
-  const status = testing
-    ? { label: "Checking", tone: "info" as const }
-    : !implemented
-      ? { label: "Coming soon", tone: "neutral" as const }
-      : provider.status === "connected"
-        ? { label: "Connected", tone: "success" as const }
-        : provider.status === "available"
-          ? provider.cli && provider.cli.state !== "ready"
-            ? { label: cliLabel ?? "Needs attention", tone: "warning" as const }
-            : { label: "Available", tone: "neutral" as const }
-          : provider.status === "error"
-            ? { label: cliLabel ?? "Error", tone: "danger" as const }
-            : provider.installed
-              ? { label: "Installed, not running", tone: "neutral" as const }
-              : { label: "Not installed", tone: "neutral" as const };
+  const modelProvider = providerForModel(provider, effectiveModel);
+  const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
+  const status = testing ? "checking" : providerDisplayStatus(provider);
 
   const handleTest = async () => {
     setTesting(true);
@@ -700,7 +749,7 @@ function ProviderRow({
           <div className="text-base font-medium text-[var(--color-text)]">{provider.name}</div>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]" title={provider.isLocal ? undefined : providerDataLocationDetail(provider)}>{kind}</p>
         </div>
-        <Badge tone={status.tone}>{status.label}</Badge>
+        <Badge tone={PROVIDER_STATUS_TONES[status]}>{PROVIDER_STATUS_LABELS[status]}</Badge>
         {providerLocked && isActive ? <SetByItBadge /> : null}
         <label className="inline-flex items-center gap-2 text-sm text-[var(--color-text-soft)]">
           <input
@@ -729,11 +778,14 @@ function ProviderRow({
           {expanded ? "Hide details" : "Details"}
         </UiButton>
       </div>
+      {provider.status === "connected" && provider.capabilityWarning ? (
+        <p className="px-5 pb-4 text-sm text-[var(--color-warning)]">{provider.capabilityWarning}</p>
+      ) : null}
       {expanded ? (
         <div className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-raised)]/30 px-5 py-4">
-          <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{provider.description}</p>
+          <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{modelProvider.name === OLLAMA_CLOUD_NAME ? `${promptsGoTo(modelProvider)}.` : provider.description}</p>
           {/* The check's own recovery: how to start an installed runtime, or why the check failed. */}
-          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error") ? (
+          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error" || (provider.status === "connected" && provider.detail.startsWith("Connected via "))) ? (
             <p className="mt-2 max-w-[720px] text-sm leading-5 text-[var(--color-text)]">{provider.detail}</p>
           ) : null}
           {provider.cli && implemented ? (
@@ -765,7 +817,7 @@ function ProviderRow({
                         await onSetActiveModel(provider.id, selected && isActive ? null : model);
                       })()}
                     >
-                      <span className="min-w-0 truncate">{providerModelLabel(provider, model)}</span>
+                      <span className="min-w-0 truncate">{providerModelLabel(provider, model)}{isRemoteBackedModel(provider, model) ? ` · ${OLLAMA_CLOUD_NAME}` : ""}</span>
                     </UiButton>
                   );
                 })}
@@ -808,6 +860,10 @@ function ProviderRow({
             <div className="mt-4"><AzureOpenAIConfigForm onSaved={onRefresh} /></div>
           ) : null}
         </div>
+      ) : null}
+      {showLocalModels && isLocalModelProvider(provider) ? (
+        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+          onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>
   );
@@ -967,8 +1023,8 @@ function AzureOpenAIConfigForm({ onSaved }: { onSaved: () => Promise<void> }) {
               </h3>
             </div>
             <p className="mt-1 max-w-[620px] text-sm leading-relaxed text-[var(--color-text-muted)]">
-              Your key is encrypted with the OS secure storage and never leaves
-              this device except to call your Azure endpoint.
+              The app encrypts your key with OS secure storage and sends it to
+              authenticate requests to your Azure endpoint.
             </p>
           </div>
           <Badge tone={hasStoredKey ? "success" : "warning"}>
@@ -1177,30 +1233,6 @@ function ProviderFact({ label, value }: { label: string; value: string }) {
   );
 }
 
-function providerInstallGuideUrl(providerId: ProviderId): string | undefined {
-  switch (providerId) {
-    case "ollama":
-      return "https://ollama.com/download";
-    case "apple-foundation":
-      return "https://support.apple.com/121115";
-    case "lm-studio":
-      return "https://lmstudio.ai";
-    case "lemonade":
-      return "https://lemonade-server.ai";
-    case "anthropic":
-      return "https://docs.anthropic.com/en/docs/claude-code/overview";
-    case "openai":
-      return "https://github.com/openai/codex";
-    case "copilot":
-      return "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli";
-    case "gemini":
-      return "https://geminicli.com/docs/get-started/authentication/";
-    case "azure-openai":
-      return "https://learn.microsoft.com/en-us/azure/ai-services/openai/";
-    default:
-      return undefined;
-  }
-}
 
 function ChatSettingsSectionV2() {
   const { state } = useAppState();
@@ -2092,6 +2124,7 @@ function GatewaySection({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deviceControlConfirmation, setDeviceControlConfirmation] = useState<string | null>(null);
   const [endpointCopied, setEndpointCopied] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<
     | { kind: "revoke"; clientId: string; clientName: string }
@@ -2220,6 +2253,21 @@ function GatewaySection({
           "No token was issued. Check the name, then try again.",
         ),
       );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const setDeviceControl = async (clientId: string, enabled: boolean) => {
+    const api = window.openAdminOS;
+    if (!api?.setGatewayClientDeviceControl || busyAction) return;
+    setBusyAction(`device-control:${clientId}`);
+    setError(null);
+    try {
+      setGatewayStatus(await api.setGatewayClientDeviceControl(clientId, enabled));
+      setDeviceControlConfirmation(null);
+    } catch (caught) {
+      setError(gatewayActionError("Device control access could not be changed", caught, "Check the pairing and try again."));
     } finally {
       setBusyAction(null);
     }
@@ -2382,9 +2430,7 @@ function GatewaySection({
               </div>
 
               <p className="mt-4 text-sm leading-5 text-[var(--color-text-muted)]">
-                Reads are scoped to the selected tenant. Every write is only a
-                proposal that requires typed confirmation in this app. Nothing an
-                external client sends can apply a change.
+                Reads use the selected tenant. Write proposals require typed confirmation in this app.
               </p>
 
               <div className="mt-5 flex justify-end">
@@ -2470,8 +2516,7 @@ function GatewaySection({
 
                 <p className="mt-4 text-sm leading-5 text-[var(--color-text-muted)]">
                   Reads are scoped to {boundTenant?.displayName ?? "the bound tenant"}.
-                  Every write is only a proposal that requires typed confirmation
-                  in this app. Nothing an external client sends can apply a change.
+                  Write proposals require typed confirmation in this app.
                 </p>
               </div>
 
@@ -2570,6 +2615,18 @@ function GatewaySection({
                             : `Paired ${formatDateTime(client.createdAt)}`}
                         </div>
                       </div>
+                      <Switch
+                        data-gateway-device-control
+                        className="w-auto! gap-2 py-1 [&>span>span]:text-xs"
+                        checked={client.deviceControl === true}
+                        label={`Device control: ${client.deviceControl ? "On" : "Off"}`}
+                        aria-label={`Device control for ${client.name}`}
+                        disabled={busyAction !== null || client.needsPairing || !window.openAdminOS?.setGatewayClientDeviceControl}
+                        onCheckedChange={enabled => {
+                          if (enabled) setDeviceControlConfirmation(client.id);
+                          else void setDeviceControl(client.id, false);
+                        }}
+                      />
                       <Button
                         type="button"
                         size="sm"
@@ -2586,6 +2643,15 @@ function GatewaySection({
                       >
                         {busyAction === `revoke:${client.id}` ? "Revoking…" : "Revoke"}
                       </Button>
+                      {deviceControlConfirmation === client.id ? (
+                        <div className="w-full space-y-3 rounded-lg bg-[var(--color-bg-raised)] p-3 text-sm text-[var(--color-text-soft)]">
+                          <p>{client.name} can ask to control portals and apps on this device. Each session needs your Allow in OpenAdminOS, and every action waits for your confirmation.</p>
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <Button size="sm" variant="ghost" disabled={busyAction !== null} onClick={() => setDeviceControlConfirmation(null)}>Cancel</Button>
+                            <Button size="sm" variant="primary" disabled={busyAction !== null} onClick={() => void setDeviceControl(client.id, true)}>Enable device control</Button>
+                          </div>
+                        </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
@@ -3763,29 +3829,127 @@ function AppearanceSection() {
   );
 }
 
+function PrivacySwitch({ name, enabled, disabled, locked, onChange }: {
+  name: string;
+  enabled: boolean;
+  disabled: boolean;
+  locked?: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {locked && <SetByItBadge />}
+      <div className="w-fit shrink-0">
+        <Switch
+          className="gap-3"
+          checked={enabled}
+          disabled={disabled || locked}
+          aria-label={name}
+          label={enabled ? "On" : "Off"}
+          onCheckedChange={onChange}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function RedactionSettingsSection() {
+  const { state, refresh } = useAppState();
+  const settings = state.redaction;
+  const organization = activeOrganizationOf(state);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  if (!settings) return null;
+
+  async function save(setting: RedactionSettingChange["setting"], value: boolean) {
+    if (!window.openAdminOS) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await window.openAdminOS.setRedaction({ setting, value, ...(organization ? { organizationId: organization.id } : {}) });
+      await refresh({ rethrow: true });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The redaction setting could not be saved. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="redaction-heading" className="mb-5 rounded-[10px] bg-[var(--color-surface)] p-4 ring-1 ring-[var(--color-border)]">
+      <h3 id="redaction-heading" className="font-medium">Redaction</h3>
+      <ul className="mt-2 list-disc space-y-1 pl-4 text-sm text-[var(--color-text-muted)]">
+        <li>OpenAdminOS finds sensitive values in known fields, the local cache, and common identifier formats.</li>
+        <li>Pseudonyms stay stable within a conversation or run.</li>
+        <li>OpenAdminOS restores real values in answers on this device.</li>
+        <li>A final check blocks sending if it finds a remaining value from an enabled category.</li>
+        <li>A name typed in free text can still be sent if it is missing from the cache and matches no pattern.</li>
+      </ul>
+      <div className="mt-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 text-sm">
+            <p className="font-medium">Redact for this organization</p>
+            <p className="text-[var(--color-warning)]">Turning this off sends real names, device names and identifiers to the hosted provider.</p>
+            {!organization && <p className="text-[var(--color-text-muted)]">Select an organization to change this setting.</p>}
+          </div>
+          <PrivacySwitch name="Redact for this organization" enabled={settings.enabled} disabled={saving || !organization}
+            locked={settings.locks.enabled} onChange={value => void save("enabled", value)} />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-medium">Also replace identifiers for local models</span>
+          <PrivacySwitch name="Also replace identifiers for local models" enabled={settings.localModels} disabled={saving}
+            locked={settings.locks.localModels} onChange={value => void save("localModels", value)} />
+        </div>
+        <h4 className="text-sm font-medium">What gets replaced</h4>
+        {REDACTION_CATEGORIES.map(category => {
+          const example = REDACTION_EXAMPLES[category];
+          return (
+            <div key={category} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-soft)] pt-3">
+              <div className="min-w-0 flex-1 text-sm">
+                <p className="font-medium">{example.label}</p>
+                <p className="break-all text-[var(--color-text-muted)]">
+                  <code>{String(example.before)}</code> → <code>{example.after}</code>
+                </p>
+                {category === "scripts" && <p className="text-[var(--color-text-muted)]">Script bodies in recognized fields are withheld with a hash and size.</p>}
+                {category === "posture" && <p className="text-[var(--color-text-muted)]">Only covered fields are withheld. The model cannot answer posture questions that depend on those fields when this is on.</p>}
+              </div>
+              <PrivacySwitch name={example.label} enabled={settings.categories[category]} disabled={saving}
+                locked={settings.locks.categories.includes(category)} onChange={value => void save(category, value)} />
+            </div>
+          );
+        })}
+        <p className="border-t border-[var(--color-border-soft)] pt-3 text-sm text-[var(--color-text-muted)]">Secrets are always removed from hosted model requests.</p>
+        {error && <p role="alert" className="text-sm text-[var(--color-warning)]">{error}</p>}
+      </div>
+    </section>
+  );
+}
+
 function PrivacySection({
   trust,
   registrySource,
   registryRefreshError,
   lastRegistryRefresh,
+  automaticNetworkRequestsEnabled,
   registryInstallCountsEnabled,
-  usageTelemetryEnabled,
+  policy,
+  onSetAutomaticNetworkRequestsEnabled,
   onSetRegistrySource,
   onSetRegistryInstallCountsEnabled,
-  onSetUsageTelemetryEnabled,
 }: {
   trust: TrustState;
   registrySource: string;
   registryRefreshError: string | null;
   lastRegistryRefresh: string | null;
+  automaticNetworkRequestsEnabled: boolean;
   registryInstallCountsEnabled: boolean;
-  usageTelemetryEnabled: boolean;
+  policy: ManagedPolicyStatus | undefined;
+  onSetAutomaticNetworkRequestsEnabled: (enabled: boolean) => Promise<void>;
   onSetRegistrySource: (
     url: string,
     options?: { confirmExternalSource?: boolean },
   ) => Promise<{ error: string | null; fromCache: boolean; cachedAt: string | null }>;
   onSetRegistryInstallCountsEnabled: (enabled: boolean) => Promise<void>;
-  onSetUsageTelemetryEnabled: (enabled: boolean) => Promise<void>;
 }) {
   const platform = window.openAdminOS?.platform ?? "unknown";
   const { settings: updateChannelSettings, loadError: updateChannelError } = useUpdateChannel();
@@ -3796,53 +3960,18 @@ function PrivacySection({
       ? "stable"
       : updateChannelSettings.channel
     : null;
-  const [savingInstallCounts, setSavingInstallCounts] = useState(false);
-  const [installCountsError, setInstallCountsError] = useState<string | null>(null);
+  const [privacySaving, setPrivacySaving] = useState(false);
+  const [privacyError, setPrivacyError] = useState<string | null>(null);
+  const [retrievalAutoInstall, setRetrievalAutoInstall] = useState<boolean | null>(null);
+  const networkLocked = policy?.locked.includes("automaticNetworkRequests") ?? false;
+  const countsLocked = policy?.locked.includes("registryInstallCounts") ?? false;
   const [registryModalOpen, setRegistryModalOpen] = useState(false);
-  const [telemetryPreview, setTelemetryPreview] = useState<{
-    enabled: boolean;
-    endpointConfigured: boolean;
-    payload: UsageTelemetryPayload;
-  } | null>(null);
-  const [telemetryPreviewLoading, setTelemetryPreviewLoading] = useState(true);
-  const [telemetrySaving, setTelemetrySaving] = useState(false);
-  const [telemetryTestSending, setTelemetryTestSending] = useState(false);
-  const [telemetryError, setTelemetryError] = useState<string | null>(null);
-  const [telemetryTestResult, setTelemetryTestResult] = useState<string | null>(null);
   const [retrievalStatus, setRetrievalStatus] = useState<RetrievalStatus | null>(null);
   const [retrievalLoading, setRetrievalLoading] = useState(true);
   const [retrievalRefreshing, setRetrievalRefreshing] = useState(false);
   const [retrievalInstalling, setRetrievalInstalling] = useState(false);
   const [retrievalError, setRetrievalError] = useState<string | null>(null);
   const isOfficialRegistry = isOfficialRegistrySource(registrySource);
-  const telemetryToggleAvailable = Boolean(
-    window.openAdminOS?.setUsageTelemetryEnabled,
-  );
-
-  const loadTelemetryPreview = useCallback(async () => {
-    const getPreview = window.openAdminOS?.getUsageTelemetryPreview;
-    setTelemetryPreviewLoading(true);
-    setTelemetryError(null);
-    if (!getPreview) {
-      setTelemetryPreview(null);
-      setTelemetryError("The exact telemetry preview is unavailable in this build.");
-      setTelemetryPreviewLoading(false);
-      return;
-    }
-
-    try {
-      setTelemetryPreview(await getPreview());
-    } catch (error) {
-      setTelemetryError(
-        error instanceof Error
-          ? error.message
-          : "The exact telemetry preview could not be loaded.",
-      );
-    } finally {
-      setTelemetryPreviewLoading(false);
-    }
-  }, []);
-
   const loadRetrievalStatus = useCallback(async () => {
     const getStatus = window.openAdminOS?.getRetrievalStatus;
     setRetrievalLoading(true);
@@ -3871,47 +4000,8 @@ function PrivacySection({
   }, []);
 
   useEffect(() => {
-    void loadTelemetryPreview();
-  }, [loadTelemetryPreview, usageTelemetryEnabled]);
-
-  useEffect(() => {
     void loadRetrievalStatus();
   }, [loadRetrievalStatus]);
-
-  const toggleUsageTelemetry = async () => {
-    setTelemetrySaving(true);
-    setTelemetryError(null);
-    setTelemetryTestResult(null);
-    try {
-      await onSetUsageTelemetryEnabled(!usageTelemetryEnabled);
-    } catch (error) {
-      setTelemetryError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTelemetrySaving(false);
-    }
-  };
-
-  const sendTelemetryTest = async () => {
-    const sendTest = window.openAdminOS?.sendUsageTelemetryTest;
-    if (!sendTest) {
-      setTelemetryTestResult("Test pings are unavailable in this build.");
-      return;
-    }
-
-    setTelemetryTestSending(true);
-    setTelemetryError(null);
-    setTelemetryTestResult(null);
-    try {
-      const result = await sendTest();
-      setTelemetryTestResult(
-        result.sent ? "Test ping sent." : "Test ping was not sent.",
-      );
-    } catch (error) {
-      setTelemetryError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTelemetryTestSending(false);
-    }
-  };
 
   const refreshRetrievalStatus = async () => {
     const refreshIndex = window.openAdminOS?.refreshRetrievalIndex;
@@ -3919,6 +4009,7 @@ function PrivacySection({
       setRetrievalError("Documentation index refresh is unavailable in this build.");
       return;
     }
+    if (retrievalInstalling) return;
 
     setRetrievalRefreshing(true);
     setRetrievalError(null);
@@ -3933,7 +4024,7 @@ function PrivacySection({
 
   const installRetrievalIndex = async (source: "download" | "folder" = "download") => {
     const install = window.openAdminOS?.installRetrievalIndex;
-    if (!install || retrievalInstalling) return;
+    if (!install || retrievalInstalling || retrievalRefreshing) return;
     setRetrievalInstalling(true);
     setRetrievalError(null);
     try {
@@ -3952,144 +4043,105 @@ function PrivacySection({
     }
   };
 
-  const toggleRegistryInstallCounts = async () => {
-    setSavingInstallCounts(true);
-    setInstallCountsError(null);
+  useEffect(() => {
+    const getPreference = window.openAdminOS?.getRetrievalAutoInstall;
+    if (!getPreference) return;
+    let active = true;
+    void getPreference().then((enabled) => {
+      if (active) setRetrievalAutoInstall(enabled);
+    }).catch(() => {
+      if (active) setPrivacyError("Could not read the automatic documentation setting. Reopen Privacy to try again.");
+    });
+    return () => { active = false; };
+  }, []);
+
+  const savePrivacySetting = async (label: string, save: () => Promise<void>) => {
+    setPrivacySaving(true);
+    setPrivacyError(null);
     try {
-      await onSetRegistryInstallCountsEnabled(!registryInstallCountsEnabled);
+      await save();
     } catch (error) {
-      setInstallCountsError(error instanceof Error ? error.message : String(error));
+      const reason = error instanceof Error ? error.message : String(error);
+      setPrivacyError(`${label} could not be changed. ${reason}`);
     } finally {
-      setSavingInstallCounts(false);
+      setPrivacySaving(false);
     }
+  };
+
+  const changeRetrievalAutoInstall = async (enabled: boolean) => {
+    const setPreference = window.openAdminOS?.setRetrievalAutoInstall;
+    if (!setPreference) return;
+    const status = await setPreference(enabled);
+    setRetrievalAutoInstall(enabled);
+    setRetrievalStatus(status);
   };
 
   return (
     <div className="max-w-[720px]">
+      <RedactionSettingsSection />
       <div className="overflow-hidden rounded-[10px] bg-[var(--color-surface)] ring-1 ring-[var(--color-border)]">
         <SettingRow
           id="tenant-telemetry"
-          description="Tenant data, prompts, run results, and error-reporting data are never collected. Optional usage telemetry and aggregate registry install counts are controlled separately below. Crash logs stay on this device."
+          description="The app sends no tenant data, prompts, run results, or crash logs to OpenAdminOS as telemetry."
           control={
             <Badge tone="success">
               <StatusDot tone="success" /> Not collected
             </Badge>
           }
         />
-        <div className="border-b border-[var(--color-border-soft)]">
-          <section aria-labelledby="usage-telemetry-title">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--color-border-soft)] px-5 py-4">
-              <div className="min-w-0 max-w-[520px]">
-                <h3
-                  id="usage-telemetry-title"
-                  className="text-base font-medium text-[var(--color-text)]"
-                >
-                  Usage telemetry
-                </h3>
-                <p
-                  id="usage-telemetry-description"
-                  className="mt-1 text-sm leading-relaxed text-[var(--color-text-muted)]"
-                >
-                  Tenant, agent, and run counts are converted to bucketed ranges on
-                  this device. Tenant content, prompts, and results are never sent.
-                  Nothing is sent unless this setting is on and this build has a
-                  collector configured.
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Switch
-                  className="w-auto gap-3"
-                  checked={usageTelemetryEnabled}
-                  disabled={!telemetryToggleAvailable || telemetrySaving}
-                  label={usageTelemetryEnabled ? "On" : "Off"}
-                  aria-label="Usage telemetry"
-                  aria-describedby="usage-telemetry-description"
-                  onCheckedChange={() => void toggleUsageTelemetry()}
-                />
-              </div>
-            </div>
-            <details className="px-5 py-4">
-              <summary className="cursor-pointer text-sm font-medium text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
-                Show exact ping JSON preview
-              </summary>
-              <OutputJsonBlock
-                value={telemetryPreview?.payload ?? null}
-                copyLabel="Copy telemetry payload"
-                className="mt-2"
-              />
-              {telemetryPreviewLoading && (
-                <p
-                  role="status"
-                  className="mt-2 text-xs text-[var(--color-text-muted)]"
-                >
-                  Loading exact payload…
-                </p>
-              )}
-              {telemetryPreview && !telemetryPreview.endpointConfigured && (
-                <p className="mt-3 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                  This build has no telemetry collector configured, so nothing is
-                  sent even when this is on.
-                </p>
-              )}
-              {telemetryError && (
-                <div
-                  role="alert"
-                  className="mt-3 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/30"
-                >
-                  {telemetryError}
-                </div>
-              )}
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                <p className="max-w-[420px] text-xs leading-relaxed text-[var(--color-text-muted)]">
-                  A test ping sends the preview once. It does not change this setting.
-                </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={
-                    !usageTelemetryEnabled ||
-                    !telemetryPreview?.endpointConfigured ||
-                    telemetryTestSending
-                  }
-                  onClick={() => void sendTelemetryTest()}
-                >
-                  {telemetryTestSending ? "Sending…" : "Send a test ping"}
-                </Button>
-              </div>
-              {telemetryTestResult && (
-                <p
-                  role="status"
-                  aria-live="polite"
-                  className="mt-2 text-right text-xs text-[var(--color-text-soft)]"
-                >
-                  {telemetryTestResult}
-                </p>
-              )}
-            </details>
-          </section>
-        </div>
         <SettingRow
-          id="registry-install-counts"
-          description="When enabled, installing a public registry agent sends only agent slug, app version, platform, and a yearly per-agent hash for aggregate counts. No tenant data, prompts, run results, or Graph data are sent."
+          id="automatic-network-requests"
+          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
           control={
-            <Switch
-              className="w-auto gap-3"
-              checked={registryInstallCountsEnabled}
-              disabled={savingInstallCounts}
-              aria-label="Registry install counts"
-              onCheckedChange={() => void toggleRegistryInstallCounts()}
-              label={savingInstallCounts
-                ? "Saving..."
-                : registryInstallCountsEnabled
-                  ? "Enabled"
-                  : "Disabled"}
+            <PrivacySwitch
+              name="Automatic network requests"
+              enabled={automaticNetworkRequestsEnabled}
+              disabled={privacySaving}
+              locked={networkLocked}
+              onChange={(enabled) => void savePrivacySetting(
+                "Automatic network requests", () => onSetAutomaticNetworkRequestsEnabled(enabled),
+              )}
             />
           }
         />
-        {installCountsError && (
-          <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/30">
-            {installCountsError}
+        <SettingRow
+          id="registry-install-counts"
+          description={automaticNetworkRequestsEnabled
+            ? "Sends the agent slug, app version, and platform when you install a public registry agent. This device sends at most one count per agent each calendar year (UTC)."
+            : "Paused while Automatic network requests is off."}
+          control={
+            <PrivacySwitch
+              name="Registry install counts"
+              enabled={automaticNetworkRequestsEnabled && registryInstallCountsEnabled}
+              disabled={privacySaving || !automaticNetworkRequestsEnabled}
+              locked={countsLocked}
+              onChange={(enabled) => void savePrivacySetting(
+                "Registry install counts", () => onSetRegistryInstallCountsEnabled(enabled),
+              )}
+            />
+          }
+        />
+        <SettingRow
+          id="documentation-auto-install"
+          description={automaticNetworkRequestsEnabled
+            ? "Downloads the index and embedding model at launch when Ollama is running. You can also install the index below."
+            : "Paused while Automatic network requests is off. You can still install the index below."}
+          control={
+            <PrivacySwitch
+              name="Automatically install the documentation index"
+              enabled={automaticNetworkRequestsEnabled && retrievalAutoInstall === true}
+              disabled={privacySaving || retrievalAutoInstall === null ||
+                !automaticNetworkRequestsEnabled || !window.openAdminOS?.setRetrievalAutoInstall ||
+                retrievalInstalling}
+              onChange={(enabled) => void savePrivacySetting(
+                "Automatic documentation installation", () => changeRetrievalAutoInstall(enabled),
+              )}
+            />
+          }
+        />
+        {privacyError && (
+          <div role="alert" className="mx-5 my-3 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/30">
+            {privacyError}
           </div>
         )}
         <SettingRow
@@ -4123,7 +4175,7 @@ function PrivacySection({
           </div>
         )}
         <div className="border-b border-[var(--color-border-soft)]">
-          <section aria-labelledby="documentation-grounding-title" className="px-5 py-4">
+          <section id="setting-documentation-grounding" tabIndex={-1} aria-labelledby="documentation-grounding-title" className="px-5 py-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 max-w-[520px]">
                 <h3
@@ -4146,6 +4198,8 @@ function PrivacySection({
                 disabled={
                   retrievalLoading ||
                   retrievalRefreshing ||
+                  // An install replies with the status after it: a Refresh beside it could answer with the older one.
+                  retrievalInstalling ||
                   !window.openAdminOS?.refreshRetrievalIndex
                 }
                 onClick={() => void refreshRetrievalStatus()}
@@ -4163,6 +4217,7 @@ function PrivacySection({
                 disabled={
                   retrievalLoading ||
                   retrievalInstalling ||
+                  retrievalRefreshing ||
                   !window.openAdminOS?.installRetrievalIndex
                 }
                 onClick={() => void installRetrievalIndex("download")}
@@ -4176,6 +4231,7 @@ function PrivacySection({
                 disabled={
                   retrievalLoading ||
                   retrievalInstalling ||
+                  retrievalRefreshing ||
                   !window.openAdminOS?.installRetrievalIndex
                 }
                 onClick={() => void installRetrievalIndex("folder")}
@@ -4197,7 +4253,7 @@ function PrivacySection({
                   <Badge tone="success">
                     <StatusDot tone="success" /> Available
                   </Badge>
-                  {retrievalStatus.updateAvailable ? (
+                  {automaticNetworkRequestsEnabled && retrievalAutoInstall && retrievalStatus.updateAvailable ? (
                     <p className="mt-2 text-sm text-[var(--color-text-muted)]">
                       Version {retrievalStatus.updateAvailable} is available and
                       installs automatically in the background.
@@ -4231,15 +4287,6 @@ function PrivacySection({
                       mono
                     />
                   </dl>
-                  {retrievalStatus.embeddingModelInstalled === false ? (
-                    <p role={retrievalStatus.embeddingModelError ? "alert" : undefined} className="mt-2 text-sm text-[var(--color-warning)]">
-                      {retrievalStatus.embeddingModelError
-                        ? retrievalStatus.embeddingModelError
-                        : retrievalStatus.ollamaReachable
-                        ? "The embedding model is not installed yet. It downloads automatically in the background through Ollama; answers stay ungrounded until it arrives."
-                        : "Ollama isn't running, so the embedding model can't be fetched and questions can't be matched against the index. Start Ollama and it installs automatically."}
-                    </p>
-                  ) : null}
                   <p className="mt-3 text-xs leading-relaxed text-[var(--color-text-muted)]">
                     Built from Microsoft's published documentation for Intune,
                     Entra, and Defender, used under{" "}
@@ -4260,13 +4307,20 @@ function PrivacySection({
                     <StatusDot tone="muted" /> Not documentation-grounded yet
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                    {retrievalStatus?.ollamaReachable === false
-                      ? "Documentation grounding needs the local Ollama runtime, which isn't running. Once Ollama is available, the index and embedding model install automatically in the background."
-                      : (retrievalStatus?.reason ??
-                        "No local documentation index is available yet.")}
+                    {retrievalStatus?.reason ?? "No local documentation index is available yet."}
                   </p>
                 </div>
               )}
+              {!retrievalLoading && retrievalStatus?.embeddingModelInstalled === false ? (
+                <p role={retrievalStatus.embeddingModelError ? "alert" : undefined} className="mt-2 text-sm text-[var(--color-warning)]">
+                  {retrievalStatus.embeddingModelError
+                    ?? (retrievalStatus.ollamaReachable === false
+                      ? "Ollama not reachable. Start Ollama on this device, then refresh the documentation index status."
+                      : automaticNetworkRequestsEnabled && retrievalAutoInstall
+                        ? "The embedding model is not installed yet. OpenAdminOS downloads it through Ollama at launch."
+                        : "The embedding model is not installed. Run ollama pull nomic-embed-text to install it.")}
+                </p>
+              ) : null}
             </div>
             {retrievalError && (
               <div
@@ -4619,6 +4673,7 @@ function updateStatusText(state: UpdateState, channel: UpdateChannelSettings["ch
 }
 
 function AppUpdateRows() {
+  const { state: { automaticNetworkRequestsEnabled } } = useAppState();
   const { settings, loadError } = useUpdateChannel();
   const sharedUpdates = useUpdateStateOptional();
   const [fallbackState, setFallbackState] = useState<UpdateState>({ status: "idle" });
@@ -4688,7 +4743,9 @@ function AppUpdateRows() {
         description={
           unavailable
             ? UPDATE_UNAVAILABLE_DETAIL[unavailable]
-            : "Nightly builds are built from every merge to main and signed like stable releases, but they are less tested. A newer stable release is still offered. Turning this off moves you back to the current stable release, even if it is older than the installed nightly. Switching discards an update waiting to install."
+            : !automaticNetworkRequestsEnabled
+              ? "Manual update checks use the selected channel. Switching discards an update waiting to install."
+              : "Nightly builds are built from every merge to main and signed like stable releases, but they are less tested. A newer stable release is still offered. Turning this off moves you back to the current stable release, even if it is older than the installed nightly. Switching discards an update waiting to install."
         }
         control={
           <Switch
@@ -4706,9 +4763,11 @@ function AppUpdateRows() {
         description={
           unavailable
             ? "This install does not use the in-app updater."
-            : settings
-              ? updateStatusText(state, settings.channel)
-              : undefined
+            : !automaticNetworkRequestsEnabled && state.status === "idle"
+              ? "Automatic checks are paused in Settings > Privacy. You can still check here."
+              : settings
+                ? updateStatusText(state, settings.channel)
+                : undefined
         }
         control={
           state.status === "ready" && !unavailable ? (
@@ -4919,9 +4978,9 @@ function AboutSection() {
           />
           <ReadinessRow
             label="Registry install counts"
-            value={state.registryInstallCountsEnabled ? "Enabled" : "Disabled"}
-            tone={state.registryInstallCountsEnabled ? "success" : "warning"}
-            detail="Sends agent slug, app version, platform, and a yearly per-agent hash for aggregate public registry stats."
+            value={!state.registryInstallCountsEnabled ? "Disabled" : state.automaticNetworkRequestsEnabled ? "Enabled" : "Paused"}
+            tone={state.registryInstallCountsEnabled && state.automaticNetworkRequestsEnabled ? "success" : "warning"}
+            detail="Sends the agent slug, app version, and platform for aggregate public registry stats."
           />
         </div>
       </details>
@@ -5136,34 +5195,6 @@ function formatBytes(bytes: number): string {
   }
   const maximumFractionDigits = unitIndex === 0 ? 0 : 1;
   return `${value.toLocaleString(undefined, { maximumFractionDigits })} ${units[unitIndex]}`;
-}
-
-function isOfficialRegistrySource(source: string): boolean {
-  return (
-    normalizeRegistrySourceForComparison(source) ===
-    normalizeRegistrySourceForComparison(OFFICIAL_REGISTRY_SOURCE)
-  );
-}
-
-function normalizeRegistrySourceForComparison(source: string): string {
-  const trimmed = source.trim();
-  if (!trimmed) return "";
-  try {
-    const url = new URL(trimmed);
-    const path = url.pathname.replace(/\/+$/, "");
-    return `${url.protocol}//${url.host}${path}`;
-  } catch {
-    return trimmed.replace(/\/+$/, "");
-  }
-}
-
-function formatRegistrySource(source: string): string {
-  try {
-    const url = new URL(source);
-    return `${url.host}${url.pathname.replace(/\/$/, "")}`;
-  } catch {
-    return source;
-  }
 }
 
 function formatFuture(iso: string): string {

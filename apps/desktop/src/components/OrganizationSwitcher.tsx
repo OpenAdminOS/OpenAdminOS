@@ -33,10 +33,10 @@ const SWITCHER_MENU_ID = "organization-switcher-menu";
 export const ORGANIZATION_FILTER_FROM = 6;
 
 /**
- * The top-bar organization chip. Each organization shows the services it
- * runs; "No organization" is a valid choice.
+ * The top-bar organization chip also supports a setup recovery trigger.
+ * Each organization shows the services it runs.
  */
-export function OrganizationSwitcher() {
+export function OrganizationSwitcher({ onManageFromSetup }: { onManageFromSetup?: () => void } = {}) {
   const navigate = useNavigate();
   const { state, setActiveOrganization } = useAppState();
   const [query, setQuery] = useState("");
@@ -178,7 +178,7 @@ export function OrganizationSwitcher() {
   return (
     <>
       <div ref={wrapperRef} className="app-region-no-drag relative min-w-0">
-        <Tooltip content={tooltip} side="bottom">
+        <Tooltip content={tooltip} side="bottom" className="max-w-full">
           <button
             ref={triggerRef}
             type="button"
@@ -192,23 +192,30 @@ export function OrganizationSwitcher() {
             aria-haspopup="menu"
             aria-expanded={open}
             aria-controls={open ? SWITCHER_MENU_ID : undefined}
-            aria-label={
-              active
+            aria-label={onManageFromSetup
+              ? undefined
+              : active
                 ? ORGANIZATION_COPY.chipLabel(active.name)
                 : ORGANIZATION_COPY.chipLabelNone(organizations.length > 0)
             }
-            className="flex h-9 max-w-[320px] items-center gap-2 rounded-[9px] px-2 text-left text-base text-[var(--color-text)] transition-colors hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
+            className={onManageFromSetup
+              ? "rounded-sm text-sm text-[var(--color-text-soft)] underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
+              : "flex h-9 min-w-0 max-w-[320px] items-center gap-2 rounded-[9px] px-2 text-left text-base text-[var(--color-text)] transition-colors hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"}
           >
-            {active && activeTenant ? <OrganizationAvatar name={active.name} /> : <NoOrganizationMark />}
-            <span className="min-w-0 truncate font-medium">
-              {active?.name ?? ORGANIZATION_COPY.noOrganization}
-            </span>
-            <IconChevronDown size={11} className="shrink-0 text-[var(--color-text-muted)]" />
+            {onManageFromSetup ? "Choose another organization" : (
+              <>
+                {active && activeTenant ? <OrganizationAvatar name={active.name} /> : <NoOrganizationMark />}
+                <span className="min-w-0 truncate font-medium">
+                  {active?.name ?? ORGANIZATION_COPY.noOrganization}
+                </span>
+                <IconChevronDown size={11} className="shrink-0 text-[var(--color-text-muted)]" />
+              </>
+            )}
           </button>
         </Tooltip>
 
         {open ? (
-          <div className="absolute left-0 top-[calc(100%+7px)] z-[90] w-[320px] overflow-hidden rounded-lg bg-[var(--color-bg-elevated)] p-1.5 shadow-[var(--shadow-pop)]">
+          <div className={`absolute left-0 ${onManageFromSetup ? "bottom-[calc(100%+7px)] max-w-[calc(100vw-3rem)]" : "top-[calc(100%+7px)]"} z-[90] w-[320px] overflow-hidden rounded-lg bg-[var(--color-bg-elevated)] p-1.5 shadow-[var(--shadow-pop)]`}>
             {/* The filter sits outside the menu, so the input keeps its own keys. */}
             {showFilter ? (
               <label className="mb-1 flex h-8 items-center gap-2 rounded-md bg-[var(--color-bg-raised)] px-2.5 text-sm text-[var(--color-text-muted)] focus-within:ring-2 focus-within:ring-[var(--color-focus)]">
@@ -347,7 +354,8 @@ export function OrganizationSwitcher() {
               tabIndex={-1}
               onClick={() => {
                 close(false);
-                navigate("/connections");
+                if (onManageFromSetup) onManageFromSetup();
+                else navigate("/connections");
               }}
               className={MENU_ITEM_CLASS}
             >

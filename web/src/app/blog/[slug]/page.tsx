@@ -266,6 +266,27 @@ function renderBlock(block: MarkdownBlock, index: number) {
           {renderInline(block.text)}
         </p>
       );
+    case "image":
+      return (
+        <figure key={index} className="max-w-3xl py-2 sm:py-4">
+          <a href={block.src} className="block rounded-[14px]">
+            <img
+              src={block.src}
+              alt={block.alt}
+              width={block.width}
+              height={block.height}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full rounded-[14px] border border-brand-line bg-brand-surface"
+            />
+          </a>
+          {block.caption && (
+            <figcaption className="mt-3 text-sm leading-6 text-brand-faint">
+              {block.caption}
+            </figcaption>
+          )}
+        </figure>
+      );
     case "unordered-list":
       return (
         <ul key={index} className="max-w-3xl space-y-2 text-base leading-7 text-brand-muted">

@@ -7,8 +7,8 @@ import type { CSSProperties } from "react";
 export type AppScreen =
   | "agent-team"
   | "chat-transcript"
-  | "hub-grid"
-  | "settings"
+  | "connections"
+  | "marketplace"
   | "write-confirmation";
 
 /** The app laid out at 1280 x 800 and captured at 2x. */
@@ -30,17 +30,20 @@ export function AppShot({
   className = "",
   style,
   priority = false,
+  nonce,
 }: {
   screen: AppScreen;
   alt: string;
   className?: string;
   style?: CSSProperties;
   priority?: boolean;
+  nonce?: string;
 }) {
   return (
     <>
       {priority ? (
         <script
+          nonce={nonce}
           dangerouslySetInnerHTML={{
             __html: `(function(){var t=document.documentElement.dataset.theme==="dark"?"dark":"light";var l=document.createElement("link");l.rel="preload";l.as="image";l.href="/app/${screen}-"+t+".webp";l.setAttribute("fetchpriority","high");document.head.appendChild(l)})();`,
           }}

@@ -4,12 +4,12 @@ name: Release
 # GitHub release.
 #
 # Channels (resolved by the meta job):
-#   - Stable: a v*.*.* tag, pushed or dispatched by auto-tag.yml. Runs the
-#     release gate, publishes the release as latest with CHANGELOG notes, and
-#     deploys the apt repository.
+#   - Stable: auto-tag.yml dispatches an approved vX.Y.Z tag. The workflow
+#     verifies approval before building, publishes the release as latest with
+#     CHANGELOG notes, and deploys the apt repository.
 #   - Nightly: workflow_dispatch on main with nightly_sha, sent by
-#     auto-tag.yml after green CI on an app change. The version is the next
-#     stable patch plus the UTC build time (0.7.1-nightly.20261023141500).
+#     auto-tag.yml after green CI on an app change. The version previews the
+#     next stable release and includes the UTC build time.
 #     CI already verified that commit, so the release gate is skipped. Builds
 #     are signed and notarized like stable, write nightly*.yml update files,
 #     and are published as a prerelease that is never marked latest, so the
@@ -51,9 +51,6 @@ name: Release
 # All `GITHUB_TOKEN` use comes from the auto-provided actions token.
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
   workflow_dispatch:
     inputs:
       build_windows:
@@ -87,6 +84,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  TURBO_TELEMETRY_DISABLED: "1"
+  DO_NOT_TRACK: "1"
   # Opt into Node 24 for JavaScript actions ahead of GitHub's June 2026
   # forced cutover. Silences the EOL warnings the runner emits otherwise.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -121,6 +121,8 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          STABLE_RELEASE_APPROVED: ${{ vars.STABLE_RELEASE_APPROVED }}
         run: |
           set -euo pipefail
           if [ -n "$NIGHTLY_SHA" ]; then
@@ -160,12 +162,21 @@ jobs:
             channel=nightly
             sha="$NIGHTLY_SHA"
           elif [[ "$REF" == refs/tags/v* ]]; then
-            if [[ "$REF_NAME" == *-nightly.* ]]; then
-              echo "::error::Nightly tags are created by this workflow when it publishes. Dispatch it on main with nightly_sha instead of pushing $REF_NAME." >&2
+            package_version="$(node -p "require('./package.json').version")"
+            if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$REF_NAME" != "v$package_version" ]]; then
+              echo "::error::A stable vX.Y.Z tag must match package.json version $package_version. Got $REF_NAME." >&2
+              exit 1
+            fi
+            if [ "$STABLE_RELEASE_APPROVED" != "$package_version" ]; then
+              echo "::error::Stable $package_version requires STABLE_RELEASE_APPROVED to equal $package_version." >&2
+              exit 1
+            fi
+            if [ "$RELEASE_ACTOR" != 'github-actions[bot]' ]; then
+              echo "::error::Stable releases must be dispatched by Auto-tag release versions. Run that workflow on main." >&2
               exit 1
             fi
             channel=stable
-            version="${REF_NAME#v}"
+            version="$package_version"
             tag="$REF_NAME"
             sha="$SHA"
           else
@@ -208,7 +219,9 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: |
+          npm ci --no-audit --no-fund
+          npm --prefix web ci --no-audit --no-fund
 
       - name: Typecheck and unit tests
         run: |
@@ -260,12 +273,37 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Restore Whisper sidecar build
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-speech
+          key: whisper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs') }}
+
+      - name: Verify Whisper build tools
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cmake --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $compiler = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $compiler) { throw "Visual Studio C++ x64 tools are required to build Whisper." }
+
       - name: Build AppX
         # The target is named explicitly because build.win.target is now nsis;
         # a bare --win would build the installer instead. --publish never: we
         # don't upload from electron-builder, and this AppX is only ever built
         # to validate the packaging path for the deferred Store submission.
         run: npm run dist -w @openadminos/desktop -- --win=appx --publish never
+
+      - name: Smoke test the packaged Whisper sidecar
+        shell: pwsh
+        run: |
+          $whisper = Get-ChildItem apps/desktop/release -Filter whisper-server.exe -File -Recurse |
+            Where-Object { $_.Directory.Name -eq 'nova-speech' } | Select-Object -First 1
+          if (-not $whisper) { throw "The packaged Whisper sidecar is missing." }
+          & $whisper.FullName --help
+          if ($LASTEXITCODE -ne 0) { throw "The packaged Whisper sidecar did not run ($LASTEXITCODE)." }
 
       - name: Verify AppX build output
         shell: pwsh
@@ -311,6 +349,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/desktop/native/windows-mcp/global.json
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -399,8 +442,38 @@ jobs:
           Write-Output "Using $($signtool.FullName)"
           Add-Content -Path $env:GITHUB_PATH -Value $signtool.DirectoryName
 
-      - name: Build signed NSIS installer
+      - name: Restore Whisper sidecar build
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-speech
+          key: whisper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs') }}
+
+      - name: Verify Whisper build tools
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cmake --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $compiler = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $compiler) { throw "Visual Studio C++ x64 tools are required to build Whisper." }
+
+      - name: Build the required Windows MCP helper and signed NSIS installer
+        env:
+          OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"
         run: npm run dist -w @openadminos/desktop -- --win --x64 --publish never
+
+      - name: Smoke test the packaged Windows MCP helper
+        run: node scripts/smoke-windows-mcp-helper.mjs apps/desktop/release/win-unpacked/resources/native/windows-mcp/oaos-windows-mcp.exe
+
+      - name: Smoke test the packaged Whisper sidecar
+        shell: pwsh
+        run: |
+          $whisper = Get-ChildItem apps/desktop/release -Filter whisper-server.exe -File -Recurse |
+            Where-Object { $_.Directory.Name -eq 'nova-speech' } | Select-Object -First 1
+          if (-not $whisper) { throw "The packaged Whisper sidecar is missing." }
+          & $whisper.FullName --help
+          if ($LASTEXITCODE -ne 0) { throw "The packaged Whisper sidecar did not run ($LASTEXITCODE)." }
 
       - name: Verify Windows build output
         shell: pwsh
@@ -458,6 +531,21 @@ jobs:
               exit 1
             }
 
+            $whisper = 'apps/desktop/release/win-unpacked/resources/native/nova-speech/whisper-server.exe'
+            if (-not (Test-Path -Path $whisper -PathType Leaf)) { throw "The packaged Whisper sidecar is missing." }
+            $whisperSignature = Get-AuthenticodeSignature -FilePath $whisper
+            if ($whisperSignature.Status -ne 'Valid' -or $whisperSignature.SignerCertificate.GetNameInfo(
+                [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $expectedPublisher) {
+              throw "Whisper sidecar signing failed: $($whisperSignature.Status)."
+            }
+
+            $helper = 'apps/desktop/release/win-unpacked/resources/native/windows-mcp/oaos-windows-mcp.exe'
+            $helperSignature = Get-AuthenticodeSignature -FilePath $helper
+            if ($helperSignature.Status -ne 'Valid' -or $helperSignature.SignerCertificate.GetNameInfo(
+                [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $expectedPublisher) {
+              throw "Windows MCP helper signing failed: $($helperSignature.Status)."
+            }
+
             # The sign hook deliberately skips the bundled MXC SDK binaries so
             # they keep Microsoft's Authenticode signature instead of ours.
             # Prove that assumption here: every one of them must still carry a
@@ -485,7 +573,15 @@ jobs:
             Sort-Object Name |
             ForEach-Object { Write-Output "  $($_.FullName)" }
 
+      - name: Record Windows artifact checksums
+        if: ${{ env.RELEASE_CHANNEL != 'none' }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: node scripts/verify-release-artifacts.mjs record "$RELEASE_CHANNEL" "$VERSION" windows-x64 apps/desktop/release
+
       - name: Upload Windows artifacts
+        # Blockmaps are not published. The update manifest covers the installer.
         uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -493,6 +589,7 @@ jobs:
             apps/desktop/release/*.exe
             apps/desktop/release/latest.yml
             apps/desktop/release/nightly.yml
+            apps/desktop/release/windows-checksums.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -517,6 +614,7 @@ jobs:
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       APPLE_TEAM_ID: "D259ULY2B4"
       OPENADMINOS_REQUIRE_APPLE_FOUNDATION_HELPER: "1"
+      OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -597,12 +695,40 @@ jobs:
       - name: Correct electron-builder macOS keychain password handling
         run: node scripts/patch-macos-signing.mjs
 
+      - name: Restore Whisper sidecar build
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-speech
+          key: whisper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs') }}
+
+      - name: Verify Whisper build tools
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cmake --version
+          xcrun --find clang++
+
       - name: Build .dmg + .pkg + .zip (signed + notarized when secrets present)
         # Nightlies build .dmg + .zip only; prepare-nightly-build.mjs drops
         # the .pkg target. Arch is declared in package.json build.mac.target, so we only
         # pass --mac on the CLI; passing --arm64 here would be redundant
         # and (with some electron-builder versions) override the config.
         run: npm run dist -w @openadminos/desktop -- --mac --publish never
+
+      - name: Verify and run the packaged Whisper sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          whisper="$(find apps/desktop/release -path '*/OpenAdminOS.app/Contents/Resources/native/nova-speech/whisper-server' -type f -print -quit)"
+          test -n "$whisper"
+          test -x "$whisper"
+          file "$whisper" | tee "$RUNNER_TEMP/whisper-file.txt"
+          grep -q 'arm64' "$RUNNER_TEMP/whisper-file.txt"
+          if [ -n "${CSC_LINK:-}" ]; then
+            codesign --verify --strict --verbose=2 "$whisper"
+          fi
+          "$whisper" --help
 
       - name: Verify Apple Foundation helper was packaged
         shell: bash
@@ -624,6 +750,25 @@ jobs:
           if [ -n "${CSC_LINK:-}" ]; then
             codesign --verify --strict --verbose=2 "$helper"
           fi
+
+      - name: Verify macOS MCP helper was packaged
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper="$(find apps/desktop/release -path '*/OpenAdminOS.app/Contents/Resources/native/macos-mcp/oaos-macos-mcp' -type f -print -quit)"
+          if [ -z "$helper" ] || [ ! -x "$helper" ]; then
+            echo "::error::The packaged macOS MCP helper is missing or is not executable."
+            exit 1
+          fi
+          if [ -z "${CSC_LINK:-}" ]; then
+            echo "::error::The macOS MCP helper requires a configured signing identity."
+            exit 1
+          fi
+          codesign --verify --strict --verbose=2 "$helper"
+          signature="$(codesign -dv --verbose=4 "$helper" 2>&1)"
+          grep -Eq '^Authority=Developer ID Application:' <<< "$signature"
+          grep -Eq 'flags=0x[[:xdigit:]]+\([^)]*runtime' <<< "$signature"
+          node scripts/smoke-macos-mcp-helper.mjs "$helper"
 
       - name: Verify MXC macOS executor was packaged
         shell: bash
@@ -683,6 +828,12 @@ jobs:
             codesign --verify --strict --verbose=2 "$helper_app"
           fi
 
+      - name: Record macOS artifact checksums
+        if: ${{ env.RELEASE_CHANNEL != 'none' }}
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: node scripts/verify-release-artifacts.mjs record "$RELEASE_CHANNEL" "$VERSION" macos-arm64 apps/desktop/release
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -693,6 +844,7 @@ jobs:
             apps/desktop/release/*.zip
             apps/desktop/release/latest-mac.yml
             apps/desktop/release/nightly-mac.yml
+            apps/desktop/release/macos-checksums.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -742,8 +894,32 @@ jobs:
             exit 1
           fi
 
+      - name: Restore Whisper sidecar build
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-speech
+          key: whisper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs') }}
+
+      - name: Verify Whisper build tools
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cmake --version
+          c++ --version
+
       - name: Build AppImage + deb + rpm
         run: npm run dist -w @openadminos/desktop -- --linux --x64 --publish never
+
+      - name: Smoke test the packaged Whisper sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          whisper="apps/desktop/release/linux-unpacked/resources/native/nova-speech/whisper-server"
+          test -x "$whisper"
+          file "$whisper" | tee "$RUNNER_TEMP/whisper-file.txt"
+          grep -q 'x86-64' "$RUNNER_TEMP/whisper-file.txt"
+          "$whisper" --help
 
       - name: Verify Linux build output
         shell: bash
@@ -772,6 +948,13 @@ jobs:
           printf 'Built Linux artifacts:\n'
           printf '  %s\n' "${appimages[@]}" "${debs[@]}" "${rpms[@]}"
 
+      - name: Record Linux artifact checksums
+        if: ${{ needs.meta.outputs.channel != 'none' }}
+        env:
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: node scripts/verify-release-artifacts.mjs record "$RELEASE_CHANNEL" "$VERSION" linux-x64 apps/desktop/release
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -782,6 +965,7 @@ jobs:
             apps/desktop/release/*.rpm
             apps/desktop/release/latest-linux.yml
             apps/desktop/release/nightly-linux.yml
+            apps/desktop/release/linux-checksums.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -789,6 +973,9 @@ jobs:
     name: Publish release
     needs: [meta, windows-x64, macos-arm64, linux-x64]
     runs-on: ubuntu-latest
+    outputs:
+      deb_name: ${{ steps.checksums.outputs.deb_name }}
+      deb_sha256: ${{ steps.checksums.outputs.deb_sha256 }}
     # !cancelled() plus explicit results, because the skipped release gate of
     # a nightly would otherwise skip this job through its build jobs.
     if: >-
@@ -805,46 +992,42 @@ jobs:
           # Nightly notes list the commits since the previous release tag.
           fetch-depth: 0
 
-      - name: Download artifacts
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install manifest parser from the lockfile
+        # The QA workspace already depends on js-yaml. The desktop build
+        # dependencies and install scripts are unnecessary on this runner.
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund --workspace @openadminos/qa-graph
+
+      - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          name: windows-x64
+          path: artifacts/windows-x64
 
-      - name: List artifacts
-        run: ls -R artifacts
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          path: artifacts/macos-arm64
 
-      - name: Prepare release assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          find artifacts -type f \( \
-            -name '*.exe' -o \
-            -name '*.dmg' -o \
-            -name '*.pkg' -o \
-            -name '*.zip' -o \
-            -name '*.AppImage' -o \
-            -name '*.deb' -o \
-            -name '*.rpm' -o \
-            -name 'latest.yml' -o \
-            -name 'latest-mac.yml' -o \
-            -name 'latest-linux.yml' -o \
-            -name 'nightly.yml' -o \
-            -name 'nightly-mac.yml' -o \
-            -name 'nightly-linux.yml' \
-          \) -print0 | while IFS= read -r -d '' file; do
-            cp "$file" "release-assets/$(basename "$file")"
-          done
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-x64
+          path: artifacts/linux-x64
 
-          asset_count=$(find release-assets -type f | wc -l | tr -d ' ')
-          if [ "$asset_count" -eq 0 ]; then
-            echo "::error::No publishable release assets were downloaded." >&2
-            exit 1
-          fi
-
-          ls -la release-assets
+      - name: Verify and stage release assets
+        env:
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: node scripts/verify-release-artifacts.mjs prepare "$RELEASE_CHANNEL" "$VERSION" artifacts release-assets
 
       - name: Generate SHA256 checksums
+        id: checksums
         shell: bash
         run: |
           set -euo pipefail
@@ -855,6 +1038,9 @@ jobs:
               | xargs -0 sha256sum -- > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
+          # The apt job downloads separately. It must receive these same bytes.
+          read -r deb_sha256 deb_name < <(grep '  .*\.deb$' release-assets/SHA256SUMS.txt)
+          printf 'deb_name=%s\ndeb_sha256=%s\n' "$deb_name" "$deb_sha256" >> "$GITHUB_OUTPUT"
 
       - name: Extract release notes from CHANGELOG
         if: ${{ needs.meta.outputs.channel == 'stable' }}
@@ -925,12 +1111,6 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          for file in nightly.yml nightly-mac.yml; do
-            if [ ! -f "release-assets/$file" ]; then
-              echo "::error::$file is missing, so installed nightlies could not update to this build." >&2
-              exit 1
-            fi
-          done
           node scripts/nightly-release-notes.mjs "$TAG" "$SHA" release-assets > notes.md
           {
             printf '\n### SHA256 checksums\n\n```text\n'
@@ -986,6 +1166,18 @@ jobs:
           name: linux-x64
           path: linux-artifacts
 
+      - name: Verify the apt package matches the verified release package
+        shell: bash
+        env:
+          DEB_NAME: ${{ needs.publish-release.outputs.deb_name }}
+          DEB_SHA256: ${{ needs.publish-release.outputs.deb_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s  linux-artifacts/%s\n' "$DEB_SHA256" "$DEB_NAME" | sha256sum --check --strict; then
+            echo "::error::linux-artifacts/$DEB_NAME is missing or does not match the verified release SHA-256." >&2
+            exit 1
+          fi
+
       - name: Install apt repository tools
         run: |
           sudo apt-get update
@@ -1030,15 +1222,14 @@ jobs:
             echo "::error::Run an apt backfill and a nightly build separately."
             exit 1
           fi
-          if ! printf '%s' "$BACKFILL_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([.-][[:alnum:].-]+)?$'; then
-            echo "::error::Refusing apt backfill for invalid tag '$BACKFILL_TAG'."
+          if ! printf '%s' "$BACKFILL_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Refusing apt backfill for '$BACKFILL_TAG': expected a stable vX.Y.Z tag."
             exit 1
           fi
-          # The apt repository is stable-only: never backfill a nightly or
-          # any other prerelease into it.
-          prerelease="$(gh release view "$BACKFILL_TAG" --repo OpenAdminOS/OpenAdminOS --json isPrerelease --jq .isPrerelease)"
-          if [[ "$BACKFILL_TAG" == *-nightly.* || "$prerelease" != "false" ]]; then
-            echo "::error::Refusing apt backfill for '$BACKFILL_TAG': only stable releases go into the apt repository."
+          published_stable="$(gh release view "$BACKFILL_TAG" --repo OpenAdminOS/OpenAdminOS \
+            --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')"
+          if [ "$published_stable" != "true" ]; then
+            echo "::error::Refusing apt backfill for '$BACKFILL_TAG': only published stable releases go into the apt repository."
             exit 1
           fi
 
@@ -1047,18 +1238,31 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev gnupg
 
-      - name: Download release .deb
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install manifest parser from the lockfile
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund --workspace @openadminos/qa-graph
+
+      - name: Download and verify the release .deb
         env:
           BACKFILL_TAG: ${{ inputs.backfill_apt_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p linux-artifacts
-          gh release download "$BACKFILL_TAG" \
+          version="${BACKFILL_TAG#v}"
+          if ! gh release download "$BACKFILL_TAG" \
             --repo OpenAdminOS/OpenAdminOS \
-            --pattern '*linux-amd64.deb' \
-            --dir linux-artifacts
-          ls -la linux-artifacts
+            --pattern "OpenAdminOS-${version}-linux-amd64.deb" \
+            --pattern 'latest-linux.yml' \
+            --dir linux-artifacts; then
+            echo "::error::Could not download the .deb and latest-linux.yml from '$BACKFILL_TAG'." >&2
+            exit 1
+          fi
+          node scripts/verify-release-artifacts.mjs verify-apt stable "$version" linux-artifacts
 
       - name: Build signed apt repository
         env:

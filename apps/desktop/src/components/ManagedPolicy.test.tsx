@@ -50,6 +50,34 @@ const invalid: ManagedPolicyStatus = {
 };
 
 describe("IT policy in the renderer", () => {
+  it.each([
+    { browserElementPicks: true, expected: "On" },
+    { browserElementPicks: false, expected: "Off" },
+  ])("lists managed device control settings with browser element picks $expected", async ({ browserElementPicks, expected }) => {
+    const managedPolicy: ManagedPolicyStatus = {
+      files, issues: [], sources: { windowsMcp: "machine", macosMcp: "user" }, locked: ["windowsMcp"],
+      values: {
+        windowsMcp: { portal: "write", desktop: "off", portals: ["intune"], blockedApps: ["example.exe"], hostedCaptures: "off" },
+        macosMcp: { portal: "read", desktop: "write", blockedApps: ["com.example.Blocked"], browserElementPicks },
+      },
+    };
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers#it-policy",
+      bridge: makeMockBridge({}, createMockAppState({ managedPolicy })),
+    });
+    const panel = within(await screen.findByRole("region", { name: "IT policy" }));
+    for (const [label, value] of [
+      ["Windows MCP portal", "Write"], ["Windows MCP desktop", "Off"], ["Windows MCP portals", "Intune"],
+      ["Windows MCP blocked apps", "example.exe"], ["Windows MCP hosted captures", "Off"],
+      ["macOS MCP portal", "Read"], ["macOS MCP desktop", "Write"],
+      ["macOS MCP browser element picks", expected],
+      ["macOS MCP blocked apps", "com.example.Blocked"], ["macOS MCP hosted captures", "Ask each time"],
+    ]) {
+      expect(panel.getByText(label).nextElementSibling).toHaveTextContent(value);
+    }
+  });
+
   it("marks a locked provider and model in Settings and disables changing them", async () => {
     const ollama = mockProviders.find((provider) => provider.id === "ollama")!;
     const state = createMockAppState({

@@ -1,9 +1,11 @@
+import { useLocation } from "react-router";
+import { NOVA_DOCUMENTATION_SETTINGS } from "../shared/nova-session";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { Nova } from "./Nova";
-import { makeMockBridge, renderRoute } from "../test/test-utils";
-import { openNovaPanel } from "../shared/nova-panel";
+import { createMockAppState, makeMockBridge, mockProviders, renderRoute, renderWithAppState } from "../test/test-utils";
+import { openNovaPanel, openNovaShortcut } from "../shared/nova-panel";
 
 async function openNovaForTest() {
   act(openNovaPanel);
@@ -564,4 +566,551 @@ it("does not let a delayed key-status result undo a successful key save", async 
     "",
   );
   expect(screen.getByRole("button", { name: "Remove key" })).toBeVisible();
+});
+
+it.each(["nova-bubble-hidden", "nova-bubble-toggle"])("keeps the live panel until consent and releases a delayed microphone on %s", async (stopReason) => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const stopTrack = vi.fn();
+  let grant!: (stream: MediaStream) => void;
+  const getUserMedia = vi.fn(() => new Promise<MediaStream>(resolve => { grant = resolve; }));
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  let liveSurface: "panel" | "bubble" = "panel";
+  const bridge = makeMockBridge({
+    nova: vi.fn(async () => ({ hasKey: true })),
+    novaWindow: vi.fn(async (action) => {
+      if (action === "claim") liveSurface = "bubble";
+      return undefined;
+    }),
+  }, createMockAppState({
+    tenants: [], organizations: [], activeTenantId: undefined,
+  }));
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  const checkbox = await screen.findByRole("checkbox", { name: /Allow hosted processing/ });
+  expect(checkbox).toHaveAccessibleDescription(/No organization data is shared/);
+  expect(screen.getByText("No organization")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Talk" })).toHaveFocus();
+  const listeners = vi.mocked(bridge.onAppStateChanged!).mock.calls.map(([listener]) => listener);
+  act(() => listeners.forEach(listener => listener({ reason: "nova-bubble-toggle" })));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Confirm hosted sharing");
+  expect(checkbox).toHaveFocus();
+  expect(getUserMedia).not.toHaveBeenCalled();
+  expect(bridge.novaWindow).not.toHaveBeenCalledWith("claim");
+  expect(liveSurface).toBe("panel");
+  await user.click(checkbox);
+  await user.click(screen.getByRole("button", { name: "Talk" }));
+  expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+  await waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce());
+  expect(vi.mocked(bridge.novaWindow).mock.invocationCallOrder.at(-1)!).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]!);
+  expect(liveSurface).toBe("bubble");
+  act(() => listeners.forEach(listener => listener({ reason: stopReason })));
+  expect(screen.getByRole("button", { name: "Talk" })).toBeVisible();
+  grant({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream);
+  await waitFor(() => expect(stopTrack).toHaveBeenCalledOnce());
+  expect(bridge.nova).not.toHaveBeenCalledWith(expect.objectContaining({ action: "start" }));
+});
+
+it("starts hosted voice without an organization and opens the documentation install block", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const track = { stop: vi.fn(), addEventListener: vi.fn() };
+  Object.defineProperty(navigator, "mediaDevices", {
+    value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })) },
+    configurable: true,
+  });
+  vi.stubGlobal("AudioContext", class {
+    resume = async () => {};
+    close = async () => {};
+    createAnalyser = () => ({ getByteTimeDomainData: (values: Uint8Array) => values.fill(128) });
+    createMediaStreamSource = () => ({ connect: vi.fn() });
+  });
+  const dc = {
+    readyState: "open",
+    send: vi.fn(),
+    close: vi.fn(),
+    addEventListener: vi.fn(),
+    onmessage: undefined as undefined | ((event: { data: string }) => void),
+  };
+  vi.stubGlobal("RTCPeerConnection", class {
+    iceGatheringState = "complete";
+    localDescription = { sdp: "v=0" };
+    addTrack = vi.fn();
+    createDataChannel = () => dc;
+    createOffer = async () => ({ sdp: "v=0" });
+    setLocalDescription = async () => {};
+    setRemoteDescription = async () => {};
+    close = vi.fn();
+  });
+  const getGraphCacheStatus = vi.fn();
+  const bridge = makeMockBridge({
+    nova: vi.fn(async input => {
+      if (input.action === "status") return { hasKey: true };
+      if (input.action === "start") return { sessionId: "public", sdp: "v=0" };
+      if (input.action === "answer") return {
+        text: "No documentation was consulted.",
+        links: [{ label: "Install the documentation index", route: NOVA_DOCUMENTATION_SETTINGS }],
+      };
+      return {};
+    }),
+    getGraphCacheStatus,
+  }, createMockAppState({
+    tenants: [], organizations: [], activeTenantId: undefined, activeProviderId: "openai",
+    providers: mockProviders.map(provider => provider.id === "openai" ? { ...provider, status: "connected" } : provider),
+  }));
+  function CurrentRoute() {
+    const { pathname, search } = useLocation();
+    return <output>{pathname + search}</output>;
+  }
+  renderWithAppState(<><Nova /><CurrentRoute /></>, { bridge, route: "/chat" });
+  act(() => openNovaShortcut("Autopatch"));
+  const user = userEvent.setup();
+  expect(await screen.findByText(/No organization ·/)).toBeVisible();
+  const consent = await screen.findByRole("checkbox", { name: /No organization data is shared/ });
+  expect(consent).toHaveAccessibleName(/Audio and Nova’s instructions go to OpenAI.*documentation passages go to Codex/);
+  await user.click(consent);
+  await user.click(screen.getByRole("button", { name: "Start Nova" }));
+  await waitFor(() => expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "start", tenantId: undefined })));
+  act(() => dc.onmessage!({ data: JSON.stringify({ type: "session.started" }) }));
+  const link = await screen.findByRole("button", { name: "Install the documentation index" });
+  expect(screen.getByText("The local documentation index is missing.")).toBeVisible();
+  await user.click(link);
+  expect(screen.getByText(NOVA_DOCUMENTATION_SETTINGS)).toBeVisible();
+  expect(getGraphCacheStatus).not.toHaveBeenCalled();
+});
+
+it("offers macOS microphone privacy settings when the floating window is denied access", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const getUserMedia = vi.fn(async () => { throw new DOMException("Denied", "NotAllowedError"); });
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  const bridge = makeMockBridge({ platform: "macos", nova: vi.fn(async () => ({ hasKey: true })) });
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: "Talk" }));
+  expect(await screen.findByText("Microphone denied")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Open Microphone Settings" }));
+  expect(bridge.novaWindow).toHaveBeenCalledWith("microphone-settings");
+});
+
+it("continues an element preview in the bubble using its question and answer", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const novaScreen = vi.fn(async () => ({ status: "answered" as const, text: "The service is ready." }));
+  const nova = vi.fn<NonNullable<typeof window.openAdminOS>["nova"]>(async request => {
+    if (request.action === "start") return { sessionId: "typed-local" };
+    if (request.action === "answer") return { text: "It starts automatically." };
+    if (request.action === "speak") throw new Error("Set up local voice to hear this answer.");
+    return {};
+  });
+  const bridge = makeMockBridge({ nova, novaScreen });
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  await screen.findByText(/Contoso IT/);
+  act(() => vi.mocked(bridge.onAppStateChanged!).mock.calls.forEach(([listener]) => listener({
+    reason: "nova-element-preview",
+    novaElementPreview: { status: "preview", id: "pick", text: "Sample raw screen text", thumbnail: "",
+      destination: "Screen text stays on this device", element: { appName: "Notes", contextSource: "selection" } },
+  })));
+  const user = userEvent.setup();
+  expect(await screen.findByText("From selection")).toBeVisible();
+  expect(screen.getByText("Notes")).toBeVisible();
+  await user.type(screen.getByLabelText("Question"), "What is this?");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(novaScreen).toHaveBeenCalledWith({ action: "send", id: "pick", question: "What is this?", text: "Sample raw screen text", consent: false });
+  expect(await screen.findByText("The service is ready.")).toBeVisible();
+  await user.type(screen.getByLabelText("Ask Nova"), "Does it start automatically?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(nova).toHaveBeenCalledWith({
+    action: "answer", sessionId: "typed-local", text: "Does it start automatically?",
+    history: [
+      { role: "user", text: "What is this?", source: "screen" },
+      { role: "assistant", text: "The service is ready.", source: "screen" },
+    ],
+  }, expect.any(Function)));
+});
+
+it("claims typed Nova without opening the microphone", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const getUserMedia = vi.fn();
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  const makeEmptyStream = vi.fn();
+  vi.stubGlobal("MediaStream", class {
+    constructor() { makeEmptyStream(); }
+    getTracks = () => [];
+  });
+  // Stop the fixture after the typed stream is built.
+  vi.stubGlobal("AudioContext", class { constructor() { throw new Error("Fixture audio context"); } });
+  const bridge = makeMockBridge({ nova: vi.fn(async () => ({ hasKey: true })) });
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("checkbox"));
+  await user.type(screen.getByRole("textbox", { name: "Ask Nova" }), "What is Autopilot?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Fixture audio context");
+  expect(bridge.novaWindow).toHaveBeenCalledWith("claim-typed");
+  expect(makeEmptyStream).toHaveBeenCalledOnce();
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+it("releases the bubble microphone when the organization changes", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const track = { stop: vi.fn(), addEventListener: vi.fn() };
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }));
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  vi.stubGlobal("AudioContext", class {
+    resume = async () => {};
+    close = async () => {};
+    createAnalyser = () => ({ getByteTimeDomainData: (values: Uint8Array) => values.fill(128) });
+    createMediaStreamSource = () => ({ connect: vi.fn() });
+  });
+  const dc = {
+    readyState: "open", send: vi.fn(), close: vi.fn(), addEventListener: vi.fn(),
+    onmessage: undefined as undefined | ((event: { data: string }) => void),
+  };
+  vi.stubGlobal("RTCPeerConnection", class {
+    iceGatheringState = "complete";
+    localDescription = { sdp: "v=0" };
+    addTrack = vi.fn();
+    createDataChannel = () => dc;
+    createOffer = async () => ({ sdp: "v=0" });
+    setLocalDescription = async () => {};
+    setRemoteDescription = async () => {};
+    close = vi.fn();
+  });
+  const bridge = makeMockBridge({
+    nova: vi.fn(async (input) => input.action === "status" ? { hasKey: true } :
+      input.action === "start" ? { sessionId: "bubble", sdp: "v=0" } : {}),
+  });
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: "Talk" }));
+  await waitFor(() => expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "start" })));
+  act(() => dc.onmessage!({ data: JSON.stringify({ type: "session.started" }) }));
+  expect(await screen.findByText("Listening")).toBeVisible();
+  vi.mocked(bridge.getAppState).mockResolvedValue(createMockAppState({
+    activeTenantId: undefined, activeOrganizationId: undefined, tenants: [], organizations: [],
+  }));
+  act(() => vi.mocked(bridge.onAppStateChanged!).mock.calls.forEach(([listener]) => listener({ reason: "nova-context-changed" })));
+  expect(await screen.findByText("No organization")).toBeVisible();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "Talk" })).toBeVisible();
+});
+
+it("keeps a typed fallback local when the selected voice provider is hosted", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const onHostedChange = vi.fn();
+  const bridge = makeMockBridge({
+    nova: vi.fn(async request => {
+      if (request.action === "start") return { sessionId: "typed-local" };
+      if (request.action === "answer") return { text: "The sample device is ready." };
+      if (request.action === "speak") throw new Error("Set up local voice to use Kokoro.");
+      return {};
+    }),
+  });
+  renderRoute(<Nova onHostedChange={onHostedChange} />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await openNovaForTest();
+  const question = screen.getByLabelText("Type a question");
+  await user.type(question, "What needs attention?");
+  await user.click(screen.getByRole("button", { name: "Ask Nova" }));
+  expect((await screen.findAllByText("The sample device is ready."))[0]).toBeVisible();
+  expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "start", mode: "local" }));
+  expect(onHostedChange).not.toHaveBeenCalledWith(true);
+});
+
+it("plays a local speech chunk before synthesis finishes and ignores chunks after Stop", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.stubGlobal("URL", { revokeObjectURL: vi.fn(), createObjectURL: vi.fn(() => "blob:sample") });
+  let receiveAudio: ((audio: Uint8Array) => void) | undefined;
+  let resolveSpeech: (() => void) | undefined;
+  const bridge = makeMockBridge({
+    nova: vi.fn(async (request, _activity, onAudio) => {
+      if (request.action === "start") return { sessionId: "local-stream" };
+      if (request.action === "answer") return { text: "The sample device is ready." };
+      if (request.action === "speak") {
+        receiveAudio = onAudio;
+        await new Promise<void>(resolve => { resolveSpeech = resolve; });
+      }
+      return {};
+    }),
+  });
+  renderRoute(<Nova />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await openNovaForTest();
+  await user.type(screen.getByLabelText("Type a question"), "What needs attention?");
+  await user.click(screen.getByRole("button", { name: "Ask Nova" }));
+  await waitFor(() => expect(receiveAudio).toBeDefined());
+  act(() => receiveAudio?.(new Uint8Array([1, 2, 3])));
+  expect(play).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  act(() => {
+    receiveAudio?.(new Uint8Array([4, 5, 6]));
+    resolveSpeech?.();
+  });
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(bridge.nova).toHaveBeenCalledWith({ action: "stop" });
+});
+
+it("waits for system voices, selects German locally and reports an utterance error", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const voices = new EventTarget();
+  const getVoices = vi.fn((): Array<{ localService: boolean; lang: string }> => []);
+  const speak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>();
+  vi.stubGlobal("speechSynthesis", Object.assign(voices, { getVoices, speak, cancel: vi.fn() }));
+  vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(readonly text: string) {} });
+  const bridge = makeMockBridge({
+    nova: vi.fn(async request => {
+      if (request.action === "start") return { sessionId: "typed-local" };
+      if (request.action === "answer") return { text: "Zwei Geräte brauchen einen Neustart." };
+      if (request.action === "speak") return { speechLanguage: "de" };
+      return {};
+    }),
+  });
+  renderRoute(<Nova />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await openNovaForTest();
+  await user.type(screen.getByLabelText("Type a question"), "Welche Geräte?");
+  await user.click(screen.getByRole("button", { name: "Ask Nova" }));
+  await waitFor(() => expect(getVoices).toHaveBeenCalled());
+  expect(speak).not.toHaveBeenCalled();
+  act(() => {
+    getVoices.mockReturnValue([{ lang: "de-DE", localService: false }, { lang: "de-AT", localService: true }]);
+    voices.dispatchEvent(new Event("voiceschanged"));
+  });
+  expect(await screen.findByText("Speaking with the system voice for German")).toBeVisible();
+  const utterance = speak.mock.calls[0]![0];
+  expect(utterance).toMatchObject({ lang: "de-AT", text: "Zwei Geräte brauchen einen Neustart." });
+  act(() => utterance.onerror?.(new Event("error") as SpeechSynthesisErrorEvent));
+  expect(await screen.findByText("Device voice could not play. Read Nova's answer in the conversation.")).toBeVisible();
+
+});
+
+it("plays queued audio before handing just the unsynthesized remainder to the system voice", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.stubGlobal("URL", { revokeObjectURL: vi.fn(), createObjectURL: vi.fn(() => "blob:sample") });
+  const speak = vi.fn();
+  vi.stubGlobal("speechSynthesis", { speak, cancel: vi.fn(), getVoices: () => [{ localService: true, lang: "en-US" }] });
+  vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(readonly text: string) {} });
+  const bridge = makeMockBridge({
+    nova: vi.fn(async (request, _activity, onAudio) => {
+      if (request.action === "start") return { sessionId: "typed-local" };
+      if (request.action === "answer") return { text: "Intune is ready. Try another check." };
+      if (request.action === "speak") {
+        onAudio?.(new Uint8Array([1, 2, 3]), "Try another check.");
+        throw new Error("Built-in Kokoro could not speak.");
+      }
+      return {};
+    }),
+  });
+  renderRoute(<Nova />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await openNovaForTest();
+  await user.type(screen.getByLabelText("Type a question"), "Check devices");
+  await user.click(screen.getByRole("button", { name: "Ask Nova" }));
+  expect(await screen.findByText("Built-in Kokoro could not speak.")).toBeVisible();
+  expect(speak).not.toHaveBeenCalled();
+  act(() => document.querySelector("audio")!.dispatchEvent(new Event("ended")));
+  await waitFor(() => expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: "Try another check." })));
+});
+
+async function startHandsFreeFixture(options: {
+  bubble?: boolean;
+  hold?: boolean;
+  transcribe?: () => Promise<{ text: string }>;
+} = {}) {
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.stubGlobal("URL", { revokeObjectURL: vi.fn(), createObjectURL: vi.fn(() => "blob:nova-hands-free") });
+  const track = { stop: vi.fn(), addEventListener: vi.fn() };
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }));
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  vi.stubGlobal("AudioContext", class {
+    sampleRate = 16000;
+    currentTime = 0;
+    resume = async () => {};
+    close = async () => {};
+    audioWorklet = { addModule: vi.fn(async () => {}) };
+    createAnalyser = () => ({ getByteTimeDomainData: (values: Uint8Array) => values.fill(128) });
+    createMediaStreamSource = () => ({ connect: vi.fn() });
+  });
+  const port: { onmessage?: (event: { data: { frame: Float32Array; captured: number }[] }) => void } = {};
+  let captured = 0;
+  const send = async (score: number, count: number) => {
+    for (let offset = 0; offset < count; offset += 4)
+      await act(async () => port.onmessage?.({ data: Array.from({ length: Math.min(4, count - offset) }, () => ({
+        frame: new Float32Array(512).fill(score), captured: captured += 32,
+      })) }));
+  };
+  vi.stubGlobal("AudioWorkletNode", class { port = port; });
+  const bridge = makeMockBridge({
+    nova: vi.fn(async (request, _activity, onAudio) => {
+      if (request.action === "speech-status") return { speech: {
+        source: "builtin", model: "small", selectedModel: "small", gpuAccelerated: false,
+        available: true, ready: true, totalBytes: 0,
+        preferences: { interaction: options.hold ? "hold-to-talk" : "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false },
+      } as const };
+      if (request.action === "vad") return { speechProbabilities: request.frames.map((frame: Float32Array) => frame[0] ?? 0) };
+      if (request.action === "start") return { sessionId: "hands-free" };
+      if (request.action === "transcribe") return options.transcribe ? options.transcribe() : { text: "What can you do?" };
+      if (request.action === "answer") return { text: "I can help." };
+      if (request.action === "speak") {
+        onAudio?.(new Uint8Array([1, 2, 3]));
+        return {};
+      }
+      return {};
+    }),
+  });
+  const { effective } = await bridge.novaProfile({ action: "get" });
+  const fixtureState = createMockAppState({ novaProfile: { ...effective, voiceMode: "local" } });
+  vi.mocked(bridge.getAppState).mockResolvedValue(fixtureState);
+  renderRoute(<Nova bubble={options.bubble} />, { bridge, route: "/cache", path: "/cache" });
+  if (!options.bubble) await openNovaForTest();
+  await screen.findByText("Models are installed on this device.");
+  return { bridge, track, getUserMedia, send, play, pause };
+}
+
+it("releases the hands-free microphone after two minutes without speech", async () => {
+  const { track } = await startHandsFreeFixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+    expect(screen.getByText("Microphone live")).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(120000));
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Microphone live")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("interrupts streamed playback and keeps the hands-free microphone open", async () => {
+  const { bridge, track, send, play, pause, getUserMedia } = await startHandsFreeFixture();
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  expect(getUserMedia).toHaveBeenCalledWith({ audio: {
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1,
+  }, video: false });
+  play.mockClear();
+  await send(0.95, 8);
+  await send(0, 25);
+  await waitFor(() => expect(play).toHaveBeenCalledOnce());
+  pause.mockClear();
+  await send(0.95, 1);
+  expect(pause).not.toHaveBeenCalled();
+  await send(0.95, 2);
+  await waitFor(() => expect(pause).toHaveBeenCalledOnce());
+  expect(bridge.nova).toHaveBeenCalledWith({ action: "interrupt", sessionId: "hands-free" });
+  expect(track.stop).not.toHaveBeenCalled();
+  expect(screen.getByText("Microphone live")).toBeVisible();
+});
+
+it("replaces a slow transcription with both sides of a late qualifier", async () => {
+  let finishFirst!: (value: { text: string }) => void;
+  const transcription = vi.fn<() => Promise<{ text: string }>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+    .mockResolvedValue({ text: "Which devices are not encrypted on Windows?" });
+  const { bridge, send } = await startHandsFreeFixture({ transcribe: transcription });
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  await send(0.91, 8);
+  await send(0, 100);
+  expect(transcription).toHaveBeenCalledOnce();
+  await send(0.99, 8);
+  await send(0, 25);
+  expect(transcription).toHaveBeenCalledTimes(2);
+  expect(bridge.nova).toHaveBeenCalledWith({ action: "interrupt", sessionId: "hands-free" });
+  const requests = vi.mocked(bridge.nova).mock.calls.map(([request]) => request);
+  const combined = requests.filter(request => request.action === "transcribe").at(-1)!;
+  const pcm = new Int16Array(Uint8Array.from(combined.audio).buffer, 44);
+  expect(pcm).toContain(Math.trunc(Math.fround(0.91) * 32767));
+  expect(pcm).toContain(Math.trunc(Math.fround(0.99) * 32767));
+  await act(async () => finishFirst({ text: "Which devices are not encrypted?" }));
+  expect(requests.filter(request => request.action === "answer")).toEqual([
+    expect.objectContaining({ text: "Which devices are not encrypted on Windows?" }),
+  ]);
+  expect(bridge.nova).not.toHaveBeenCalledWith(expect.objectContaining({ action: "answer", text: "Which devices are not encrypted?" }), expect.anything());
+});
+
+it("releases the microphone and ignores a pending transcript on Stop", async () => {
+  let finish!: (value: { text: string }) => void;
+  const { bridge, send, track } = await startHandsFreeFixture({
+    transcribe: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  await send(0.95, 8);
+  await send(0, 25);
+  await act(async () => screen.getByRole("button", { name: "Stop Nova" }).click());
+  expect(track.stop).toHaveBeenCalledOnce();
+  await act(async () => finish({ text: "This was stopped" }));
+  expect(vi.mocked(bridge.nova).mock.calls.some(([request]) => request.action === "answer")).toBe(false);
+});
+
+it("starts the idle clock after playback finishes", async () => {
+  const { send, track } = await startHandsFreeFixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+    await send(0.95, 8);
+    await send(0, 25);
+    expect(screen.getByText("Nova is speaking")).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(120000));
+    expect(track.stop).not.toHaveBeenCalled();
+    await act(async () => document.querySelector("audio")!.dispatchEvent(new Event("ended")));
+    await act(async () => vi.advanceTimersByTimeAsync(120000));
+    expect(track.stop).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the floating microphone open when the bubble loses focus", async () => {
+  const { track } = await startHandsFreeFixture({ bubble: true });
+  await act(async () => screen.getByRole("button", { name: "Talk" }).click());
+  await act(async () => window.dispatchEvent(new Event("blur")));
+  expect(track.stop).not.toHaveBeenCalled();
+  expect(screen.getByText("Microphone live")).toBeVisible();
+});
+
+it("explains an early hold-to-talk release and closes a late microphone grant", async () => {
+  const { getUserMedia, track } = await startHandsFreeFixture({ hold: true });
+  let grant!: () => void;
+  getUserMedia.mockImplementationOnce(() => new Promise(resolve => {
+    grant = () => resolve({ getTracks: () => [track], getAudioTracks: () => [track] });
+  }));
+  const talk = screen.getByRole("button", { name: "Hold to talk" });
+  await act(async () => talk.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+  await act(async () => talk.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true })));
+  expect(screen.getByText(/Released too soon/)).toBeVisible();
+  await act(async () => grant());
+  expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it("submits a held recording when the Talk key is released", async () => {
+  const stopRecording = vi.fn();
+  vi.stubGlobal("MediaRecorder", class {
+    state = "inactive";
+    start() { this.state = "recording"; }
+    stop() { this.state = "inactive"; stopRecording(); }
+  });
+  await startHandsFreeFixture({ hold: true });
+  const talk = screen.getByRole("button", { name: "Hold to talk" });
+  await act(async () => talk.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+  expect(screen.getByRole("button", { name: "Release to send" })).toBeVisible();
+  expect(stopRecording).not.toHaveBeenCalled();
+  await act(async () => talk.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true })));
+  expect(stopRecording).toHaveBeenCalledOnce();
+});
+
+it("suspends the hands-free idle clock while muted", async () => {
+  const { track } = await startHandsFreeFixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+    await act(async () => screen.getByRole("button", { name: "Mute mic" }).click());
+    await act(async () => vi.advanceTimersByTimeAsync(120000));
+    expect(track.stop).not.toHaveBeenCalled();
+    await act(async () => screen.getByRole("button", { name: "Unmute mic" }).click());
+    await act(async () => vi.advanceTimersByTimeAsync(120000));
+    expect(track.stop).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

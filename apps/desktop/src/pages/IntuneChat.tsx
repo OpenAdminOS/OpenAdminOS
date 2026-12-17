@@ -1,12 +1,15 @@
-import { useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
+import { novaHint } from "../shared/nova-keyboard";
+import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
+import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Button } from "../components/Button";
 import { Modal, ModalHeader } from "../components/Modal";
 import { OutputDataTable, OutputFilterSelect, OutputPane, OutputPaneSection, OutputPaneToolbar, OutputSummaryGrid, OutputSummaryTile, type OutputTableColumn } from "../components/OutputPane";
 import {
   IconCloud,
-  IconShield,
   IconCopy,
   IconArrowDown,
   IconArrowUp,
@@ -53,6 +56,8 @@ import {
   type IntuneChatAgentSuggestion,
   type IntuneChatConversation,
   type IntuneChatMessage,
+  type ChatModelOverride,
+  type ModelFitIssue,
   type IntuneChatProgressStep,
   type IntuneChatStep,
   type IntuneChatSource,
@@ -82,7 +87,7 @@ import {
 import { csvCell } from "../shared/csv";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
-import { ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
+import { FirstRunChatActions, ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
 import { isProviderReady } from "../shared/provider-detection";
 import {
   chatSendReducer,
@@ -91,13 +96,17 @@ import {
 } from "../shared/chat-send-state";
 import { clearChatDraft, readChatDraft, writeChatDraft } from "../shared/chat-drafts";
 import { appendOnlySteps, currentStepTitle, renumberCitations, tenantNotUsed, usedTenantEvidence } from "../shared/chat-steps";
-import { hostedDisclosureKey, readHostedDisclosures, recordHostedDisclosure, showFullHostedDisclosure } from "../shared/hosted-disclosure";
 import { endLiveChatRun, startLiveChatRun, updateLiveChatRun, useLiveChatRuns, type ChatProgressState } from "../state/live-chat-run";
 import { OPEN_NEW_CONVERSATION_EVENT } from "../shared/shortcuts";
 import { formatAgentDisplayName } from "../shared/agent-display";
 import { createPendingIntent, type PendingIntent } from "../setup/pending-intent";
+import { ModelFitNotice, modelFitModelName } from "../components/ModelFitNotice";
+import { MODEL_FIT_COPY } from "../copy/model-fit";
+import { MODEL_FIT_RESEND, modelFitChoices, type ModelFitChoice } from "../shared/model-fit";
+import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { currentReturnTo, useSetupFlow } from "../setup/SetupFlowContext";
-import { Badge, IconButton, Menu, SegmentedControl, Tooltip } from "../components/ui";
+import { Badge, DataTable, IconButton, Menu, SegmentedControl } from "../components/ui";
+import { DeviceControlIntro, DeviceControlReviews } from "../components/chat/DeviceControlCards";
 import { AnswerBody, FollowUpChip, SourceList, StepSkeleton, StepSummary, StepTimeline } from "../components/chat/ChatSteps";
 import { MultiTenantTile, TenantTile } from "../components/TenantTile";
 import { openNovaPanel } from "../shared/nova-panel";
@@ -135,11 +144,41 @@ type HostedChatConsentPrompt = {
   tenantId?: string;
   providerId: ProviderId;
   providerName: string;
+  ollamaDestination?: HostedOllamaDestination;
   model?: string;
   workspaceContext?: WorkspacePromptContextInput;
   workspaceContextSummary?: WorkspacePromptContextSummary;
   /** Hosts of the enabled MCP servers this answer can query. */
   toolHosts?: string[];
+};
+
+/** A request the local model could not do, offered again with the configured alternatives (mockup 36). */
+type ModelFitOffer = {
+  /** Carries the host's single-use `offerId`. */
+  issue: ModelFitIssue & { offerId: string };
+  /** The answer the offer came with; the live notice speaks for it, so its own reason line is not repeated. */
+  assistantMessageId: string;
+  content: string;
+  conversationId: string;
+  tenantId?: string;
+  /** The provider and model active when the offer was made; a change withdraws it. */
+  activeProviderId: ProviderId;
+  activeModel?: string;
+  /** Chat answered from cached data already (a fallback), so the offer is to ask again. */
+  answered?: boolean;
+  /** The workspace selection the request was sent with; the host binds the offer to it. */
+  workspaceContext?: WorkspacePromptContextInput;
+  workspaceContextSummary?: WorkspacePromptContextSummary;
+};
+
+/** The hosted choice waiting for its per-request accept. */
+type ModelFitAccept = {
+  offer: ModelFitOffer;
+  override: ChatModelOverride;
+  prompt: HostedChatConsentPrompt;
+  /** The composer and attachments when the accept step opened; a change closes it unsent. */
+  composerAtOpen: string;
+  attachmentsAtOpen: string;
 };
 
 type HostedProviderConsentInput = NonNullable<
@@ -171,6 +210,7 @@ type HostedBatchConsentPrompt = {
 
 type IntuneChatRouteState = {
   initialQuestion?: unknown;
+  screenQuestionDraft?: string;
   resumePendingIntent?: PendingIntent;
 };
 
@@ -196,7 +236,6 @@ function IntuneChatContent() {
   } = useParams<{ conversationId?: string; workspaceId?: string }>();
   const {
     state,
-    startRun,
     refresh,
     loading,
     setActiveProvider,
@@ -245,7 +284,6 @@ function IntuneChatContent() {
       setError(caught instanceof Error ? caught.message : String(caught)),
     );
   };
-  const [runningAgentSlug, setRunningAgentSlug] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chatProgress, setChatProgress] = useState<ChatProgressState | null>(null);
   const [progressAssistantMessageId, setProgressAssistantMessageId] = useState<string | null>(null);
@@ -263,6 +301,12 @@ function IntuneChatContent() {
   const [hostedConsentPrompt, setHostedConsentPrompt] =
     useState<HostedChatConsentPrompt | null>(null);
   const [rememberHostedConsent, setRememberHostedConsent] = useState(false);
+  const [modelFitOffer, setModelFitOffer] = useState<ModelFitOffer | null>(null);
+  const [modelFitAccept, setModelFitAccept] = useState<ModelFitAccept | null>(null);
+  // The latest provider choice; a destination lookup for an earlier one is dropped.
+  const modelFitChoiceRef = useRef(0);
+  const modelFitOfferRef = useRef<ModelFitOffer | null>(null);
+  modelFitOfferRef.current = modelFitOffer;
   const [tenantGroups, setTenantGroups] = useState<TenantGroup[]>([]);
   const [savedQueries, setSavedQueries] = useState<SavedMultiTenantQuery[]>([]);
   const [scopeMode, setScopeMode] = useState<MultiTenantScopeMode>("active");
@@ -298,7 +342,11 @@ function IntuneChatContent() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [choiceDoneProviderId, setChoiceDoneProviderId] = useState<ProviderId | null>(null);
+  const [modelReadyAnnouncement, setModelReadyAnnouncement] = useState<{ providerId: ProviderId; text: string } | null>(null);
   const sendInFlightRef = useRef(false);
+  // Model fit offers already shown again after a refused retry.
+  const restoredOfferIdsRef = useRef(new Set<string>());
   const activeStreamIdRef = useRef<string | null>(null);
   // A run keeps going after the admin leaves Chat. Its end must not bring them back.
   const mountedRef = useRef(true);
@@ -319,7 +367,6 @@ function IntuneChatContent() {
   const [dismissedSuggestionMessageIds, setDismissedSuggestionMessageIds] = useState<string[]>([]);
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const [showScrollToLatest, setShowScrollToLatest] = useState(false);
-  const [hostedDisclosures, setHostedDisclosures] = useState(readHostedDisclosures);
   const followLatestRef = useRef(true);
   const restoreConversationScrollRef = useRef<string | null>(null);
 
@@ -331,11 +378,12 @@ function IntuneChatContent() {
   const activeTenant = state.activeTenantId
     ? tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
-  const provider = state.providers.find((entry) => entry.id === state.activeProviderId);
+  const endpoint = state.providers.find((entry) => entry.id === state.activeProviderId);
   const activeModel = resolveProviderDefaultModel(
-    provider,
+    endpoint,
     state.activeModelByProviderId,
   ).model;
+  const provider = providerForModel(endpoint, activeModel);
   const providerReady = Boolean(
     provider && ["connected", "available"].includes(provider.status),
   );
@@ -404,6 +452,8 @@ function IntuneChatContent() {
       ...(workspaceContextSummary.includesInstructions ? { includeInstructions: true } : {}),
     };
   };
+  // What the next send would attach, to notice a change while a model fit accept is open.
+  const currentAttachmentsKey = JSON.stringify(buildWorkspaceContextInput() ?? null);
 
   useEffect(() => {
     const api = window.openAdminOS;
@@ -606,6 +656,8 @@ function IntuneChatContent() {
     setProgressAssistantMessageId(null);
     setOptimisticDraft(null);
     setFailedRequest(null);
+    setModelFitOffer(null);
+    setModelFitAccept(null);
     clearChatDraft(null);
     dispatchSend({ type: "reset" });
     setScopeMode("active");
@@ -660,11 +712,26 @@ function IntuneChatContent() {
         ? conversationIdOverride
         : activeConversationId;
     const requestedAgentMatch = matchComposerAgent(content, state.installedAgents);
+    if (requestedAgentMatch?.extraInstructions) {
+      writeChatDraft(targetConversationId, content);
+      setInput(content);
+      setError(null);
+      setNotice(
+        `${formatAgentDisplayName(requestedAgentMatch.agent)} runs without extra instructions. Remove the text after the agent name and send again, or send the text as a normal chat message.`,
+      );
+      return;
+    }
+    if (requestedAgentMatch) {
+      const requestedAgent = requestedAgentMatch.agent;
+      clearChatDraft(targetConversationId);
+      setInput("");
+      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
+      return;
+    }
     // With a tenant the setup flow gates the send as before. With nothing
-    // connected, a question needs only a model; agents and multi-tenant
-    // questions still need a tenant.
+    // connected, a question needs only a model unless it spans organizations.
     const needsTenantSetup =
-      Boolean(activeTenant) || Boolean(requestedAgentMatch) || shouldUseMultiTenantFlow(content, scopeMode);
+      Boolean(activeTenant) || shouldUseMultiTenantFlow(content, scopeMode);
     if (
       needsTenantSetup &&
       !requireTenantAndProvider(
@@ -684,38 +751,6 @@ function IntuneChatContent() {
       setInput(content);
       setError(null);
       setNotice(FIRST_RUN_CHAT_COPY.noModelSendNotice);
-      return;
-    }
-    if (requestedAgentMatch?.extraInstructions) {
-      writeChatDraft(targetConversationId, content);
-      setInput(content);
-      setError(null);
-      setNotice(
-        `${formatAgentDisplayName(requestedAgentMatch.agent)} runs without extra instructions. Remove the text after the agent name and send again, or send the text as a normal chat message.`,
-      );
-      return;
-    }
-    if (requestedAgentMatch) {
-      const requestedAgent = requestedAgentMatch.agent;
-      clearChatDraft(targetConversationId);
-      setInput("");
-      if (requestedAgent.mode === "write") {
-        navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
-        return;
-      }
-      setRunningAgentSlug(requestedAgent.slug);
-      setError(null);
-      setNotice(null);
-      try {
-        const run = await startRun(requestedAgent.slug);
-        await refresh();
-        navigate(`/runs/${run.id}`);
-      } catch (caught) {
-        setInput(content);
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        setRunningAgentSlug(null);
-      }
       return;
     }
     if (shouldUseMultiTenantFlow(content, scopeMode)) {
@@ -738,8 +773,10 @@ function IntuneChatContent() {
       !blockedOnDevice &&
       (requiresHostedChatConsent(provider, activeTenant, activeModel) || Boolean(workspaceContext))
     ) {
+      const ollamaDestination = hostedOllamaDestination(provider, activeModel);
       setHostedConsentPrompt({
         content,
+        ...(ollamaDestination ? { ollamaDestination } : {}),
         ...(conversationIdOverride !== undefined
           ? { conversationId: conversationIdOverride }
           : {}),
@@ -782,6 +819,9 @@ function IntuneChatContent() {
   const prepareMultiTenantReview = async (content: string) => {
     const api = window.openAdminOS;
     if (!api || runningMultiTenant) return;
+    // A batch across organizations replaces the one-request offer, so two sends never run at once.
+    setModelFitOffer(null);
+    setModelFitAccept(null);
     setError(null);
     setNotice(null);
     setMultiTenantPreflight(null);
@@ -869,9 +909,14 @@ function IntuneChatContent() {
     hostedProviderConsent?: HostedProviderConsentInput,
     conversationIdOverride?: string | null,
     workspaceContext?: WorkspacePromptContextInput,
+    /** This request only, on the provider the admin chose after the local model could not do it. */
+    modelOverride?: ChatModelOverride,
+    /** The summary of `workspaceContext` as the admin saw it; defaults to the composer's. */
+    workspaceSummary?: WorkspacePromptContextSummary,
   ) => {
     const api = window.openAdminOS;
-    if (!api || !content || sending) return;
+    // The ref also stops a second click in the same tick, before `sending` updates.
+    if (!api || !content || sending || sendInFlightRef.current) return;
     const targetConversationId =
       conversationIdOverride === null
         ? null
@@ -896,8 +941,21 @@ function IntuneChatContent() {
       content: "",
       status: "streaming",
       createdAt: pendingCreatedAt,
-      providerId: provider?.id ?? state.activeProviderId,
-      ...(activeModel ? { model: activeModel } : {}),
+      ...(modelOverride
+        ? {
+            providerId: modelOverride.providerId,
+            ...(modelOverride.model ? { model: modelOverride.model } : {}),
+            // While it runs, the turn says where the accepted request is going; the host's answer replaces this.
+            ...(modelFitOfferRef.current
+              ? { switchedFrom: {
+                  providerId: modelFitOfferRef.current.activeProviderId,
+                  ...(modelFitOfferRef.current.activeModel ? { model: modelFitOfferRef.current.activeModel } : {}),
+                  reason: modelFitOfferRef.current.issue.reason,
+                  toOnDevice: state.providers.find((entry) => entry.id === modelOverride.providerId)?.isLocal === true,
+                } }
+              : {}),
+          }
+        : { providerId: provider?.id ?? state.activeProviderId, ...(activeModel ? { model: activeModel } : {}) }),
     };
 
     sendInFlightRef.current = true;
@@ -906,6 +964,10 @@ function IntuneChatContent() {
     dispatchSend({ type: "send" });
     setSending(true);
     setFailedRequest(null);
+    // A retry the host refuses before sending anything gets its choices back (below).
+    const offerBeforeRetry = modelOverride ? modelFitOfferRef.current : null;
+    setModelFitOffer(null);
+    setModelFitAccept(null);
     setError(null);
     setNotice(null);
     clearProgressTimer();
@@ -920,11 +982,18 @@ function IntuneChatContent() {
       pendingUserMessage,
       pendingAssistantMessage,
     ]);
-    setInput("");
-    clearChatDraft(targetConversationId);
+    // A model fit retry sends the original question; a different draft the admin typed since stays.
+    // An emptied composer counts as an edit too: a later failure does not put the question back.
+    const keepDraft = Boolean(modelOverride) && input.trim() !== content.trim();
+    if (!keepDraft) {
+      setInput("");
+      clearChatDraft(targetConversationId);
+    }
     let failed = false;
     let cancelled = false;
     let reachedTerminal = false;
+    // The host claims a model fit offer before it reports the stream started.
+    let startedSeen = false;
     const streamId = window.crypto.randomUUID();
     activeStreamIdRef.current = streamId;
     const sendTenantId = state.activeTenantId;
@@ -951,6 +1020,7 @@ function IntuneChatContent() {
           refreshIfStale: true,
           ...(hostedProviderConsent ? { hostedProviderConsent } : {}),
           ...(workspaceContext ? { workspaceContext } : {}),
+          ...(modelOverride ? { modelOverride } : {}),
         },
         (event) => {
           // After a tenant switch this stream belongs to the previous
@@ -961,6 +1031,7 @@ function IntuneChatContent() {
             return;
           }
           if (event.type === "started") {
+            startedSeen = true;
             dispatchSend({ type: "stream" });
             setOptimisticDraft(null);
             setPendingConversation(event.conversation);
@@ -1044,13 +1115,35 @@ function IntuneChatContent() {
               const withUser = upsertMessage(withoutPending, event.result.userMessage);
               return upsertMessage(withUser, event.result.assistantMessage);
             });
+            // The local model could not do this request: the notice replaces the
+            // generic error and offers what else is configured (mockup 36).
+            const modelFit = event.type === "cancelled" ? undefined : event.result.assistantMessage.modelFit;
+            const offerId = modelFit?.offerId;
+            if (modelFit && offerId) {
+              // The question stays the draft of the conversation it failed in, so it is in the
+              // composer once that conversation opens, and decline does not need to put it back.
+              // A different draft the admin kept stays the stored draft too.
+              if (event.type === "failed" && !keepDraft) writeChatDraft(event.result.conversation.id, content);
+              setModelFitOffer({
+                issue: { ...modelFit, offerId },
+                assistantMessageId: event.result.assistantMessage.id,
+                content,
+                conversationId: event.result.conversation.id,
+                ...(sendTenantId ? { tenantId: sendTenantId } : {}),
+                activeProviderId: provider?.id ?? state.activeProviderId,
+                ...(activeModel ? { activeModel } : {}),
+                ...(event.type === "completed" ? { answered: true } : {}),
+                ...(workspaceContext ? { workspaceContext } : {}),
+                ...(workspaceContext && (workspaceSummary ?? workspaceContextSummary) ? { workspaceContextSummary: workspaceSummary ?? workspaceContextSummary } : {}),
+              });
+            }
             if (event.type === "failed") {
               reachedTerminal = true;
               failed = true;
               dispatchSend({ type: "fail" });
-              setError(event.error);
+              if (!offerId) setError(event.error);
               setFailedRequest({ content, conversationId: targetConversationId });
-              setInput(content);
+              if (!keepDraft) setInput(content);
             }
             if (event.type === "completed") {
               reachedTerminal = true;
@@ -1088,8 +1181,20 @@ function IntuneChatContent() {
       const errorMessage = caught instanceof Error ? caught.message : String(caught);
       if (!reachedTerminal) dispatchSend({ type: "fail" });
       setError(errorMessage);
+      // The host refused the retry before it started (and before it used the offer), so the choices
+      // it tells the admin to make again are shown again. The withdrawal checks still drop them if
+      // the conversation, organization or model changed.
+      // Each offer comes back once: if the host had used it before refusing, choosing it again is
+      // refused too, and the admin is not looped through the same refusal.
+      // A refusal that ends the offer (expired, used, another question, the model changed) tells the
+      // admin to send the question again instead, so its choices do not come back.
+      const offerEnded = errorMessage.includes(MODEL_FIT_RESEND);
+      if (offerBeforeRetry && !offerEnded && !reachedTerminal && !startedSeen && !restoredOfferIdsRef.current.has(offerBeforeRetry.issue.offerId)) {
+        restoredOfferIdsRef.current.add(offerBeforeRetry.issue.offerId);
+        setModelFitOffer(offerBeforeRetry);
+      }
       setFailedRequest({ content, conversationId: targetConversationId });
-      setInput(content);
+      if (!keepDraft) setInput(content);
       setChatProgress({
         message: "Chat answer failed.",
         progressPercent: 100,
@@ -1112,7 +1217,8 @@ function IntuneChatContent() {
             providerId: provider?.id ?? state.activeProviderId,
             ...(activeModel ? { model: activeModel } : {}),
           },
-          (existing) => ({
+          // A send the host refused never reached a provider, so the optimistic destination goes.
+          ({ switchedFrom: _optimistic, ...existing }) => ({
             ...existing,
             content: existing.content.trim()
               ? existing.content
@@ -1142,7 +1248,7 @@ function IntuneChatContent() {
     const pending = hostedConsentPrompt;
     if (!pending) return;
     if (rememberHostedConsent) {
-      rememberHostedChatConsent(pending.tenantId, pending.providerId, pending.model);
+      rememberHostedChatConsent(pending.tenantId, pending.providerId, pending.model, pending.ollamaDestination);
     }
     setHostedConsentPrompt(null);
     await executeSend(
@@ -1153,11 +1259,168 @@ function IntuneChatContent() {
         rememberHostedConsent,
         pending.workspaceContextSummary,
         pending.model,
+        undefined,
+        pending.ollamaDestination,
       ),
       pending.conversationId,
       pending.workspaceContext,
     );
   };
+
+  const expireModelFitOffer = useCallback((offer: ModelFitOffer) => {
+    if (modelFitOfferRef.current?.issue.offerId !== offer.issue.offerId) return;
+    modelFitChoiceRef.current += 1;
+    setModelFitOffer(null);
+    setModelFitAccept(null);
+    setNotice(`This choice has expired. ${MODEL_FIT_RESEND}`);
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  }, []);
+
+  const checkModelFitExpiry = (offer: ModelFitOffer) => {
+    if (offer.issue.offerExpiresAt === undefined || Date.now() < offer.issue.offerExpiresAt) return false;
+    expireModelFitOffer(offer);
+    return true;
+  };
+
+  // A model fit choice runs this one request on the chosen provider. A
+  // local one starts model processing on this device. A hosted one
+  // opens the accept step first and sends only from its Send button.
+  const chooseModelFit = async (offer: ModelFitOffer, choice: ModelFitChoice) => {
+    if (checkModelFitExpiry(offer)) return;
+    const override: ChatModelOverride = {
+      offerId: offer.issue.offerId,
+      providerId: choice.providerId,
+      ...(choice.model ? { model: choice.model } : {}),
+    };
+    // The request exactly as it failed, with the workspace selection it had.
+    const workspaceContext = offer.workspaceContext;
+    if (choice.isLocal) {
+      modelFitChoiceRef.current += 1;
+      void executeSend(offer.content, undefined, offer.conversationId, workspaceContext, override, offer.workspaceContextSummary);
+      return;
+    }
+    const contextSummary = offer.workspaceContextSummary;
+    const choiceId = (modelFitChoiceRef.current += 1);
+    // Where the provider is reached as this accept step opens; the host refuses a send that goes elsewhere.
+    const destination = await window.openAdminOS?.getProviderDestination?.(choice.providerId).catch(() => undefined);
+    // A later choice, or a withdrawn offer, supersedes this lookup.
+    if (choiceId !== modelFitChoiceRef.current || modelFitOfferRef.current?.issue.offerId !== offer.issue.offerId || checkModelFitExpiry(offer)) return;
+    // Without a destination the host would refuse the send, so the accept step does not open.
+    if (window.openAdminOS?.getProviderDestination && !destination) {
+      setNotice(MODEL_FIT_COPY.destinationFailedChat(choice.providerName));
+      return;
+    }
+    setModelFitAccept({
+      offer,
+      override: { ...override, ...(destination ? { destination } : {}) },
+      prompt: {
+        content: offer.content,
+        conversationId: offer.conversationId,
+        ...(offer.tenantId ? { tenantId: offer.tenantId } : {}),
+        providerId: choice.providerId,
+        providerName: choice.providerName,
+        ...(choice.model ? { model: choice.model } : {}),
+        ...(workspaceContext ? { workspaceContext } : {}),
+        ...(contextSummary ? { workspaceContextSummary: contextSummary } : {}),
+        toolHosts: chatToolHosts(state),
+      },
+      composerAtOpen: input,
+      attachmentsAtOpen: currentAttachmentsKey,
+    });
+  };
+
+  const confirmModelFitAndSend = async () => {
+    const pending = modelFitAccept;
+    if (!pending || checkModelFitExpiry(pending.offer)) return;
+    setModelFitAccept(null);
+    // Never a remembered acknowledgement: the host refuses one for an override.
+    await executeSend(
+      pending.prompt.content,
+      createHostedProviderConsent(pending.prompt.tenantId, pending.prompt.providerId, false, pending.prompt.workspaceContextSummary, pending.prompt.model, pending.override.offerId),
+      pending.prompt.conversationId,
+      pending.prompt.workspaceContext,
+      pending.override,
+      pending.prompt.workspaceContextSummary,
+    );
+  };
+
+  const closeModelFit = (next: "split" | "keep") => {
+    const offer = modelFitOffer;
+    setModelFitOffer(null);
+    setModelFitAccept(null);
+    if (!offer) return;
+    if (!offer.answered) {
+      // The failed question is the conversation's draft already; whatever the admin made of it,
+      // an edit or a cleared draft, stays as it is. Split says the question is back, so an
+      // empty composer gets it again.
+      if (next === "split" && input.trim() === "") setInput(offer.content);
+      setNotice(next === "split" ? MODEL_FIT_COPY.splitNotice : MODEL_FIT_COPY.declined(modelFitReturnModel(offer)));
+    }
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  // An offer belongs to its conversation, organization and active model. A
+  // new chat opens on no conversation until the host names it, so the offer
+  // waits for its id there; any other conversation, or a change of model or
+  // organization, withdraws it.
+  const modelFitOfferShown = modelFitOffer !== null && activeConversationId === modelFitOffer.conversationId;
+  const { choices: fitChoices, checkingLocalContext } = useModelFitChoices({
+    issue: modelFitOfferShown ? modelFitOffer.issue : undefined,
+    providers: state.providers,
+    activeModelByProviderId: state.activeModelByProviderId,
+    managedPolicy: state.managedPolicy,
+  });
+  useEffect(() => {
+    if (!modelFitOfferShown || modelFitOffer?.issue.offerExpiresAt === undefined) return;
+    const delay = modelFitOffer.issue.offerExpiresAt - Date.now();
+    if (delay <= 0) {
+      expireModelFitOffer(modelFitOffer);
+      return;
+    }
+    const timer = window.setTimeout(() => expireModelFitOffer(modelFitOffer), delay);
+    return () => window.clearTimeout(timer);
+  }, [expireModelFitOffer, modelFitOffer, modelFitOfferShown]);
+  // The accept step sends the question it shows. Editing the composer or the
+  // attachments while it is open closes it unsent, so nothing changed goes out
+  // under an acceptance of something else.
+  useEffect(() => {
+    if (!modelFitAccept) return;
+    if (input !== modelFitAccept.composerAtOpen || currentAttachmentsKey !== modelFitAccept.attachmentsAtOpen) {
+      setModelFitAccept(null);
+      setNotice(MODEL_FIT_COPY.acceptWithdrawn);
+    }
+  }, [currentAttachmentsKey, input, modelFitAccept]);
+  useEffect(() => {
+    if (!modelFitOffer) return;
+    const otherConversation = activeConversationId !== null && activeConversationId !== modelFitOffer.conversationId;
+    const otherTenant = (state.activeTenantId ?? undefined) !== modelFitOffer.tenantId;
+    const otherModel = (provider?.id ?? state.activeProviderId) !== modelFitOffer.activeProviderId || activeModel !== modelFitOffer.activeModel;
+    if (otherConversation || otherTenant || otherModel) {
+      setModelFitOffer(null);
+      // An open accept step says why it closed and gives the keyboard a place to land.
+      if (modelFitAccept && !otherConversation) {
+        setNotice(MODEL_FIT_COPY.offerWithdrawn);
+        window.requestAnimationFrame(() => composerRef.current?.focus());
+      }
+      setModelFitAccept(null);
+    }
+  }, [activeConversationId, activeModel, modelFitAccept, modelFitOffer, provider?.id, state.activeProviderId, state.activeTenantId]);
+  // The accept step names one provider and model. When that is no longer a choice (a policy refresh,
+  // a failed check), it closes unsent and the offer stays, so the admin can choose another option.
+  useEffect(() => {
+    if (!modelFitAccept) return;
+    const current = modelFitChoices({
+      issue: modelFitAccept.offer.issue,
+      providers: state.providers,
+      activeModelByProviderId: state.activeModelByProviderId,
+      managedPolicy: state.managedPolicy,
+    });
+    const still = current.hosted.some((choice) => choice.providerId === modelFitAccept.prompt.providerId && choice.model === modelFitAccept.prompt.model);
+    if (!still) {
+      setModelFitAccept(null);
+      setNotice(MODEL_FIT_COPY.acceptProviderGone(modelFitAccept.prompt.providerName));
+    }
+  }, [modelFitAccept, state.activeModelByProviderId, state.managedPolicy, state.providers]);
 
   const confirmHostedBatchConsentAndRun = async () => {
     const prompt = hostedBatchConsentPrompt;
@@ -1170,6 +1433,11 @@ function IntuneChatContent() {
 
   useEffect(() => {
     const routeState = location.state as IntuneChatRouteState | null;
+    if (routeState?.screenQuestionDraft && !loading && activeTenant) {
+      navigate(location.pathname, { replace: true, state: null });
+      setInput(routeState.screenQuestionDraft);
+      return;
+    }
     const resumed = routeState?.resumePendingIntent;
     if (
       resumed?.kind === "chat-send" &&
@@ -1342,58 +1610,10 @@ function IntuneChatContent() {
     }
   };
 
-  const handleRunAgent = async (
-    slug: string,
-    conversationId: string,
-    messageId: string,
-    dryRun = false,
-  ) => {
-    if (
-      !requireTenantAndProvider(
-        createPendingIntent({
-          kind: "agent-run",
-          slug,
-          ...(dryRun ? { dryRun: true } : {}),
-          returnTo: currentReturnTo(location.pathname, location.search),
-        }),
-      )
-    ) {
-      return;
-    }
-    const matchedAgent = state.installedAgents.find((agent) => agent.slug === slug);
-    if (matchedAgent?.mode === "write") {
-      navigate(`/agents/${encodeURIComponent(slug)}/confirm`, dryRun ? {
-        state: {
-          resumePendingIntent: createPendingIntent({
-            kind: "agent-run", slug, dryRun: true,
-            returnTo: currentReturnTo(location.pathname, location.search),
-          }),
-        },
-      } : undefined);
-      return;
-    }
-    setRunningAgentSlug(slug);
-    setError(null);
-    setNotice(null);
-    try {
-      const run = await startRun(slug, {
-        ...(dryRun ? { dryRun: true } : {}),
-        source: {
-          type: "intune-chat",
-          conversationId,
-          messageId,
-        },
-      });
-      if (window.openAdminOS) {
-        setMessages(await window.openAdminOS.getIntuneChatMessages(conversationId));
-      }
-      await refresh();
-      navigate(`/runs/${run.id}`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setRunningAgentSlug(null);
-    }
+  const handleRunAgent = (slug: string, conversationId: string, messageId: string, dryRun = false) => {
+    navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
+      state: { runChoice: { dryRun, source: { type: "intune-chat", conversationId, messageId } } },
+    });
   };
 
   const handleEditPrompt = (message: IntuneChatMessage) => {
@@ -1583,29 +1803,6 @@ function IntuneChatContent() {
   const composerSuggestion = latestFollowUp && `${latestAssistant!.id}:${latestFollowUp}` !== dismissedSuggestion
     ? { text: latestFollowUp, key: `${latestAssistant!.id}:${latestFollowUp}` }
     : undefined;
-  // The full hosted sentence shows on a conversation's first message and
-  // after the provider, model or MCP hosts change; otherwise an icon.
-  const disclosureKey = hostedDisclosureKey({
-    providerId: state.activeProviderId,
-    ...(activeModel ? { model: activeModel } : {}),
-    ...(dataBoundary.kind === "hosted" && dataBoundary.toolHostsNote ? { toolHosts: dataBoundary.toolHostsNote } : {}),
-  });
-  const hostedDisclosureFull = showFullHostedDisclosure({
-    hosted: dataBoundary.kind === "hosted",
-    currentKey: disclosureKey,
-    conversationId: activeConversationId,
-    messages: displayedMessages,
-    acknowledged: hostedDisclosures,
-    providerId: state.activeProviderId,
-    ...(activeModel ? { model: activeModel } : {}),
-  });
-  useEffect(() => {
-    // A message sent with this provider, model and hosts: later messages show the icon only.
-    // Only the conversation whose answer is running: switching chats mid-run records nothing.
-    if (!runInProgress || !progressMessageVisible || !activeConversationId || dataBoundary.kind !== "hosted") return;
-    if (hostedDisclosures[activeConversationId] === disclosureKey) return;
-    setHostedDisclosures((current) => recordHostedDisclosure(current, activeConversationId, disclosureKey));
-  }, [runInProgress, progressMessageVisible, activeConversationId, dataBoundary.kind, disclosureKey, hostedDisclosures]);
   const fillComposer = (value: string) => {
     setInput(value);
     writeChatDraft(activeConversationId, value);
@@ -1682,6 +1879,35 @@ function IntuneChatContent() {
 
   const renderComposer = (placement: "home" | "docked") => (
     <>
+    {modelFitAccept && modelFitOfferShown && modelFitAccept.offer.issue.offerId === modelFitOffer?.issue.offerId ? (
+      <HostedChatConsentPanel
+        prompt={modelFitAccept.prompt}
+        tenantName={tenants.find((tenant) => tenant.id === modelFitAccept.prompt.tenantId)?.displayName}
+        remember={false}
+        onRememberChange={() => undefined}
+        modelFit={{ issue: modelFitAccept.offer.issue, returnModel: modelFitReturnModel(modelFitAccept.offer) }}
+        onClose={() => {
+          setModelFitAccept(null);
+          // Back to the notice the admin chose from.
+          window.requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-model-fit]")?.focus());
+        }}
+        onConfirm={() => void confirmModelFitAndSend()}
+        onUseLocal={() => setModelFitAccept(null)}
+      />
+    ) : modelFitOffer && modelFitOfferShown && fitChoices && !runInProgress ? (
+      <ModelFitNotice
+        issue={modelFitOffer.issue}
+        choices={fitChoices}
+        checkingLocalContext={checkingLocalContext}
+        surface="chat"
+        returnModel={modelFitReturnModel(modelFitOffer)}
+        answered={modelFitOffer.answered === true}
+        onChoose={(choice) => void chooseModelFit(modelFitOffer, choice)}
+        onSplit={() => closeModelFit("split")}
+        onKeep={() => closeModelFit("keep")}
+        onOpenProviders={() => navigate("/settings/providers")}
+      />
+    ) : null}
     {hostedConsentPrompt ? (
       <HostedChatConsentPanel
         prompt={hostedConsentPrompt}
@@ -1721,7 +1947,6 @@ function IntuneChatContent() {
       onModelSelect={(providerId, model) => void handleModelSelect(providerId, model)}
       onOpenProviders={() => navigate("/settings/providers")}
       dataBoundary={dataBoundary}
-      hostedDisclosureFull={hostedDisclosureFull}
       suggestion={composerSuggestion?.text}
       onDismissSuggestion={() => composerSuggestion && setDismissedSuggestion(composerSuggestion.key)}
     />
@@ -1735,6 +1960,26 @@ function IntuneChatContent() {
     !multiTenantPreflight &&
     displayedMessages.length === 0 &&
     !shownProgress;
+
+  // A model that stops being ready, or a switch to another provider, clears the line, so it is never announced again by a later refresh.
+  useEffect(() => {
+    if (!modelReady || provider?.id !== modelReadyAnnouncement?.providerId) {
+      setModelReadyAnnouncement((current) => (current ? null : current));
+    }
+  }, [modelReady, provider?.id, modelReadyAnnouncement?.providerId]);
+
+  // The model choice can unmount as soon as the provider is ready, after a Retry, Scan again, Start or Use.
+  // The Chat home keeps the live region and composer available across that change.
+  useEffect(() => {
+    if (!choiceDoneProviderId) return;
+    setChoiceDoneProviderId(null);
+    if (homeOpen && !activeTenant && modelReady && provider?.id === choiceDoneProviderId) {
+      setModelReadyAnnouncement({ providerId: provider.id, text: FIRST_RUN_CHAT_COPY.modelReadyAfterChoice(provider.name) });
+      // Only when focus went down with the closed choice: an admin who moved on keeps their place.
+      const active = document.activeElement;
+      if (!active || active === document.body) composerRef.current?.focus();
+    }
+  }, [choiceDoneProviderId, homeOpen, activeTenant, modelReady, provider]);
 
   const calmTopBar = shellChrome ? (
     <>
@@ -1845,7 +2090,12 @@ function IntuneChatContent() {
             )}
             {!activeTenant && !modelReady ? (
               <div className="mb-6">
-                <ModelChoice providers={state.providers} activeProviderId={state.activeProviderId} onSelectProvider={setActiveProvider} />
+                <ModelChoice
+                  providers={state.providers}
+                  activeProviderId={state.activeProviderId}
+                  onSelectProvider={setActiveProvider}
+                  onChoiceDone={setChoiceDoneProviderId}
+                />
               </div>
             ) : null}
             {state.providerAutoSelectNotice ? (
@@ -1865,6 +2115,10 @@ function IntuneChatContent() {
               onDismissError={() => setError(null)}
               onDismissNotice={() => setNotice(null)}
             />
+            <p role="status" aria-live="polite" className="sr-only">
+              {/* Only for the provider it was about: a switch to another ready provider drops it. */}
+              {modelReady && modelReadyAnnouncement && modelReadyAnnouncement.providerId === provider?.id ? modelReadyAnnouncement.text : ""}
+            </p>
             {renderComposer("home")}
             {needsYouCount > 0 ? (
               <section className="mt-[30px]" aria-labelledby="needs-you-heading">
@@ -1922,6 +2176,7 @@ function IntuneChatContent() {
             {!activeTenant && modelReady ? (
               <NoTenantChatHome state={state} disabled={sending} onAsk={(question) => void handleSend(question, null)} />
             ) : null}
+            <FirstRunChatActions />
             {!activeTenant ? null : (
             <div className="mt-5 space-y-1.5">
             {starterGroups.map((group) => (
@@ -2031,9 +2286,9 @@ function IntuneChatContent() {
                   const suggestedAgents = mergeSuggestedAgents(
                     message.agentSuggestions,
                   );
-                  const messageConversation =
-                    conversations.find((entry) => entry.id === message.conversationId) ??
-                    activeConversation;
+                  const knownConversation = conversations.find((entry) => entry.id === message.conversationId);
+                  const messageConversation = knownConversation ??
+                    (activeConversation?.id === message.conversationId ? activeConversation : undefined);
                   const messageTenant = messageConversation?.tenantId
                     ? tenants.find((tenant) => tenant.id === messageConversation.tenantId)
                     : activeTenant;
@@ -2059,7 +2314,9 @@ function IntuneChatContent() {
                         copied={message.id === copiedMessageId}
                         latestAssistant={message.id === latestAssistantMessageId}
                         tenant={messageTenant}
+                        canBrowseCache={Boolean(activeTenant && knownConversation?.tenantId === activeTenant.id)}
                         multiTenant={messageConversation?.scopeKind === "multi-tenant"}
+                        liveModelFit={modelFitOfferShown && modelFitOffer?.assistantMessageId === message.id}
                         regenerateDisabled={sending || !previousUserPromptForMessage(displayedMessages, message)}
                         editDisabled={sending}
                         onCopy={() => void handleCopyMessage(message)}
@@ -2082,7 +2339,6 @@ function IntuneChatContent() {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
-                          runningAgentSlug={runningAgentSlug}
                           onRun={(slug, dryRun) => void handleRunAgent(slug, message.conversationId, message.id, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
@@ -2117,6 +2373,7 @@ function IntuneChatContent() {
                 ) : null}
               </div>
             )}
+            {activeConversation ? <DeviceControlReviews key={activeConversation.id} conversationId={activeConversation.id} /> : null}
             <div ref={messagesEndRef} />
           </div>
         </div>
@@ -2154,6 +2411,7 @@ function IntuneChatContent() {
               onDismissError={() => setError(null)}
               onDismissNotice={() => setNotice(null)}
             />
+            {activeConversation && state.deviceControlToolsOffered ? <DeviceControlIntro /> : null}
             {renderComposer("docked")}
           </div>
         </div>
@@ -2261,7 +2519,6 @@ function ChatComposer({
   onModelSelect,
   onOpenProviders,
   dataBoundary,
-  hostedDisclosureFull,
   suggestion,
   onDismissSuggestion,
 }: {
@@ -2285,15 +2542,12 @@ function ChatComposer({
   onModelSelect: (providerId: ProviderId, model: string) => void;
   onOpenProviders: () => void;
   dataBoundary: DataBoundary;
-  /** Show the hosted sentence in full under the composer; otherwise its icon carries it. */
-  hostedDisclosureFull: boolean;
   /** A follow-up shown as ghost text while the composer is empty. Tab fills it; nothing is sent. */
   suggestion?: string;
   onDismissSuggestion?: () => void;
 }) {
+  const novaShortcut = useAppState().state.novaRegisteredShortcut;
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [disclosureOpen, setDisclosureOpen] = useState(false);
-  const disclosureId = `hosted-disclosure-${placement}`;
   const showSuggestion = Boolean(suggestion) && value === "" && !disabled && !sending;
   const suggestionHintId = `chat-suggestion-${placement}`;
   const [activePickerIndex, setActivePickerIndex] = useState(0);
@@ -2324,7 +2578,7 @@ function ChatComposer({
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
+    if (value) textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
   }, [textareaRef, value]);
 
   useEffect(() => {
@@ -2353,15 +2607,7 @@ function ChatComposer({
     : dataBoundary.kind === "none"
       ? FIRST_RUN_CHAT_COPY.placeholderNoModel
       : FIRST_RUN_CHAT_COPY.placeholderNoTenant;
-  const activeProvider = providers.find((provider) => provider.id === activeProviderId);
-  // The same sentence as Connections; the shield's tooltip adds what the location depends on.
-  const hostedSentence = hostedComposerSentence(dataBoundary, activeProvider, Boolean(activeTenant));
-  const locationDetail = activeProvider ? providerDataLocationDetail(activeProvider) : undefined;
-  // The detail follows the destination sentence, before the reference disclosure.
-  const toolHostsNote = dataBoundary.kind !== "none" && dataBoundary.toolHostsNote ? ` ${dataBoundary.toolHostsNote}` : "";
-  const hostedTooltip = locationDetail && toolHostsNote && hostedSentence.endsWith(toolHostsNote)
-    ? `${hostedSentence.slice(0, -toolHostsNote.length)} ${locationDetail}${toolHostsNote}`
-    : `${hostedSentence}${locationDetail ? ` ${locationDetail}` : ""}`;
+  const activeProvider = providerForModel(providers.find((provider) => provider.id === activeProviderId), activeModel);
 
   return (
     <div className="relative">
@@ -2539,20 +2785,6 @@ function ChatComposer({
             }}
           />
           <span className="min-w-2 flex-1" />
-          {dataBoundary.kind === "hosted" ? (
-            <Tooltip content={hostedTooltip} panelClassName="max-w-72">
-              <button
-                type="button"
-                aria-label="Where data goes"
-                aria-expanded={hostedDisclosureFull || disclosureOpen}
-                aria-controls={disclosureId}
-                onClick={() => setDisclosureOpen((open) => !open)}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] text-[var(--color-warning)] transition-colors hover:bg-[var(--color-warning-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
-              >
-                <IconShield size={13} />
-              </button>
-            </Tooltip>
-          ) : null}
           <ComposerModelPopover
             providers={providers}
             activeProviderId={activeProviderId}
@@ -2565,7 +2797,7 @@ function ChatComposer({
             size="sm"
             label="Voice"
             tooltip="Voice"
-            shortcut="Alt+V"
+            shortcut={novaHint(novaShortcut)}
             icon={<IconMicrophone size={14} />}
             disabled={disabled}
             onClick={openNovaPanel}
@@ -2591,19 +2823,61 @@ function ChatComposer({
             Set up a model
           </button>
         </div>
-      ) : dataBoundary.kind === "local" ? (
-        <div className="mt-2.5 flex items-center justify-center gap-1.5 text-center text-xs text-[var(--color-text-muted)]">
-          <span>
-            {dataBoundary.toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : activeTenant ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant}
-            {dataBoundary.toolHostsNote ? <span className="text-[var(--color-warning)]"> {dataBoundary.toolHostsNote}</span> : null}
-          </span>
-        </div>
       ) : (
-        // The destination, stated once under the composer (mockup 32, section C); the top bar chip carries it too.
-        <div id={disclosureId} role="note" hidden={!(hostedDisclosureFull || disclosureOpen)} className={`mt-2.5 items-center justify-center text-center text-xs text-[var(--color-warning)] ${hostedDisclosureFull || disclosureOpen ? "flex" : ""}`}>
-          <span>{hostedSentence}</span>
-        </div>
+        <ComposerPrivacy boundary={dataBoundary} provider={activeProvider} hasOrganization={Boolean(activeTenant)} />
       )}
+    </div>
+  );
+}
+
+function ComposerPrivacy({ boundary, provider, hasOrganization }: {
+  boundary: Exclude<DataBoundary, { kind: "none" }>;
+  provider: ProviderSummary | undefined;
+  hasOrganization: boolean;
+}) {
+  const panelId = useId();
+  const { toolHostsNote, ...modelBoundary } = boundary;
+  const hosted = modelBoundary.kind === "hosted";
+  const summary = hosted
+    ? modelBoundary.label
+    : toolHostsNote ? "Local model · Tool queries can leave this device" : "Local model · Processing stays on this device";
+  const modelDetail = hosted
+    ? hostedComposerSentence(modelBoundary, provider, hasOrganization)
+    : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
+  const locationDetail = hosted && provider ? providerDataLocationDetail(provider) : undefined;
+  const detailsLabel = hosted && toolHostsNote ? "Tool & privacy details" : "Privacy details";
+
+  return (
+    <div className="mt-1.5 flex justify-center text-xs">
+      <button
+        type="button"
+        popoverTarget={panelId}
+        aria-label={`${summary}. ${detailsLabel}`}
+        title={summary}
+        className={`flex min-h-[24px] min-w-0 max-w-full items-center gap-2 rounded-md px-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-hover)] ${focusRingClass}`}
+      >
+        <span className={`truncate ${hosted ? "text-[var(--color-warning)]" : ""}`}>{summary}</span>
+        <span aria-hidden="true">·</span>
+        <span className={`shrink-0 whitespace-nowrap underline underline-offset-2 ${toolHostsNote ? "text-[var(--color-warning)]" : ""}`}>
+          {detailsLabel}
+        </span>
+      </button>
+      <section
+        id={panelId}
+        popover="auto"
+        aria-labelledby={`${panelId}-title`}
+        tabIndex={-1}
+        onToggle={(event) => {
+          if (event.newState === "open") event.currentTarget.focus({ preventScroll: true });
+        }}
+        className={`composer-privacy-panel space-y-2 overflow-y-auto rounded-xl bg-[var(--color-raised)] p-4 text-sm leading-5 text-[var(--color-text-soft)] shadow-[var(--shadow-pop)] ring-1 ring-[var(--color-border-soft)] ${focusRingClass}`}
+      >
+        <h2 id={`${panelId}-title`} className="font-semibold text-[var(--color-text)]">Where data goes</h2>
+        <p>{modelDetail}</p>
+        {locationDetail ? <p>{modelBoundary.isVoiceHosted ? "Chat model. " : ""}{locationDetail}</p> : null}
+        {hosted && modelBoundary.modelNote ? <p>{modelBoundary.modelNote}.</p> : null}
+        {toolHostsNote ? <p className="[overflow-wrap:anywhere]">{toolHostsNote}</p> : null}
+      </section>
     </div>
   );
 }
@@ -2692,16 +2966,16 @@ function ComposerModelPopover({
   }, []);
 
   return (
-    <details ref={detailsRef} className="group relative" onToggle={() => placeMenu()}>
+    <details ref={detailsRef} className="group relative min-w-0" onToggle={() => placeMenu()}>
       <summary
         aria-label={`Model: ${activeLabel ?? activeProvider?.name ?? "No model"}`}
         aria-disabled={disabled}
         onClick={(event) => {
           if (disabled) event.preventDefault();
         }}
-        className={`flex h-8 max-w-[240px] cursor-pointer list-none items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${disabled ? "pointer-events-none opacity-50" : ""}`}
+        className={`flex h-8 max-w-[240px] cursor-pointer list-none max-sm:max-w-[130px] items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${disabled ? "pointer-events-none opacity-50" : ""}`}
       >
-        {activeProvider?.isLocal === false ? <IconCloud size={12} /> : <IconLock size={12} />}
+        {providerForModel(activeProvider, activeModel)?.isLocal === false ? <IconCloud size={12} /> : <IconLock size={12} />}
         <span className="truncate">{activeLabel ?? activeProvider?.name ?? "Choose model"}</span>
         <IconChevronDown size={11} className="text-[var(--color-text-muted)]" />
       </summary>
@@ -2719,7 +2993,11 @@ function ComposerModelPopover({
           </div>
         ) : null}
         {([true, false] as const).map((local, groupIndex) => {
-          const group = availableProviders.filter((provider) => provider.isLocal === local);
+          const group = availableProviders.map((provider) => ({
+            ...provider,
+            models: provider.models.filter((model) => isOnDeviceModel(provider, model) === local),
+            unavailableModels: provider.unavailableModels?.filter(({ id }) => isOnDeviceModel(provider, id) === local),
+          })).filter((provider) => provider.models.length > 0 || (provider.unavailableModels?.length ?? 0) > 0);
           if (group.length === 0) return null;
           return (
             <div key={local ? "local" : "hosted"} className={groupIndex > 0 ? "mt-1 border-t border-[var(--color-border-soft)] pt-1" : ""}>
@@ -2730,7 +3008,10 @@ function ComposerModelPopover({
                 ...provider.models.map((model) => {
                   const selected = provider.id === activeProviderId && model === activeModel;
                   const note = modelTrustNote(provider.id, model);
-                  const subtitle = note ? `${provider.name} · ${note}` : provider.name;
+                  const modelProvider = providerForModel(provider, model);
+                  const subtitle = modelProvider.name === OLLAMA_CLOUD_NAME
+                    ? providerDataLocation(modelProvider)
+                    : note ? `${provider.name} · ${note}` : provider.name;
                   return (
                     <button
                       key={`${provider.id}:${model}`}
@@ -2850,7 +3131,7 @@ function ChatNotices({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {onRetry ? (
-              <Button size="sm" variant="secondary" onClick={onRetry}>{retryLabel ?? "Retry"}</Button>
+              <Button size="sm" variant="primary" onClick={onRetry}>{retryLabel ?? "Retry"}</Button>
             ) : (
               <>
                 {onReload ? <Button size="sm" variant="secondary" onClick={onReload}>Reload chat</Button> : null}
@@ -3052,7 +3333,7 @@ function ComposerScopePopover({
   }, []);
 
   return (
-    <details ref={detailsRef} className="group relative">
+    <details ref={detailsRef} className="group relative min-w-0">
       <summary
         aria-label={`Scope: ${label}`}
         aria-disabled={disabled}
@@ -3066,7 +3347,7 @@ function ComposerScopePopover({
             event.preventDefault();
           }
         }}
-        className={`flex h-8 max-w-[260px] cursor-pointer list-none items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${
+        className={`flex h-8 max-w-[260px] cursor-pointer list-none max-sm:max-w-[140px] items-center gap-1.5 rounded-[9px] px-2.5 text-sm text-[var(--color-text-soft)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] [&::-webkit-details-marker]:hidden ${focusRingClass} ${
           disabled ? "pointer-events-none opacity-50" : ""
         }`}
       >
@@ -3298,7 +3579,7 @@ function ScopeReviewCard({
                     <ReadinessBadge status={tenant.status} />
                   </td>
                   <td className="px-3 py-2 text-xs text-[var(--color-text-muted)]">
-                    {tenant.cacheFreshness ? formatDateTime(tenant.cacheFreshness) : "No cache"}
+                    {tenant.cacheFreshness ? formatRefreshTime(tenant.cacheFreshness) : "No cache"}
                   </td>
                   <td className="px-3 py-2 text-xs leading-5 text-[var(--color-text-muted)]">
                     {tenant.recovery}
@@ -3548,7 +3829,7 @@ function MultiTenantResultArtifact({
       id: "lastRefresh",
       header: "Last refresh",
       sortValue: (tenant) => tenant.lastRefresh ?? "",
-      render: (tenant) => (tenant.lastRefresh ? formatDateTime(tenant.lastRefresh) : "Unknown"),
+      render: (tenant) => (tenant.lastRefresh ? formatRefreshTime(tenant.lastRefresh) : "Unknown"),
       cellClassName: "text-xs text-[var(--color-text-muted)]",
     },
   ];
@@ -3736,7 +4017,7 @@ function DeviceRowsTable({ rows }: { rows: MultiTenantChatJob["deviceRows"] }) {
       id: "lastSync",
       header: "Last sync",
       sortValue: (row) => row.lastSyncDateTime ?? "",
-      render: (row) => (row.lastSyncDateTime ? formatDateTime(row.lastSyncDateTime) : "unknown"),
+      render: (row) => formatDeviceSyncDate(row.lastSyncDateTime ?? "", window.openAdminOS?.chatDateTimeLocale) ?? "unknown",
       cellClassName: "text-[var(--color-text-muted)]",
     },
     {
@@ -3751,7 +4032,7 @@ function DeviceRowsTable({ rows }: { rows: MultiTenantChatJob["deviceRows"] }) {
       id: "freshness",
       header: "Freshness",
       sortValue: (row) => row.sourceRefreshedAt ?? "",
-      render: (row) => (row.sourceRefreshedAt ? formatDateTime(row.sourceRefreshedAt) : "unknown"),
+      render: (row) => (row.sourceRefreshedAt ? formatRefreshTime(row.sourceRefreshedAt) : "unknown"),
       cellClassName: "text-[var(--color-text-muted)]",
     },
   ];
@@ -3795,7 +4076,9 @@ function HostedBatchConsentModal({
     <Modal open={Boolean(prompt)} onClose={onClose} size="lg">
       <ModalHeader
         title="Send multi-tenant context to hosted provider"
-        subtitle={prompt?.preflight.providerName ?? "Hosted provider"}
+        subtitle={prompt?.preflight.providerName === OLLAMA_CLOUD_NAME
+          ? providerDataLocation({ id: "ollama", name: OLLAMA_CLOUD_NAME })
+          : prompt?.preflight.providerName ?? "Hosted provider"}
         badge={<Badge tone="warning">Hosted batch</Badge>}
         onClose={onClose}
       />
@@ -3869,7 +4152,7 @@ function SplitToWorkspacesModal({
               </div>
               <ReadinessBadge status={tenant.status} />
               <span className="text-xs tabular-nums text-[var(--color-text-muted)]">
-                {tenant.lastRefresh ? formatDateTime(tenant.lastRefresh) : "no cache"}
+                {tenant.lastRefresh ? formatRefreshTime(tenant.lastRefresh) : "no cache"}
               </span>
             </div>
           ))}
@@ -3974,9 +4257,16 @@ function HostedChatConsentPanel({
   onConfirm,
   onUseLocal,
   tenantName,
+  modelFit,
 }: {
   prompt: HostedChatConsentPrompt;
   tenantName?: string | undefined;
+  /**
+   * The per-request accept after the local model could not do the request
+   * (mockup 36, section B): no remember box, Back instead of Cancel, and
+   * only the Send button sends.
+   */
+  modelFit?: { issue: ModelFitIssue; returnModel: string };
   remember: boolean;
   onRememberChange: (remember: boolean) => void;
   onClose: () => void;
@@ -3986,12 +4276,17 @@ function HostedChatConsentPanel({
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Focus starts on the primary action, so Enter sends and Escape cancels.
+  // A model fit accept starts on the panel itself: the admin chose this
+  // provider a moment ago, and the send needs its own click.
+  // Keyed on the offer, so a re-render while the step is open does not pull focus back.
+  const modelFitOfferId = modelFit?.issue.offerId;
   useEffect(() => {
-    panelRef.current?.querySelector<HTMLButtonElement>("[data-hosted-send]")?.focus();
-  }, []);
+    if (modelFitOfferId !== undefined) panelRef.current?.focus();
+    else panelRef.current?.querySelector<HTMLButtonElement>("[data-hosted-send]")?.focus();
+  }, [modelFitOfferId]);
   const noTenant = !prompt.tenantId;
   const company = PROVIDER_COMPANIES[prompt.providerId] ?? prompt.providerName;
-  const tool = PROVIDER_TOOL_NAMES[prompt.providerId] ?? prompt.providerName;
+  const tool = prompt.providerName === OLLAMA_CLOUD_NAME ? prompt.providerName : PROVIDER_TOOL_NAMES[prompt.providerId] ?? prompt.providerName;
   const tenant = tenantName ?? "the active tenant";
   const workspace = prompt.workspaceContextSummary
     ? `${prompt.workspaceContextSummary.workspaceTitle} (${prompt.workspaceContextSummary.evidenceCount} evidence, ${prompt.workspaceContextSummary.noteCount} notes)`
@@ -4010,6 +4305,7 @@ function HostedChatConsentPanel({
     ...(modelName ? [[HOSTED_CONFIRM_COPY.model, modelName, false] as [string, string, boolean]] : []),
     [HOSTED_CONFIRM_COPY.whatIsSent, noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
     [HOSTED_CONFIRM_COPY.staysHere, noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
+    ...(modelFit ? [[MODEL_FIT_COPY.cost, MODEL_FIT_COPY.costFact(prompt.providerId, tool), false] as [string, string, boolean]] : []),
   ];
   const toolHosts = prompt.toolHosts?.length ? deriveTrustCopy({ provider: { id: prompt.providerId, name: prompt.providerName, isLocal: false }, toolHosts: prompt.toolHosts, noTenant }).toolHosts : undefined;
   return (
@@ -4018,22 +4314,25 @@ function HostedChatConsentPanel({
       aria-modal="false"
       aria-labelledby={titleId}
       ref={panelRef}
-      className="hosted-confirm mb-3 rounded-lg bg-[var(--color-surface)] px-[18px] py-4 shadow-[var(--shadow-pop)]"
+      {...(modelFit ? { tabIndex: -1, "data-model-fit-accept": "" } : {})}
+      className="hosted-confirm mb-3 rounded-lg bg-[var(--color-surface)] px-[18px] py-4 shadow-[var(--shadow-pop)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)]"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           onClose();
-        } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement) && !(event.target instanceof HTMLInputElement)) {
+        } else if (!modelFit && event.key === "Enter" && !(event.target instanceof HTMLButtonElement) && !(event.target instanceof HTMLInputElement)) {
           event.preventDefault();
           onConfirm();
         }
       }}
     >
       <h2 id={titleId} className="text-base font-medium text-[var(--color-text)]">
-        {through ? HOSTED_CONFIRM_COPY.titleThrough(tool) : HOSTED_CONFIRM_COPY.title(company)}
+        {modelFit ? MODEL_FIT_COPY.acceptTitle(tool) : through ? HOSTED_CONFIRM_COPY.titleThrough(tool) : HOSTED_CONFIRM_COPY.title(company)}
       </h2>
       <p className="mt-1 text-sm text-[var(--color-text-soft)]">
-        {through
+        {modelFit
+          ? MODEL_FIT_COPY.acceptBody(modelFit.issue, modelFitModelName(modelFit.issue), modelFit.returnModel, tool)
+          : through
           ? noTenant
             ? HOSTED_CONFIRM_COPY.bodyThroughNoTenant(tool)
             : HOSTED_CONFIRM_COPY.bodyThroughTenant(tool, tenant)
@@ -4041,6 +4340,15 @@ function HostedChatConsentPanel({
             ? HOSTED_CONFIRM_COPY.bodyNoTenant(tool, apiName)
             : HOSTED_CONFIRM_COPY.bodyTenant(tool, apiName, tenant)}
       </p>
+      {modelFit ? (
+        <figure className="mt-3">
+          <figcaption className="mb-1 text-xs text-[var(--color-text-muted)]">{MODEL_FIT_COPY.questionLabel}</figcaption>
+          {/* Focusable, so a long question scrolls by keyboard too. */}
+          <blockquote data-model-fit-question="" tabIndex={0} className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-text)] ring-1 ring-[var(--color-border)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)]">
+            {prompt.content}
+          </blockquote>
+        </figure>
+      ) : null}
       <dl className="mt-3 grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
         {facts.map(([term, value, hosted]) => (
           <div key={term} className="contents">
@@ -4053,6 +4361,7 @@ function HostedChatConsentPanel({
         ))}
       </dl>
       {toolHosts ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{toolHosts.detail}</p> : null}
+      {modelFit ? <p className="mt-3 text-xs text-[var(--color-text-soft)]">{MODEL_FIT_COPY.once}</p> : (
       <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-sm text-[var(--color-text-soft)]">
         <input
           type="checkbox"
@@ -4064,21 +4373,22 @@ function HostedChatConsentPanel({
           {noTenant ? HOSTED_CONFIRM_COPY.rememberNoTenant(modelName ?? tool) : HOSTED_CONFIRM_COPY.rememberTenant(tenant, tool, modelName)}
         </span>
       </label>
+      )}
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <Button data-hosted-send="" variant="primary" onClick={onConfirm}>
           {through ? HOSTED_CONFIRM_COPY.sendThrough(tool) : HOSTED_CONFIRM_COPY.send(company)}
         </Button>
         <Button variant="ghost" onClick={onClose}>
-          {HOSTED_CONFIRM_COPY.cancel}
+          {modelFit ? MODEL_FIT_COPY.back : HOSTED_CONFIRM_COPY.cancel}
         </Button>
         <span className="flex-1" />
-        <button
+        {modelFit ? null : <button
           type="button"
           onClick={onUseLocal}
           className="rounded-sm text-sm text-[var(--color-text-soft)] underline decoration-[var(--color-border-strong)] underline-offset-[3px] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
         >
           {HOSTED_CONFIRM_COPY.useLocal}
-        </button>
+        </button>}
       </div>
     </div>
   );
@@ -4089,23 +4399,29 @@ function HostedChatConsentPanel({
  * for questions with nothing connected. The two are separate decisions:
  * a remembered no-tenant confirmation never covers a send with a tenant.
  */
+/** The model Chat goes back to after a model fit offer: the one active when it was made. */
+function modelFitReturnModel(offer: ModelFitOffer): string {
+  return modelFitModelName({ providerId: offer.activeProviderId, ...(offer.activeModel ? { model: offer.activeModel } : {}) });
+}
+
 function requiresHostedChatConsent(
-  provider: { id: ProviderId; isLocal: boolean } | undefined,
+  provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels"> | undefined,
   tenant: { id: string } | undefined,
   model?: string,
 ): provider is { id: ProviderId; isLocal: false } {
   if (!provider || provider.isLocal) return false;
-  return !hasRememberedHostedChatConsent(tenant?.id, provider.id, model);
+  return !hasRememberedHostedChatConsent(tenant?.id, provider.id, model, hostedOllamaDestination(provider, model));
 }
 
 function rememberedHostedProviderConsent(
-  provider: { id: ProviderId; isLocal: boolean } | undefined,
+  provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels"> | undefined,
   tenant: { id: string } | undefined,
   model?: string,
 ): HostedProviderConsentInput | undefined {
   if (!provider || provider.isLocal) return undefined;
-  if (!hasRememberedHostedChatConsent(tenant?.id, provider.id, model)) return undefined;
-  return createHostedProviderConsent(tenant?.id, provider.id, true, undefined, model);
+  const destination = hostedOllamaDestination(provider, model);
+  if (!hasRememberedHostedChatConsent(tenant?.id, provider.id, model, destination)) return undefined;
+  return createHostedProviderConsent(tenant?.id, provider.id, true, undefined, model, undefined, destination);
 }
 
 /** `tenantId` undefined binds the confirmation to a send with no tenant. */
@@ -4115,10 +4431,13 @@ export function createHostedProviderConsent(
   remember: boolean,
   workspaceContext?: WorkspacePromptContextSummary,
   model?: string,
+  /** The model fit offer this acceptance is for; it covers that one request only. */
+  modelFitOfferId?: string,
+  ollamaDestination?: HostedOllamaDestination,
 ): HostedProviderConsentInput {
   const acknowledgedAt = new Date().toISOString();
   // The model the admin saw in the confirmation; the host refuses a send that would use another.
-  const named = model ? { model } : {};
+  const named = { ...(model ? { model } : {}), ...(modelFitOfferId ? { modelFitOfferId } : {}), ...(ollamaDestination ? { ollamaDestination } : {}) };
   if (!tenantId) {
     return { noTenant: true, providerId, ...named, acknowledgedAt, ...(remember ? { remember: true } : {}) };
   }
@@ -4141,35 +4460,6 @@ export function createHostedBatchProviderConsent(
     providerId: preflight.providerId,
     acknowledgedAt,
   };
-}
-
-function hostedChatConsentKey(tenantId: string | undefined, providerId: ProviderId, model?: string): string {
-  // Tenant ids are GUIDs or the sample id, so the no-tenant key never
-  // collides with one. The no-tenant decision also names the model, so a
-  // model change asks again.
-  return tenantId
-    ? `openadminos:intune-chat-hosted-consent:v1:${tenantId}:${providerId}`
-    : `openadminos:intune-chat-hosted-consent:v2:no-tenant:${providerId}:${model ?? "default"}`;
-}
-
-function hasRememberedHostedChatConsent(
-  tenantId: string | undefined,
-  providerId: ProviderId,
-  model?: string,
-): boolean {
-  try {
-    return window.localStorage.getItem(hostedChatConsentKey(tenantId, providerId, model)) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function rememberHostedChatConsent(tenantId: string | undefined, providerId: ProviderId, model?: string): void {
-  try {
-    window.localStorage.setItem(hostedChatConsentKey(tenantId, providerId, model), "true");
-  } catch {
-    // If localStorage is unavailable, the next hosted send will ask again.
-  }
 }
 
 function createInitialChatProgress(): ChatProgressState {
@@ -4270,7 +4560,9 @@ function ChatMessageBubble({
   stopping,
   copied,
   latestAssistant,
+  canBrowseCache,
   tenant,
+  liveModelFit = false,
   multiTenant,
   regenerateDisabled,
   editDisabled,
@@ -4286,7 +4578,10 @@ function ChatMessageBubble({
   stopping: boolean;
   copied: boolean;
   latestAssistant: boolean;
+  canBrowseCache: boolean;
   tenant?: TenantRecord;
+  /** The live model fit notice speaks for this answer. */
+  liveModelFit?: boolean;
   multiTenant: boolean;
   regenerateDisabled: boolean;
   /** A send is still finishing, so Edit would be ignored; it waits instead. */
@@ -4304,6 +4599,11 @@ function ChatMessageBubble({
   const bodyContent = message.content.replace(/\n\nDetected matching agent: [^\n]*$/, "");
   const displayContent = hasWebSources ? bodyContent.split("\n\nPublic web sources:")[0] : bodyContent;
   const timestamp = formatDateTime(message.createdAt);
+  const cacheSources = new Map(
+    (message.sources ?? [])
+      .filter((source) => !source.error && source.source === "cache" && source.rows > 0)
+      .map((source) => [source.resource, source]),
+  );
 
   if (isUser) {
     return (
@@ -4341,16 +4641,30 @@ function ChatMessageBubble({
   return (
     <article className="group mb-[34px] w-full" title={`Answered ${timestamp}`}>
       {progress ? (
-        <PendingAnswer tenant={tenant} steps={message.steps} {...(stopping ? { stopping: progress.message } : {})} />
+        <>
+          {message.switchedFrom && message.providerId ? <SwitchedProviderLine message={message} /> : null}
+          <PendingAnswer tenant={tenant} steps={message.steps} {...(stopping ? { stopping: progress.message } : {})} />
+        </>
       ) : (
         <>
-          <AnswerScopeDisclosure tenant={tenant} multiTenant={multiTenant} message={message} />
+          <AnswerScopeDisclosure tenant={tenant} multiTenant={multiTenant} message={message} liveModelFit={liveModelFit} />
           <StepSummary message={message} details={<AnswerDetails message={message} />} />
         </>
       )}
-      {displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {message.status === "failed" && message.error === displayContent ? (
+        <div role="alert" className="rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
+          {message.error}
+        </div>
+      ) : displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {!progress && message.redaction ? <AnswerRedaction disclosure={message.redaction} /> : null}
+      {message.dataTables?.map((table, index) => <ChatAnswerTable key={index} table={table} />)}
       <AnswerSources trace={message.toolTrace ?? []} />
       {!progress && displayContent ? <SourceList message={message} content={displayContent} /> : null}
+      {!progress && canBrowseCache && !multiTenant ? [...cacheSources.values()].map((source) => (
+        <Link key={source.resource} className="mr-3 text-sm text-[var(--color-accent)] underline" to={`/settings/data?resource=${source.resource}`}>
+          View cached data · {source.label}
+        </Link>
+      )) : null}
       {!progress ? (
         <div className={`-ml-1.5 mt-1 flex gap-0.5 transition-opacity ${latestAssistant ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}>
           <IconButton
@@ -4393,10 +4707,12 @@ function AnswerScopeDisclosure({
   tenant,
   multiTenant,
   message,
+  liveModelFit = false,
 }: {
   tenant?: TenantRecord;
   multiTenant: boolean;
   message: IntuneChatMessage;
+  liveModelFit?: boolean;
 }) {
   const notice = message.engineNotice;
   const sources = message.sources ?? [];
@@ -4412,6 +4728,16 @@ function AnswerScopeDisclosure({
 
   return (
     <>
+    {message.switchedFrom && message.providerId && message.status !== "streaming" ? (
+      <SwitchedProviderLine message={message} />
+    ) : null}
+    {message.modelFit && message.status !== "streaming" && !liveModelFit ? (
+      // The reason stays with the stored answer after a reload; the choices live only with the request that failed.
+      <div data-model-fit-reason="" className="mb-2.5 rounded-lg bg-[var(--color-surface)] px-3 py-2 text-sm ring-1 ring-[var(--color-border)]">
+        <span className="font-medium text-[var(--color-text)]">{MODEL_FIT_COPY.title(message.modelFit, modelFitModelName(message.modelFit), "chat")}.</span>{" "}
+        <span className="text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(message.modelFit, modelFitModelName(message.modelFit), "chat")}</span>
+      </div>
+    ) : null}
     {docsOnly ? null : (
       <div className="mb-2.5 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-muted)]">
         {multiTenant ? (
@@ -4436,6 +4762,140 @@ function AnswerScopeDisclosure({
       </div>
     ) : null}
     </>
+  );
+}
+
+export function AnswerRedaction({ disclosure }: { disclosure: NonNullable<IntuneChatMessage["redaction"]> }) {
+  const count = disclosure.replacements.length + (disclosure.withheld ?? 0);
+  return (
+    <details className="group/redaction my-3 min-w-0 max-w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[length:calc(var(--text-answer)-1px)]">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 break-words font-medium text-[var(--color-text-soft)] [&::-webkit-details-marker]:hidden">
+        <IconChevronRight size={12} aria-hidden="true" className="shrink-0 group-open/redaction:rotate-90" />
+        <span>{count} {count === 1 ? "value" : "values"} replaced · View what was sent</span>
+      </summary>
+      <div className="mt-2 space-y-3 break-words text-[var(--color-text-muted)]">
+        <p>Prompt and system text passed to the provider. The key stays on this device.</p>
+        {disclosure.truncated && <p>Some calls are omitted because this answer reached the local recording limit.</p>}
+        {disclosure.replacements.length > 0 && (
+          <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+            <thead>
+              <tr className="border-b border-[var(--color-border)]">
+                <th scope="col" className="w-[36%] pb-1 pr-2 font-medium">Pseudonym</th>
+                <th scope="col" className="pb-1 font-medium">Real value (on this device only)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {disclosure.replacements.map(({ token, value }) => (
+                <tr key={token}>
+                  <td className="py-1 pr-2 align-top"><code className="rounded border border-[var(--color-border)] px-1 font-mono">{token}</code></td>
+                  <td className="py-1 align-top">{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {disclosure.calls.map((call, index) => (
+          <div key={index} className="space-y-1">
+            {disclosure.calls.length > 1 && <h4 className="font-medium">Call {index + 1} of {disclosure.calls.length}</h4>}
+            <p className="font-medium">Prompt</p>
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{call.prompt}</pre>
+            {call.system !== undefined && <>
+              <p className="font-medium">System instructions</p>
+              <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{call.system}</pre>
+            </>}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function ChatAnswerTable({ table }: { table: NonNullable<IntuneChatMessage["dataTables"]>[number] }) {
+  const [expanded, setExpanded] = useState(false);
+  const [exportError, setExportError] = useState<string>();
+  const refreshedAt = formatCacheRefreshTime(table.refreshedAt, { locale: "en-GB", timeZone: "UTC" });
+  const freshness = refreshedAt === "before the last write" ? refreshedAt : `${refreshedAt ?? table.refreshedAt} UTC`;
+  const heading = `${table.totalCount.toLocaleString()} rows · ${table.resource} · cached ${freshness}`;
+  const columns = useMemo(() => table.columns.map((header, index) => ({
+    id: header, header, render: ({ cells }: { cells: string[] }) => cells[index],
+  })), [table.columns]);
+  const rows = useMemo(() => table.rows.slice(0, 200).map((cells, index) => ({ cells, index })), [table.rows]);
+  const exportCsv = async () => {
+    setExportError(undefined);
+    try {
+      const api = window.openAdminOS;
+      if (!api) throw new Error("File export is unavailable.");
+      const scope = table.filters.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 64);
+      await api.saveTextFile({
+        suggestedName: `${table.resource}-${scope}-${table.totalCount}-${table.refreshedAt.slice(0, 10)}.csv`,
+        content: `${[table.columns, ...table.rows].map(row => row.map(csvCell).join(",")).join("\n")}\n`,
+        filters: [{ name: "CSV", extensions: ["csv"] }],
+      });
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Could not save the CSV file.");
+    }
+  };
+  return (
+    <section className="my-3 min-w-0 rounded-md border border-[var(--color-border-soft)] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button type="button" className="text-left text-sm hover:underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "▾" : "▸"} {heading}
+        </button>
+        <button type="button" className="rounded border border-[var(--color-border-soft)] px-2 py-1 text-xs hover:underline" onClick={() => void exportCsv()}>
+          Export CSV
+        </button>
+      </div>
+      {table.partial ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">Partial cache. Results cover the cached rows.</p> : null}
+      {exportError ? <p role="alert" className="mt-2 text-sm">{exportError}</p> : null}
+      {expanded ? (
+        <>
+          <p className="my-2 break-words text-xs text-[var(--color-text-muted)]">{table.filters}</p>
+          {table.rows.length > rows.length ? (
+            <p className="my-2 text-xs text-[var(--color-text-muted)]">Showing the first 200 of {table.totalCount.toLocaleString()} rows. Export CSV for the full list.</p>
+          ) : null}
+          <div className="max-h-80 overflow-auto" tabIndex={0} role="region" aria-label={heading}>
+            <DataTable<{ cells: string[]; index: number }>
+              columns={columns}
+              rows={rows}
+              rowKey={({ index }) => String(index)}
+              caption={heading}
+            />
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * Which provider answered a request the admin moved off the local model
+ * (mockup 36, section C). A hosted one is named with its location label.
+ */
+function SwitchedProviderLine({ message }: { message: IntuneChatMessage }) {
+  const { state: { providers, activeProviderId, activeModelByProviderId } } = useAppState();
+  const providerId = message.providerId!;
+  const switchedFrom = message.switchedFrom!;
+  const provider = providers.find((entry) => entry.id === providerId);
+  const name = provider?.name ?? PROVIDER_TOOL_NAMES[providerId] ?? providerId;
+  // Where it went is what was recorded when it was sent; a provider no longer
+  // listed, or an older answer without the record, is named with its location label.
+  const local = switchedFrom.toOnDevice ?? provider?.isLocal === true;
+  const back = modelFitModelName({ providerId: switchedFrom.providerId, ...(switchedFrom.model ? { model: switchedFrom.model } : {}) });
+  // "Chat is back on" names the model it left only while Chat still uses it; a stored answer
+  // read after the admin changed the provider or model says only that it was this request.
+  const activeModel = resolveProviderDefaultModel(providers.find((entry) => entry.id === activeProviderId), activeModelByProviderId).model;
+  const stillOnModelLeft = switchedFrom.providerId === activeProviderId && (!switchedFrom.model || switchedFrom.model === activeModel);
+  return (
+    <div
+      data-switched-provider=""
+      className={`mb-2.5 rounded-lg px-3 py-1.5 text-sm ring-1 ${local ? "bg-[var(--color-success-soft)] ring-[var(--color-success)]/25" : "bg-[var(--color-warning-soft)] ring-[var(--color-warning)]/25"}`}
+    >
+      <span className="text-[var(--color-text)]">{message.status === "streaming" ? MODEL_FIT_COPY.sendingTo : message.status === "completed" ? MODEL_FIT_COPY.answeredBy : MODEL_FIT_COPY.sentTo}</span>{" "}
+      <span className={local ? "text-[var(--color-success)]" : "text-[var(--color-warning)]"}>
+        {local ? MODEL_FIT_COPY.answeredLocal(message.model ?? name, name) : providerDataLocation({ id: providerId, name })}
+      </span>{" "}
+      <span className="text-[var(--color-text-soft)]">{message.status === "streaming" || !stillOnModelLeft ? MODEL_FIT_COPY.sendingRest : MODEL_FIT_COPY.answeredRest(back)}</span>
+    </div>
   );
 }
 
@@ -4507,7 +4967,7 @@ function SourceDetails({ sources }: { sources: IntuneChatSource[] }) {
                 <SourceFact label="Rows" value={String(source.rows)} />
                 <SourceFact
                   label="Freshness"
-                  value={source.refreshedAt ? formatDateTime(source.refreshedAt) : "Not refreshed"}
+                  value={source.refreshedAt ? formatRefreshTime(source.refreshedAt) : "Not refreshed"}
                 />
                 <SourceFact
                   label="Pages"
@@ -4545,6 +5005,15 @@ function SourceDetails({ sources }: { sources: IntuneChatSource[] }) {
   );
 }
 
+function formatToolResultSummary(entry: IntuneChatToolTraceEntry): string {
+  if (entry.tool !== "query_cache" || entry.cacheSource) return entry.resultSummary;
+  // Older voice traces kept freshness inline in their summary.
+  return entry.resultSummary.replace(
+    /; snapshot (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/,
+    (_, timestamp: string) => ` · Snapshot refreshed ${formatRefreshTime(timestamp)}`,
+  );
+}
+
 function ToolTraceDetails({ trace }: { trace: IntuneChatToolTraceEntry[] }) {
   return (
     <div className="mt-2">
@@ -4574,7 +5043,7 @@ function ToolTraceDetails({ trace }: { trace: IntuneChatToolTraceEntry[] }) {
                 </Badge>
               </div>
               <div className="mt-2 text-xs leading-5 text-[var(--color-text-muted)]">
-                {entry.resultSummary}
+                {formatToolResultSummary(entry)}
               </div>
               {entry.mcpSource ? (
                 <div className="mt-1 text-xs leading-5 text-[var(--color-warning)]">
@@ -4647,6 +5116,11 @@ function chatResourceLabel(resource: GraphCacheResourceKind): string {
     mobileAppConfigurations: "App configuration policies",
     mobileApps: "Intune apps",
     roleScopeTags: "Scope tags",
+    intuneRoleDefinitions: "Intune role definitions",
+    intuneRoleAssignments: "Intune role assignments",
+    operationApprovalPolicies: "Intune Multi Admin Approval policies",
+    rbacPimEligible: "PIM eligible role schedules",
+    rbacPimActive: "PIM active role schedules",
     signIns: "Sign-in logs",
     troubleshootingEvents: "Troubleshooting events",
     users: "Users",
@@ -4769,12 +5243,10 @@ function mergeSuggestedAgents(
 
 function SuggestedAgentsBlock({
   suggestions,
-  runningAgentSlug,
   onRun,
   onDismiss,
 }: {
   suggestions: UnifiedAgentSuggestion[];
-  runningAgentSlug: string | null;
   onRun: (slug: string, dryRun?: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -4786,8 +5258,8 @@ function SuggestedAgentsBlock({
         const detailsOpen = detailsSlug === suggestion.slug;
         return (
           <div key={suggestion.slug} className="rounded-[14px] px-4 py-3 font-sans text-base text-[var(--color-text-soft)] ring-1 ring-[var(--color-border)]">
-            <div className="flex items-center gap-4">
-              <div className="min-w-0 flex-1 leading-5">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="min-w-0 flex-[1_1_220px] leading-5">
                 <span className="font-medium text-[var(--color-text)]">{suggestion.name}</span>{" "}
                 <Badge tone={suggestion.mode === "write" ? "warning" : "info"}>
                   {suggestion.mode === "write" ? "Write agent" : "Read agent"}
@@ -4813,21 +5285,16 @@ function SuggestedAgentsBlock({
               >
                 Details
               </Button>
-              {suggestion.mode === "write" ? (
-                <Button size="sm" variant="secondary" disabled={runningAgentSlug === suggestion.slug} onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
-              ) : null}
               <Button
                 size="sm"
-                variant="secondary"
-                disabled={runningAgentSlug === suggestion.slug}
+                variant={suggestion.mode === "write" ? "primary" : "secondary"}
                 onClick={() => onRun(suggestion.slug)}
               >
-                {runningAgentSlug === suggestion.slug
-                  ? "Starting"
-                  : suggestion.mode === "write"
-                    ? "Review change"
-                    : "Run agent"}
+                {suggestion.mode === "write" ? "Prepare changes" : "Run agent"}
               </Button>
+              {suggestion.mode === "write" ? (
+                <Button size="sm" variant="secondary" onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
+              ) : null}
               <IconButton
                 size="sm"
                 label="Dismiss suggested agent"
@@ -4881,16 +5348,14 @@ function SuggestedAgentsBlock({
 
 function formatDateTime(value: string) {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  // The epoch is the store's stale-since-write marker, not a real
-  // refresh time; never render it as a 1970 date or a 20k-day age.
-  if (date.getTime() === 0) return "Before the last write (stale)";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  if (date.getTime() === 0) return formatRefreshTime(value);
+  return formatChatDateTime(date, window.openAdminOS?.chatDateTimeLocale) ?? value;
+}
+
+function formatRefreshTime(value: string) {
+  // The epoch is the store's stale-since-write marker.
+  if (new Date(value).getTime() === 0) return "Before the last write (stale)";
+  return formatCacheRefreshTime(value, window.openAdminOS?.chatDateTimeLocale) ?? "Unknown";
 }
 
 interface ComposerAgentMatch {

@@ -178,9 +178,9 @@ export function createAwaitingConfirmationRun(
 
 /** The MCP catalog as the host reports it, nothing installed. */
 export function createMockMcpServers(
-  overrides: Partial<Record<string, Partial<McpServerSummary>>> = {},
-): McpServerSummary[] {
-  const base: McpServerSummary[] = [
+  overrides: Partial<Record<string, Partial<Extract<McpServerSummary, { readOnly: true }>>>> = {},
+): Extract<McpServerSummary, { readOnly: true }>[] {
+  const base: Extract<McpServerSummary, { readOnly: true }>[] = [
     { id: "microsoft-learn", name: "Microsoft Learn", publisher: "Microsoft", url: "https://learn.microsoft.com/api/mcp", host: "learn.microsoft.com",
       description: "Searches and fetches official Microsoft documentation and code samples.", pitch: "Official Microsoft documentation and code samples, cited in Chat.", useFor: "Current official Microsoft documentation: product behaviour, requirements, setup steps and Graph API reference.",
       auth: "none", readOnly: true, installed: false, enabled: false, tools: [] },
@@ -251,8 +251,8 @@ export function createMockAppState(overrides: Partial<AppState> = {}): AppState 
     lastRegistryRefresh: now,
     registryRefreshError: null,
     registrySource: "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents",
+    automaticNetworkRequestsEnabled: true,
     registryInstallCountsEnabled: true,
-    usageTelemetryEnabled: false,
     ...overrides,
   };
 }
@@ -291,6 +291,11 @@ export function makeMockBridge(
       canceled: false,
       filePath: "/tmp/openadminos-support.json",
     })),
+    previewSupportIssue: vi.fn(async (input) => ({
+      previewId: "support-preview",
+      title: `[Support] ${input.title}`,
+      body: input.description,
+    })),
     submitSupportIssue: vi.fn(async () => ({
       issueUrl: "https://github.com/OpenAdminOS/OpenAdminOS/issues/1",
       issueNumber: 1,
@@ -319,30 +324,16 @@ export function makeMockBridge(
     listRegistryAgents: vi.fn(async () => appState.registryAgents),
     refreshRegistry: vi.fn(async () => ({ error: null, fromCache: false, cachedAt: now })),
     setRegistrySource: vi.fn(async () => ({ error: null, fromCache: false, cachedAt: now })),
+    setAutomaticNetworkRequestsEnabled: vi.fn(async (enabled: boolean) =>
+      updateState({ ...appState, automaticNetworkRequestsEnabled: enabled }),
+    ),
     setRegistryInstallCountsEnabled: vi.fn(async (enabled: boolean) =>
       updateState({ ...appState, registryInstallCountsEnabled: enabled }),
     ),
-    getUsageTelemetryPreview: vi.fn(async () => ({
-      enabled: appState.usageTelemetryEnabled ?? false,
-      endpointConfigured: true,
-      payload: {
-        schema: "openadminos-usage-1" as const,
-        installId: "oao_test_install",
-        appVersion: appState.appVersion,
-        os: "linux",
-        arch: "x64",
-        providerClass: appState.trust.isLocal ? "local" as const : "hosted" as const,
-        tenants: "1",
-        agents: "1",
-        runs: "0",
-        retrievalIndex: false,
-      },
-    })),
-    setUsageTelemetryEnabled: vi.fn(async (enabled: boolean) =>
-      updateState({ ...appState, usageTelemetryEnabled: enabled }),
-    ),
-    sendUsageTelemetryTest: vi.fn(async () => ({
-      sent: appState.usageTelemetryEnabled ?? false,
+    getRetrievalAutoInstall: vi.fn(async () => true),
+    setRetrievalAutoInstall: vi.fn(async () => ({
+      available: false,
+      reason: "not documentation-grounded yet",
     })),
     getRetrievalStatus: vi.fn(async () => ({
       available: false,
@@ -440,7 +431,7 @@ export function makeMockBridge(
         instructions: "",
         instructionsSource: "none" as const,
         addendum: "",
-        capabilities: { webSearch: true, startAgents: true, navigation: true },
+        capabilities: { webSearch: true, startAgents: true, navigation: true, screenQuestions: true },
         connectorSends: {},
         memoryEnabled: true,
         memoryPaused: false,
@@ -448,7 +439,7 @@ export function makeMockBridge(
         locked: {
           voiceMode: false,
           instructions: false,
-          capabilities: { webSearch: false, startAgents: false, navigation: false },
+          capabilities: { webSearch: false, startAgents: false, navigation: false, screenQuestions: false },
           connectorSends: false,
           memory: false,
         },
@@ -466,6 +457,8 @@ export function makeMockBridge(
       finishedAt: now,
       resources: [],
     })),
+    readGraphCacheRow: vi.fn(async () => ({ status: "missing" as const })),
+    browseGraphCache: vi.fn(async () => ({ offset: 0, total: 0, rows: [] })),
     getGraphCacheStatus: vi.fn(async () => createGraphCacheStatus(appState.activeTenantId)),
     getGraphCacheRefreshSchedule: vi.fn(async () => ({
       enabled: false,
@@ -497,6 +490,15 @@ export function makeMockBridge(
         driftRetention,
       }),
     ),
+    getLocalResetInfo: vi.fn(async () => ({
+      dataFolder: "/Users/admin/Library/Application Support/OpenAdminOS",
+      packaged: true,
+      platform: "macos" as const,
+      policyFilePresent: false,
+    })),
+    resetOpenAdminOS: vi.fn(async () => undefined),
+    getLocalResetReport: vi.fn(async () => null),
+    dismissLocalResetReport: vi.fn(async () => undefined),
     getRunHistoryRetentionSettings: vi.fn(async () => runHistoryRetention),
     setRunHistoryRetentionSettings: vi.fn(async (input) => {
       runHistoryRetention = {
@@ -577,6 +579,10 @@ export function makeMockBridge(
     getChatInvestigationSettings: vi.fn(async () => ({ mode: "auto" as const })),
     setChatInvestigationMode: vi.fn(async (mode) => ({ mode, updatedAt: now })),
     getSelfTrainingSettings: vi.fn(async () => ({ enabled: false })),
+    setRedaction: vi.fn(async () => {
+      if (!appState.redaction) throw new Error("Redaction settings are unavailable.");
+      return appState.redaction;
+    }),
     setSelfTrainingEnabled: vi.fn(async (enabled: boolean) => ({ enabled, updatedAt: now })),
     listSelfTrainingSuggestions: vi.fn(async () => []),
     approveSelfTrainingSuggestion: vi.fn(async () => {
@@ -650,6 +656,8 @@ export function makeMockBridge(
     })),
     onConnectorConfirmRequest: vi.fn(() => () => undefined),
     onRegistryRefreshed: vi.fn(() => () => undefined),
+    novaScreen: vi.fn(async () => ({ status: "cancelled" as const })),
+    novaWindow: vi.fn(async () => undefined),
     onAppStateChanged: vi.fn(() => () => undefined),
     respondToConnectorConfirm: vi.fn(async () => undefined),
     installAgent: vi.fn(async () => appState),
@@ -690,6 +698,12 @@ export function makeMockBridge(
           : appState,
       ),
     ),
+    getLocalModelRecommendations: vi.fn(async () => undefined),
+    startLocalModelAction: vi.fn(async () => undefined),
+    cancelLocalModelAction: vi.fn(async () => undefined),
+    onLocalModelChange: vi.fn(() => () => {}),
+    getModelFitContextWindow: vi.fn(async () => undefined),
+    getProviderDestination: vi.fn(async (providerId: ProviderId) => `dest-${providerId}`),
     setActiveModel: vi.fn(async (providerId: ProviderId, model: string | null) =>
       updateState({
         ...appState,
@@ -801,6 +815,10 @@ export function makeMockBridge(
       }),
     ),
     getAgentManifest: vi.fn(async () => undefined),
+    searchDirectory: vi.fn(async () => ({ status: "ok" as const, items: [] })),
+    grantDirectoryAccess: vi.fn(async () => appState),
+    precheckAgent: vi.fn(async () => null),
+    suggestAgentSettings: vi.fn(async () => ({})),
     updateAgentSettings: vi.fn(async () => appState),
     updateAgentSchedule: vi.fn(async () => appState),
     updateAgentTeamsDelivery: vi.fn(async () => appState),
@@ -856,8 +874,8 @@ export function makeMockBridge(
     setMcpServerEnabled: vi.fn(async (serverId: string, enabled: boolean) => updateMcpServer(serverId, { enabled })),
   };
 
-  function updateMcpServer(serverId: string, patch: Partial<McpServerSummary>): McpServerSummary[] {
-    const servers = (appState.mcpServers ?? []).map((server) => server.id === serverId ? { ...server, ...patch } : server);
+  function updateMcpServer(serverId: string, patch: Partial<Extract<McpServerSummary, { readOnly: true }>>): McpServerSummary[] {
+    const servers = (appState.mcpServers ?? []).map((server) => server.kind !== "local" && server.id === serverId ? { ...server, ...patch } : server);
     updateState({ ...appState, mcpServers: servers });
     return servers;
   }

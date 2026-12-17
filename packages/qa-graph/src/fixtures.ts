@@ -17,3 +17,15 @@ export const managedDeviceFixture: FixtureSpec = {
     { name: "complianceState", primitiveKind: "complex" },
   ],
 };
+
+export const intuneRbacAssignmentFixture: FixtureSpec = {
+  resourceName: "deviceAndAppManagementRoleAssignment",
+  fixtureName: "Contoso Intune RBAC assignment",
+  fields: [
+    { name: "displayName", primitiveKind: "string" },
+    { name: "members", primitiveKind: "complex" },
+    { name: "resourceScopes", primitiveKind: "complex" },
+    { name: "roleScopeTagIds", primitiveKind: "complex" },
+    { name: "scopeType", primitiveKind: "complex" },
+  ],
+};

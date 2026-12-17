@@ -67,6 +67,17 @@ it("answers unfiltered inventory questions from exact resource totals without co
     undefined,
   );
 });
+it("speaks the cache refresh in the desktop locale and time zone", () => {
+  const timestampLocale = { locale: "de-DE", timeZone: "America/Los_Angeles" };
+  const refreshedAt = "2026-09-12T01:00:00Z";
+  const expected = new Intl.DateTimeFormat(timestampLocale.locale, {
+    timeZone: timestampLocale.timeZone, year: "numeric", month: "short",
+    day: "numeric", hour: "2-digit", minute: "2-digit",
+  }).format(new Date(refreshedAt));
+  const answer = voiceInventoryAnswer("How many managed devices?", [status({ refreshedAt })], timestampLocale);
+  assert.equal(answer, `The snapshot contains 9 Intune managed devices, refreshed ${expected}.`);
+});
+
 it("distinguishes partial, failed and missing snapshots from an empty tenant", () => {
   assert.match(
     voiceInventoryAnswer("How many managed devices?", [
@@ -291,4 +302,14 @@ describe("the deterministic voice prompt", () => {
     assert.equal(deterministicChatSystemPrompt(true, false, profile).includes(profile), false);
     assert.equal(deterministicChatSystemPrompt(true, true, "").includes(NOVA_PROFILE_BLOCK_END), false);
   });
+});
+
+it("keeps the previous screen turn out of tenant planning", () => {
+  const result = voiceConversationContext("Explain further", [], false, [
+    { role: "user", text: "Why is device EXAMPLE here?", source: "screen" },
+    { role: "assistant", text: "The screen lists device EXAMPLE.", source: "screen" },
+  ]);
+  assert.equal(result.planningQuestion, "Explain further");
+  assert.equal(result.usesScreenReference, true);
+  assert.match(result.history, /EXAMPLE/);
 });

@@ -73,20 +73,26 @@ describe("Connections reach map", () => {
     ]);
   });
 
-  it("gives the map a text alternative that names everything that leaves the device", async () => {
+  it("names Chat and run destinations in the map description and makes app traffic accessible", async () => {
+    const user = userEvent.setup();
     const state = createMockAppState({
       tenants: [partialTenant],
       mcpServers: createMockMcpServers({ "kql-search": { installed: true, enabled: true } }),
       installedAgents: [createMockAgent({ delivery: { teams: { enabled: true } } })],
     });
-    render(state, { listConnectors: vi.fn(async () => [teamsConnector()]) });
+    const bridge = render(state, { listConnectors: vi.fn(async () => [teamsConnector()]) });
     const map = await screen.findByRole("figure", { name: CONNECTIONS_COPY.map.label });
     const description = reachDescription(buildReachModel(state, [teamsConnector()]));
     await waitFor(() => expect(map).toHaveAccessibleDescription(description));
     expect(description).toMatch(
-      /^Contoso IT reads Intune, connected, Entra, \d of 6 parts and Defender, not connected into this device\. The model runs on this device: llama3\.1, local\. Words from questions go to www\.kqlsearch\.com\. Run reports and agent messages can go to Microsoft Teams under saved delivery rules and agent steps\.$/,
+      /^Contoso IT reads Intune, connected, Entra, \d of 6 parts and Defender, not connected into this device\. The model runs on this device: llama3\.1, local\. Words from questions go to www\.kqlsearch\.com\. Run reports and agent messages can go to Microsoft Teams under saved delivery rules and agent steps\. /,
     );
+    expect(map).toHaveAccessibleDescription(/Update checks and registry refreshes can reach GitHub, docs index requests can reach GitHub and the Ollama registry through local Ollama, and install counts can reach openadminos\.com\.$/);
     expect(within(map).getByText(CONNECTIONS_COPY.map.promptsLocal)).toBeInTheDocument();
+    expect(within(map).getByText(CONNECTIONS_COPY.appTraffic)).toBeInTheDocument();
+    const networkCalls = within(map).getByRole("link", { name: CONNECTIONS_COPY.networkCallsLink });
+    await user.click(networkCalls);
+    expect(bridge.openExternal).toHaveBeenCalledWith("https://openadminos.com/docs/trust-model/network-calls");
   });
 
   it("shows the logo of each reference host and result connector on its row", async () => {
@@ -167,6 +173,7 @@ describe("Connections reach map", () => {
     // The figure keeps its text alternative.
     const figure = within(empty).getByRole("figure", { name: CONNECTIONS_COPY.map.label });
     expect(figure).toHaveAccessibleDescription(/^No organization reads no service into this device\./);
+    expect(figure).toHaveAccessibleDescription(/install counts can reach openadminos\.com\.$/);
     // One way forward: Connect Microsoft 365. There is no sample data.
     expect(within(empty).getAllByRole("button").map((button) => button.textContent)).toEqual([CONNECTIONS_COPY.connectMicrosoft365]);
     expect(screen.queryByRole("button", { name: /sample data/i })).not.toBeInTheDocument();
@@ -175,6 +182,7 @@ describe("Connections reach map", () => {
     expect(screen.queryByText(SERVICE_COPY.status.missing)).not.toBeInTheDocument();
     expect(document.querySelector(".reach-map")).toBeNull();
     const leaves = screen.getByRole("region", { name: CONNECTIONS_COPY.leavesNowHeading });
+    expect(within(leaves).getByRole("link", { name: CONNECTIONS_COPY.networkCallsLink })).toBeInTheDocument();
     expect(within(leaves).getByText(CONNECTIONS_COPY.map.promptsNoOrganization)).toBeInTheDocument();
     expect(within(leaves).getByRole("button", { name: CONNECTIONS_COPY.changeModel })).toBeInTheDocument();
     await user.click(within(empty).getByRole("button", { name: CONNECTIONS_COPY.connectMicrosoft365 }));
@@ -373,6 +381,24 @@ describe("Connections services", () => {
     const dialog = screen.getByRole("dialog", { name: "Add Defender access" });
     await user.click(within(dialog).getByRole("button", { name: "Continue to Microsoft" }));
     await waitFor(() => expect(addTenantAccess).toHaveBeenCalledWith("tenant-1", ["defender.incidents", "defender.score"]));
+  });
+
+  it("keeps PIM out of general consent and offers it as a separate read", async () => {
+    const user = userEvent.setup();
+    const state = createMockAppState({ tenants: [partialTenant] });
+    const addTenantAccess = vi.fn(async () => state);
+    render(state, { addTenantAccess });
+
+    await user.click(await screen.findByRole("button", { name: "Add Entra access" }));
+    let dialog = screen.getByRole("dialog", { name: "Add Entra access" });
+    expect(within(dialog).getByRole("checkbox", { name: "PIM eligibility reads" })).not.toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: "Add Entra PIM eligibility reads" }));
+    dialog = screen.getByRole("dialog", { name: "Add Entra access" });
+    expect(within(dialog).getByRole("checkbox", { name: "PIM eligibility reads" })).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Continue to Microsoft" }));
+    await waitFor(() => expect(addTenantAccess).toHaveBeenCalledWith("tenant-1", ["entra.pim"]));
   });
 
   it("adds a single missing part from its row", async () => {
@@ -1103,5 +1129,54 @@ describe("Disconnect redesign: a partial outcome is a warning (Muse 1)", () => {
     await user.click(within(dialog).getByRole("button", { name: ORGANIZATION_COPY.disconnectAction }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The local state file could not be written.");
     await waitFor(() => expect(vi.mocked(bridge.getAppState).mock.calls.length).toBeGreaterThan(reads));
+  });
+});
+
+describe("Sophos Central connection", () => {
+  const base = createMockAppState({ mcpServers: [] });
+  const connection = {
+    organizationId: `org-${base.activeTenantId}`,
+    tenantId: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    host: "api-eu01.central.sophos.com",
+    region: "EU01",
+    connectionId: "fixture",
+    connectedAt: "2026-11-24T12:00:00Z",
+    lastCheckedAt: "2026-11-24T13:00:00Z",
+  };
+
+  it("shows check time and discloses the Sophos host with a local model", async () => {
+    const state = { ...base, sophosConnections: [connection] };
+    render(state);
+    expect(await screen.findByText(/Last checked/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Plan a change" })).toHaveAttribute("aria-expanded", "false");
+    expect(buildReachModel(state).sophosHost).toBe(connection.host);
+    const boundary = deriveDataBoundary(state);
+    expect(boundary.kind).toBe("local");
+    if (boundary.kind !== "local") throw new Error("Expected a local model");
+    expect(boundary.toolHosts).toBe(`tool queries to ${connection.host}`);
+    expect(boundary.note).toBeUndefined();
+  });
+
+  it.each([
+    ["credentials", /may have expired or been removed/],
+    ["forbidden", /needs the Service Principal Management role/],
+    ["rate-limit", /Wait a minute, then test/],
+  ] as const)("shows the persisted %s state", async (issue, copy) => {
+    render({ ...base, sophosConnections: [{ ...connection, issue }] });
+    expect(await screen.findByText(copy)).toBeVisible();
+  });
+
+  it("lets an admin confirm disconnect of an unreadable record", async () => {
+    const user = userEvent.setup();
+    const disconnectSophos = vi.fn(async () => {});
+    render({ ...base, sophosConnections: [{ ...connection, unreadable: true }] }, { disconnectSophos });
+    expect(await screen.findByText(/connection record could not be read/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect Sophos Central" });
+    expect(dialog).toHaveTextContent("It stays valid in Sophos Central until you remove it there.");
+    expect(disconnectSophos).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect Sophos Central" }));
+    expect(disconnectSophos).toHaveBeenCalledWith(connection.organizationId);
   });
 });

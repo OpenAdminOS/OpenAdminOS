@@ -27,16 +27,18 @@ export function agentNeedsText(needs: AgentNeeds): string {
  * organization. The chips are visual; the same facts are visually hidden
  * text, so a screen reader reads them in place.
  */
-export function AgentNeedChips({ needs }: { needs: AgentNeeds }) {
+export function AgentNeedChips({ needs, listing = false }: { needs: AgentNeeds; listing?: boolean }) {
   return (
     <span className="mt-1.5 flex flex-wrap gap-1.5">
-      <span className="sr-only">{agentNeedsText(needs)}</span>
+      {!listing ? <span className="sr-only">{agentNeedsText(needs)}</span> : null}
       {needs.chips.map((chip) => (
-        <span key={chip.key} className="need-chip" data-state={chip.state} data-kind={isPartChip(chip) ? "part" : undefined} aria-hidden="true">
+        <span key={chip.key} className="need-chip" data-state={chip.state} data-kind={isPartChip(chip) ? "part" : undefined} aria-hidden={listing ? undefined : true}>
           {chip.serviceId && !isPartChip(chip) ? (
             <ServiceMark serviceId={chip.serviceId} size="sm" off={chip.state === "missing"} />
           ) : null}
-          {needChipLabel(chip)}
+          {listing && chip.state === "ok" ? `${chip.label} connected`
+            : listing && chip.state === "missing" && !isPartChip(chip) ? `Needs ${chip.label}`
+            : needChipLabel(chip)}
         </span>
       ))}
     </span>

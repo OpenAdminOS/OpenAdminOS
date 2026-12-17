@@ -1,9 +1,9 @@
+import { SERVICE_PARTS } from "@openadminos/agent-sdk";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { DEFAULT_GRAPH_READ_SCOPE_NAMES } from "@openadminos/agent-sdk";
 
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import {
@@ -887,9 +887,10 @@ describe("Intune Chat planner", () => {
         concept.includes("device investigation"),
       ),
     );
+    // "Managed devices" is the Intune inventory; Entra device objects are not planned for it.
     assert.deepEqual(
       suggestions[0]?.matchedResources?.slice(0, 2),
-      ["managedDevices", "entraDevices"],
+      ["managedDevices"],
     );
   });
 
@@ -996,7 +997,7 @@ describe("Intune Chat planner", () => {
         permissions?: { delegatedWork?: string[] };
       }>;
     };
-    const partScopes = new Set(DEFAULT_GRAPH_READ_SCOPE_NAMES);
+    const partScopes = new Set(SERVICE_PARTS.flatMap(part => part.scopes.map(scope => scope.name)));
 
     for (const resource of GRAPH_CACHE_RESOURCES) {
       const request = pathForResource(resource.resource);
@@ -1151,6 +1152,11 @@ function graphPmResourceName(
     groupPolicyConfigurations: "groupPolicyConfiguration",
     assignmentFilters: "deviceAndAppManagementAssignmentFilter",
     roleScopeTags: "roleScopeTag",
+    intuneRoleDefinitions: "roleDefinition",
+    intuneRoleAssignments: "deviceAndAppManagementRoleAssignment",
+    operationApprovalPolicies: "operationApprovalPolicy",
+    rbacPimEligible: "unifiedRoleEligibilitySchedule",
+    rbacPimActive: "unifiedRoleAssignmentSchedule",
     managedDeviceOverview: "managedDeviceOverview",
     managedDeviceEncryptionStates: "managedDeviceEncryptionState",
     troubleshootingEvents: "deviceManagementTroubleshootingEvent",

@@ -388,6 +388,57 @@ describe("Disconnect redesign: two phases with a removal record", () => {
     }
   });
 
+  it("persists gateway redaction maps locally and removes them when the pairing ends", async () => {
+    const f = await fixture({ tenants: [tenant, otherTenant] });
+    const mapCount = (id: string) => count(f.dir, "SELECT count(*) AS count FROM gateway_redaction_maps WHERE client_id = ?", id);
+    async function readLabel(token: string): Promise<string> {
+      const port = (await f.store.getGatewayStatus()).listeningPort;
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      const { result } = await response.json() as { result: { tools: { description: string }[] } };
+      return result.tools[0]!.description;
+    }
+
+    try {
+      await f.store.enableGateway({ boundTenantId: tenant.id, port: 0 });
+      const one = await f.store.pairGatewayClient({ name: "First Client" });
+      const two = await f.store.pairGatewayClient({ name: "Second Client" });
+      const firstLabel = await readLabel(one.token);
+      assert.match(firstLabel, /Tenant: ORG_\d+/);
+      assert.notEqual(firstLabel, await readLabel(two.token));
+      assert.equal(mapCount(one.client.id), 1);
+      await f.store.startGatewayIfEnabled();
+      assert.equal(await readLabel(one.token), firstLabel);
+      await f.store.revokeGatewayClient(one.client.id);
+      assert.equal(mapCount(one.client.id), 0);
+      assert.equal(mapCount(two.client.id), 1);
+
+      await f.store.disableGateway();
+      assert.equal(mapCount(two.client.id), 0);
+      await f.store.enableGateway({ boundTenantId: tenant.id, port: 0 });
+      const three = await f.store.pairGatewayClient({ name: "Third Client" });
+      assert.notEqual(await readLabel(three.token), firstLabel);
+      assert.equal(mapCount(three.client.id), 1);
+      await f.store.enableGateway({ boundTenantId: otherTenant.id, port: 0 });
+      assert.equal(mapCount(three.client.id), 0);
+
+      const four = await f.store.pairGatewayClient({ name: "Fourth Client" });
+      assert.match(await readLabel(four.token), /Tenant: ORG_\d+/);
+      assert.equal(mapCount(four.client.id), 1);
+      await f.store.disconnectTenant(otherTenant.id);
+      assert.equal(mapCount(four.client.id), 0);
+    } finally {
+      await f.close();
+    }
+  });
+
   it("drops a late snapshot of a deleted run and sends no report for it", async () => {
     const running = { id: "run-live", agentSlug: "fixture", tenantId: tenant.id, status: "running", queuedAt: "2026-08-01T00:00:00.000Z", providerId: "ollama", steps: [], logs: [] };
     const f = await fixture({ runs: [running] });

@@ -1,3 +1,5 @@
+import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
+import { providerForModel } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
@@ -5,6 +7,10 @@ import { ActivityFeed } from "../components/ActivityFeed";
 import { MarkdownPreview, stripMarkdownToPlainText } from "../components/MarkdownPreview";
 import { ResultPanel } from "../components/ResultPanel";
 import { RunFailureRemediation } from "../components/RunFailureRemediation";
+import { ModelFitNotice } from "../components/ModelFitNotice";
+import { isOnDeviceModel, type ModelFitChoice, type ModelFitChoices } from "../shared/model-fit";
+import { isOllamaKeptContextFailure, isReasoningWithoutAnswerRun } from "../shared/ollama-failure";
+import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { RunProgressBar, RunStepTimeline } from "../components/RunProgress";
 import { RunSection } from "../components/RunSection";
 import { useToast } from "../components/Toast";
@@ -46,6 +52,7 @@ import {
   providerCatalog,
   resolveOrganizations,
   splashtopRegion,
+  type ModelFitIssue,
   type RunRecord,
   type TenantRecord,
   type WriteAction,
@@ -93,6 +100,8 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const [rerunAfterSwitch, setRerunAfterSwitch] = useState<string | null>(null);
   const pendingRerunRef = useRef<string | null>(null);
   const proceedRerunRef = useRef<(() => void) | null>(null);
+  // Set by Run with <provider> after a model fit failure, for the next rerun only.
+  const rerunOverrideRef = useRef<RerunChoice | null>(null);
   const activeOrganizationId = activeOrganizationOf(state)?.id;
 
   const closeToRuns = () => navigate(`/runs${location.search}`);
@@ -105,10 +114,14 @@ function RunResultPage({ run }: { run: RunRecord }) {
     : undefined;
   // Fall back to the built-in catalog so a run whose provider entry was
   // later removed still reports where its data went.
-  const runProvider = run.providerId
-    ? state.providers.find((provider) => provider.id === run.providerId) ??
-      providerCatalog.find((provider) => provider.id === run.providerId)
-    : undefined;
+  const currentProvider = state.providers.find((provider) => provider.id === run.providerId);
+  const endpointProvider = currentProvider ?? providerCatalog.find((provider) => provider.id === run.providerId);
+  const runProvider = providerForModel(
+    endpointProvider && run.ollamaCloud !== undefined && run.model
+      ? { ...endpointProvider, isLocal: !run.ollamaCloud, remoteModels: run.ollamaCloud ? [run.model] : [] }
+      : endpointProvider,
+    run.model,
+  );
   const derivedTrust = deriveTrustState({
     provider: runProvider,
     activeTenant: runTenant,
@@ -123,6 +136,31 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const requiresTeamReview = Boolean(
     run.officeContext && (agent?.mode === "write" || !runTrust.isLocal),
   );
+
+  // Team runs keep their own review. Older reasoning failures can recover the
+  // issue from their saved cause or Ollama's own message.
+  let modelFit: ModelFitIssue | undefined;
+  if (run.status === "failed" && !isSystemRun && !run.officeContext && !run.ollamaOffDevice && runProvider && isOnDeviceModel(runProvider, run.model)) {
+    if (isReasoningWithoutAnswerRun(run)) {
+      if (currentProvider && isOnDeviceModel(currentProvider, run.model)) {
+        modelFit = run.modelFit?.reason === "thinking-only"
+          ? run.modelFit
+          : { reason: "thinking-only", providerId: runProvider.id, ...(run.model ? { model: run.model } : {}) };
+      }
+    } else if (!isOllamaKeptContextFailure(run.error, run.failureReason)) {
+      modelFit = run.modelFit;
+    }
+  }
+  // Run again of a model fit rerun keeps its safeguards: the on-device check and the endpoint binding.
+  const ownRerunChoice: RerunChoice = {
+    ...(run.providerId ? { providerId: run.providerId } : {}),
+    ...(run.model ? { model: run.model } : {}),
+    ...(run.requireOnDeviceModel || run.providerEndpointBinding ? { safeguards: { onDevice: run.requireOnDeviceModel === true } } : {}),
+    ...(run.dryRun && (run.requireOnDeviceModel || run.providerEndpointBinding) ? { dryRun: true } : {}),
+  };
+  const { choices: fitChoices, checkingLocalContext } = useModelFitChoices({
+    issue: modelFit, providers: state.providers, activeModelByProviderId: state.activeModelByProviderId, managedPolicy: state.managedPolicy,
+  });
 
   const openRerunPreflight = (slug: string, runChoice: RerunChoice) => {
     navigate(`/agents/${encodeURIComponent(slug)}/confirm`, { state: { runChoice } });
@@ -181,10 +219,10 @@ function RunResultPage({ run }: { run: RunRecord }) {
     // whether or not the original run had an organization. Run for real
     // and Team retries keep their own flows.
     if (run.status !== "planned" && !run.officeContext) {
-      openRerunPreflight(run.agentSlug, {
-        ...(run.providerId ? { providerId: run.providerId } : {}),
-        ...(run.model ? { model: run.model } : {}),
-      });
+      // Run with <provider> reruns on the chosen provider; the preflight is its accept step.
+      const override = rerunOverrideRef.current;
+      rerunOverrideRef.current = null;
+      openRerunPreflight(run.agentSlug, override ?? ownRerunChoice);
       return;
     }
     if (
@@ -197,6 +235,8 @@ function RunResultPage({ run }: { run: RunRecord }) {
           ...(run.tenantId ? { tenantId: run.tenantId } : {}),
           ...(run.providerId ? { providerId: run.providerId } : {}),
           ...(run.model ? { model: run.model } : {}),
+          // Run for real of a model fit dry run keeps its safeguards through setup.
+          ...(run.requireOnDeviceModel || run.providerEndpointBinding ? { safeguards: { onDevice: run.requireOnDeviceModel === true } } : {}),
           returnTo: `/runs/${encodeURIComponent(run.id)}`,
         }),
       )
@@ -225,28 +265,32 @@ function RunResultPage({ run }: { run: RunRecord }) {
   // Only an ordinary rerun can move to the active organization; Run for
   // real and Team retries stay with the run's own tenant.
   const ordinaryRerun = run.status !== "planned" && !run.officeContext;
+  // Closing the dialog drops a Run with <provider> choice, so a later Run again uses the run's own provider.
+  const closeCrossOrganization = () => {
+    rerunOverrideRef.current = null;
+    setCrossOrganization(false);
+  };
   const crossOrganizationDialog = (
-    <Modal open={crossOrganization} onClose={() => setCrossOrganization(false)} size="md">
+    <Modal open={crossOrganization} onClose={closeCrossOrganization} size="md">
       <ModalHeader
         title={RERUN_COPY.title(runOrganization?.name)}
         subtitle={displayName}
-        onClose={() => setCrossOrganization(false)}
+        onClose={closeCrossOrganization}
       />
       <div className="space-y-4 p-6">
         <p className="text-sm leading-relaxed text-[var(--color-text-soft)]">
           {RERUN_COPY.body(runOrganization?.name, activeOrganization?.name, ordinaryRerun)}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={() => setCrossOrganization(false)}>Cancel</Button>
+          <Button variant="ghost" onClick={closeCrossOrganization}>Cancel</Button>
           {ordinaryRerun && activeOrganization ? (
             <Button
               variant="secondary"
               onClick={() => {
                 setCrossOrganization(false);
-                openRerunPreflight(run.agentSlug, {
-                  ...(run.providerId ? { providerId: run.providerId } : {}),
-                  ...(run.model ? { model: run.model } : {}),
-                });
+                const override = rerunOverrideRef.current;
+                rerunOverrideRef.current = null;
+                openRerunPreflight(run.agentSlug, override ?? ownRerunChoice);
               }}
             >
               {RERUN_COPY.runInActive(activeOrganization.name)}
@@ -263,6 +307,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
                 setRerunAfterSwitch(target);
                 void setActiveOrganization(target).catch((caught) => {
                   pendingRerunRef.current = null;
+                  rerunOverrideRef.current = null;
                   setRerunAfterSwitch(null);
                   toast.error(
                     ORGANIZATION_COPY.switchFailed(
@@ -318,20 +363,52 @@ function RunResultPage({ run }: { run: RunRecord }) {
     <>
     {crossOrganizationDialog}
     <RunPage
+      canUpdate={!!agent?.updateAvailable && agent.updateAvailable.supported !== false}
       key={run.id}
       run={run}
       displayName={displayName}
       tenantName={tenantName}
-      providerName={providerNameForRun(run, state.providers)}
+      providerName={runProvider?.name ?? providerNameForRun(run, state.providers)}
       providerIsLocal={runProvider?.isLocal}
       trustDetail={runTrust.detail}
       activeTenantId={state.activeTenantId}
+      organizationName={runOrganization?.name ?? tenantName}
       tenants={state.tenants}
       isSystemRun={isSystemRun}
       rerunLabel={requiresTeamReview ? "Review in Agent Team" : "Run again"}
       onBack={closeToRuns}
-      onRerun={reRun}
+      onRerun={() => {
+        rerunOverrideRef.current = null;
+        reRun();
+      }}
+      {...(modelFit && fitChoices
+        ? {
+            modelFit: {
+              issue: modelFit,
+              choices: fitChoices,
+              checkingLocalContext,
+              onChoose: (choice: ModelFitChoice) => {
+                rerunOverrideRef.current = {
+                  providerId: choice.providerId,
+                  ...(choice.model ? { model: choice.model } : {}),
+                  modelFit,
+                  ...(choice.isLocal ? { safeguards: { onDevice: true } } : {}),
+                  ...(run.dryRun ? { dryRun: true } : {}),
+                };
+                reRun();
+              },
+              onOpenProviders: () => navigate("/settings/providers"),
+            },
+          }
+        : {})}
       onCancel={() => cancelRun(run.id)}
+      onStartUndo={() => {
+        openRerunPreflight(run.agentSlug, {
+          ...ownRerunChoice,
+          undoRunId: run.id,
+          tenantId: run.tenantId,
+        });
+      }}
       onRetargetCurrent={() => {
         if (!run.officeContext) {
           openRerunPreflight(run.agentSlug, {});
@@ -380,21 +457,34 @@ function MissingRun({ onBack }: { onBack: () => void }) {
 
 function RunPage({
   run,
+  canUpdate,
   displayName,
   tenantName,
   providerName,
   providerIsLocal,
   trustDetail,
   activeTenantId,
+  organizationName,
   tenants,
   isSystemRun,
   rerunLabel,
   onBack,
   onRerun,
   onCancel,
+  onStartUndo,
   onRetargetCurrent,
+  modelFit,
 }: {
+  /** The run failed because the local model could not fit it; its alternatives. */
+  modelFit?: {
+    issue: ModelFitIssue;
+    choices: ModelFitChoices;
+    checkingLocalContext: boolean;
+    onChoose: (choice: ModelFitChoice) => void;
+    onOpenProviders: () => void;
+  };
   run: RunRecord;
+  canUpdate?: boolean;
   displayName: string;
   tenantName: string;
   providerName: string;
@@ -402,14 +492,25 @@ function RunPage({
   providerIsLocal: boolean | undefined;
   trustDetail: string;
   activeTenantId?: string;
+  organizationName: string;
   tenants: TenantRecord[];
   isSystemRun: boolean;
   rerunLabel: string;
   onBack: () => void;
   onRerun: () => void;
   onCancel: () => Promise<RunRecord>;
+  onStartUndo: () => void;
   onRetargetCurrent: () => void;
 }) {
+  const navigate = useNavigate();
+  const hardenerFailure = run.agentSlug === "intune-rbac-hardener" && run.status === "failed" && run.error;
+  const failingField = run.errorField ?? (typeof hardenerFailure === "string" && /^Step ".+" is unavailable for automation/.test(hardenerFailure) ? "steps" : undefined);
+  const configurePath = "/agents/intune-rbac-hardener?action=configure" + (failingField ? `&field=${encodeURIComponent(failingField)}` : "");
+  const updateAndRetry = canUpdate && run.status === "failed" && !isSystemRun ? (
+    <Button size="sm" variant="secondary" onClick={() => navigate(`/agents/${encodeURIComponent(run.agentSlug)}?action=update-retry`, {
+      state: { runChoice: { tenantId: run.tenantId, providerId: run.providerId, model: run.model, dryRun: run.dryRun } },
+    })}>Update and retry</Button>
+  ) : null;
   const live = run.status === "queued" || run.status === "running";
   const toast = useToast();
   const [cancelling, setCancelling] = useState(false);
@@ -439,6 +540,17 @@ function RunPage({
   const showSteps = run.steps.length > 0 && (live || failedLike);
   const showResult =
     run.result !== undefined || run.status === "completed" || run.status === "failed";
+  let hardenerOutcome: HardenerWriteOutcome | undefined;
+  if (run.agentSlug === "intune-rbac-hardener") {
+    if (isHardenerOutcome(run.result)) {
+      hardenerOutcome = run.result;
+    } else if (run.status === "completed" && run.undoOfRunId && run.plan?.skipped?.length) {
+      hardenerOutcome = {
+        mode: "undo", undoOfRunId: run.undoOfRunId, completed: [], pendingApproval: [],
+        skipped: run.plan.skipped, failed: [],
+      };
+    }
+  }
 
   // Sections fade in one after another. Sections that are already on
   // screen keep their place when the run updates, so nothing flickers.
@@ -491,7 +603,32 @@ function RunPage({
             />
           ) : null}
 
-          <RunFailureRemediation run={run} />
+          {hardenerFailure ? (
+            <div role="alert" className="rounded-[14px] bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)]">
+              <p className="font-medium">Intune RBAC run stopped</p>
+              <p className="mt-1 break-words">{hardenerFailure}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" onClick={() => navigate(configurePath)}>Open hardener settings</Button>
+                {updateAndRetry}
+              </div>
+            </div>
+          ) : !modelFit || modelFit.issue.reason === "thinking-only" ? (
+            <RunFailureRemediation
+              run={run}
+              hasReasoningModelFitOffer={!!modelFit && (modelFit.choices.local.length > 0 || modelFit.choices.hosted.length > 0)}
+            />
+          ) : null}
+          {!hardenerFailure && updateAndRetry}
+          {modelFit ? (
+            <ModelFitNotice
+              issue={modelFit.issue}
+              choices={modelFit.choices}
+              checkingLocalContext={modelFit.checkingLocalContext}
+              surface="run"
+              onChoose={modelFit.onChoose}
+              onOpenProviders={modelFit.onOpenProviders}
+            />
+          ) : null}
           {run.plan && run.plan.actions.length > 0 && run.riskAssessment ? (
             <WritePlanRiskSummary assessment={run.riskAssessment} />
           ) : null}
@@ -528,7 +665,12 @@ function RunPage({
 
           {showResult ? (
             <div className="run-rise" style={rise()}>
-              <ResultPanel run={run} />
+              {run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
+                ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={step => navigate(`/agents/intune-rbac-hardener?action=configure&step=${encodeURIComponent(step)}`)} />
+                : hardenerOutcome
+                  ? <HardenerOutcome result={hardenerOutcome} run={run} activeTenantId={activeTenantId}
+                      organizationName={organizationName} onStartUndo={onStartUndo} />
+                  : <ResultPanel run={run} />}
             </div>
           ) : null}
 
@@ -536,6 +678,98 @@ function RunPage({
         </div>
       </PageBody>
     </>
+  );
+}
+
+type HardenerWriteOutcome = {
+  mode?: "undo";
+  undoOfRunId?: string;
+  completed: Array<{ id: string; name: string; objectId?: string; kind?: string; displayName?: string }>;
+  pendingApproval?: Array<{ id: string; name: string; detail?: string }>;
+  alreadyRemoved?: Array<{ id: string; name: string }>;
+  skipped?: WritePlan["skipped"];
+  failed: Array<{ id: string; name: string; error: string }>;
+};
+
+function isHardenerOutcome(result: unknown): result is HardenerWriteOutcome {
+  if (!result || typeof result !== "object") return false;
+  const outcome = result as Partial<HardenerWriteOutcome>;
+  return Array.isArray(outcome.completed) && Array.isArray(outcome.failed);
+}
+
+function HardenerOutcome({ result, run, activeTenantId, organizationName, onStartUndo }: {
+  result: HardenerWriteOutcome;
+  run: RunRecord;
+  activeTenantId: string | undefined;
+  organizationName: string;
+  onStartUndo: () => void;
+}) {
+  const toast = useToast();
+  const [undoError, setUndoError] = useState<string | null>(null);
+  const isUndo = result.mode === "undo" || Boolean(run.undoOfRunId);
+  const canUndo = !isUndo && !run.dryRun && run.status === "completed" && result.completed.some(change =>
+    typeof change.objectId === "string" && ["role", "assignment", "scopeTag", "approvalPolicy"].includes(change.kind ?? ""),
+  );
+  const handleUndo = () => {
+    if (run.tenantId && run.tenantId !== activeTenantId) {
+      setUndoError(`Undo can only run in ${organizationName}, where the original run was applied. Switch to ${organizationName} and try again.`);
+      return;
+    }
+    onStartUndo();
+  };
+  const openIntune = () => {
+    void window.openAdminOS?.openExternal("https://intune.microsoft.com/").catch(() => toast.error("Open the Intune admin center in your browser and choose Tenant administration."));
+  };
+  return (
+    <RunSection title="Change outcomes">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-2">
+        <p className="text-sm text-[var(--color-text-muted)]">
+          {isUndo
+            ? "Reviewed Intune RBAC removals were processed. Pending approvals can be completed in Intune under Tenant administration, Multi Admin Approval."
+            : canUndo
+              ? "Undo checks eligible objects in Intune and requires review and typed confirmation before deleting anything."
+              : "This run was applied before undo was available. Remove its objects in Intune under Tenant administration."}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {canUndo ? <Button variant="secondary" size="sm" onClick={handleUndo}>Undo changes</Button> : null}
+          <Button variant="ghost" size="sm" onClick={openIntune}>Open Intune admin center</Button>
+        </div>
+      </div>
+      {undoError ? <div role="alert" className="mx-4 mb-2 rounded-[10px] bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">{undoError}</div> : null}
+      <ul className="divide-y divide-[var(--color-border-soft)]">
+        {result.completed.map(change => (
+          <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <span>{change.name}</span>
+            <Badge tone="neutral">{isUndo ? "Deleted" : "Applied"}</Badge>
+          </li>
+        ))}
+        {result.alreadyRemoved?.map(change => (
+          <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <span>{change.name}</span>
+            <Badge tone="neutral">Already removed</Badge>
+          </li>
+        ))}
+        {result.pendingApproval?.map(change => (
+          <li key={change.id} className="px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{change.name}</span>
+              <Badge tone="warning">Pending approval in Intune</Badge>
+            </div>
+            <p className="mt-1 break-words text-[var(--color-text-muted)]">{change.detail ?? "A second admin must approve this removal in Intune. Requests expire after 3 days."}</p>
+          </li>
+        ))}
+        {result.skipped?.map(item => <HardenerSkippedRow key={item.id} item={item} />)}
+        {result.failed.map(change => (
+          <li key={change.id} className="px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{change.name}</span>
+              <Badge tone="danger">Failed</Badge>
+            </div>
+            <p className="mt-1 break-words text-[var(--color-text-muted)]">{change.error}</p>
+          </li>
+        ))}
+      </ul>
+    </RunSection>
   );
 }
 
@@ -983,9 +1217,11 @@ function ConfirmationPage({
             {tenant ? <TenantTile tenantId={tenant.id} displayName={tenant.displayName} size="row" /> : <span className="calm-row-icon"><IconWarning size={15} /></span>}
             <div className="min-w-0 flex-1">
               <div className="font-medium text-[var(--color-text)]">{tenantName}</div>
-              <div className="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">Proposed by {run.external?.clientName ?? displayName}</div>
+              <div className="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">Proposed by {run.external?.clientName ?? run.deviceControl?.clientName ?? displayName}</div>
               <div className="mt-1 text-sm text-[var(--color-text-soft)]">
-                {dryRun ? "Planning is complete. This run cannot apply changes." : "Write operation paused for confirmation. OpenAdminOS will not proceed until the exact phrase is typed."}
+                {dryRun ? "Planning is complete. This run cannot apply changes." : destructiveCount > 0
+                  ? "Write operation paused for confirmation. OpenAdminOS will not proceed until the exact phrase is typed."
+                  : "Write operation paused for confirmation."}
               </div>
             </div>
             <span className="inline-flex items-center gap-1.5 text-sm text-[var(--color-warning)]"><StatusDot tone={dryRun ? "info" : "warning"} />{dryRun ? "Not applied" : "Review required"}</span>
@@ -993,9 +1229,10 @@ function ConfirmationPage({
 
           <p className="text-sm text-[var(--color-text-muted)]">
             {dryRun ? `Proposed changes for ${tenantName}` : run.tenantId
-              ? `Applies to ${tenantName} through ${run.origin === "splashtop-change" ? `the Splashtop Open API (${splashtopRegion(run.splashtop?.region ?? "global").host})` : "Microsoft Graph"}`
+              ? `Applies to ${tenantName} through ${run.origin === "splashtop-change" ? `the Splashtop Open API (${splashtopRegion(run.splashtop?.region ?? "global").host})` : run.sophos ? `Sophos Central (${run.sophos.host})` : "Microsoft Graph"}`
               : `Simulates changes for ${tenantName} without Microsoft Graph writes`}
-            {actionCount ? ` · ${actionCount} · ${destructiveCount} destructive` : ""}
+            {actionCount ? ` · ${actionCount}` : ""}
+            {destructiveCount > 0 ? ` · ${destructiveCount} destructive` : ""}
           </p>
 
           {dryRun ? (
@@ -1004,7 +1241,12 @@ function ConfirmationPage({
             </div>
           ) : plan && run.tenantId ? (
             <div className="rounded-[14px] bg-[var(--color-danger-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
-              {run.origin === "splashtop-change" ? (
+              {run.sophos ? (
+                <>
+                  <div className="mb-1 flex items-center gap-2 font-medium"><IconWarning size={14} />Sophos Central write</div>
+                  Approving sends requests to Sophos Central at {run.sophos.host} in order. The first error stops the rest. Sophos Central reports which requests it accepted.
+                </>
+              ) : run.origin === "splashtop-change" ? (
                 <>
                   <div className="mb-1 flex items-center gap-2 font-medium"><IconWarning size={14} />Splashtop write</div>
                   Approving will call the Splashtop Open API at {splashtopRegion(run.splashtop?.region ?? "global").host} with the token of {tenantName}. {plan.actions.length} planned {plan.actions.length === 1 ? "change" : "changes"} will be applied in order, and the first error stops the rest. Reboots, deletions, disabled users and ended sessions cannot be undone from OpenAdminOS.
@@ -1047,14 +1289,15 @@ function ConfirmationPage({
           {plan ? (
             <>
               <WritePlanRiskSummary assessment={run.riskAssessment} />
-              <Section title={plan.summary}>
+              <Section title={dryRun && run.agentSlug === "intune-rbac-hardener" ? "Would create" : plan.summary}>
                 <div className="divide-y divide-[var(--color-border-soft)] overflow-hidden rounded-[14px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border-soft)]">
                   {plan.actions.map((action, index) => (
-                    <ActionRow key={action.id} action={action} index={index}
+                    <ActionRow key={action.id} action={action} index={index} showDiff={run.agentSlug === "intune-rbac-hardener"}
                       flags={run.riskAssessment?.status === "complete" ? run.riskAssessment.flags.filter((flag) => flag.actionIds.includes(action.id)) : []} />
                   ))}
                 </div>
               </Section>
+              {run.agentSlug === "intune-rbac-hardener" ? <HardenerSkipped summary={plan.summary} skipped={plan.skipped} /> : null}
               {dryRun ? (
                 <div className="space-y-3 border-t border-[var(--color-border)] pt-5">
                   <p className="text-sm text-[var(--color-text-muted)]">Run for real reads the tenant again and prepares a fresh plan using the same settings. Review and confirmation are required before any change.</p>
@@ -1064,6 +1307,7 @@ function ConfirmationPage({
                 key={JSON.stringify([run.id, plan, run.riskAssessment])}
                 runId={run.id}
                 plan={plan}
+                hasDestructiveChanges={destructiveCount > 0}
                 requiresRiskAcknowledgement={run.riskAssessment?.status === "complete" && run.riskAssessment.flags.some((flag) => flag.severity === "danger")}
                 blocked={Boolean(inactiveOrganization) || !run.tenantId}
                 onConfirm={onConfirm}
@@ -1086,9 +1330,41 @@ function ConfirmationPage({
   );
 }
 
+function HardenerSkippedRow({ item }: { item: NonNullable<WritePlan["skipped"]>[number] }) {
+  return (
+    <li className="px-4 py-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span>{item.label}</span>
+        <Badge tone="neutral">Skipped</Badge>
+      </div>
+      <p className="mt-1 break-words text-[var(--color-text-muted)]">{item.reason}</p>
+    </li>
+  );
+}
+
+function HardenerSkipped({ summary, skipped }: { summary: string; skipped?: WritePlan["skipped"] }) {
+  if (skipped?.length) {
+    return <Section title="Skipped">
+      <ul className="divide-y divide-[var(--color-border-soft)] overflow-hidden rounded-[14px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border-soft)]">
+        {skipped.map(item => <HardenerSkippedRow key={item.id} item={item} />)}
+      </ul>
+    </Section>;
+  }
+  const items = summary.replace(/^\d+ Intune RBAC changes proposed\.\s*/, "").match(
+    /The assignment was skipped because [^.]+\. Review its permissions before assigning it manually\.|[^.]+ already exists and was skipped\./g,
+  ) ?? [];
+  if (!items.length) return null;
+  return <Section title="Already exists, skipped">
+    <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--color-text-muted)]">
+      {items.map(item => <li key={item}>{item.trim().replace(/ already exists and was skipped\.$/, "")}</li>)}
+    </ul>
+  </Section>;
+}
+
 function TypedConfirmation({
   runId,
   plan,
+  hasDestructiveChanges,
   requiresRiskAcknowledgement,
   blocked = false,
   onConfirm,
@@ -1096,6 +1372,7 @@ function TypedConfirmation({
 }: {
   runId: string;
   plan: WritePlan;
+  hasDestructiveChanges: boolean;
   /** Apply stays disabled while the plan's organization is not active. */
   blocked?: boolean;
   requiresRiskAcknowledgement: boolean;
@@ -1142,9 +1419,11 @@ function TypedConfirmation({
       <h2 id="typed-confirmation-title" className="text-md font-semibold text-[var(--color-text)]">
         Type the phrase below to confirm
       </h2>
-      <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-        Every destructive operation requires a typed phrase. There is no "remember my choice."
-      </p>
+      {hasDestructiveChanges ? (
+        <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+          Every destructive operation requires a typed phrase. There is no "remember my choice."
+        </p>
+      ) : null}
       {requiresRiskAcknowledgement ? (
         <label className="mt-4 flex items-center gap-2 text-sm text-[var(--color-text)]">
           <input type="checkbox" name="risk-acknowledgement" autoComplete="off" checked={riskAcknowledged} disabled={busy}
@@ -1154,7 +1433,7 @@ function TypedConfirmation({
         </label>
       ) : null}
       <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(220px,0.8fr)_minmax(260px,1fr)_auto]">
-        <div className="flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
+        <div id="run-confirmation-phrase-value" className="flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
           {plan.confirmationPhrase}
         </div>
         <label htmlFor="run-confirmation-phrase" className="sr-only">
@@ -1162,6 +1441,7 @@ function TypedConfirmation({
         </label>
         <input
           id="run-confirmation-phrase"
+          aria-describedby="run-confirmation-phrase-value"
           name="run-confirmation-phrase"
           autoFocus
           value={typed}
@@ -1177,7 +1457,7 @@ function TypedConfirmation({
         />
         <div className="flex gap-2">
           <Button variant="secondary" size="md" onClick={() => void reject()} disabled={busy}>
-            Cancel
+            Reject plan
           </Button>
           <Button
             variant="danger"
@@ -1200,7 +1480,7 @@ function TypedConfirmation({
   );
 }
 
-function ActionRow({ action, index, flags = [] }: { action: WriteAction; index: number; flags?: WritePlanRiskFlag[] }) {
+function ActionRow({ action, index, flags = [], showDiff = false }: { action: WriteAction; index: number; flags?: WritePlanRiskFlag[]; showDiff?: boolean }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const previewId = useId();
   const destructive = action.severity === "destructive";
@@ -1212,11 +1492,11 @@ function ActionRow({ action, index, flags = [] }: { action: WriteAction; index: 
           {String(index + 1).padStart(2, "0")}
         </div>
         <div className="min-w-0">
-          <div className="truncate text-base font-medium text-[var(--color-text)]">
+          <div className={`${showDiff ? "break-words" : "truncate"} text-base font-medium text-[var(--color-text)]`}>
             {action.label}
           </div>
           {action.description ? (
-            <div className="mt-0.5 truncate text-xs text-[var(--color-text-muted)]">
+            <div className={`mt-0.5 ${showDiff ? "break-words" : "truncate"} text-xs text-[var(--color-text-muted)]`}>
               {action.description}
             </div>
           ) : null}
@@ -1228,11 +1508,25 @@ function ActionRow({ action, index, flags = [] }: { action: WriteAction; index: 
             </ul>
           ) : null}
           <div className={`mt-1 whitespace-pre-wrap break-words font-mono text-xs ${destructive ? "text-[var(--color-danger)]" : "text-[var(--color-text-soft)]"}`}>
-            {actionRequestSummary(action)}
+            {showDiff ? `${action.request?.method ?? ""} ${action.request?.path ?? ""}` : actionRequestSummary(action)}
           </div>
         </div>
         <Badge tone={destructive ? "danger" : "neutral"}>{badgeLabel}</Badge>
       </div>
+      {showDiff && action.request ? (
+        <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <div className="min-w-0 rounded-md bg-[var(--color-bg-raised)] p-2">
+            <dt className="font-medium">Before</dt>
+            <dd className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--color-text-muted)]">{String(action.metadata?.before ?? "Object does not exist")}</dd>
+          </div>
+          <div className="min-w-0 rounded-md bg-[var(--color-bg-raised)] p-2">
+            <dt className="font-medium">After</dt>
+            <dd className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[var(--color-text-soft)]">
+              {String(action.metadata?.after ?? actionRequestSummary(action))}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
       {action.request ? (
         <div className="mt-2 pl-10">
           <button

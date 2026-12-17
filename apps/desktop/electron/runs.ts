@@ -1,3 +1,10 @@
+import { DeviceControlRefusal } from "./device-control/refusal.js";
+import type { PortalRuns, WriteDecision, WriteOutcome } from "./device-control/write-gate.js";
+import type { RedactionScope } from "./hosted-redaction.js";
+import { isRemoteBackedModel, providerForModel } from "@openadminos/agent-sdk";
+import { guardModelFitLlm } from "./intune-chat/model-fit.js";
+import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
+import { classifyModelFitFailure, isListedHostedModel, isOnDeviceModel, isPlaceholderModel, SELF_HOSTED_PROVIDER_IDS } from "../src/shared/model-fit.js";
 import { TENANT_CLOSED_COPY } from "./tenant-lifecycle.js";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -10,12 +17,15 @@ import {
   executePlan,
   executeRun,
   isGraphHost,
+  reasoningWithoutAnswerInChain,
   tenantSatisfiesRequirement,
 } from "@openadminos/runtime";
 import {
   agentCallsNoServiceApi,
+  contextTooSmallFromError,
   agentServiceIds,
   formatServiceList,
+  graphAccessDenialFromError,
   organizationForTenant,
   serviceById,
   invalidAgentManifestCopy,
@@ -26,6 +36,8 @@ import {
   resolveRunModel,
   runInitiator,
   type AgentSummary,
+  type GraphAccessDenial,
+  type RunFailureReason,
   type IntuneChatMessage,
   type ProviderId,
   type ProviderSummary,
@@ -34,6 +46,7 @@ import {
   type RunLlmApi,
   type RunLogLevel,
   type RunRecord,
+  type ScheduleModelDestination,
   type RunStepStatus,
   type SecretAccessor,
   type StartRunOptions,
@@ -66,6 +79,21 @@ export interface RunPersistedState {
   organizations?: OrganizationRecord[];
 }
 
+export function scheduleModelDestination(
+  state: Pick<RunPersistedState, "activeProviderId" | "activeModelByProviderId">,
+  agent: Pick<AgentSummary, "preferredModel">,
+  providers: readonly ProviderSummary[],
+): ScheduleModelDestination {
+  const provider = providers.find((entry) => entry.id === state.activeProviderId) ?? providers[0];
+  const model = resolveRunModel({ provider, activeModelByProviderId: state.activeModelByProviderId, preferredModel: agent.preferredModel }).model;
+  const cloud = provider?.id === "ollama" && isRemoteBackedModel(provider, model);
+  return {
+    providerId: provider?.id ?? state.activeProviderId,
+    ...(model ? { model } : {}),
+    ...(provider?.id === "ollama" && (provider.isLocal || cloud) ? { ollamaCloud: cloud } : {}),
+  };
+}
+
 /**
  * Why an agent cannot start with no organization active. Only an agent
  * that calls no service API runs without one; `services: []` with the
@@ -78,6 +106,8 @@ export function noOrganizationRunCopy(agent: Pick<AgentSummary, "name" | "scopes
     : "uses the Microsoft 365 sign-in";
   return `No organization is active. ${agent.name} ${needs}, so it runs only in an organization where that is connected. Choose or add an organization in Connections, then run it again.`;
 }
+
+const PORTAL_REVIEW_EXPIRED_COPY = "The held portal request expired. Re-open the portal and prepare a new plan.";
 
 export const OTHER_ORGANIZATION_RUN_COPY =
   "That run belongs to an organization that is not active. Switch to it in the organization menu, then run the agent again.";
@@ -102,6 +132,17 @@ export const PLAN_NO_ORGANIZATION_COPY =
  */
 export class OrganizationBoundaryError extends Error {
   override readonly name = "OrganizationBoundaryError";
+}
+
+/**
+ * Reset OpenAdminOS has started, so no run starts. Schedules treat it like
+ * an organization boundary: the run waits, no failure is recorded and the
+ * due slot is kept, so a reset that is then refused leaves no false failure.
+ */
+export class LocalResetInProgressError extends OrganizationBoundaryError {
+  constructor(message = "OpenAdminOS is resetting and restarts in a moment. The run did not start.") {
+    super(message);
+  }
 }
 
 /** Why nothing new starts or applies for an organization that is being disconnected. */
@@ -235,6 +276,33 @@ export function readOnlyRevalidationTransport(
   };
 }
 
+/** A plan that could not be checked again keeps the Graph denial of that check. */
+class PlanCheckFailedError extends Error {
+  constructor(
+    message: string,
+    readonly accessDenial: GraphAccessDenial | undefined,
+    failureReason?: RunFailureReason,
+    readonly failureCause?: RunRecord["failureCause"],
+  ) {
+    // contextTooSmallFromError finds the typed reason through `cause`.
+    super(message, failureReason ? { cause: { code: failureReason.code, failure: failureReason } } : undefined);
+    this.name = "PlanCheckFailedError";
+  }
+}
+
+/**
+ * The classified fields of a failed run: a Graph denial and a model failure,
+ * read from the typed error only, and marked as checked so its text is never
+ * read for Graph advice.
+ */
+function classifiedFailureFields(error: unknown): Pick<RunRecord, "accessDenial" | "graphDenialChecked" | "failureCause"> {
+  const accessDenial = (error instanceof PlanCheckFailedError ? error.accessDenial : undefined) ?? graphAccessDenialFromError(error);
+  // A model failure classified from its typed error is kept the same way.
+  const failureCause = (error instanceof PlanCheckFailedError ? error.failureCause : undefined)
+    ?? (reasoningWithoutAnswerInChain(error) ? "reasoning-without-answer" : undefined);
+  return { ...(accessDenial ? { accessDenial } : {}), graphDenialChecked: true, ...(failureCause ? { failureCause } : {}) };
+}
+
 /**
  * A failure of a write run before apply started, such as the model, the
  * Graph sign-in or a connector failing for the replan: nothing was
@@ -336,11 +404,17 @@ export interface RunServiceHost {
   write(state: RunPersistedState): Promise<void>;
   serialize<T>(task: () => Promise<T>): Promise<T>;
   listProviders(): Promise<ProviderSummary[]>;
+  /** A fresh check that this provider runs this model on this device (model fit reruns). */
+  verifyOnDeviceModel?(providerId: ProviderId, model: string | undefined): Promise<boolean>;
+  verifyLocalOllamaModel?(model: string): Promise<boolean>;
+  readLocalOllamaModelCloud?(model: string, endpoint?: string): Promise<boolean | undefined>;
   providerCanRun(
     provider: ProviderSummary | undefined,
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
-  buildLlm(providerId: ProviderId, model: string | undefined): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope): Promise<RunLlmApi>;
+  /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
+  providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   buildGraph(
     pinnedTenantId?: string,
     agentScopes?: string[],
@@ -373,6 +447,7 @@ export interface RunServiceHost {
    * tenant and the same Splashtop team and region. Throws a designed
    * message otherwise; nothing is sent then.
    */
+  applySophosAction?(run: RunRecord, action: WriteAction, signal: AbortSignal): Promise<void>;
   splashtopForRun?(run: RunRecord): Promise<SplashtopRunClient>;
   /** The validation error of the agent's manifest on disk, if it is invalid. */
   agentManifestError?(agent: AgentSummary): string | undefined;
@@ -384,6 +459,7 @@ export interface RunServiceHost {
 }
 
 export class RunService {
+  private readonly portalReviews = new Map<string, { signal: AbortSignal; decide(decision: WriteDecision): void }>();
   private readonly controllers = new Map<string, AbortController>();
   /** The work driving each run, so a disconnect can wait for it to stop. */
   private readonly drives = new Map<string, Promise<void>>();
@@ -394,10 +470,34 @@ export class RunService {
   }
 
   /**
+   * Confirmed applies whose work has not settled, kept here rather than in
+   * run history: a cancel marks the record cancelled while a sent request
+   * still settles, and a disconnect removes the record before its work stops.
+   */
+  private readonly activeApplies = new Set<string>();
+
+  /** Some run's work has not settled, even when its record already reads cancelled or is gone. */
+  hasActiveDrive(): boolean {
+    return this.drives.size > 0;
+  }
+
+  /** A confirmed apply is still running or settling. */
+  hasActiveApply(): boolean {
+    return this.activeApplies.size > 0;
+  }
+
+  private trackApply(runId: string, tenantId: string | undefined, start: () => Promise<void>): void {
+    this.activeApplies.add(runId);
+    // Cleared when the tracked work settles, also when the tenant lease
+    // refuses it and it never starts.
+    this.track(runId, tenantId, start, () => this.activeApplies.delete(runId));
+  }
+
+  /**
    * Drive a run under its tenant's lease. When the tenant starts closing,
    * the lease signal cancels the run and Disconnect waits for the drive.
    */
-  private track(runId: string, tenantId: string | undefined, start: () => Promise<void>): void {
+  private track(runId: string, tenantId: string | undefined, start: () => Promise<void>, onSettled?: () => void): void {
     const leased = tenantId && this.host.tenantLease
       ? this.host.tenantLease(tenantId, async (signal) => {
           const stop = () => this.controllers.get(runId)?.abort(signal.reason);
@@ -406,6 +506,7 @@ export class RunService {
         })
       : start();
     const settled = leased.catch(() => undefined).finally(() => {
+      onSettled?.();
       if (this.drives.get(runId) === settled) this.drives.delete(runId);
     });
     this.drives.set(runId, settled);
@@ -505,6 +606,7 @@ export class RunService {
         existing.id === runId ? cancelled : existing,
       );
       await this.host.write({ ...persisted, runs: nextRuns });
+      if (run.origin === "device-control") this.portalReviews.get(runId)?.decide("reject");
       return cancelled;
     });
     this.host.emitStateChanged("run-cancelled", runId);
@@ -536,6 +638,38 @@ export class RunService {
       // manually, from Chat or from a schedule.
       const manifestError = this.host.agentManifestError?.(agent);
       if (manifestError) throw new Error(invalidAgentManifestCopy(agent.name, manifestError));
+      let undoOfRunId: string | undefined;
+      if (options.undoRunId !== undefined) {
+        if (agentSlug !== "intune-rbac-hardener" || options.trigger === "schedule" || options.dryRun ||
+            options.runForRealOfRunId || options.retryOfRunId || options.office || options.officeContext) {
+          throw new Error("Undo requires a fresh manual run from a completed Intune RBAC Hardener run. Open the original run and try again.");
+        }
+        const original = persisted.runs.find(run => run.id === options.undoRunId);
+        if (!original || original.agentSlug !== agentSlug || original.status !== "completed" ||
+            original.dryRun || original.undoOfRunId || !original.tenantId) {
+          throw new Error("The completed Intune RBAC Hardener run is unavailable for undo. Open the run record and try again.");
+        }
+        const completed = (original.result as { completed?: unknown } | undefined)?.completed;
+        const deletable = new Set(["role", "assignment", "scopeTag", "approvalPolicy"]);
+        const createdObjects = (Array.isArray(completed) ? completed : []).filter(entry =>
+          entry && typeof entry.objectId === "string" && /^[a-z0-9_-]+$/i.test(entry.objectId) &&
+          (deletable.has(entry.kind) || entry.kind === "scopeTagAssignment"));
+        if (!createdObjects.some(entry => deletable.has(entry.kind))) {
+          throw new Error("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.");
+        }
+        if ((options.tenantId && options.tenantId !== original.tenantId) || persisted.activeTenantId !== original.tenantId) {
+          const originalName = organizationForTenant(persisted.organizations ?? [], original.tenantId)?.name ??
+            persisted.tenants.find(tenant => tenant.id === original.tenantId)?.displayName ?? original.tenantId;
+          throw new OrganizationBoundaryError(`Undo can only run in ${originalName}, where the original run was applied. Switch to ${originalName} and try again.`);
+        }
+        undoOfRunId = original.id;
+        agent = { ...agent, settings: { __undoRunId: original.id, __undoObjects: createdObjects } };
+        options = { ...options, tenantId: original.tenantId };
+      }
+      // A run reviewed with no organization does not start in one that became active since.
+      if (options.expectNoTenant && persisted.activeTenantId) {
+        throw new OrganizationBoundaryError("An organization became active after you reviewed this run, so it did not start. Review it again.");
+      }
       const requestedTenantId =
         typeof options.tenantId === "string" ? options.tenantId : persisted.activeTenantId;
       // Admission closes before a disconnect drains its work, under this lock.
@@ -573,10 +707,12 @@ export class RunService {
         if (!active || agent.schedule.organizationId !== active.id) {
           throw new OrganizationBoundaryError(SCHEDULE_OTHER_ORGANIZATION_COPY);
         }
+        if (!agent.schedule.enabled) throw new Error("This schedule is off. Enable automatic runs on the agent page.");
       }
       if (options.dryRun && (options.office || options.officeContext)) {
         throw new Error("Dry runs are available from the agent page or Chat. Run this assignment from Agent Team normally.");
       }
+      let inheritedEndpointBinding: RunRecord["providerEndpointBinding"];
       if (options.runForRealOfRunId) {
         const original = persisted.runs.find(run => run.id === options.runForRealOfRunId);
         if (
@@ -603,7 +739,14 @@ export class RunService {
           tenantId: original.tenantId,
           providerId: original.providerId,
           model: original.model,
+          // A model fit dry run keeps its safeguards into Run for real.
+          ...(original.requireOnDeviceModel ? { requireOnDeviceModel: true } : {}),
         };
+        inheritedEndpointBinding = original.providerEndpointBinding;
+      }
+      if (!undoOfRunId && agent.settings && ("__undoRunId" in agent.settings || "__undoObjects" in agent.settings)) {
+        const { __undoRunId, __undoObjects, ...settings } = agent.settings;
+        agent = { ...agent, settings };
       }
       assertAgentCompatible(
         withAgentCompatibility(agent, this.host.appVersion),
@@ -620,6 +763,60 @@ export class RunService {
       }
 
       const providers = await this.host.listProviders();
+      let scheduledBinding: RunRecord["providerEndpointBinding"];
+      if (agentSchedule && agent.schedule?.enabled) {
+        const schedule = agent.schedule;
+        if (schedule.lastSkipReason) throw new Error(schedule.lastSkipReason);
+
+        const current = scheduleModelDestination(persisted, agent, providers);
+        const target = await this.host.providerTarget?.(current.providerId);
+        const expected = schedule.modelDestination ?? current;
+        // A provider scan can be cached. Check the saved alias at the actual local endpoint.
+        const liveCloud = current.model && current.ollamaCloud !== undefined && this.host.readLocalOllamaModelCloud
+          ? await this.host.readLocalOllamaModelCloud(current.model, target?.endpoint)
+          : current.ollamaCloud;
+        const currentCloud = liveCloud ?? current.ollamaCloud;
+        const changed = current.providerId !== expected.providerId || current.model !== expected.model ||
+          currentCloud !== expected.ollamaCloud ||
+          (expected.endpointFingerprint !== undefined && target?.destination !== expected.endpointFingerprint);
+        const localOllamaUnverified = expected.ollamaCloud === false && (!expected.model || liveCloud === undefined);
+        if (changed || localOllamaUnverified) {
+          const reason = currentCloud && expected.ollamaCloud !== true && current.model
+            ? `Skipped: ${current.model} now runs on ollama.com. Review the schedule to continue.`
+            : changed
+              ? "Skipped: The model destination changed. Review the schedule to continue."
+              : `Skipped: OpenAdminOS could not confirm that ${expected.model ?? "the selected Ollama model"} runs on this device. Review the schedule to continue.`;
+          this.assertTenantOpen(persisted.activeTenantId);
+          const now = new Date().toISOString();
+          const skippedRun: RunRecord = {
+            id: `run_${randomUUID()}`,
+            agentSlug,
+            tenantId: persisted.activeTenantId,
+            trigger: "schedule",
+            initiator: "schedule",
+            providerId: expected.providerId,
+            model: expected.model,
+            status: "failed",
+            queuedAt: now,
+            finishedAt: now,
+            summary: reason,
+            error: reason,
+            graphDenialChecked: true,
+            steps: [],
+            logs: [],
+          };
+          await this.host.write({
+            ...persisted,
+            installedAgents: persisted.installedAgents.map((entry) => entry === agent
+              ? { ...entry, schedule: { ...schedule, lastSkipReason: reason } }
+              : entry),
+            runs: [skippedRun, ...persisted.runs],
+          });
+          return { agent, providerId: expected.providerId, model: expected.model, queuedRun: skippedRun };
+        }
+        options = { ...options, providerId: expected.providerId, model: expected.model, expectedOllamaCloud: expected.ollamaCloud };
+        if (target) scheduledBinding = { endpoint: target.endpoint, scope: "schedule" };
+      }
       // Honor a per-run provider override if supplied; otherwise fall
       // back to the globally-active provider. Unknown ids are an error
       // because silently dropping the override would be misleading.
@@ -666,6 +863,15 @@ export class RunService {
         explicitModel,
       }).model;
 
+      const ollamaCloud = scheduledBinding && options.expectedOllamaCloud !== undefined
+        ? options.expectedOllamaCloud
+        : activeProvider?.id === "ollama" && isRemoteBackedModel(activeProvider, model);
+      if (options.expectedOllamaCloud !== undefined && (
+        providerId !== "ollama" || ollamaCloud !== options.expectedOllamaCloud || (!ollamaCloud && activeProvider?.isLocal !== true)
+      )) {
+        throw new Error("Ollama's model destination changed, so this run did not start. Close the review and open it again.");
+      }
+
       // Preflight the LLM provider so a clearly-actionable error is
       // returned to the renderer synchronously instead of a queued
       // run that fails moments later when the runtime can't reach it.
@@ -680,7 +886,38 @@ export class RunService {
         );
       }
 
-      if (options.retryOfRunId && activeProvider?.isLocal !== true) {
+      // A model fit rerun on a hosted provider (and Run for real of one) runs the model its review
+      // named and the provider reports now, never a default the host or the provider picks after the approval.
+      const modelFitStart = options.bindProviderEndpoint === true || inheritedEndpointBinding?.scope === "model-fit";
+      if (modelFitStart && activeProvider && !activeProvider.isLocal) {
+        if (!explicitModel || isPlaceholderModel(explicitModel) || knownModels.length === 0 || activeProvider.modelsFromPolicy === true) {
+          throw new Error(`${activeProvider.name} does not report a model yet, so the run did not start. Check it in Settings, Providers, then review the run again.`);
+        }
+        if (!isListedHostedModel(activeProvider, explicitModel)) {
+          throw new Error(`${activeProvider.name} no longer lists ${explicitModel}, so the run did not start. Choose a provider again on the run page.`);
+        }
+      }
+
+      // A model fit rerun on a model on this device is admitted only after a fresh check that it runs here,
+      // and only with a model named, so every phase runs the same one.
+      if (options.requireOnDeviceModel && !model) {
+        throw new Error(`OpenAdminOS could not tell which ${activeProvider?.name ?? providerId} model this run uses, so it did not start. Choose a model, then review the run again.`);
+      }
+      if (options.requireOnDeviceModel) {
+        if (activeProvider?.isLocal !== true || !isOnDeviceModel(activeProvider, model) || !(await this.host.verifyOnDeviceModel?.(providerId, model))) {
+          throw new Error(`OpenAdminOS could not confirm that ${model ?? activeProvider?.name ?? providerId} runs on this device, so the run did not start. Choose another model, or a hosted provider.`);
+        }
+        // The check reads the network; the organization this start was admitted for must still be active.
+        if ((await this.host.read()).activeTenantId !== persisted.activeTenantId) {
+          throw new OrganizationBoundaryError("The active organization changed while this run was starting, so it did not start. Review it again.");
+        }
+      }
+
+      const modelProvider = providerForModel(activeProvider, model);
+      if (modelFitStart && activeProvider?.isLocal && modelProvider?.isLocal === false) {
+        throw new Error(`${model} runs in Ollama Cloud. Choose an on-device model for this rerun.`);
+      }
+      if (options.retryOfRunId && modelProvider?.isLocal !== true) {
         throw new Error("Review and retry this assignment in Agent Team to confirm the hosted provider destination before sending its evidence.");
       }
 
@@ -774,7 +1011,39 @@ export class RunService {
         agent = { ...agent, settings: { ...defaults, ...agent.settings } };
       }
       const queuedRun = createQueuedRun({ agent, providerId, model, dryRun: options.dryRun });
-      if (options.dryRun || options.runForRealOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (activeProvider?.id === "ollama") {
+        if (activeProvider.isLocal || ollamaCloud) queuedRun.ollamaCloud = ollamaCloud;
+        else queuedRun.ollamaOffDevice = true;
+      }
+      // A model fit rerun keeps its admission checks for every later phase (plan, replan, apply).
+      if (options.requireOnDeviceModel) queuedRun.requireOnDeviceModel = true;
+      if (options.bindProviderEndpoint) {
+        // A server outside this device that OpenAdminOS reaches directly (LM Studio, Lemonade, Ollama) is
+        // not a model fit choice: its location is not stated and it may redirect a request elsewhere.
+        if (activeProvider && !activeProvider.isLocal && SELF_HOSTED_PROVIDER_IDS.has(activeProvider.id)) {
+          throw new Error(`${activeProvider.name} is set to a server outside this device, so it is not offered for a run the local model could not do. Choose a hosted provider.`);
+        }
+        // The destination the run review saw; a change since refuses the start before anything is sent.
+        // One read for the check and the binding, so they cannot disagree.
+        const target = await this.host.providerTarget?.(providerId);
+        if (!target || options.expectedProviderDestination === undefined) {
+          throw new Error("OpenAdminOS could not read where the provider is reached when the run was reviewed, so it did not start. Review it again.");
+        }
+        if (options.expectedProviderDestination !== target.destination) {
+          throw new Error("The provider's settings changed after this run was reviewed, so it did not start. Review it again.");
+        }
+        // Run for real goes only where its dry run planned: a new review cannot move it elsewhere.
+        if (inheritedEndpointBinding && (inheritedEndpointBinding.endpoint ?? undefined) !== (target.endpoint ?? undefined)) {
+          throw new Error("The provider is reached somewhere else than when the dry run planned, so Run for real did not start. Start a new run from the agent page.");
+        }
+        queuedRun.providerEndpointBinding = { endpoint: target.endpoint, scope: "model-fit" };
+      } else if (scheduledBinding) {
+        queuedRun.providerEndpointBinding = scheduledBinding;
+      } else if (inheritedEndpointBinding) {
+        queuedRun.providerEndpointBinding = inheritedEndpointBinding;
+      }
+      if (options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (undoOfRunId) queuedRun.undoOfRunId = undoOfRunId;
       if (options.runForRealOfRunId) queuedRun.runForRealOfRunId = options.runForRealOfRunId;
       queuedRun.assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
         slug: agent.slug, version: agent.version, manifest: agent.provenance?.manifestSha256,
@@ -795,12 +1064,21 @@ export class RunService {
 
       await this.host.write({
         ...persisted,
+        ...(agentSchedule ? {
+          installedAgents: persisted.installedAgents.map((entry) => entry.slug === agentSlug && entry.schedule
+            ? { ...entry, schedule: { ...entry.schedule, lastScheduledRunAt: queuedRun.queuedAt } }
+            : entry),
+        } : {}),
         runs: [queuedRun, ...persisted.runs],
       });
 
       return { agent, providerId, model, queuedRun };
     });
 
+    if (queued.queuedRun.status === "failed") {
+      this.host.emitStateChanged("run-updated", queued.queuedRun.id);
+      return queued.queuedRun;
+    }
     if (options.source?.type === "intune-chat" && this.host.intelligenceStore) {
       const now = new Date().toISOString();
       const statusNote = queued.queuedRun.dryRun
@@ -918,6 +1196,68 @@ export class RunService {
     return run;
   }
 
+  private async persistPendingPlan(run: RunRecord, persisted: RunPersistedState): Promise<void> {
+    run.riskAssessment ??= this.assessPlan(run, persisted);
+    await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+  }
+
+  /**
+   * Parks an in-memory browser request at the typed confirmation gate.
+   * The run's plan is for display. It never becomes a request replay.
+   */
+  readonly portalRuns: PortalRuns = {
+    park: async (input, signal) => {
+      const queuedAt = new Date().toISOString();
+      const run: RunRecord = {
+        id: `run_${randomUUID()}`, agentSlug: "device-control", origin: "device-control",
+        deviceControl: {
+          sessionId: input.sessionId, mcpId: input.mcpId, portal: input.portal,
+          ...(input.clientId && input.clientName ? { clientId: input.clientId, clientName: input.clientName } : {}),
+        },
+        tenantId: input.tenantId, status: "awaiting-confirmation", queuedAt, trigger: "manual",
+        initiator: input.initiator, summary: input.plan.summary, steps: [], logs: [],
+        plan: input.plan, riskAssessment: input.riskAssessment,
+        ...(input.dryRun ? { dryRun: true } : {}),
+      };
+      let decide!: (decision: WriteDecision) => void;
+      const decision = new Promise<WriteDecision>((resolve) => { decide = resolve; });
+      await this.host.serialize(async () => {
+        signal.throwIfAborted();
+        this.assertTenantOpen(input.tenantId);
+        const persisted = await this.host.read();
+        if (persisted.activeTenantId !== input.tenantId) {
+          throw new OrganizationBoundaryError("Select the original organization and re-open the portal before preparing a new plan.");
+        }
+        signal.throwIfAborted();
+        await this.persistPendingPlan(run, persisted);
+        this.portalReviews.set(run.id, { signal, decide });
+      });
+      if (!input.dryRun) this.host.emitStateChanged("device-control-plan-queued", run.id);
+      return {
+        runId: run.id,
+        decision,
+        finish: (outcome, summary) => this.finishPortalReview(run.id, outcome, summary),
+      };
+    },
+  };
+
+  private async finishPortalReview(runId: string, outcome: WriteOutcome, summary: string): Promise<void> {
+    this.portalReviews.delete(runId);
+    await this.host.serialize(async () => {
+      const persisted = await this.host.read();
+      const run = persisted.runs.find((candidate) => candidate.id === runId);
+      if (run?.origin !== "device-control" || !["awaiting-confirmation", "running", "rejected"].includes(run.status)) return;
+      const status = outcome === "confirm" ? "completed" : outcome === "dry-run" ? "planned" :
+        outcome === "reject" ? "rejected" : "failed";
+      const updated: RunRecord = {
+        ...run, status, summary, finishedAt: new Date().toISOString(),
+        ...(status === "failed" ? { error: summary } : {}),
+      };
+      await this.host.write({ ...persisted, runs: persisted.runs.map((candidate) => candidate.id === runId ? updated : candidate) });
+    });
+    this.host.emitStateChanged("device-control-plan-finished", runId);
+  }
+
   /**
    * Queue an external gateway proposal as a system run. The plan was
    * validated by the gateway host; it parks at the same typed
@@ -989,8 +1329,7 @@ export class RunService {
       if (pending.length >= GATEWAY_PENDING_PROPOSALS_PER_CLIENT) {
         throw new GatewayProposalRefusedError("pending-limit", gatewayPendingLimitCopy(input.clientName), { planDigest });
       }
-      run.riskAssessment = this.assessPlan(run, persisted);
-      await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+      await this.persistPendingPlan(run, persisted);
       return undefined;
     });
     if (existing) return { run: existing, alreadyWaiting: true };
@@ -1014,6 +1353,38 @@ export class RunService {
    * the typed confirmation gate; it applies only through the Splashtop
    * connection of the organization that holds `tenantId`.
    */
+  async startSophosChangeRun(tenantId: string, sophos: NonNullable<RunRecord["sophos"]>, plan: NonNullable<RunRecord["plan"]>, verifyBinding: (state: RunPersistedState) => void): Promise<RunRecord> {
+    const run: RunRecord = {
+      id: `run_${randomUUID()}`,
+      agentSlug: "sophos-change",
+      origin: "sophos-change",
+      sophos,
+      tenantId,
+      status: "awaiting-confirmation",
+      queuedAt: new Date().toISOString(),
+      trigger: "manual",
+      initiator: "person",
+      summary: plan.summary,
+      steps: [],
+      logs: [],
+      plan,
+    };
+    await this.host.serialize(async () => {
+      this.assertTenantOpen(tenantId);
+      const persisted = await this.host.read();
+      verifyBinding(persisted);
+      if (persisted.activeTenantId !== tenantId) throw new Error("Select the original organization and prepare the Sophos Central plan again.");
+      run.riskAssessment = this.assessPlan(run, persisted);
+      await this.host.write({ ...persisted, runs: [run, ...persisted.runs] });
+    });
+    this.host.recordLearningEventSafely({
+      tenantId, agentSlug: run.agentSlug, eventType: "sophos.change-plan-queued", source: "run",
+      payload: { runId: run.id, kind: sophos.kind, actionCount: plan.actions.length },
+    });
+    this.host.emitStateChanged("sophos-change-queued", run.id);
+    return run;
+  }
+
   async startSplashtopChangeRun(input: {
     tenantId: string;
     organizationId: string;
@@ -1088,7 +1459,12 @@ export class RunService {
       // A plan with no organization has no tenant to apply to, whatever is
       // active now; it is refused here so it stays exactly as it was.
       if (!run.tenantId) throw new OrganizationBoundaryError(PLAN_NO_ORGANIZATION_COPY);
-      if (boundary.activeOrganizationOnly && run.tenantId !== persisted.activeTenantId) {
+      if (run.undoOfRunId && run.tenantId !== persisted.activeTenantId) {
+        const name = organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
+          persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ?? run.tenantId;
+        throw new OrganizationBoundaryError(`Undo can only run in ${name}, where the original run was applied. Switch to ${name} and try again.`);
+      }
+      if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {
         const name =
           organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
           persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ??
@@ -1100,6 +1476,21 @@ export class RunService {
       }
 
       if (run.office) await this.host.validateOfficeApproval?.(run);
+
+      if (run.origin === "device-control") {
+        const review = this.portalReviews.get(runId);
+        if (!review || review.signal.aborted) {
+          throw new DeviceControlRefusal("review-expired", PORTAL_REVIEW_EXPIRED_COPY);
+        }
+        const now = new Date().toISOString();
+        const updated: RunRecord = {
+          ...run, status: "running", confirmedAt: now, startedAt: now, summary: "Sending the approved portal request.",
+        };
+        await this.host.write({
+          ...persisted, runs: persisted.runs.map((candidate) => candidate.id === runId ? updated : candidate),
+        });
+        return { kind: "portal" as const, updated, review };
+      }
 
       // System runs (baseline rollback, external gateway proposals) are
       // host-generated and have no installed agent behind them;
@@ -1115,6 +1506,8 @@ export class RunService {
           summary:
             run.origin === "baseline-rollback"
               ? "Rollback is applying."
+              : run.origin === "sophos-change"
+                ? "Sending approved changes to Sophos Central."
               : run.origin === "splashtop-change"
                 ? "Splashtop changes are applying."
                 : "Approved proposal is applying.",
@@ -1172,8 +1565,13 @@ export class RunService {
       };
     });
 
+    if (transition.kind === "portal") {
+      transition.review.decide("confirm");
+      return transition.updated;
+    }
+
     if (transition.kind === "rollback") {
-      this.track(transition.updated.id, transition.updated.tenantId, () => this.driveSystemApply({ run: transition.updated }));
+      this.trackApply(transition.updated.id, transition.updated.tenantId, () => this.driveSystemApply({ run: transition.updated }));
       this.host.recordLearningEventSafely({
         tenantId: transition.updated.tenantId,
         agentSlug: transition.updated.agentSlug,
@@ -1182,7 +1580,7 @@ export class RunService {
             ? "drift.rollback-plan-confirmed"
             : transition.updated.origin === "splashtop-change"
               ? "splashtop.change-plan-confirmed"
-              : "gateway.proposal-confirmed",
+              : transition.updated.origin === "sophos-change" ? "sophos.change-plan-confirmed" : "gateway.proposal-confirmed",
         source: "run",
         payload: {
           runId: transition.updated.id,
@@ -1192,7 +1590,7 @@ export class RunService {
       return transition.updated;
     }
 
-    this.track(transition.updated.id, transition.updated.tenantId, () => this.driveApply({
+    this.trackApply(transition.updated.id, transition.updated.tenantId, () => this.driveApply({
       run: transition.updated,
       agent: transition.agent,
       providerId: transition.providerId,
@@ -1239,6 +1637,10 @@ export class RunService {
           existing.id === runId ? updated : existing,
         ),
       });
+      if (updated.origin === "device-control") {
+        this.portalReviews.get(runId)?.decide("reject");
+        return updated;
+      }
       this.host.recordLearningEventSafely({
         tenantId: updated.tenantId,
         agentSlug: updated.agentSlug,
@@ -1284,11 +1686,23 @@ export class RunService {
       const state = await this.host.read();
       const finishedAt = new Date().toISOString();
       const runs = state.runs.map((run): RunRecord => {
+        if (run.origin === "device-control") {
+          if (!["awaiting-confirmation", "running"].includes(run.status) || this.portalReviews.has(run.id)) return run;
+          return {
+            ...run,
+            status: "failed",
+            finishedAt,
+            summary: PORTAL_REVIEW_EXPIRED_COPY,
+            error: PORTAL_REVIEW_EXPIRED_COPY,
+            graphDenialChecked: true,
+            liveSummary: undefined,
+          };
+        }
         if (!["running", "queued"].includes(run.status) || this.controllers.has(run.id)) return run;
         const message = run.confirmedAt
           ? "OpenAdminOS closed during this run. Requests already sent may have completed. Review the tenant before running it again."
           : "OpenAdminOS closed before this run finished. Run the agent again to retry.";
-        return { ...run, status: "failed", finishedAt, summary: message, error: message,
+        return { ...run, status: "failed", finishedAt, summary: message, error: message, graphDenialChecked: true,
           liveSummary: undefined,
           steps: run.steps.map((step) => ({ ...step,
             ...(step.status === "running" ? { status: "failed" as const, finishedAt, detail: message } : {}),
@@ -1302,12 +1716,60 @@ export class RunService {
 
   /** Every run builds the provider LLM. */
   private async baseRunLlm(
-    _run: RunRecord,
+    run: RunRecord,
     _agent: AgentSummary,
     providerId: ProviderId,
     model: string | undefined,
   ): Promise<RunLlmApi> {
-    return await this.host.buildLlm(providerId, model);
+    // A model fit rerun on a model on this device is checked again at every phase,
+    // since a diff can stay open while the model's alias or address changes.
+    if (run.requireOnDeviceModel) {
+      const provider = (await this.host.listProviders()).find((entry) => entry.id === providerId);
+      if (provider?.isLocal !== true || !(await this.host.verifyOnDeviceModel?.(providerId, model))) {
+        throw new Error(`OpenAdminOS could not confirm that ${model ?? provider?.name ?? providerId} still runs on this device, so nothing was sent to it. Start the run again.`);
+      }
+    }
+    const verifyOllama = this.host.verifyLocalOllamaModel;
+    const legacyOllama = providerId === "ollama" && run.ollamaCloud === undefined && run.ollamaOffDevice !== true;
+    if (legacyOllama && verifyOllama && (!model || !(await verifyOllama(model)))) {
+      throw new Error(`OpenAdminOS could not confirm that ${model ?? "the saved Ollama model"} still runs on this device, so nothing was sent to it. Start the run again.`);
+    }
+    let llm: RunLlmApi;
+    try {
+      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` });
+    } catch (error) {
+      if (run.providerEndpointBinding && error instanceof Error && error.name === "ProviderEndpointChangedError") {
+        throw new Error("The provider's settings changed after this run was reviewed, so nothing was sent with the new settings. Review the run again.");
+      }
+      throw error;
+    }
+    // A hosted model fit rerun runs only the model its review named, call by call.
+    const verifyLocalOllama = (run.ollamaCloud === false || legacyOllama) && model && verifyOllama;
+    if (!run.requireOnDeviceModel && !verifyLocalOllama) {
+      return run.providerEndpointBinding?.scope === "model-fit" ? guardModelFitLlm(llm, { before: async () => undefined, dispatched: () => undefined, model }) : llm;
+    }
+    // Every model call of the phase checks again, since evidence gathering and the
+    // diff can take long enough for the model's alias or address to change.
+    return guardModelFitLlm(llm, {
+      before: async () => {
+        // The adapter sends to the bound address; a moved address stops the call before the check.
+        const bound = run.providerEndpointBinding;
+        if (bound && this.host.providerTarget && (await this.host.providerTarget(providerId)).endpoint !== bound.endpoint) {
+          throw new Error("The provider's settings changed while this run ran, so nothing more was sent. Review the run again.");
+        }
+        const current = run.requireOnDeviceModel
+          ? (await this.host.listProviders()).find((entry) => entry.id === providerId)
+          : undefined;
+        const onDevice = run.requireOnDeviceModel
+          ? current?.isLocal === true && await this.host.verifyOnDeviceModel?.(providerId, model)
+          : model && await verifyOllama?.(model);
+        if (!onDevice) {
+          throw new Error(`OpenAdminOS could not confirm that ${model ?? current?.name ?? providerId} still runs on this device, so nothing more was sent to it. Start the run again.`);
+        }
+      },
+      dispatched: () => undefined,
+      model,
+    });
   }
 
   private withOverlay(_run: RunRecord, llm: RunLlmApi, tenantId: string, agentSlug: string): RunLlmApi {
@@ -1441,11 +1903,16 @@ export class RunService {
       });
       controller.signal.throwIfAborted();
       if (fresh.status === "failed" || !fresh.plan) {
-        throw new Error(kind === "office"
+        // The Graph denial and the typed context reason (a prompt that no
+        // longer fits the model) ride along with the failure.
+        throw new PlanCheckFailedError(kind === "office"
           ? `The proposal could not be checked against the tenant before applying, so nothing was applied. ${fresh.error ?? "Run the assignment again."}`
-          : `The plan could not be checked against the tenant before applying, so nothing was applied. ${fresh.error ?? "Select Run again to review a fresh plan."}`);
+          : `The plan could not be checked against the tenant before applying, so nothing was applied. ${fresh.error ?? "Select Run again to review a fresh plan."}`, fresh.accessDenial, fresh.failureReason, fresh.failureCause);
       }
       const change = planChangeSinceReview(input.plan, fresh.plan);
+      if (change.changed && input.run.undoOfRunId) {
+        throw new Error("The tenant changed since this undo was planned. Start the undo again and review the new plan.");
+      }
       if (change.changed) throw new Error(planChangedSinceReviewCopy(change, kind, { usesModel: (fresh.usage?.calls ?? 0) > 0 }));
       controller.signal.throwIfAborted();
       // Apply gets the reviewed plan, never the fresh one, and runs its
@@ -1503,7 +1970,7 @@ export class RunService {
    * connection they were read through.
    */
   private async driveSystemApply(input: { run: RunRecord }): Promise<void> {
-    if (input.run.origin === "splashtop-change") return this.driveSplashtopApply(input.run);
+    if (input.run.origin === "splashtop-change" || input.run.origin === "sophos-change") return this.driveVendorApply(input.run);
     const plan = input.run.plan;
     const isRollback = input.run.origin === "baseline-rollback";
     const noun = isRollback ? "Rollback" : "Proposal";
@@ -1571,6 +2038,7 @@ export class RunService {
             status: "failed",
             finishedAt,
             error: message,
+            ...classifiedFailureFields(error),
             summary: `${noun} stopped at "${action.label}" after applying ${applied} of ${plan.actions.length} actions. Nothing after the failed action was attempted.`,
           };
           await this.persistRunSnapshot(run);
@@ -1617,6 +2085,7 @@ export class RunService {
             ? `${noun} stopped after applying ${applied} of ${plan?.actions.length ?? applied} actions: ${message}`
             : `${noun} failed before any action was applied: ${message}`,
         error: message,
+        ...classifiedFailureFields(error),
       });
     } finally {
       // Invalidate for every attempted request, including a cancel at
@@ -1641,10 +2110,10 @@ export class RunService {
    * knowing no apply still holds it. A stopped run is marked failed with
    * the exact count it applied; the request in flight is aborted.
    */
-  async stopSplashtopApplies(organizationId: string, reason: string): Promise<void> {
+  async stopVendorApplies(origin: "sophos-change" | "splashtop-change", organizationId: string, reason: string): Promise<void> {
     const persisted = await this.host.read();
     const runIds = persisted.runs
-      .filter((run) => run.origin === "splashtop-change" && run.splashtop?.organizationId === organizationId)
+      .filter((run) => run.origin === origin && (origin === "sophos-change" ? run.sophos : run.splashtop)?.organizationId === organizationId)
       .filter((run) => run.status === "running" || run.status === "queued" || this.drives.has(run.id))
       .map((run) => run.id);
     for (const runId of runIds) this.controllers.get(runId)?.abort(new Error(reason));
@@ -1652,12 +2121,15 @@ export class RunService {
   }
 
   /**
-   * Apply a confirmed Splashtop change plan: in order, one request per
+   * Apply a confirmed vendor change plan: in order, one request per
    * action, through the run's own organization's connection. Fail-stop:
    * the first error marks the run failed with an exact count, and nothing
    * after it is attempted. No Graph token is built for this run.
    */
-  private async driveSplashtopApply(input: RunRecord): Promise<void> {
+  private async driveVendorApply(input: RunRecord): Promise<void> {
+    const sophos = input.origin === "sophos-change";
+    const service = sophos ? "Sophos Central" : "Splashtop";
+    const outcome = sophos ? "accepted" : "applied";
     const plan = input.plan;
     const controller = new AbortController();
     this.controllers.set(input.id, controller);
@@ -1666,13 +2138,15 @@ export class RunService {
     try {
       if ((await this.getRun(input.id))?.status === "cancelled") return;
       assertRunCanApply(input);
-      if (!plan) throw new Error("Splashtop change run has no plan.");
-      if (!this.host.splashtopForRun) throw new Error("Splashtop is not available in this build.");
-      const client = await this.host.splashtopForRun(input);
+      if (!plan) throw new Error(`${service} change run has no plan.`);
+      const apply = sophos
+        ? this.host.applySophosAction?.bind(this.host, input)
+        : (await this.host.splashtopForRun?.(input))?.apply;
+      if (!apply) throw new Error(`${service} is unavailable. Reopen Connections and test the connection.`);
       for (const [index, action] of plan.actions.entries()) {
         controller.signal.throwIfAborted();
         const step = {
-          id: `step_splashtop_${index}`,
+          id: `step_${sophos ? "sophos" : "splashtop"}_${index}`,
           runId: run.id,
           label: action.label,
           status: "running" as const,
@@ -1682,7 +2156,7 @@ export class RunService {
         run = { ...run, steps: [...run.steps, step] };
         await this.persistRunSnapshot(run);
         try {
-          await client.apply(action, controller.signal);
+          await apply(action, controller.signal);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           const finishedAt = new Date().toISOString();
@@ -1692,7 +2166,8 @@ export class RunService {
             status: "failed",
             finishedAt,
             error: message,
-            summary: `Splashtop changes stopped at "${action.label}" after applying ${applied} of ${plan.actions.length}. Nothing after it was attempted.`,
+            ...classifiedFailureFields(error),
+            summary: `${service} changes stopped at "${action.label}" after ${outcome === "accepted" ? "accepting" : "applying"} ${applied} of ${plan.actions.length}. Nothing after it was attempted.`,
           };
           await this.persistRunSnapshot(run);
           return;
@@ -1708,8 +2183,8 @@ export class RunService {
         ...run,
         status: "completed",
         finishedAt: new Date().toISOString(),
-        summary: applied === 1 ? "1 Splashtop change applied." : `${applied} Splashtop changes applied.`,
-        result: { appliedActions: applied },
+        summary: `${applied} ${service} ${applied === 1 ? "change" : "changes"} ${outcome}.`,
+        result: sophos ? { acceptedActions: applied } : { appliedActions: applied },
       };
       await this.persistRunSnapshot(run);
     } catch (error) {
@@ -1719,9 +2194,10 @@ export class RunService {
         status: "failed",
         finishedAt: new Date().toISOString(),
         summary: applied > 0
-          ? `Splashtop changes stopped after applying ${applied} of ${plan?.actions.length ?? applied}: ${message}`
-          : `Splashtop changes failed before any was applied: ${message}`,
+          ? `${service} changes stopped after ${applied} of ${plan?.actions.length ?? applied} were ${outcome}. ${message}`
+          : `${service} changes failed before any was ${outcome}. ${message}`,
         error: message,
+        ...classifiedFailureFields(error),
       });
     } finally {
       if (this.controllers.get(input.id) === controller) this.controllers.delete(input.id);
@@ -1735,20 +2211,56 @@ export class RunService {
   ): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     const finishedAt = new Date().toISOString();
+    const failureReason = contextTooSmallFromError(error);
     await this.persistRunSnapshot({
       ...run,
       status: "failed",
       finishedAt,
       summary: `${agent.name} failed: ${message}`,
       error: message,
+      ...classifiedFailureFields(error),
+      ...(failureReason ? { failureReason } : {}),
     });
   }
 
+  /**
+   * A failed run whose model on this device could not do it gets the fit
+   * issue the run page offers from. The model's locality is confirmed now,
+   * when it failed, never later against changed provider settings.
+   */
+  private async withModelFitIssue(run: RunRecord): Promise<RunRecord> {
+    if (run.status !== "failed" || run.modelFit || run.ollamaCloud || run.ollamaOffDevice || !run.providerId || run.origin !== undefined || run.officeContext) return run;
+    const reasoningOnly = run.failureCause === "reasoning-without-answer";
+    if (!reasoningOnly && isOllamaKeptContextFailure(run.error, run.failureReason)) return run;
+    try {
+      // Only when the run turns failed: a later snapshot of a failure already checked keeps what
+      // that check found (persistRunSnapshot carries an issue over), so no later state decides it.
+      if ((await this.host.read()).runs.find((existing) => existing.id === run.id)?.status === "failed") return run;
+      // Classified first, so an unrelated failure (a Graph permission error) is saved without
+      // waiting on provider discovery; only a fit candidate checks where its model runs.
+      const context = { providerId: run.providerId, model: run.model, isLocal: true };
+      const issue = reasoningOnly
+        ? classifyModelFitFailure("thinking-only", context)
+        : classifyModelFitFailure(run.failureReason ?? run.error, context) ?? classifyModelFitFailure(run.error, context);
+      if (!issue) return run;
+      const provider = (await this.host.listProviders()).find((entry) => entry.id === run.providerId);
+      if (!provider || !isOnDeviceModel(provider, run.model)) return run;
+      if (!(await this.host.verifyOnDeviceModel?.(provider.id, run.model))) return run;
+      return { ...run, modelFit: issue };
+    } catch {
+      // A check that cannot run offers nothing; the run keeps its failure as it is.
+      return run;
+    }
+  }
+
   async persistRunSnapshot(run: RunRecord): Promise<void> {
+    run = await this.withModelFitIssue(run);
     let deliveryCandidate: RunRecord | undefined;
     await this.host.serialize(async () => {
       const persisted = await this.host.read();
       const previous = persisted.runs.find((existing) => existing.id === run.id);
+      // A later snapshot of the same failure keeps the fit issue confirmed when it failed.
+      if (run.status === "failed" && !run.modelFit && previous?.modelFit && previous.error === run.error) run = { ...run, modelFit: previous.modelFit };
       // A run deleted with its disconnected tenant never comes back from a
       // late snapshot, and its report is never delivered.
       if (!previous && run.tenantId && this.host.tenantWritable && !this.host.tenantWritable(run.tenantId)) return;

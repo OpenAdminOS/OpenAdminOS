@@ -1,5 +1,11 @@
+import { resolveIntuneAccess } from "./rbac-access.js";
+import { CHAT_TABLE_ROW_CAP, COUNT_CACHED_LIST_CAP, chatCacheTable, cacheListLimitNotice, chatTableNote, describeCacheFilters, compactValue, listedCacheRow } from "./cache-table.js";
+import { isSophosReadTool, SOPHOS_READ_TOOLS, type SophosReadTool } from "../sophos/reads.js";
+import { formatCacheRefreshTime, type ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import type { WebSearch, WebSearchResult } from "./web-search.js";
 import { randomUUID } from "node:crypto";
+import { desktopMcpName, type DeviceControlPlatform } from "../device-control/policy.js";
+import { isDesktopCaptureTool } from "../device-control/desktop/tools.js";
 
 import type {
   DriftTimelineInput,
@@ -9,13 +15,14 @@ import type {
   GraphRequestInput,
   IntuneChatInvestigationToolName,
   IntuneChatToolTraceEntry,
+  LlmImage,
   McpChatToolName,
   RunGraphApi,
   SplashtopReadToolName,
 } from "@openadminos/agent-sdk";
 
 import { GRAPH_CACHE_LOG_WINDOW_DAYS, graphAccessDenialFromError, graphAccessDenialText, isGraphCacheLogResource, missingServiceCopy, omittedSnapshotsCopy } from "@openadminos/agent-sdk";
-import { fenceTenantData } from "@openadminos/runtime";
+import { fenceTenantData, HostedRedactionResidueError, reasoningWithoutAnswerInChain } from "@openadminos/runtime";
 
 import { lookupEndpoint, searchEndpoints } from "../graph-catalog.js";
 import { mcpHost, type McpCatalogEntry, type McpItemIdForm, type McpItemIdRule, type McpResultFormat, type McpResultShape } from "../mcp/catalog.js";
@@ -221,7 +228,8 @@ export const MCP_ARGS_LIMIT = 2_000;
  * do not.
  */
 const TENANT_RESULT_TOOLS = new Set<string>([
-  "list_cached_resources", "query_cache", "graph_get", "refresh_resource", "query_drift",
+  "list_cached_resources", "query_cache", "count_cached", "graph_get", "refresh_resource", "query_drift", "resolve_intune_access",
+  ...Object.keys(SOPHOS_READ_TOOLS),
   ...SPLASHTOP_READ_TOOLS.map((tool) => tool.name),
 ]);
 
@@ -644,8 +652,11 @@ export function mcpToolDefinitionsForPrompt(tools: readonly McpChatTool[]): stri
 export function tenantDataSourceForTool(tool: IntuneChatInvestigationToolName, params: unknown): string {
   const values = params && typeof params === "object" ? params as Record<string, unknown> : {};
   if (tool === "graph_get" && typeof values.path === "string") return `graph:${values.path}`;
+  if (isPortalChatToolName(tool)) return "third-party:managed-portal";
+  if (isDesktopChatToolName(tool)) return `third-party:${desktopChatToolPlatform(tool)}-desktop`;
+  if (isSophosReadTool(tool)) return `sophos:${tool}`;
   if (isSplashtopReadTool(tool)) return `splashtop:${tool}`;
-  if (tool === "query_cache" && typeof values.resource === "string") return `cache:${values.resource}`;
+  if ((tool === "query_cache" || tool === "count_cached") && typeof values.resource === "string") return `cache:${values.resource}`;
   return `tool:${tool}`;
 }
 
@@ -676,7 +687,58 @@ export const SPLASHTOP_TOOL_RULES = [
   "These tools only read. Splashtop changes (reboot, delete, rename, disable, end a session) are planned with Plan a change on Connections and confirmed in Runs; say so when asked.",
 ].join(" ");
 
+const TOOL_TIMESTAMP_NOTE = "Never show an ISO timestamp to the user. Use the date or time wording in the facts when available. Use refreshedAtText for cache freshness when provided.";
+
+export interface SophosChatContext {
+  host: string;
+  read(tool: SophosReadTool, params: unknown, signal?: AbortSignal): Promise<unknown>;
+}
+
+export interface PortalChatContext {
+  mode: "read" | "write";
+  tools: readonly { name: McpChatToolName; description: string; inputSchema: unknown }[];
+  call(tool: McpChatToolName, params: unknown, signal?: AbortSignal): Promise<{ content: string; awaitingRunIds?: string[] }>;
+}
+
+export function isPortalChatToolName(value: string): value is `mcp__${"windows" | "macos"}__portal_${string}` {
+  return /^mcp__(?:windows|macos)__portal_[a-z_]+$/.test(value);
+}
+
+export interface DesktopChatContext {
+  platform?: DeviceControlPlatform;
+  mode: "read" | "write";
+  tools: PortalChatContext["tools"];
+  captureTool?: PortalChatContext["tools"][number];
+  call(
+    tool: McpChatToolName, params: unknown, signal?: AbortSignal,
+    waiting?: (message: string) => void, attach?: (image: LlmImage) => void,
+  ): Promise<unknown>;
+}
+
+type DesktopChatToolName = `mcp__${DeviceControlPlatform}__desktop_${string}`;
+
+export function isDesktopChatToolName(value: string): value is DesktopChatToolName {
+  return /^mcp__(?:windows|macos)__desktop_[a-z_]+$/.test(value);
+}
+
+function desktopChatToolPlatform(tool: DesktopChatToolName): DeviceControlPlatform {
+  return tool.startsWith("mcp__macos__") ? "macos" : "windows";
+}
+
+export function desktopChatToolMcpName(tool: DesktopChatToolName): string {
+  return desktopMcpName(desktopChatToolPlatform(tool));
+}
+
 export interface IntuneChatToolContext {
+  noteCacheList?: () => void;
+  noteTableOmission?: (note: string) => void;
+  attachTable?: (table: import("@openadminos/agent-sdk").ChatDataTable) => boolean | void;
+  sophos?: SophosChatContext;
+  portal?: PortalChatContext;
+  desktop?: DesktopChatContext;
+  onDesktopWaiting?: (message: string) => void;
+  onDesktopImage?: (image: LlmImage) => void;
+  timestampLocale?: ChatDateTimeLocale;
   /** The active organization's Splashtop connection, when it has one. */
   splashtop?: SplashtopChatContext;
   /** Identity values from this turn's tenant tool results, for the MCP egress check. */
@@ -707,6 +769,20 @@ export const INTUNE_CHAT_TOOL_DEFINITIONS: readonly IntuneChatToolDefinition[] =
     params: { type: "object", required: ["query"], properties: { query: { type: "string", maxLength: 1000 } } },
   },
   {
+    name: "resolve_intune_access",
+    description: "Compute who can wipe, retire, delete or Fresh Start a device from Intune and Entra evidence. Use for tenant access questions. Report the supplied coverage gaps and distinguish direct, eligible and indirect paths.",
+    params: {
+      type: "object", required: ["target", "action"],
+      properties: {
+        target: { type: "string", description: "Exact managed device name or ID, any-server, any-tier0 or any-device." },
+        action: { enum: ["wipe", "retire", "delete", "freshStart"] },
+        tier0NamePattern: { type: "string", description: "User-supplied Tier-0 device name glob." },
+        tier0GroupIds: { type: "array", items: { type: "string" }, description: "User-supplied Tier-0 group IDs." },
+        serverNamePattern: { type: "string", description: "User-supplied server device name glob." },
+      },
+    },
+  },
+  {
     name: "list_cached_resources",
     description:
       "List active-tenant Graph cache resources, row counts, freshness, staleness, and last errors.",
@@ -723,7 +799,7 @@ export const INTUNE_CHAT_TOOL_DEFINITIONS: readonly IntuneChatToolDefinition[] =
   {
     name: "query_cache",
     description:
-      'Read cached rows for one resource kind. Filter with "where", for example {"resource":"managedDevices","where":{"complianceState":"noncompliant"},"limit":25}. Returns at most 50 rows.',
+      'Read cached rows for one resource kind. Filter with "where", for example {"resource":"managedDevices","where":{"complianceState":"noncompliant"},"limit":25}. Returns up to 50 rows per page. Pass nextOffset as offset to continue.',
     params: {
       type: "object",
       required: ["resource"],
@@ -747,10 +823,30 @@ export const INTUNE_CHAT_TOOL_DEFINITIONS: readonly IntuneChatToolDefinition[] =
           type: "object",
           description: "{field, direction:'asc'|'desc'}",
         },
+        offset: { type: "integer", description: "Row offset, starting at zero." },
         limit: {
           type: "number",
           description: "Requested rows. Hard-capped at 50.",
         },
+      },
+    },
+  },
+  {
+    name: "count_cached",
+    description:
+      'Count cached rows exactly, in code, over every cached row of one resource. Use it for every "how many", "per OS" or breakdown question instead of counting rows yourself. Filter like query_cache, group with groupBy, for example {"resource":"managedDevices","where":{"complianceState":"noncompliant"},"groupBy":["operatingSystem"],"list":true}. For a complete list use list:true. It returns up to 50 inline rows. The host handles table attachments. For mobileApps, availableInCompanyPortal:true covers available, availableWithoutEnrollment and required assignments.',
+    params: {
+      type: "object",
+      required: ["resource"],
+      properties: {
+        resource: {
+          type: "string",
+          enum: GRAPH_CACHE_RESOURCES.map((entry) => entry.resource),
+        },
+        where: { type: "object", description: 'Field to required value, for example {"operatingSystem":"Windows"}.' },
+        filters: { type: "array", description: 'Comparisons other than equality: [{"field":"complianceState","op":"neq","value":"compliant"}].' },
+        groupBy: { type: "array", items: { type: "string" }, description: "Up to three fields, each counted separately within the filtered rows." },
+        list: { type: "boolean", description: "Return up to 50 inline rows and attach a complete table for larger matches when possible." },
       },
     },
   },
@@ -852,20 +948,25 @@ export const INTUNE_CHAT_TOOL_DEFINITIONS: readonly IntuneChatToolDefinition[] =
 
 export function toolDefinitionsForPrompt(webSearch = false, compact = false, tenantTools = true): string {
   if (compact) return [
-    ...(tenantTools ? ["- list_cached_resources {}: list available resource names, counts, freshness and errors.",
-      '- query_cache {resource, where?:{field:value}, filters?:[{field,op,value}], select?:string[], limit?:number}: read up to 50 cached rows; default 25. Filters support eq,neq,contains,startsWith,in,lt,lte,gt,gte. Use managedDevices for Intune devices, entraDevices for directory devices. Empty matches do not prove an empty tenant.'] : []),
+    ...(tenantTools ? [
+      '- resolve_intune_access {target,action}: compute Intune access. Target is a device name or ID, any-server, any-tier0 or any-device. Action is wipe, retire, delete or freshStart.',
+      "- list_cached_resources {}: list available resource names, counts, freshness and errors.",
+      '- query_cache {resource, where?:{field:value}, filters?:[{field,op,value}], select?:string[], limit?:number, offset?:number}: read a page of up to 50 cached rows; default 25. Use nextOffset while hasMore is true. Filters support eq,neq,contains,startsWith,in,lt,lte,gt,gte. Use managedDevices for Intune devices, entraDevices for directory devices. Empty matches do not prove an empty tenant.',
+      '- count_cached {resource, where?, filters?, groupBy?:string[], list?:boolean}: exact counts over every cached row, with a breakdown per groupBy field; Use list:true for complete lists. The host can add a table for larger lists within its limits. Use it for every count and breakdown. For mobileApps, appPlatform filters by cached app type (for example Windows). For Company Portal availability use availableInCompanyPortal:true, covering available, availableWithoutEnrollment and required assignments.'] : []),
     '- find_graph_endpoint {query, limit?:number}: discover permitted GET paths; do not guess unknown paths.',
     ...(tenantTools ? ['- graph_get {path, query?:object}: live Graph GET only; query may include $select,$top,$filter,$orderby,$count. At most 50 rows.',
       '- refresh_resource {resource}: refresh one cached resource before querying missing/stale data.',
       '- query_drift {resource?:string,from?:ISO,to?:ISO,changeKind?:"added"|"removed"|"modified",top?:number}: local change history.'] : []),
+    ...(tenantTools ? [TOOL_TIMESTAMP_NOTE] : []),
     ...(webSearch ? ['- web_search {query:string}: research current PUBLIC facts on any topic with OpenAI. Limit 1000 characters. Only public product terms; never tenant/user/device identifiers or credentials. Returns dated evidence with URLs.'] : []),
   ].join("\n");
-  return INTUNE_CHAT_TOOL_DEFINITIONS.filter(tool => (tool.name !== "web_search" || webSearch) && (tenantTools || !isTenantTool(tool.name))).map((tool) =>
+  const definitions = INTUNE_CHAT_TOOL_DEFINITIONS.filter(tool => (tool.name !== "web_search" || webSearch) && (tenantTools || !isTenantTool(tool.name))).map((tool) =>
     [
       `- ${tool.name}: ${tool.description}`,
       `  params: ${JSON.stringify(tool.params)}`,
     ].join("\n"),
   ).join("\n");
+  return tenantTools ? `${definitions}\n${TOOL_TIMESTAMP_NOTE}` : definitions;
 }
 
 export async function executeIntuneChatTool(
@@ -882,11 +983,19 @@ export async function executeIntuneChatTool(
     : undefined;
   // An MCP call is traced with the params it wrote and checked, never the model's.
   const written: { args?: Record<string, unknown> } = {};
-  const traceParams = () => (isMcpChatToolName(tool) ? written.args ?? {} : params ?? {});
+  const traceParams = () => {
+    if (isDesktopCaptureTool(tool)) return {};
+    if (isDesktopChatToolName(tool)) {
+      if (!params || typeof params !== "object") return {};
+      const { text: _text, ...fields } = params as Record<string, unknown>;
+      return fields;
+    }
+    return isMcpChatToolName(tool) ? written.args ?? {} : params ?? {};
+  };
   try {
     const result = await executeToolUnchecked(ctx, tool, params, mcpHooks, written);
     // Tenant values this answer has seen can never leave in a later MCP query.
-    if (TENANT_RESULT_TOOLS.has(tool)) {
+    if (TENANT_RESULT_TOOLS.has(tool) || isDesktopChatToolName(tool)) {
       if (ctx.tenantObservations) collectTenantValues(result, ctx.tenantObservations);
       if (ctx.mcp) collectTenantValues(result, ctx.mcp.tenantValues);
     }
@@ -912,7 +1021,7 @@ export async function executeIntuneChatTool(
     const cacheSource = ((): IntuneChatToolTraceEntry["cacheSource"] => {
       if (result === null || typeof result !== "object") return undefined;
       const record = result as Record<string, unknown>;
-      if (tool === "query_cache" && record.snapshot && typeof record.snapshot === "object") {
+      if ((tool === "query_cache" || tool === "count_cached") && record.snapshot && typeof record.snapshot === "object") {
         const snapshot = record.snapshot as Record<string, unknown>;
         if (typeof record.resource !== "string") return undefined;
         return {
@@ -947,6 +1056,8 @@ export async function executeIntuneChatTool(
       tool,
       params: traceParams(),
       resultSummary: summarizeToolResult(tool, result),
+      ...(isPortalChatToolName(tool) && (result as { awaitingRunIds?: string[] }).awaitingRunIds?.length
+        ? { awaitingRunIds: (result as { awaitingRunIds: string[] }).awaitingRunIds } : {}),
       ...(tool === "web_search" ? { webSources: (result as WebSearchResult).sources } : {}),
       ...(mcpSource ? { mcpSource: {
         ...mcpSource,
@@ -991,6 +1102,9 @@ export async function executeIntuneChatTool(
     };
     return { result, trace };
   } catch (caught) {
+    // Not a tool result: a model that reasoned without answering fails the
+    // Chat message with that cause instead of handing the loop a fallback.
+    if (caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught)) throw caught;
     const completedAtMs = Date.now();
     const message = caught instanceof Error ? caught.message : String(caught);
     const trace: IntuneChatToolTraceEntry = {
@@ -1024,7 +1138,25 @@ function executeToolUnchecked(
   written: { args?: Record<string, unknown> },
 ): Promise<unknown> {
   ctx.signal?.throwIfAborted();
+  if (isPortalChatToolName(tool)) {
+    if (!ctx.portal?.tools.some((entry) => entry.name === tool)) {
+      throw new Error("Portal control is unavailable. Check the Marketplace install and active organization, then ask again.");
+    }
+    return ctx.portal.call(tool, params, ctx.signal);
+  }
+  if (isDesktopChatToolName(tool)) {
+    if (!ctx.desktop?.tools.some((entry) => entry.name === tool)) {
+      throw new Error(`${desktopChatToolMcpName(tool)} desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.`);
+    }
+    return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting, isDesktopCaptureTool(tool) ? ctx.onDesktopImage : undefined);
+  }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
+  if (isSophosReadTool(tool)) {
+    if (!ctx.sophos) {
+      return Promise.reject(new Error("Connect Sophos Central for this organization in Connections."));
+    }
+    return ctx.sophos.read(tool, params, ctx.signal);
+  }
   if (isSplashtopReadTool(tool)) {
     if (!ctx.splashtop || !ctx.splashtop.tools.includes(tool)) {
       return Promise.reject(new Error("Splashtop is not connected for this organization, or its token does not reach this data. Connect or test it on Connections."));
@@ -1041,7 +1173,11 @@ function executeToolUnchecked(
     case "list_cached_resources":
       return Promise.resolve(listCachedResources(ctx, params));
     case "query_cache":
+      ctx.noteCacheList?.();
       return Promise.resolve(queryCache(ctx, params));
+    case "count_cached":
+      if ((params as { list?: unknown } | null)?.list === true) ctx.noteCacheList?.();
+      return Promise.resolve(countCached(ctx, params));
     case "find_graph_endpoint":
       return Promise.resolve(findGraphEndpoint(ctx, params));
     case "graph_get":
@@ -1050,6 +1186,8 @@ function executeToolUnchecked(
       return refreshResource(ctx, params);
     case "query_drift":
       return queryDrift(ctx, params);
+    case "resolve_intune_access":
+      return resolveIntuneAccess(ctx, params);
   }
   return Promise.reject(new Error(`Chat has no tool named ${String(tool)}.`));
 }
@@ -1198,9 +1336,18 @@ async function executeMcpTool(ctx: IntuneChatToolContext, tool: McpChatToolName,
     proposed = await hooks.writeQuery(entry);
   } catch (caught) {
     ctx.signal?.throwIfAborted();
+    // A model that reasoned without answering fails the Chat message with that cause.
+    if (caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught)) throw caught;
     throw new Error(`the ${entry.serverName} query could not be written: ${caught instanceof Error ? caught.message : String(caught)}. Nothing was sent to ${entry.host}.`);
   }
-  const { args, checked } = canonicalMcpArgs(entry, validateMcpArgs(entry, proposed), hooks.references(entry.serverId));
+  const validated = validateMcpArgs(entry, proposed);
+  // This is a title search inside the M365 roadmap, not a product selector.
+  // A bare suite name does not narrow the list.
+  if (entry.serverId === "release-communications" && entry.tool === "get_recent_m365_roadmaps" &&
+      typeof validated.search === "string" && /^(?:microsoft\s*365|office\s*365|o365|m365)$/i.test(validated.search.trim())) {
+    delete validated.search;
+  }
+  const { args, checked } = canonicalMcpArgs(entry, validated, hooks.references(entry.serverId));
   written.args = args;
   // Each value is checked as plain canonical text. Checking serialized
   // JSON would compare tenant values against escaped quotes and backslashes.
@@ -1306,12 +1453,16 @@ function queryCache(ctx: IntuneChatToolContext, params: unknown): unknown {
   assertResourceGranted(ctx, resource);
   let filters: GraphCacheQueryPredicate[] | undefined;
   let sort: ReturnType<typeof sortParam>;
+  let offset = 0;
   let selectedFields: string[] | undefined;
   const availableFields = fieldsForResource(ctx, resource);
   try {
-    const extras = Object.keys(params as Record<string, unknown>).filter(key => !['resource', 'where', 'filters', 'sort', 'limit', 'select'].includes(key));
-    if (extras.length) throw new Error(`Unsupported query_cache parameters: ${extras.join(', ')}. Use resource, where, filters, sort, select or limit; no supplied criteria were applied.`);
-    const projectionFields = [...(pathForResource(resource).select ?? []), ...ctx.store.graphCacheFields(ctx.tenantId, resource)];
+    const extras = Object.keys(params as Record<string, unknown>).filter(key => !['resource', 'where', 'filters', 'sort', 'limit', 'select', 'offset'].includes(key));
+    if (extras.length) throw new Error(`Unsupported query_cache parameters: ${extras.join(', ')}. Use resource, where, filters, sort, select, offset or limit; no supplied criteria were applied.`);
+    const rawOffset = (params as Record<string, unknown>).offset ?? 0;
+    if (typeof rawOffset !== "number" || !Number.isSafeInteger(rawOffset) || rawOffset < 0) throw new Error("offset must be a nonnegative integer.");
+    offset = rawOffset;
+    const projectionFields = [...(pathForResource(resource).select ?? []), ...ctx.store.graphCacheFields(ctx.tenantId, resource), ...(resource === "mobileApps" ? ["assignmentIntents", "availableInCompanyPortal"] : [])];
     const selection = (params as Record<string, unknown>).select;
     if (selection !== undefined) {
       if (!Array.isArray(selection) || !selection.length || selection.length > 20 || selection.some(field => typeof field !== 'string' || !projectionFields.includes(field))) throw new Error('select must contain 1–20 resource field names; normalized filter aliases cannot be projected.');
@@ -1319,23 +1470,13 @@ function queryCache(ctx: IntuneChatToolContext, params: unknown): unknown {
     }
     filters = filtersParam(params);
     sort = sortParam(params);
-    for (const field of [...(filters ?? []).map(f => f.field), ...(sort ? [sort.field] : [])]) {
-      if (!availableFields.includes(field)) throw new Error(`Unsupported ${resource} field: ${field}. This failed query provides no matching count.`);
-    }
-    for (const filter of filters ?? []) {
-      const types = ctx.store.graphCacheFieldTypes(ctx.tenantId, resource, filter.field);
-      if (types.length && types.every(type => type === 'true' || type === 'false')) {
-        const values = Array.isArray(filter.value) ? filter.value : [filter.value];
-        if (values.some(value => typeof value !== 'boolean' && value !== null)) throw new Error(`${filter.field} is a boolean field. Use true or false, not strings or numbers.`);
-      }
-      if (filter.field === 'isEncrypted' && (filter.op !== 'eq' && filter.op !== 'neq' || typeof filter.value !== 'boolean' && filter.value !== null)) {
-        throw new Error('isEncrypted requires eq or neq with boolean true, false, or null (unknown), not an encryption-state string. Retry the query.');
-      }
-    }
+    assertCacheFields(resource, [...(filters ?? []).map(f => f.field), ...(sort ? [sort.field] : [])], availableFields);
+    assertFilterTypes(ctx, resource, filters);
   } catch (error) {
     throw new InvalidCacheQueryError(`${error instanceof Error ? error.message : String(error)} Use where:{"fieldName":value} or filters:[{"field":"fieldName","op":"eq","value":value}]. Values must be scalars. Available fields: ${availableFields.join(', ')}.`);
   }
   const snapshot = ctx.store.getGraphCacheStatus(ctx.tenantId, [definitionForResource(resource)])[0];
+  requireCompanyPortalCoverage(ctx, resource, [...(filters ?? []).map(filter => filter.field), ...(sort ? [sort.field] : []), ...(selectedFields ?? [])], snapshot?.refreshedAt);
   const limit = numberParam(params, "limit") ?? 25;
   const result = ctx.store.queryGraphCache({
     tenantId: ctx.tenantId,
@@ -1343,6 +1484,7 @@ function queryCache(ctx: IntuneChatToolContext, params: unknown): unknown {
     filters,
     sort,
     limit: Math.min(limit, QUERY_CACHE_ROW_CAP),
+    offset,
   });
   // A query returning nothing is the most misread result in the whole
   // tool surface: models reported "the tenant has no managed devices"
@@ -1352,7 +1494,7 @@ function queryCache(ctx: IntuneChatToolContext, params: unknown): unknown {
   let emptyHint:
     | { cachedRowsForResource: number; availableFields?: string[]; note: string }
     | undefined;
-  if (result.returnedRows === 0) {
+  if (result.totalCount === 0) {
     let cachedRowsForResource = 0;
     try {
       cachedRowsForResource = ctx.store.aggregateGraphResource(
@@ -1385,8 +1527,12 @@ function queryCache(ctx: IntuneChatToolContext, params: unknown): unknown {
     snapshot,
     totalCount: result.totalCount,
     returnedRows: result.returnedRows,
+    timestampNote: TOOL_TIMESTAMP_NOTE,
+    refreshedAtText: snapshot?.refreshedAt ? formatCacheRefreshTime(snapshot.refreshedAt, ctx.timestampLocale) : undefined,
     limit: result.limit,
-    capped: result.totalCount > result.returnedRows,
+    hasMore: result.hasMore,
+    nextOffset: result.nextOffset,
+    capped: result.hasMore,
     ...(availableFields ? { availableFields } : {}),
     ...(emptyHint ?? {}),
     rows: result.rows.map((entry) => ({
@@ -1396,11 +1542,123 @@ function queryCache(ctx: IntuneChatToolContext, params: unknown): unknown {
   };
 }
 
+function requireCompanyPortalCoverage(ctx: IntuneChatToolContext, resource: GraphCacheResourceKind, fields: string[], refreshedAt?: string): void {
+  if (resource !== "mobileApps" || !fields.some(field => field === "availableInCompanyPortal" || field === "assignmentIntents")) return;
+  const scope = { tenantId: ctx.tenantId, resource };
+  const missing = ctx.store.countGraphCache({
+    ...scope,
+    filters: [{ field: "availableInCompanyPortal", op: "eq", value: null }],
+    listLimit: 5,
+  });
+  if (refreshedAt && missing.total === 0) return;
+  const counted = ctx.store.countGraphCache(scope).total - missing.total;
+  if (!refreshedAt || (counted === 0 && !ctx.store.graphCacheFields(ctx.tenantId, resource).includes("assignmentIntents"))) {
+    throw new InvalidCacheQueryError("Refresh the app cache to load Company Portal assignments. This cache predates assignment data. 0 apps had assignment data to count.");
+  }
+  const names = (missing.rows as Array<{ displayName?: string; id?: string }> ?? [])
+    .map(row => row.displayName || row.id || "Unnamed app");
+  const examples = names.length ? ` (${names.join(", ")}${missing.total > names.length ? ", and others" : ""})` : "";
+  throw new InvalidCacheQueryError(`Assignment data is incomplete for ${missing.total} ${missing.total === 1 ? "app" : "apps"}${examples}. Apps with assignment data counted: ${counted}. Refresh the app cache again or check these apps in Intune.`);
+}
+
+function assertCacheFields(resource: GraphCacheResourceKind, fields: readonly string[], availableFields: readonly string[]): void {
+  for (const field of fields) {
+    if (!availableFields.includes(field)) throw new Error(`Unsupported ${resource} field: ${field}. This failed query provides no matching count.`);
+  }
+}
+
+function assertFilterTypes(ctx: IntuneChatToolContext, resource: GraphCacheResourceKind, filters: readonly GraphCacheQueryPredicate[] | undefined): void {
+  for (const filter of filters ?? []) {
+    const types = ctx.store.graphCacheFieldTypes(ctx.tenantId, resource, filter.field);
+    if (types.length && types.every(type => type === 'true' || type === 'false')) {
+      const values = Array.isArray(filter.value) ? filter.value : [filter.value];
+      if (values.some(value => typeof value !== 'boolean' && value !== null)) throw new Error(`${filter.field} is a boolean field. Use true or false, not strings or numbers.`);
+    }
+    if (filter.field === 'isEncrypted' && (filter.op !== 'eq' && filter.op !== 'neq' || typeof filter.value !== 'boolean' && filter.value !== null)) {
+      throw new Error('isEncrypted requires eq or neq with boolean true, false, or null (unknown), not an encryption-state string. Retry the query.');
+    }
+  }
+}
+
+/** The fields a listed row keeps: enough to name and place it, not the whole Graph object. */
+/**
+ * Exact counts for one resource under filters, computed in SQL. A small
+ * local model counted sample rows and said 3 where 6 devices matched;
+ * this tool gives it the number to state instead.
+ */
+function countCached(ctx: IntuneChatToolContext, params: unknown): unknown {
+  const resource = resourceParam(params, "resource");
+  assertResourceGranted(ctx, resource);
+  const availableFields = fieldsForResource(ctx, resource);
+  let filters: GraphCacheQueryPredicate[] | undefined;
+  let groupBy: string[] = [];
+  let list = false;
+  try {
+    const record = params as Record<string, unknown>;
+    const extras = Object.keys(record).filter(key => !["resource", "where", "filters", "groupBy", "list"].includes(key));
+    if (extras.length) throw new Error(`Unsupported count_cached parameters: ${extras.join(", ")}. Use resource, where, filters, groupBy or list; nothing was counted.`);
+    const rawGroup = record.groupBy;
+    groupBy = rawGroup === undefined ? [] : typeof rawGroup === "string" ? [rawGroup] : Array.isArray(rawGroup) && rawGroup.every(field => typeof field === "string") ? rawGroup as string[] : (() => { throw new Error("groupBy must be a field name or an array of at most three field names."); })();
+    if (groupBy.length > 3) throw new Error("groupBy takes at most three fields.");
+    if (record.list !== undefined && typeof record.list !== "boolean") throw new Error("list must be true or false.");
+    list = record.list === true;
+    filters = filtersParam(params);
+    assertCacheFields(resource, [...(filters ?? []).map(f => f.field), ...groupBy], availableFields);
+    assertFilterTypes(ctx, resource, filters);
+  } catch (error) {
+    throw new InvalidCacheQueryError(`${error instanceof Error ? error.message : String(error)} Use where:{"fieldName":value}, groupBy:["fieldName"]. Available fields: ${availableFields.join(", ")}.`);
+  }
+  const snapshot = ctx.store.getGraphCacheStatus(ctx.tenantId, [definitionForResource(resource)])[0];
+  // Never refreshed: there is nothing to count, and zero would read as an empty tenant.
+  if (!snapshot?.refreshedAt) {
+    return {
+      resource,
+      snapshot,
+      cached: false,
+      note: `Nothing is cached for ${resource}, so no count is available. Refresh the resource before concluding anything about it.`,
+    };
+  }
+  requireCompanyPortalCoverage(ctx, resource, [...(filters ?? []).map(filter => filter.field), ...groupBy], snapshot.refreshedAt);
+  const counted = ctx.store.countGraphCache({
+    tenantId: ctx.tenantId,
+    resource,
+    ...(filters ? { filters } : {}),
+    groupBy,
+    ...(list ? { listLimit: COUNT_CACHED_LIST_CAP } : {}),
+  });
+  const listed = counted.rows?.map(row => listedCacheRow(resource, row));
+  const needsTable = list && counted.total > COUNT_CACHED_LIST_CAP;
+  const attachTable = ctx.attachTable;
+  let attached = false;
+  if (needsTable && counted.total <= CHAT_TABLE_ROW_CAP && attachTable) {
+    const rows = ctx.store.countGraphCache({ tenantId: ctx.tenantId, resource, filters, listLimit: counted.total }).rows ?? [];
+    const table = chatCacheTable(resource, describeCacheFilters(filters), snapshot.refreshedAt, rows, Boolean(snapshot.pageLimitReached || (snapshot.tenantTotal !== undefined && snapshot.rows < snapshot.tenantTotal)));
+    attached = Boolean(table && attachTable(table) !== false);
+  }
+  const note = needsTable ? chatTableNote(counted.total, attached, Boolean(attachTable)) : undefined;
+  if (note && !attached) ctx.noteTableOmission?.(cacheListLimitNotice(counted.total));
+  return {
+    resource,
+    ...(snapshot ? logWindowCoverage(snapshot) : {}),
+    snapshot,
+    // The number to state: every cached row matching the filters, counted in code.
+    totalCount: counted.total,
+    exact: true,
+    timestampNote: TOOL_TIMESTAMP_NOTE,
+    refreshedAtText: formatCacheRefreshTime(snapshot.refreshedAt, ctx.timestampLocale),
+    ...(filters?.length ? { filters } : {}),
+    ...(groupBy.length ? { groups: counted.groups } : {}),
+    note: note ?? "Counts cover every cached row of this resource. State these numbers; do not count rows yourself.",
+    ...(listed ? { returnedRows: listed.length, rows: listed } : { returnedRows: 0 }),
+  };
+}
+
 export const FIND_ENDPOINT_LIMIT_CAP = 15;
 
 /** Selected schema fields remain valid even when all cached values are absent. */
 function fieldsForResource(ctx: IntuneChatToolContext, resource: GraphCacheResourceKind): string[] {
   return [...new Set([
+    ...(resource === "mobileApps" ? ["appPlatform", "availableInCompanyPortal", "assignmentIntents"] : []),
     ...(pathForResource(resource).select ?? []),
     ...ctx.store.graphCacheFields(ctx.tenantId, resource),
     'id', 'graphId', 'searchText', 'displayName', 'lastSeenAt', 'refreshedAt',
@@ -1886,18 +2144,26 @@ function summarizeToolResult(
   result: unknown,
 ): string {
   const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
+  if (isDesktopCaptureTool(tool) && result && typeof result === "object" && "content" in result && typeof result.content === "string") {
+    return result.content;
+  }
+  if (isDesktopChatToolName(tool)) return `${desktopChatToolMcpName(tool)} responded.`;
+  if (isPortalChatToolName(tool)) return Array.isArray(record.awaitingRunIds) && record.awaitingRunIds.length
+    ? "Portal request is waiting for the admin to review it in Runs."
+    : "Managed portal responded.";
   if (isMcpChatToolName(tool)) {
     const length = typeof record.content === "string" ? record.content.length : 0;
     const answered = `${String(record.server ?? "MCP server")} answered from ${String(record.host ?? "a third-party host")}`;
     if (record.empty === true) return `${answered} · no results`;
     return `${answered} · ${length.toLocaleString()} characters${record.truncated ? " · shortened" : ""}`;
   }
-  if (isSplashtopReadTool(tool)) {
+  if (isSophosReadTool(tool) || isSplashtopReadTool(tool)) {
+    const service = isSophosReadTool(tool) ? "Sophos Central" : "Splashtop";
     const records = Array.isArray(record.records) ? record.records.length : 0;
     const page = record.page && typeof record.page === "object" ? record.page as Record<string, unknown> : {};
     const total = typeof page.total === "number" ? page.total : undefined;
     const counted = total === undefined ? records.toLocaleString() : `${records.toLocaleString()} of ${total.toLocaleString()}`;
-    return `${counted} Splashtop ${(total ?? records) === 1 ? "record" : "records"} returned${page.next ? " · more available" : ""}`;
+    return `${counted} ${service} ${(total ?? records) === 1 ? "record" : "records"} returned${page.next ? " · more available" : ""}`;
   }
   if (tool === "web_search") return `Public web research completed · ${Array.isArray(record.sources) ? record.sources.length : 0} sources · ${String(record.searchedAt ?? "")}`;
   if (tool === "list_cached_resources") {
@@ -1912,13 +2178,18 @@ function summarizeToolResult(
     // matched nothing used to summarise as "0 of 0 cached rows", which
     // reads as an empty cache and contradicts the result body. Report
     // the unfiltered total in that case.
-    if (Number(record.returnedRows ?? 0) === 0) {
+    if (Number(record.totalCount ?? 0) === 0) {
       const cached = Number(record.cachedRowsForResource ?? 0);
       return cached > 0
         ? `no rows matched this filter; ${cached.toLocaleString()} rows are cached for this resource`
         : "nothing is cached for this resource yet";
     }
     return `${Number(record.returnedRows ?? 0).toLocaleString()} of ${Number(record.totalCount ?? 0).toLocaleString()} cached rows returned`;
+  }
+  if (tool === "count_cached") {
+    if (record.cached === false) return "nothing is cached for this resource yet";
+    const groups = record.groups && typeof record.groups === "object" ? Object.keys(record.groups as object) : [];
+    return `${Number(record.totalCount ?? 0).toLocaleString()} matching cached rows counted${groups.length ? ` · by ${groups.join(", ")}` : ""}${Number(record.returnedRows ?? 0) > 0 ? ` · ${Number(record.returnedRows).toLocaleString()} listed` : ""}`;
   }
   if (tool === "find_graph_endpoint") {
     const candidates = Array.isArray(record.candidates) ? record.candidates : [];
@@ -1950,12 +2221,18 @@ export function summarizeToolCallForProgress(
   mcp?: McpChatTool,
 ): string {
   const record = params && typeof params === "object" ? params as Record<string, unknown> : {};
+  if (isPortalChatToolName(tool)) return "Using the managed portal.";
+  if (isDesktopChatToolName(tool)) return `Using ${desktopChatToolMcpName(tool)} on this device.`;
   if (isMcpChatToolName(tool)) return mcp ? `Asking ${mcp.serverName} at ${mcp.host}: ${mcp.tool}.` : `Calling ${tool}.`;
   if (tool === "web_search") return "Researching public sources with OpenAI.";
+  if (isSophosReadTool(tool)) return "Reading Sophos Central.";
   if (isSplashtopReadTool(tool)) return `Reading Splashtop: ${tool.replace(/^splashtop_/, "").replace(/_/g, " ")}.`;
   if (tool === "list_cached_resources") return "Inspecting cache inventory.";
   if (tool === "query_cache") {
     return `Querying cache: ${String(record.resource ?? "resource")}.`;
+  }
+  if (tool === "count_cached") {
+    return `Counting cache: ${String(record.resource ?? "resource")}.`;
   }
   if (tool === "find_graph_endpoint") {
     return `Looking up Graph endpoints for: ${String(record.query ?? "")}.`;
@@ -1980,28 +2257,7 @@ export function summarizeToolCallForProgress(
   return "Running tool.";
 }
 
-function compactValue(value: unknown, depth = 0): unknown {
-  if (value === null || value === undefined) return value;
-  if (typeof value === "string") return value.length > 800 ? `${value.slice(0, 800)}...` : value;
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (Array.isArray(value)) {
-    return value.slice(0, 25).map((item) => compactValue(item, depth + 1));
-  }
-  if (typeof value === "object") {
-    if (depth >= 4) return "[object truncated]";
-    const out: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value)) {
-      if (key === "@odata.context") continue;
-      out[key] = compactValue(child, depth + 1);
-      if (Object.keys(out).length >= 40) {
-        out.__truncatedKeys = true;
-        break;
-      }
-    }
-    return out;
-  }
-  return String(value);
-}
+
 
 function resourceParam(params: unknown, key: string): GraphCacheResourceKind {
   const value = stringParam(params, key);

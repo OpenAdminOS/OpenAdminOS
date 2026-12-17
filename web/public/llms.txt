@@ -26,6 +26,7 @@ License: MIT
 
 ## Blog posts
 
+- How I went from clicking through the Intune portal to asking in plain language: https://www.openadminos.com/blog/from-the-intune-portal-to-natural-language
 - What is an AI agent for Microsoft 365 admins?: https://www.openadminos.com/blog/what-is-an-ai-agent-for-microsoft-365-admins
 - PowerShell vs Logic Apps vs AI agents: https://www.openadminos.com/blog/powershell-vs-logic-apps-vs-ai-agents
 - Microsoft Graph and AI agents: https://www.openadminos.com/blog/microsoft-graph-and-ai-agents

@@ -1,3 +1,4 @@
+import { REDACTION_CATEGORIES, activeOrganizationOf, isSophosRegionHost, providerForModel } from "@openadminos/agent-sdk";
 import {
   createContext,
   useContext,
@@ -8,17 +9,18 @@ import {
   type SetStateAction,
 } from "react";
 
-import { NOTHING_LEAVES_COPY, deriveToolHostsCopy, modelTrustNote, deriveTrustCopy, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
+import { LOCAL_PROMPTS_COPY, deriveToolHostsCopy, modelTrustNote, deriveTrustCopy, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
 
 /** Voice runs on OpenAI's own service, not Codex; the same line as PR #175. */
 const VOICE_LOCATION_DETAIL = "Processing follows your OpenAI workspace's data residency setting.";
 import { providerModelLabel, resolveProviderDefaultModel, tenantsNamedByOrganization, type AppState } from "../shared/openAdminOS";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { useAppState } from "./AppStateContext";
 
 export type DataBoundary =
   | {
       kind: "none";
-      label: "No model";
+      label: string;
       model?: undefined;
       tooltip: string;
       isVoiceHosted: false;
@@ -31,7 +33,7 @@ export type DataBoundary =
       toolHosts?: string;
       /** Composer sentence naming every MCP host. */
       toolHostsNote?: string;
-      /** Status strip segment when nothing leaves the device: no reference is enabled. */
+      /** Status strip segment for a local model with no reference enabled. */
       note?: string;
       tooltip: string;
       isVoiceHosted: false;
@@ -42,6 +44,7 @@ export type DataBoundary =
       model?: string;
       /** Who sees the prompt with this model, for a Copilot Fusion tier. */
       modelNote?: string;
+      redactionNote?: string;
       toolHosts?: string;
       toolHostsNote?: string;
       tooltip: string;
@@ -70,9 +73,28 @@ export function chatToolHosts(state: Pick<AppState, "mcpServers" | "chatToolUse"
     ...new Set(
       (state.mcpServers ?? [])
         .filter((server) => server.installed && server.enabled && !server.missingTools?.length)
-        .map((server) => server.host),
+        .flatMap((server) => server.kind === "local" ? [] : [server.host]),
     ),
   ];
+}
+
+export function sophosToolHost(state: Pick<AppState, "tenants" | "organizations" | "activeTenantId" | "sophosConnections">): string | undefined {
+  const organization = activeOrganizationOf(state);
+  const connection = state.sophosConnections?.find((entry) => entry.organizationId === organization?.id);
+  return isSophosRegionHost(connection?.host) ? connection.host : undefined;
+}
+
+function toolHostsForBoundary(state: AppState) {
+  const references = deriveToolHostsCopy(chatToolHosts(state));
+  const host = state.chatToolUse?.available === false ? undefined : sophosToolHost(state);
+  if (!host) return references;
+  const hosts = deriveToolHostsCopy([host, ...chatToolHosts(state)])!;
+  const detail = `Sophos Central tool requests send tenant identifiers and endpoint or query parameters to ${host}.`;
+  return {
+    strip: hosts.strip,
+    detail: references ? `${detail} ${references.detail}` : detail,
+    composer: references ? `${detail} ${references.composer}` : detail,
+  };
 }
 
 /**
@@ -85,11 +107,12 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
   const activeTenant = state.activeTenantId
     ? tenantsNamedByOrganization(state).find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
-  const provider = state.providers.find((entry) => entry.id === state.activeProviderId);
+  const endpoint = state.providers.find((entry) => entry.id === state.activeProviderId);
   const resolved = resolveProviderDefaultModel(
-    provider,
+    endpoint,
     state.activeModelByProviderId,
   ).model;
+  const provider = providerForModel(endpoint, resolved);
   // Shown as admins know it ("Copilot Fusion High"), not as its id.
   const model = resolved ? providerModelLabel(provider, resolved) : undefined;
   const modelNote = provider && resolved ? modelTrustNote(provider.id, resolved) : undefined;
@@ -99,8 +122,8 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     // in scope, and keeps a local chat model honest.
     // A hosted chat model and references stay named alongside voice.
     const chatLocal = provider?.isLocal === true;
-    const chatHosted = Boolean(provider && !provider.isLocal && ["connected", "available"].includes(provider.status));
-    const hosts = deriveToolHostsCopy(chatToolHosts(state));
+    const chatHosted = Boolean(provider && !provider.isLocal && providerDisplayStatus(provider) === "ready");
+    const hosts = toolHostsForBoundary(state);
     const chatSentence = chatHosted && provider ? ` ${promptsGoTo(provider, Boolean(activeTenant))}.` : "";
     return {
       kind: "hosted",
@@ -114,46 +137,53 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     };
   }
 
-  if (!provider || !["connected", "available"].includes(provider.status)) {
+  if (!provider || providerDisplayStatus(provider) !== "ready") {
     const trust = deriveTrustCopy({
       scope: { tenantNames: activeTenant ? [activeTenant.displayName] : [] },
     });
     return {
       kind: "none",
-      label: "No model",
-      tooltip: trust.confirmBody,
+      label: provider ? PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)] : "No model",
+      tooltip: provider && !provider.isLocal ? `${trust.confirmBody} ${promptsGoTo(provider)}.` : trust.confirmBody,
       isVoiceHosted: false,
     };
   }
 
+  const hosts = toolHostsForBoundary(state);
   const trust = deriveTrustCopy({
     provider,
     ...(model ? { model } : {}),
     scope: { tenantNames: activeTenant ? [activeTenant.displayName] : [] },
     noTenant: !activeTenant,
-    toolHosts: chatToolHosts(state),
+    toolHosts: [...chatToolHosts(state), ...(state.chatToolUse?.available === false ? [] : [sophosToolHost(state) ?? ""].filter(Boolean))],
   });
-  const toolHosts = trust.toolHosts ? { toolHosts: trust.toolHosts.strip, toolHostsNote: trust.toolHosts.composer } : {};
-  const toolDetail = trust.toolHosts ? ` ${trust.toolHosts.detail}` : "";
+  const toolHosts = hosts ? { toolHosts: hosts.strip, toolHostsNote: hosts.composer } : {};
+  const toolDetail = hosts ? ` ${hosts.detail}` : "";
   if (provider.isLocal) {
     return {
       kind: "local",
       label: `Local · ${provider.name}`,
       ...(model ? { model } : {}),
       ...toolHosts,
-      ...(trust.toolHosts ? {} : { note: NOTHING_LEAVES_COPY }),
+      ...(hosts ? {} : { note: LOCAL_PROMPTS_COPY }),
       tooltip: `${provider.name}${model ? ` using ${model}` : ""}. ${trust.storage}${toolDetail}`,
       isVoiceHosted: false,
     };
   }
+  const redaction = state.redaction;
+  const redactionNote = !redaction ? undefined : !redaction.enabled ? "Identifier redaction off"
+    : REDACTION_CATEGORIES.some(category => category !== "posture" && redaction.categories[category])
+      ? "Selected identifiers replaced before sending"
+      : "Identifier categories off";
   return {
     kind: "hosted",
+    ...(redactionNote ? { redactionNote } : {}),
     label: `Hosted · ${providerDataLocation(provider)}`,
     ...(model ? { model } : {}),
     ...(modelNote ? { modelNote } : {}),
     ...toolHosts,
     // The tooltip adds what the location depends on (the account, the workspace, the deployment type).
-    tooltip: `${trust.boundary ?? trust.strip}${providerDataLocationDetail(provider) ? ` ${providerDataLocationDetail(provider)}` : ""}${modelNote ? ` ${modelNote}.` : ""}${toolDetail}`,
+    tooltip: `${trust.boundary ?? trust.strip}${providerDataLocationDetail(provider) ? ` ${providerDataLocationDetail(provider)}` : ""}${modelNote ? ` ${modelNote}.` : ""}${redactionNote ? ` ${redactionNote}.` : ""}${toolDetail}`,
     isVoiceHosted: false,
   };
 }

@@ -153,14 +153,18 @@ export function applyManagedPolicyToProviders(
       // Not for Lemonade: its list holds only the local chat models it may use, so an
       // unlisted model would be downloaded or sent to a cloud API.
       if ((provider.models.length === 0 && provider.id !== "lemonade") || provider.models.includes(model)) {
-        return { ...provider, models: [model], defaultModel: model };
+        // Marked when the provider itself reported none, so model fit does not count it as reported.
+        return { ...provider, models: [model], defaultModel: model, ...(provider.models.length === 0 ? { modelsFromPolicy: true as const } : {}) };
       }
       const { defaultModel: _unlisted, ...rest } = provider;
       return {
         ...rest,
         status: "error",
         models: [],
-        detail: `Your IT department set the model ${model}, which ${provider.name} does not list. Install it, then refresh providers.`,
+        // A local runtime can get the model; a hosted tool offers a fixed list, so only IT can change it.
+        detail: provider.isLocal
+          ? `Your IT department set the model ${model}, which ${provider.name} does not list. Install it, then refresh providers.`
+          : `Your IT department set the model ${model}, which ${provider.name} does not offer. Ask IT to choose a model it offers, then refresh providers.`,
       };
     });
 }
@@ -216,13 +220,17 @@ export function sanitizeManagedPolicyRecord(value: unknown): ManagedPolicyRecord
     };
   }
   if (typeof rawValues.skipFirstRunScan === "boolean") values.skipFirstRunScan = rawValues.skipFirstRunScan;
+  for (const key of ["automaticNetworkRequests", "registryInstallCounts"] as const) {
+    const mode = rawValues[key];
+    if (mode === "on" || mode === "off") values[key] = mode;
+  }
   const voiceModes = stringList(rawValues.novaVoiceModes);
   if (voiceModes) values.novaVoiceModes = voiceModes.filter((mode): mode is "local" | "openai" => mode === "local" || mode === "openai");
   if (typeof rawValues.novaInstructions === "string") values.novaInstructions = rawValues.novaInstructions;
   if (isRecord(rawValues.novaCapabilities)) {
     const raw = rawValues.novaCapabilities;
     const capabilities: NonNullable<ManagedPolicyValues["novaCapabilities"]> = {};
-    for (const field of ["webSearch", "startAgents", "navigation"] as const) {
+    for (const field of ["webSearch", "startAgents", "navigation", "screenQuestions"] as const) {
       if (typeof raw[field] === "boolean") capabilities[field] = raw[field] as boolean;
     }
     const sends = raw.connectorSends;
@@ -230,6 +238,7 @@ export function sanitizeManagedPolicyRecord(value: unknown): ManagedPolicyRecord
     else if (stringList(sends)) capabilities.connectorSends = stringList(sends);
     if (Object.keys(capabilities).length > 0) values.novaCapabilities = capabilities;
   }
+  if (rawValues.novaScreen === "off" || rawValues.novaScreen === "local" || rawValues.novaScreen === "any") values.novaScreen = rawValues.novaScreen;
   if (rawValues.novaMemory === "off") values.novaMemory = "off";
   const sources: ManagedPolicyRecord["sources"] = {};
   if (isRecord(value.sources)) {

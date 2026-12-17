@@ -31,3 +31,28 @@ const HOSTED_CHANNELS: Partial<Record<ProviderId, string>> = {
 export function hostedChannel(provider: { id: ProviderId; name: string }): string {
   return HOSTED_CHANNELS[provider.id] ?? `the ${provider.name} API`;
 }
+
+export function providerInstallGuideUrl(providerId: ProviderId): string | undefined {
+  switch (providerId) {
+    case "ollama":
+      return "https://ollama.com/download";
+    case "apple-foundation":
+      return "https://support.apple.com/121115";
+    case "lm-studio":
+      return "https://lmstudio.ai";
+    case "lemonade":
+      return "https://lemonade-server.ai";
+    case "anthropic":
+      return "https://docs.anthropic.com/en/docs/claude-code/overview";
+    case "openai":
+      return "https://github.com/openai/codex";
+    case "copilot":
+      return "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli";
+    case "gemini":
+      return "https://geminicli.com/docs/get-started/authentication/";
+    case "azure-openai":
+      return "https://learn.microsoft.com/en-us/azure/ai-services/openai/";
+    default:
+      return undefined;
+  }
+}

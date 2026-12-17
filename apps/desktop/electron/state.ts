@@ -1,3 +1,26 @@
+import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
+import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
+import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
+import type { GatewayDeviceTool } from "./gateway/device-control.js";
+import type { GatewayRedactionContext } from "./gateway/redaction.js";
+import type { GatewayClientIdentity } from "./gateway/server.js";
+import { directFetch } from "./retrieval/direct-fetch.js";
+import { DesktopControlSession } from "./device-control/desktop/session.js";
+import { desktopHelperPath, DesktopMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";
+import { permitsDesktopCapture } from "./device-control/desktop-policy.js";
+import { desktopToolDefinitions, desktopTools, isDesktopCaptureTool, type DesktopTool } from "./device-control/desktop/tools.js";
+import { createDeviceControl } from "./device-control/index.js";
+import type { DeviceControlInteraction } from "./device-control/interaction.js";
+import { DeviceControlRefusal } from "./device-control/refusal.js";
+import { PORTAL_NAMES } from "./device-control/portals.js";
+import { z } from "zod";
+import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlOrigin, LlmImage } from "@openadminos/agent-sdk";
+import { isOllamaCloudModel, isRemoteBackedModel, REDACTION_CATEGORIES, type LlmOptions, type RedactionCategories, type RedactionSettingChange, type RedactionSettings } from "@openadminos/agent-sdk";
+import { collectRedactionValues, HostedRedactionSession, withHostedRedaction, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
+import { readRedactionPreferences, resolveRedactionSettings, type RedactionPreferences, type RedactionScope } from "./hosted-redaction.js";
+import { redactSupportSecrets } from "./support-issue-format.js";
+import type { ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
+import { activeModelProvider, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { OfficeService } from "./office.js";
 import { describeNetworkFailure, timeoutWhenAborted, type ProxyResolver } from "./network-failure.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -44,6 +67,7 @@ import { dirname, join } from "node:path";
 import {
   acquireTokenSilent,
   auditGraphWritesFetch,
+  appVersionSatisfies,
   compareSemver,
   createGraphAdapter,
   type GraphWriteAuditSink,
@@ -55,6 +79,8 @@ import {
   createAppleFoundationLlm,
   createLmStudioLlm,
   createLemonadeLlm,
+  classifyLemonadeEndpoint,
+  resolveLemonadeEndpoint,
   DEFAULT_AUTHORITY,
   GRAPH_CLI_CLIENT_ID,
   GRAPH_DEFAULT_SCOPE,
@@ -78,6 +104,8 @@ import {
   listAllRegistryAgentsWithIssues,
   listRegisteredConnectors,
   loadAgentManifestPreview,
+  loadAgentModule,
+  lookupDirectory,
   noSecrets,
   noopLlm,
   parseAgentTemplate,
@@ -202,6 +230,13 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   deriveTrustState,
+  agentServiceIds,
+  missingServicesForAgent,
+  agentSettingError,
+  DIRECTORY_PICKER_SCOPES,
+  type AgentSettingsPrecheck,
+  type AgentSettingsSuggestions,
+  type DirectoryLookup,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
@@ -237,18 +272,22 @@ import {
   type AgentDiscordDelivery,
   type AgentOutlookDelivery,
   type AgentSchedule,
+  type AgentScheduleInput,
+  type ScheduleModelDestination,
   type AgentSignalDelivery,
   type AgentSlackDelivery,
   type AgentSummary,
   type AgentTeamsDelivery,
   type AgentWhatsAppWebDelivery,
   type AppState,
+  type FirstRunCheckpoint,
   isManagedSettingLocked,
   managedLockedModel,
   managedNovaMemoryOff,
   managedProviderAllowed,
   managedPublicReferenceAllowed,
   type ManagedPolicyStatus,
+  type ManagedPolicyValues,
   type EffectiveNovaProfile,
   type NovaProfile,
   type NovaProfileView,
@@ -277,6 +316,8 @@ import {
 import {
   WHATSAPP_WEB_CONNECTOR_ID,
   getWhatsAppWebClient,
+  resumeWhatsAppWebClients,
+  stopAllWhatsAppWebClients,
   type WhatsAppWebClient,
 } from "@openadminos/connector-whatsapp-web";
 
@@ -304,6 +345,7 @@ import {
 
 import {
   DEFAULT_REGISTRY_SOURCE,
+  readCachedRegistry,
   refreshRegistry,
   validateRegistrySource,
 } from "./registry-client.js";
@@ -330,24 +372,33 @@ import {
 import { IntuneChatService, chatToolUseStatus, type IntuneChatStreamOptions } from "./intune-chat/service.js";
 import { mcpChatServerOf, mcpChatToolName, mcpPrivateTermsForTenant, type McpChatContext, type McpChatServer, type McpChatTool } from "./intune-chat/tools.js";
 import { TenantValueIndex } from "./intune-chat/tenant-values.js";
-import { MCP_CATALOG, mcpHost, type McpCatalogEntry } from "./mcp/catalog.js";
+import { desktopPlatform, MACOS_DESKTOP_MINIMUM_REASON, macosDesktopSupported, effectiveDesktopMode, effectivePortalMode, effectivePortals, eligibleDesktopMode, eligiblePortalMode, VERIFIED_DESKTOP_CONTROL_PLATFORMS, VERIFIED_DEVICE_CONTROL_PLATFORMS } from "./device-control/policy.js";
+import { portalToolDefinitions } from "./device-control/tools.js";
+import { LOCAL_MCP_CATALOG, MCP_CATALOG, mcpHost, type LocalMcpCatalogEntry, type McpCatalogEntry } from "./mcp/catalog.js";
+import type { ConnectSophosInput, PrepareSophosChangeInput } from "@openadminos/agent-sdk";
+import { listSophosTargets, prepareSophosPlan, recheckSophosTarget, verifySophosAcceptance } from "./sophos/plans.js";
+import { isSophosId, isSophosRegionHost } from "@openadminos/agent-sdk";
+import { readSophos } from "./sophos/reads.js";
+import { SophosService } from "./sophos/service.js";
 import { SplashtopApiError, type SplashtopFetch } from "./splashtop/api.js";
 import { buildSplashtopChangePlan, isPlannedSplashtopRequest, validateSplashtopChangeRequest } from "./splashtop/plans.js";
 import { runSplashtopRead } from "./splashtop/reads.js";
 import { SplashtopService } from "./splashtop/service.js";
 import { listSplashtopChangeTargets } from "./splashtop/targets.js";
 import { MemorySplashtopTokenStore, SafeStorageSplashtopTokenStore, type SplashtopTokenStore } from "./splashtop/token-store.js";
-import type { SplashtopChatContext } from "./intune-chat/tools.js";
+import type { DesktopChatContext, PortalChatContext, SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
 import { isAllowedTool, McpHost, type McpToolInfo } from "./mcp/host.js";
 import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
 import { GatewayService, type GatewayConfig, type GatewayConfigContext } from "./gateway/service.js";
 import {
+  fetchLoopback,
   RetrievalIndex,
   ollamaEmbedQuery,
   type RetrievalStatus,
 } from "./retrieval/retrieval.js";
 import {
+  EmbeddingPullStalledError,
   embeddingEndpoint,
   embeddingModelState,
   pullEmbeddingModel,
@@ -358,11 +409,9 @@ import {
   fetchIndexManifest,
   installIndexFromDirectory,
 } from "./retrieval/install.js";
-import {
-  buildUsageTelemetryPayload,
-  type UsageTelemetryPayload,
-} from "./telemetry/usage.js";
-import { OrganizationBoundaryError, RunService, gatewayRejectionCoolingDown, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
+import { DataFolderSealedError, dataFolderSealed, sealDataFolder, unsealDataFolder } from "./data-folder-seal.js";
+import { LOCAL_RESET_MARKER_FILES } from "./local-reset.js";
+import { LocalResetInProgressError, OrganizationBoundaryError, RunService, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
 import { RunDeliveryService } from "./run-delivery.js";
 import {
   OUTLOOK_CONNECTOR_ID,
@@ -402,6 +451,8 @@ import {
   checkLmStudio,
   checkOllama,
   isProviderId,
+  ollamaModelIsOnDevice,
+  readLocalOllamaModelCloud,
 } from "./provider-detail.js";
 import {
   DEFAULT_STATS_API_URL,
@@ -412,6 +463,7 @@ import {
   forgetAppRegistration,
   humanizeMsalError,
   humanizeScheduledRunError,
+  withoutMisclassifiedGraphDenial,
   isNodeError,
   signInTargetFor,
   normalizeWorkspaceInstructions,
@@ -429,7 +481,23 @@ import { filterClosedTenantChanges, sanitizeTenantRemovals, tenantCleanupPending
 export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
+function parseFirstRunCheckpoint(value: unknown): FirstRunCheckpoint | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { step, organizationId, agentId, runId } = value as Record<string, unknown>;
+  if (step === "model" || step === "microsoft") return { step };
+  if (typeof organizationId !== "string" || organizationId.length > 128 || !organizationId.trim()) return undefined;
+  if (step === "agent" && agentId === undefined) return { step, organizationId };
+  if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(agentId)) return undefined;
+  if (step === "agent" || step === "review") return { step, organizationId, agentId };
+  if (step === "result" && typeof runId === "string" && runId.length > 0 && runId.length <= 128) {
+    return { step, organizationId, agentId, runId };
+  }
+  return undefined;
+}
+
 interface PersistedState {
+  localModelSpeeds?: Partial<Record<LocalModelRuntime, Record<string, LocalModelSpeedMeasurement>>>;
+  redaction?: RedactionPreferences;
   activeProviderId: ProviderId;
   /**
    * Whether the user ever picked a provider. Only `false` lets the host
@@ -447,6 +515,7 @@ interface PersistedState {
   firstRunScan?: "pending";
   /** The first launch went to provider setup before Connect Microsoft 365; it shows later, once. */
   firstRunMicrosoftStep?: "pending";
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** The one-time removal of pilot mode's sample tenant happened; a one-line notice says so once. */
   sampleDataRemovedNotice?: true;
   /**
@@ -480,25 +549,14 @@ interface PersistedState {
    * on read.
    */
   savedAppRegistrations?: SavedAppRegistration[];
-  /**
-   * Stable per-installation UUID, generated on first agent install and
-   * persisted thereafter. Sent to the stats aggregator alongside each
-   * install event so the same machine never counts twice for the same
-   * agent. Carries no PII. It's a random v4 UUID, not derived from
-   * any hardware identifier.
-   */
-  installId?: string;
+  automaticNetworkRequestsEnabled?: boolean;
   /**
    * Whether packaged builds report aggregate public registry install counts.
    * Defaults to true; users can disable it from Settings -> Privacy.
    */
   registryInstallCountsEnabled?: boolean;
-  /**
-   * Opt-in install and usage telemetry (counts and versions only).
-   * Absent or false means off; the ping never fires until the user
-   * turns it on from Settings -> Privacy.
-   */
-  usageTelemetryEnabled?: boolean;
+  /** Latest UTC year for which this device attempted each public install count. */
+  registryInstallCountYears?: Record<string, number>;
   /**
    * Automatic documentation-index install. On by default: grounding
    * measurably improves answers, so every admin should get it without
@@ -518,6 +576,7 @@ interface PersistedState {
    * and stored nowhere. Off by default.
    */
   gateway?: GatewayConfig;
+  deviceControlIntroSeen?: boolean;
   /**
    * Enables experimental MXC-backed code execution for preview script
    * agents. Undefined means "no saved preference yet" so the host may
@@ -638,7 +697,7 @@ function missingMcpTools(entry: McpCatalogEntry, tools: readonly McpToolInfo[]):
 /** Keeps only catalog servers with a well-formed tool list. */
 function sanitizeMcpServers(
   value: unknown,
-  catalog: readonly McpCatalogEntry[],
+  catalog: readonly { id: string }[],
 ): Record<string, PersistedMcpServer> | undefined {
   if (!isPlainRecordValue(value)) return undefined;
   const sanitized: Record<string, PersistedMcpServer> = {};
@@ -660,6 +719,10 @@ function sanitizeMcpServers(
     };
   }
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+function isPublicRegistryManifest(agent: RegistryAgentSummary): boolean {
+  return agent.manifestUrl === `${DEFAULT_REGISTRY_SOURCE}/${agent.slug}/manifest.yaml`;
 }
 
 const defaultState: PersistedState = {
@@ -953,6 +1016,10 @@ function runAuditEvents(run: RunRecord, context: AuditLogContext): AuditLogEvent
       },
     });
   }
+  const { clientId, clientName } = run.deviceControl ?? {};
+  if (clientId && clientName) {
+    return events.map(event => gatewayAudit(event, { kind: "gateway", clientId, clientName }));
+  }
   return events;
 }
 
@@ -1011,8 +1078,8 @@ function hostedProviderConsentAuditEvent(
     timestamp: consent.createdAt,
     type: "hosted-provider.consent",
     source: "hosted-provider-consent",
-    tenantId: consent.tenantId,
-    actor: actorForTenant(context.tenantById.get(consent.tenantId)),
+    ...(consent.tenantId ? { tenantId: consent.tenantId } : {}),
+    actor: actorForTenant(consent.tenantId ? context.tenantById.get(consent.tenantId) : undefined),
     details: {
       source: consent.source,
       ...consent.payload,
@@ -1050,6 +1117,7 @@ function runAuditDetails(
     ...(run.providerId ? { providerId: run.providerId } : {}),
     ...(run.model ? { model: run.model } : {}),
     ...(run.trigger ? { trigger: run.trigger } : {}),
+    ...(run.sophos ? { service: "sophos", serviceHost: run.sophos.host, changeKind: run.sophos.kind } : {}),
     ...(run.changeState ? { changeState: run.changeState } : {}),
     stepCount: run.steps.length,
     logCount: run.logs.length,
@@ -1174,6 +1242,7 @@ function compareAuditEvents(left: AuditLogEventSeed, right: AuditLogEventSeed): 
     "graph-write": 4,
     gateway: 5,
     nova: 6,
+    "device-control": 7,
   };
   const sourceDiff = sourceOrder[left.source] - sourceOrder[right.source];
   if (sourceDiff !== 0) return sourceDiff;
@@ -1599,6 +1668,7 @@ function serializeAuditLogCsv(input: AuditLogSerializeInput): string {
 const AUDIT_RETENTION_NOTE = `Audit events are recorded when they happen and listed in the order they were recorded, not sorted by timestamp: events imported from an earlier version at upgrade may follow newer ones. They are kept for ${AUDIT_LOG_RETENTION_DAYS.toLocaleString("en-US")} days, independent of run-history retention and of disconnecting an organization. Events of runs that retention removed before the audit log existed are not in it, nor configuration changes older than the newest ${CONFIGURATION_AUDIT_MAX_EVENTS.toLocaleString("en-US")} kept until then. In CSV, a cell that starts with =, +, - or @, also after spaces, or with a tab or carriage return, gets a leading apostrophe so a spreadsheet does not run it as a formula.`;
 
 export interface AppStateStoreOptions {
+  chatDateTimeLocale?: ChatDateTimeLocale;
   filePath: string;
   tokenStore: TokenCacheStorage;
   openBrowser?(url: string): Promise<void>;
@@ -1648,12 +1718,6 @@ export interface AppStateStoreOptions {
    * never leaves a refresh token behind. The files are never deleted.
    */
   legacyTokenStoresFor?(partition: string): TokenCacheStorage[];
-  /**
-   * Base URL for the opt-in usage-telemetry collector. Empty (the
-   * default) means usage pings never fire regardless of the user's
-   * opt-in. Set per build once a collector is hosted.
-   */
-  usageTelemetryUrl?: string;
   /** Version string POSTed alongside install events, e.g. `0.1.5`. */
   appVersion?: string;
   /** Initial MXC setting used when state.json has no saved preference. */
@@ -1730,8 +1794,18 @@ export interface AppStateStoreOptions {
   tenantDrainMs?: number;
   /** Test hook: MCP servers to offer instead of the built-in catalog. */
   mcpCatalog?: readonly McpCatalogEntry[];
+  deviceControlPlatform?: NodeJS.Platform;
+  macosVersion?: string;
+  deviceControlInteraction?: DeviceControlInteraction;
+  deviceControlCapture?: boolean;
+  desktopControlEnvironment?: Pick<HelperOptions, "isPackaged" | "appPath"> & {
+    isAppFocused(): boolean;
+    readPolicy?(): Promise<ManagedPolicyValues | undefined>;
+  };
   /** The IT policy file read at launch (managed-policy.ts). Enforced here, whatever the renderer shows. */
   managedPolicy?: ManagedPolicyStatus;
+  /** Test hook: fixture transport for the Sophos Central API. */
+  sophosFetch?: typeof fetch;
   /** Test hook: where Splashtop tokens are kept. Defaults to safeStorage under the user data folder. */
   splashtopTokens?: SplashtopTokenStore;
   /** Test hook: the fetch Splashtop Open API calls use. */
@@ -1780,6 +1854,8 @@ function scanResultsFor(found: ReadonlyMap<ProviderId, ProviderSummary>, probes:
 
 /** How long Disconnect waits for an organization's work to stop before cleanup goes on. */
 const TENANT_DRAIN_MS = 15_000;
+/** A documentation index download stops after this long, so a stalled one ends. */
+const INDEX_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -1788,6 +1864,8 @@ function errorText(cause: unknown): string {
 /** What a model build is bound to: where a provider is reached, as novaProviderEndpoint reads it. */
 export interface ProviderEndpointBinding {
   endpoint: string | undefined;
+  /** A model fit binding also covers Lemonade's address (modelFitProviderEndpoint); a Nova binding keeps its own scope. */
+  scope?: "model-fit" | "schedule";
 }
 
 /** A bound model build found its provider configured for another endpoint; nothing was sent. */
@@ -1815,6 +1893,33 @@ function novaProviderEndpoint(providerId: ProviderId, persisted?: Pick<Persisted
     return azure ? `${azure.endpoint.trim().replace(/\/$/, "")}#${azure.deployment.trim()}` : "azure-openai:unset";
   }
   return undefined;
+}
+
+/**
+ * Where a provider is reached, for a model fit binding: Nova's endpoint plus
+ * Lemonade's address, which can be set outside this device and so makes it a
+ * hosted choice. Nova follow-ups keep novaProviderEndpoint, so their saved
+ * bindings do not change meaning.
+ */
+function modelFitProviderEndpoint(providerId: ProviderId, persisted?: Pick<PersistedState, "providerConfigs">): string | undefined {
+  if (providerId === "lemonade") return resolveLemonadeEndpoint().replace(/\/$/, "");
+  return novaProviderEndpoint(providerId, persisted);
+}
+
+/**
+ * A model fit retry on a model on this device is sent only after a fresh
+ * check that it runs here. Ollama can list remote-backed models next to local
+ * ones, so it is read again; LM Studio serves loaded model files, Lemonade
+ * reads its list on every request and refuses cloud models, and Apple
+ * Foundation runs only on this Mac.
+ */
+// LM Studio and Lemonade are checked on the address they are reached at now,
+// so a change to one outside this device stops the next call too.
+async function verifyOnDeviceModel(providerId: ProviderId, model: string | undefined): Promise<boolean> {
+  if (providerId === "ollama") return model ? ollamaModelIsOnDevice(model) : false;
+  if (providerId === "lm-studio") return classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal;
+  if (providerId === "lemonade") return classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal;
+  return providerId === "apple-foundation";
 }
 
 export class AppStateStore {
@@ -1848,7 +1953,6 @@ export class AppStateStore {
   private readonly legacyTokenStoresFor: AppStateStoreOptions["legacyTokenStoresFor"];
   private readonly statsApiUrl: string;
   private resolveProxy: ProxyResolver | undefined;
-  private readonly usageTelemetryUrl: string;
   private readonly appVersion: string;
   private readonly sandboxedCodeDefault: boolean;
   private readonly userDataPath: string | undefined;
@@ -1866,6 +1970,7 @@ export class AppStateStore {
   private readonly openNovaDatabaseAt: (path: string) => import("node:sqlite").DatabaseSync;
   private novaFollowUpsFiring = false;
   /** The fingerprint of each run as last recorded in the audit log. */
+  private readonly redactionMaps = new Map<string, RedactionEntry[]>();
   private readonly auditedRuns = new Map<string, string>();
   /** Whether events stored before the audit log existed were imported in this process. */
   private auditLogImported = false;
@@ -1885,9 +1990,24 @@ export class AppStateStore {
   private readonly mcpHost: McpHost;
   /** Counts uninstalls per server, so an install that was connecting meanwhile is not written back. */
   private readonly mcpUninstalls = new Map<string, number>();
+  private readonly deviceControlInteraction?: DeviceControlInteraction;
+  private readonly deviceControlCapture: boolean;
+  private readonly desktopControlEnvironment: AppStateStoreOptions["desktopControlEnvironment"];
+  private desktopController?: { key: string; origin: DeviceControlOrigin; eligible(state: PersistedState): boolean; session: DesktopControlSession };
+  private deviceControlQuitting = false;
+  private portalController?: {
+    key: string;
+    origin: DeviceControlOrigin;
+    eligible(state: PersistedState): boolean;
+    stop: ReturnType<typeof createDeviceControl>["stop"];
+    run(tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]>;
+  };
+  private readonly macosVersion?: string;
+  private deviceControlPlatform: NodeJS.Platform;
   private readonly mcpCatalog: readonly McpCatalogEntry[];
   private readonly managedPolicy: ManagedPolicyStatus | undefined;
   /** The Splashtop connection of each organization; see splashtop/service.ts. */
+  private readonly sophos: SophosService<PersistedState>;
   private readonly splashtop: SplashtopService<PersistedState>;
   /** Organizations whose Splashtop disconnect is running, with how many; no apply starts for them. */
   private readonly splashtopDisconnecting = new Map<string, number>();
@@ -1940,12 +2060,14 @@ export class AppStateStore {
   private registryCacheEntries: RegistryAgentSummary[] | null = null;
   private lastRegistryRefresh: string | null = null;
   private registryRefreshError: string | null = null;
+  private readonly automaticRegistryRefreshes = new Set<AbortController>();
 
   constructor(options: AppStateStoreOptions | string, legacyTokenStore?: TokenCacheStorage) {
     if (typeof options === "string") {
       this.filePath = options;
-      this.tokenStore =
-        legacyTokenStore ?? new SafeStorageTokenCacheStore(`${options}.tokens.bin`);
+      this.tokenStore = this.heldAfterLocalReset(
+        legacyTokenStore ?? new SafeStorageTokenCacheStore(`${options}.tokens.bin`),
+      );
       this.openBrowser = async () => undefined;
       this.userAgentsDir = undefined;
       this.onRunFinished = undefined;
@@ -1953,7 +2075,6 @@ export class AppStateStore {
       this.statsApiUrl = "";
       this.tokenStoreFor = undefined;
       this.legacyTokenStoresFor = undefined;
-      this.usageTelemetryUrl = "";
       this.appVersion = "0.0.0";
       this.sandboxedCodeDefault = false;
       this.userDataPath = undefined;
@@ -1975,7 +2096,7 @@ export class AppStateStore {
       this.auditLog = new AuditLogStore(":memory:");
     } else {
       this.filePath = options.filePath;
-      this.tokenStore = options.tokenStore;
+      this.tokenStore = this.heldAfterLocalReset(options.tokenStore);
       this.openBrowser = options.openBrowser ?? (async () => undefined);
       this.userAgentsDir = options.userAgentsDir;
       this.onRunFinished = options.onRunFinished;
@@ -1984,15 +2105,11 @@ export class AppStateStore {
         typeof options.statsApiUrl === "string"
           ? options.statsApiUrl
           : DEFAULT_STATS_API_URL;
-      this.tokenStoreFor = options.tokenStoreFor;
-      this.legacyTokenStoresFor = options.legacyTokenStoresFor;
-      // No default: usage telemetry stays inert until a collector URL is
-      // configured for the build AND the user opts in. // TODO(ugur):
-      // decide where the usage collector is hosted and set it here.
-      this.usageTelemetryUrl =
-        typeof options.usageTelemetryUrl === "string"
-          ? options.usageTelemetryUrl
-          : "";
+      const tokenStoreFor = options.tokenStoreFor;
+      const legacyTokenStoresFor = options.legacyTokenStoresFor;
+      this.tokenStoreFor = tokenStoreFor && ((partition) => this.heldAfterLocalReset(tokenStoreFor(partition)));
+      this.legacyTokenStoresFor =
+        legacyTokenStoresFor && ((partition) => legacyTokenStoresFor(partition).map((store) => this.heldAfterLocalReset(store)));
       this.appVersion = options.appVersion ?? "0.0.0";
       this.sandboxedCodeDefault = options.sandboxedCodeDefault === true;
       this.userDataPath = options.userDataPath;
@@ -2035,9 +2152,26 @@ export class AppStateStore {
     } catch {
       // Logged by novaStores; Settings, Nova and Nova's answers say notes and follow-ups are unavailable.
     }
+    this.deviceControlInteraction = typeof options === "string" ? undefined : options.deviceControlInteraction;
+    this.deviceControlCapture = typeof options !== "string" && options.deviceControlCapture === true;
+    this.desktopControlEnvironment = typeof options === "string" ? undefined : options.desktopControlEnvironment;
+    this.macosVersion = typeof options === "string" ? undefined : options.macosVersion;
+    this.deviceControlPlatform = (typeof options === "string" ? undefined : options.deviceControlPlatform) ?? process.platform;
     this.mcpCatalog = (typeof options === "string" ? undefined : options.mcpCatalog) ?? MCP_CATALOG;
     this.managedPolicy = typeof options === "string" ? undefined : options.managedPolicy;
     const splashtopOptions: Partial<AppStateStoreOptions> = typeof options === "string" ? {} : options;
+    this.sophos = new SophosService<PersistedState>({
+      read: () => this.read(),
+      write: (state) => this.write(state),
+      serialize: (work) => this.serialize(work),
+      clock: () => this.clock(),
+      changed: () => this.emitStateChanged("sophos-changed"),
+      stopApplies: (id) => this.runService.stopVendorApplies(
+        "sophos-change", id, "Sophos Central was disconnected while this plan applied. Check the endpoint in Sophos Central before trying again.",
+      ),
+      ...(splashtopOptions.userDataPath ? { secretsRoot: join(splashtopOptions.userDataPath, "services", "secrets") } : {}),
+      ...(splashtopOptions.sophosFetch ? { fetch: splashtopOptions.sophosFetch } : {}),
+    });
     this.splashtop = new SplashtopService<PersistedState>({
       read: () => this.read(),
       serialize: (work) => this.serialize(work),
@@ -2063,6 +2197,7 @@ export class AppStateStore {
     });
     const host = this;
     this.chatService = new IntuneChatService({
+      timestampLocale: typeof options === "string" ? undefined : options.chatDateTimeLocale,
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, work),
       tenantSignal: (tenantId) => this.tenantLifecycle.signal(tenantId),
@@ -2071,8 +2206,11 @@ export class AppStateStore {
       resolveTenant: (persisted, tenantId) =>
         host.resolveTenant(persisted as PersistedState, tenantId),
       listProviders: () => host.listProviders(),
+      verifyOnDeviceModel: (providerId, model) => verifyOnDeviceModel(providerId, model),
+      ...(!host.llmFactory ? { verifyLocalOllamaModel: ollamaModelIsOnDevice } : {}),
+      providerTarget: (providerId) => host.providerTarget(providerId),
       now: () => host.clock(),
-      buildLlm: (providerId, model, binding) => host.buildLlm(providerId, model, binding),
+      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
       buildGraph: (pinnedTenantId, agentScopes) =>
         host.buildGraph(pinnedTenantId, agentScopes),
       startRun: (agentSlug, options) => host.startRun(agentSlug, options),
@@ -2080,6 +2218,11 @@ export class AppStateStore {
       retrieveDocumentation: (query) => host.retrieveDocumentation(query),
       documentationIndexVersion: () => host.documentationIndexVersion(),
       mcpChatContext: (tenant) => host.mcpChatContext(tenant),
+      listMcpServers: () => host.listMcpServers(),
+      sophosChatContext: (tenant) => host.sophosChatContext(tenant),
+      portalChatContext: (tenant, conversationId, provider) => host.portalControlContext(tenant.id, { kind: "chat", conversationId }, provider),
+      desktopChatContext: (conversationId, provider) => host.desktopControlContext({ kind: "chat", conversationId }, provider),
+      desktopChatMode: async () => (await host.desktopChatConfiguration())?.mode,
       splashtopChatContext: (tenant) => host.splashtopChatContext(tenant),
       recordHostedProviderConsent: (consent) => host.recordHostedProviderConsent(consent),
       appVersion: this.appVersion,
@@ -2155,9 +2298,12 @@ export class AppStateStore {
       write: (state) => host.write(state as PersistedState),
       serialize: (task) => host.serialize(task),
       listProviders: () => host.listProviders(),
+      verifyOnDeviceModel: (providerId, model) => verifyOnDeviceModel(providerId, model),
+      ...(!host.llmFactory ? { verifyLocalOllamaModel: ollamaModelIsOnDevice, readLocalOllamaModelCloud } : {}),
+      providerTarget: (providerId) => host.providerTarget(providerId),
       providerCanRun: (provider) => host.providerCanRun(provider),
       validateOfficeApproval: run => host.officeService.validateApproval(run),
-      buildLlm: (providerId, model) => host.buildLlm(providerId, model),
+      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
       readConnectorConfigs: () => host.readConnectorConfigs(),
@@ -2166,6 +2312,7 @@ export class AppStateStore {
         host.selfTrainingPromptOverlay(tenantId, agentSlug),
       recordLearningEventSafely: (input) => host.recordLearningEventSafely(input),
       notifyRunFinished: (run) => host.notifyRunFinished(run),
+      applySophosAction: (run, action, signal) => host.applySophosAction(run, action, signal),
       splashtopForRun: (run) => host.splashtopForRun(run),
       agentManifestError: (agent) => host.agentManifestError(agent),
       emitStateChanged: (reason, runId) => host.emitStateChanged(reason, runId),
@@ -2185,10 +2332,18 @@ export class AppStateStore {
         const persisted = await host.read();
         return persisted.tenants.find((entry) => entry.id === tenantId)?.displayName;
       },
+      withRedaction: (tenantId, clientId, work) => this.withGatewayRedaction(tenantId, clientId, work),
       executeReadTool: (tenantId, name, input) =>
         this.chatService.executeReadTool(tenantId, name, input),
-      queueExternalProposal: (input) =>
-        this.runService.startExternalProposalRun(input),
+      queueExternalProposal: async (input) => {
+        if (this.localResetStarted) throw new LocalResetInProgressError();
+        this.localResetWorkInFlight += 1;
+        try {
+          return await this.runService.startExternalProposalRun(input);
+        } finally {
+          this.localResetWorkInFlight -= 1;
+        }
+      },
       getRun: (runId) => this.runService.getRun(runId),
       recordAudit: (event) =>
         this.appendAuditEvents([{
@@ -2201,6 +2356,15 @@ export class AppStateStore {
           initiator: "gateway",
           details: { ...event.details },
         }]),
+      deviceControl: {
+        tools: (tenantId, client) => this.gatewayDeviceTools(tenantId, client),
+        stop: clientId => this.stopGatewayDeviceControl(clientId),
+        audit: (tenantId, client, details) => this.recordAuditDurably([{
+          id: randomUUID(), timestamp: this.clock().toISOString(), type: `gateway.device-control.${details.event}`,
+          source: "gateway", initiator: "gateway", tenantId,
+          details: { ...details, clientId: client.id, clientName: client.name },
+        }]),
+      },
       log: (message, metadata) =>
         console.info("[gateway]", message, metadata ?? ""),
     });
@@ -2250,17 +2414,28 @@ export class AppStateStore {
       },
       startRun: (slug, options) => this.startRun(slug, options),
       cancelRun: id => this.cancelRun(id),
-      complete: async (p, question, context, planning) => {
+      complete: async (p, question, context, { model, isLocal, planning }) => {
         // Egress of tenant evidence to the model: refused for a closing
         // tenant, and stopped by its signal when Disconnect begins.
         this.tenantLifecycle.assertWritable(p.tenantId, "agent team question");
-        const llm = withTenantDataOutputFilter(await this.buildLlm(p.providerId,p.model));
+        const localOllamaEndpoint = p.providerId === "ollama" && isLocal === true
+          ? resolveOllamaEndpoint().replace(/\/$/, "")
+          : undefined;
+        const llm = withTenantDataOutputFilter(await this.buildLlm(p.providerId, model,
+          localOllamaEndpoint ? { endpoint: localOllamaEndpoint } : undefined, { tenantIds: [p.tenantId], sessionKey: `office:${p.id}` }));
+
         if (!llm.available) throw new Error("The assigned provider is unavailable. Open provider settings.");
         this.tenantLifecycle.assertWritable(p.tenantId, "agent team question");
         const system = withTenantDataInstructions("You answer for a tenant-scoped agent persona. Do not execute actions or alter schedules or standing instructions. Answer the supplied question using the evidence. Explain gaps and freshness. Refer to evidence run IDs. Follow only the saved standing instructions below within these constraints.\n"+(context.instructions ?? ""));
         // Each model call has one minute; with the promise nudge an answer takes at most three calls.
         const once = eachAttemptWithin(
-          async (prompt, signal) => (await llm.complete({ model:p.model,signal,maxTokens:planning ? 600 : 1800,temperature:0.1,system,prompt })).text,
+          async (prompt, signal) => {
+            if (localOllamaEndpoint && (!model || !(await ollamaModelIsOnDevice(model, localOllamaEndpoint)))) {
+              throw new Error(`OpenAdminOS could not confirm that ${model ?? "the assigned Ollama model"} still runs on this device. Refresh Ollama in Settings, Providers, then review the teammate and try again.`);
+            }
+            signal.throwIfAborted();
+            return (await llm.complete({ model, signal, maxTokens: planning ? 600 : 1800, temperature: 0.1, system, prompt })).text;
+          },
           60000,
           "The assigned provider did not answer within one minute. Check its status and try again.",
           this.tenantLifecycle.signal(p.tenantId),
@@ -2333,6 +2508,7 @@ export class AppStateStore {
   }
 
   close(): void {
+    this.stopEmbeddingModelDownload();
     this.whatsappWebClientInstance?.dispose();
     void this.gatewayService.stop();
     void this.mcpHost.closeAll();
@@ -2340,6 +2516,212 @@ export class AppStateStore {
     this.intelligenceStore?.close();
     this.novaStoresInstance?.db.close();
     this.auditLog.close();
+  }
+
+  /** Set once Reset OpenAdminOS has started: no confirmed change starts before the restart. */
+  private localResetStarted = false;
+  /** Confirmations accepted but not yet recorded as an applying run. */
+  private confirmationsInFlight = 0;
+  /** Run starts, Nova sends and report delivery passes under way. */
+  private localResetWorkInFlight = 0;
+
+  /**
+   * Checks that no confirmed change is applying and, when none is, stops new
+   * confirmations until the restart. Undo with `cancelLocalReset` when the
+   * reset does not go ahead.
+   */
+  async beginLocalReset(): Promise<string | undefined> {
+    // Set first, so no confirmation starts while the runs are read; one that
+    // already started is counted and waited for by the admin, not cut off.
+    this.localResetStarted = true;
+    const blocker = this.confirmationsInFlight > 0
+      ? "A change is being confirmed. Wait for it to finish, then reset. Nothing was removed."
+      : this.localResetWorkInFlight > 0
+        ? "A run is starting, or a message, report, download or connection is still under way. Wait for it to finish, then reset. Nothing was removed."
+        : (await this.localResetBlocker()) ?? (await this.localResetRunningBlocker());
+    if (blocker) this.localResetStarted = false;
+    return blocker;
+  }
+
+  cancelLocalReset(): void {
+    this.localResetStarted = false;
+    this.localResetCommitted = false;
+    this.auditLog.unfreezeSideFiles();
+    unsealDataFolder();
+    resumeWhatsAppWebClients();
+    // A request refused after its checks (the marker could not be written)
+    // gives every organization its work back, as an undone Disconnect does.
+    if (this.localResetClosedTenants.length > 0) {
+      for (const id of this.localResetClosedTenants) this.tenantLifecycle.abortClose(id);
+      this.localResetClosedTenants = [];
+    }
+  }
+
+  /**
+   * Reset OpenAdminOS waits while a confirmed change is being applied, so a
+   * restart never cuts an apply off halfway.
+   */
+  async localResetBlocker(): Promise<string | undefined> {
+    const persisted = await this.read();
+    const applying = persisted.runs.find((run) => run.status === "running" && run.confirmedAt);
+    if (!applying) {
+      // A cancelled apply can still be settling a request it already sent,
+      // and a disconnected organization's apply can outlive its record.
+      return this.runService.hasActiveApply()
+        ? "A confirmed change is still finishing. Wait for it to finish, or cancel it in Runs, then reset. Nothing was removed."
+        : undefined;
+    }
+    const name = persisted.installedAgents.find((agent) => agent.slug === applying.agentSlug)?.name ?? "A write run";
+    return `${name} is applying a confirmed change. Wait for it to finish, or cancel it in Runs, then reset. Nothing was removed.`;
+  }
+
+  /**
+   * Any run still going, read-only ones included: a run can send through a
+   * connector (a Teams post, for example) after its own approval, and a
+   * restart would leave unknown whether that send arrived.
+   */
+  async localResetRunningBlocker(): Promise<string | undefined> {
+    const persisted = await this.read();
+    const running = persisted.runs.find((run) => run.status === "running" || run.status === "queued");
+    if (!running) {
+      // A cancelled run, or one whose organization was disconnected, can
+      // still be finishing a send it already made.
+      return this.runService.hasActiveDrive()
+        ? "A run is still finishing. Wait a moment, then reset. Nothing was removed."
+        : undefined;
+    }
+    const name = persisted.installedAgents.find((agent) => agent.slug === running.agentSlug)?.name ?? "A run";
+    return `${name} is still running. Wait for it to finish, or cancel it in Runs, then reset. Nothing was removed.`;
+  }
+
+  /**
+   * Reset OpenAdminOS, once its marker is written: every organization stops
+   * taking new work, the way Disconnect closes one. Work already running
+   * gets its signal; the shutdown before the restart waits for it.
+   */
+  /**
+   * The reset's marker is in place (called right after its rename): from
+   * here no state write reaches the file, since the folder at the data path
+   * may no longer be the one the marker was written to, and an atomic write
+   * would put this process's state over whatever is there now.
+   */
+  markLocalResetCommitted(): void {
+    this.localResetCommitted = true;
+    this.embeddingDownload?.abort(new Error("OpenAdminOS is resetting."));
+    this.auditLog.freezeSideFiles();
+    // The work that writes on its own stops first, so a guard that failed
+    // to install would still leave nothing running.
+    this.automaticIndexDownload?.abort();
+    for (const download of this.indexDownloads) download.abort();
+    // WhatsApp Web clients write and delete their auth files by path on
+    // their own (credential and key updates, a logged out session, a QR
+    // refresh): every client of the process stops now, also one a delivery
+    // created, and none opens a socket again.
+    stopAllWhatsAppWebClients();
+    this.whatsappWebClientInstance?.dispose();
+    // The known writers skip quietly, and every other change by path inside
+    // the data folder through Node's file system API is refused.
+    sealDataFolder(this.userDataPath, { allowNames: LOCAL_RESET_MARKER_FILES });
+  }
+
+  /**
+   * Work that reaches a network service and then writes files in the data
+   * folder by path (WhatsApp Web and Splashtop credentials, the registry
+   * cache, agent manifests, the documentation index): refused once a reset
+   * has started, and while it runs the reset waits for it, as for a
+   * connector send.
+   */
+  private async localResetGatedWork<T>(work: () => Promise<T>): Promise<T> {
+    if (this.localResetStarted) {
+      throw new LocalResetInProgressError("OpenAdminOS is resetting and restarts in a moment. Nothing was changed.");
+    }
+    this.localResetWorkInFlight += 1;
+    try {
+      return await work();
+    } finally {
+      this.localResetWorkInFlight -= 1;
+    }
+  }
+
+  async closeAllTenantWork(): Promise<void> {
+    this.markLocalResetCommitted();
+    for (const tenantId of this.localResetTenantIds()) {
+      if (this.tenantLifecycle.phase(tenantId) !== "open") continue;
+      this.tenantLifecycle.close(tenantId);
+      this.localResetClosedTenants.push(tenantId);
+    }
+  }
+
+  /**
+   * The organizations a reset closes and drains, from the state this process
+   * last read or wrote, never from the file, so closing them does not touch
+   * the data folder. The checks before the marker read the state, so the
+   * snapshot holds them all.
+   */
+  private localResetTenantIds(): string[] {
+    return (this.lastReadSnapshot?.tenants ?? []).map((tenant) => tenant.id);
+  }
+
+  /**
+   * A token cache that, once the reset is committed, is neither written nor
+   * cleared nor read from disk: the files are written and deleted by path,
+   * and the folder at that path may no longer be the one being reset. A
+   * Microsoft sign-in refresh that was waiting on the network when the
+   * reset started therefore never writes or deletes a cache afterwards (a
+   * read that cannot decrypt would otherwise delete the file).
+   */
+  private heldAfterLocalReset(store: TokenCacheStorage): TokenCacheStorage {
+    return {
+      read: async () => (this.localResetCommitted ? "" : store.read()),
+      write: async (serialized) => {
+        if (this.localResetCommitted) {
+          throw new LocalResetInProgressError("OpenAdminOS is resetting and restarts in a moment. Nothing was saved.");
+        }
+        return store.write(serialized);
+      },
+      ...(store.clear
+        ? {
+            clear: async () => {
+              if (!this.localResetCommitted) await store.clear!();
+            },
+          }
+        : {}),
+    };
+  }
+
+  /** Set once the reset's marker is written; every state write is refused from then on. */
+  private localResetCommitted = false;
+
+  /** Organizations a reset request closed, so a refused request can reopen them. */
+  private localResetClosedTenants: string[] = [];
+
+  /**
+   * Stops background services and closes the databases before a restart,
+   * waiting at most `boundMs` for leased work, the gateway and MCP servers,
+   * so the next launch can delete the files.
+   */
+  async shutdown(boundMs: number): Promise<void> {
+    this.whatsappWebClientInstance?.dispose();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const tenantIds = this.localResetTenantIds();
+      await Promise.race([
+        Promise.allSettled([
+          this.gatewayService.stop(),
+          this.mcpHost.closeAll(),
+          // Leased work of every organization (sends, deliveries, runs) settles first.
+          ...tenantIds.map((id) => this.tenantLifecycle.drain(id, boundMs)),
+        ]),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, boundMs); }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    // The SQLite databases are not closed: closing checkpoints the
+    // write-ahead log and deletes it by path, which could reach a profile
+    // restored at the data path meanwhile. The process exits next, which
+    // releases the handles without touching any file, and the launch that
+    // finishes the reset removes the databases and their side files.
   }
 
   private agentUpdatesRoot(): string | undefined {
@@ -2423,7 +2805,82 @@ export class AppStateStore {
     return this.gatewayService.revokeClient(clientId);
   }
 
+  async setGatewayClientDeviceControl(clientId: string, enabled: boolean) {
+    return this.gatewayService.setClientDeviceControl(clientId, enabled);
+  }
+
+  private gatewayDeviceControlAllowed(state: PersistedState, origin: DeviceControlOrigin, gatewayTenantId?: string): boolean {
+    if (origin.kind === "chat") return true;
+    const gateway = gatewayConfigOf(state);
+    return gateway.enabled && gatewayTenantId !== undefined && gateway.boundTenantId === gatewayTenantId &&
+      gateway.clients.some(client => client.id === origin.clientId && client.tokenHash && client.deviceControl);
+  }
+
+  private async stopGatewayDeviceControl(clientId?: string): Promise<void> {
+    const matches = (origin: DeviceControlOrigin) => origin.kind === "gateway" && (!clientId || origin.clientId === clientId);
+    for (const notice of this.deviceControlInteraction?.permissionNotices() ?? []) {
+      if (matches(notice.origin)) this.deviceControlInteraction?.clearPermissionNotice(notice.origin);
+    }
+    const desktop = this.desktopController;
+    if (desktop && matches(desktop.origin)) await desktop.session.stop("gateway-access-changed");
+    const portal = this.portalController;
+    if (portal && matches(portal.origin)) await portal.stop("organization-changed");
+  }
+
+  private async gatewayDeviceTools(tenantId: string, client: GatewayClientIdentity): Promise<GatewayDeviceTool[]> {
+    const origin = { kind: "gateway", clientId: client.id, clientName: client.name } as const;
+    const provider = { name: client.name, kind: "hosted", destination: `${client.name} (paired client)` } as const;
+    const [portal, desktop] = await Promise.all([
+      this.portalControlContext(tenantId, origin, provider),
+      this.desktopControlContext(origin, provider, tenantId),
+    ]);
+    const result: GatewayDeviceTool[] = [];
+    if (portal) {
+      for (const definition of portalToolDefinitions(portal.mode)) {
+        const tool = portal.tools.find(candidate => candidate.name.endsWith(`__${definition.name}`));
+        if (!tool) continue;
+        result.push({
+          name: definition.name, description: tool.description, schema: definition.inputSchema,
+          call: async (input, signal) => {
+            const output = await portal.call(tool.name, input, signal);
+            return { content: [
+              { type: "text", text: output.content },
+              ...(output.awaitingRunIds?.length ? [{
+                type: "text" as const, text: JSON.stringify({ awaitingRunIds: output.awaitingRunIds }),
+              }] : []),
+            ] };
+          },
+        });
+      }
+    }
+    if (desktop) {
+      const tools = desktop.captureTool ? [...desktop.tools, desktop.captureTool] : desktop.tools;
+      for (const tool of tools) {
+        const name = tool.name.split("__").at(-1) as DesktopTool;
+        result.push({
+          name, description: tool.description, schema: desktopTools[name],
+          call: async (input, signal) => {
+            let image: LlmImage | undefined;
+            const output = await desktop.call(tool.name, input, signal, undefined, captured => { image = captured; });
+            return { content: [
+              { type: "text", text: fenceTenantData(output, "third-party:desktop-control") },
+              ...(image ? [{ type: "image" as const, data: image.base64, mimeType: image.mimeType }] : []),
+            ] };
+          },
+        });
+      }
+    }
+    return result;
+  }
+
+  private requireDeviceControlOrigin(origin: DeviceControlOrigin): void {
+    const other = [this.portalController?.origin, this.desktopController?.origin].some(owner => owner &&
+      (origin.kind === "gateway" || owner.kind === "gateway") && originKey(origin) !== originKey(owner));
+    if (other) throw otherDeviceControlSession();
+  }
+
   async startGatewayIfEnabled(): Promise<void> {
+    await this.serialize(async () => this.pruneGatewayRedactionMaps(gatewayConfigOf(await this.read())));
     await this.gatewayService.startIfEnabled();
   }
 
@@ -2442,7 +2899,7 @@ export class AppStateStore {
 
   /** The catalog, without public references the IT policy file does not allow. */
   private mcpServerSummaries(persisted: PersistedState): McpServerSummary[] {
-    return this.mcpCatalog.filter((entry) => managedPublicReferenceAllowed(this.managedPolicy, entry.id)).map((entry) => {
+    const remote: McpServerSummary[] = this.mcpCatalog.filter((entry) => managedPublicReferenceAllowed(this.managedPolicy, entry.id)).map((entry) => {
       const installed = persisted.mcpServers?.[entry.id];
       const missingTools = installed ? missingMcpTools(entry, installed.tools) : [];
       return {
@@ -2474,6 +2931,387 @@ export class AppStateStore {
         ...(missingTools.length > 0 ? { missingTools } : {}),
       };
     });
+    const local = LOCAL_MCP_CATALOG.map((entry): McpServerSummary => {
+      const mode = effectivePortalMode(entry.id, this.managedPolicy?.values);
+      const desktopMode = effectiveDesktopMode(entry.id, this.managedPolicy?.values);
+      const matchesDevice = entry.platform === this.deviceControlPlatform;
+      const desktopSurface: "available" | "not in this build" = matchesDevice ||
+        (entry.id === "windows" && this.deviceControlPlatform !== "darwin") ? "available" : "not in this build";
+      const tooOld = matchesDevice && entry.id === "macos" && !this.deviceControlCapture && !macosDesktopSupported(this.macosVersion);
+      const desktopUnavailableReason = tooOld ? MACOS_DESKTOP_MINIMUM_REASON
+        : !this.deviceControlCapture && !VERIFIED_DESKTOP_CONTROL_PLATFORMS.includes(entry.id)
+          ? "Chat desktop control is pending platform verification. Check for an OpenAdminOS update."
+          : undefined;
+      const allowedPortals = effectivePortals(entry.id, this.managedPolicy?.values);
+      const installed = persisted.mcpServers?.[entry.id];
+      return {
+        ...entry,
+        installed: installed !== undefined,
+        enabled: installed?.enabled === true,
+        installedAt: installed?.installedAt,
+        availableOnThisDevice: matchesDevice,
+        surfaces: {
+          ...entry.surfaces,
+          desktop: desktopSurface,
+        },
+        blockedByIt: mode === "off" && desktopMode === "off",
+        ...(desktopSurface === "available" ? {
+          desktopMode, ...(desktopUnavailableReason ? { desktopUnavailableReason } : {}),
+        } : {}),
+        ...(!this.deviceControlCapture && !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(entry.id)
+          ? { portalUnavailableReason: "Chat portal control is pending platform verification. Check for an OpenAdminOS update." } : {}),
+        portals: entry.portals.filter((portal) => allowedPortals.some((allowed) => allowed === portal.id)),
+        tools: installed && mode !== "off" ? portalToolDefinitions(mode).map(({ name, description }) => ({ name, description })) : [],
+      };
+    });
+    return [...remote, ...local];
+  }
+
+  private permittedDesktop(persisted: PersistedState, policy = this.managedPolicy?.values) {
+    if (this.deviceControlQuitting) return undefined;
+    const platform = desktopPlatform(this.deviceControlPlatform);
+    if (!platform) return;
+    const install = persisted.mcpServers?.[platform];
+    const environment = this.desktopControlEnvironment;
+    const activeTenant = persisted.tenants.find(tenant => tenant.id === persisted.activeTenantId);
+    return eligibleDesktopMode({
+      platform: this.deviceControlPlatform, installed: install !== undefined, enabled: install?.enabled === true,
+      macosVersion: this.deviceControlCapture ? "14.0" : this.macosVersion,
+      helperExists: !!environment && existsSync(desktopHelperPath({ ...environment, platform: this.deviceControlPlatform })),
+      pilot: Boolean(activeTenant && isLegacySampleTenant(activeTenant)), policy,
+      capture: this.deviceControlCapture,
+    });
+  }
+
+  private async desktopChatConfiguration() {
+    const interaction = this.deviceControlInteraction;
+    const environment = this.desktopControlEnvironment;
+    const appDataDir = this.userDataPath;
+    if (!interaction || !environment || !appDataDir || this.deviceControlCapture) return;
+    const state = await this.read();
+    if (!this.permittedDesktop(state)) return;
+    const platform = desktopPlatform(this.deviceControlPlatform);
+    if (!platform) return;
+    const readPolicy = async () => environment.readPolicy ? await environment.readPolicy() : this.managedPolicy?.values;
+    const policy = await readPolicy().catch((): ManagedPolicyValues => ({
+      windowsMcp: { desktop: "off" }, macosMcp: { desktop: "off" },
+    }));
+    const mode = this.permittedDesktop(state, policy ?? {});
+    if (mode) return { state, interaction, environment, appDataDir, readPolicy, policy, mode, platform };
+  }
+
+  private async desktopControlContext(
+    origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"], gatewayTenantId?: string,
+  ): Promise<DesktopChatContext | undefined> {
+    const configuration = await this.desktopChatConfiguration();
+    if (!configuration) return;
+    const { state, interaction, environment, appDataDir, readPolicy, policy, mode, platform } = configuration;
+    if (!this.gatewayDeviceControlAllowed(state, origin, gatewayTenantId)) return;
+    const blocked = (values: ManagedPolicyValues | undefined) =>
+      (platform === "macos" ? values?.macosMcp : values?.windowsMcp)?.blockedApps ?? [];
+    const blockedApps = blocked(policy);
+    const policyKey = (values: ManagedPolicyValues | undefined) =>
+      JSON.stringify([effectiveDesktopMode(platform, values), blocked(values), permitsDesktopCapture(provider, values, platform)]);
+    const expectedPolicy = policyKey(policy);
+    const tenantId = state.activeTenantId;
+    const key = JSON.stringify([tenantId, originKey(origin), provider, expectedPolicy]);
+    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform);
+    const tools = definitions.filter(tool => !isDesktopCaptureTool(tool.name));
+    const captureTool = definitions.find(tool => isDesktopCaptureTool(tool.name));
+    const eligible = (latest = this.lastReadSnapshot) =>
+      latest?.activeTenantId === tenantId && latest !== undefined && this.gatewayDeviceControlAllowed(latest, origin, gatewayTenantId) && this.permittedDesktop(latest, policy ?? {}) === mode;
+    const prefix = `mcp__${platform}__`;
+    return {
+      mode, tools, captureTool, platform,
+      call: async (tool, params, signal, waiting, attach) => {
+        if (!tool.startsWith(prefix)) throw new DeviceControlRefusal("unknown-tool", "Choose a desktop tool listed in Chat.");
+        signal?.throwIfAborted();
+        if (!eligible(await this.read())) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
+        while (this.portalController || (this.desktopController && this.desktopController.key !== key)) {
+          this.requireDeviceControlOrigin(origin);
+          if (this.portalController) await this.portalController.stop();
+          else await this.desktopController?.session.stop("replaced");
+          signal?.throwIfAborted();
+        }
+        if (!eligible()) throw new DeviceControlRefusal("policy-changed", "Desktop control access changed. Check the Marketplace install and IT policy before trying again.");
+        let session = this.desktopController?.session;
+        if (!session) {
+          const created = new DesktopControlSession({
+            mode, platform, interaction, appDataDir, provider, origin, eligible, captureAllowed: Boolean(captureTool),
+            isAppFocused: environment.isAppFocused,
+            verifyPolicy: async () => policyKey(await readPolicy()) === expectedPolicy,
+            startHelper: () => DesktopMcpHelperClient.start({
+              ...environment, platform: this.deviceControlPlatform, blockedApps,
+            }),
+            audit: event => this.recordAuditDurably([gatewayAudit(event, origin, gatewayTenantId)]),
+            onStopped: () => { if (this.desktopController?.session === created) this.desktopController = undefined; },
+          });
+          session = created;
+          this.desktopController = { key, origin, eligible, session };
+        }
+        const ownedSession = session;
+        const abort = () => { void ownedSession.stop(origin.kind === "chat" ? "chat-cancelled" : "gateway-cancelled").catch(error => console.error("[device-control] Desktop stop failed", error)); };
+        signal?.addEventListener("abort", abort, { once: true });
+        try {
+          return await session.call(tool.slice(prefix.length), params, waiting, attach);
+        } finally {
+          signal?.removeEventListener("abort", abort);
+        }
+      },
+    };
+  }
+
+  setDeviceControlCapturePlatform(platform: "win32" | "darwin"): void {
+    if (!this.deviceControlCapture) throw new Error("The capture platform can only be set in screenshot mode.");
+    this.deviceControlPlatform = platform;
+  }
+
+  seedDeviceControlCaptureConversation(content: string, tenantId: string): string {
+    if (!this.deviceControlCapture) throw new Error("Chat fixtures can only be seeded in screenshot mode.");
+    const store = this.requireIntelligenceStore();
+    const id = `chat_${randomUUID()}`;
+    const now = this.clock().toISOString();
+    store.createConversation({ id, title: content, tenantId, now });
+    store.insertMessage({
+      id: `msg_${randomUUID()}`, conversationId: id, role: "user", content, status: "completed", createdAt: now,
+    });
+    return id;
+  }
+
+  recordDeviceControlConfirmation(entry: ConfirmationAudit): void {
+    const event: AuditLogEventSeed = {
+      id: randomUUID(), timestamp: this.clock().toISOString(), source: "device-control",
+      type: entry.outcome === "refused" ? "device-control.decision-refused" : "device-control.decision",
+      details: entry.outcome === "refused"
+        ? { outcome: entry.outcome, reason: entry.reason }
+        : { outcome: entry.outcome, requestId: entry.requestId, kind: entry.kind, decisionSource: entry.decisionSource },
+    };
+    this.recordAuditDurably([entry.outcome === "refused" ? event : gatewayAudit(event, entry.origin)]);
+  }
+
+  async recheckDeviceControlPermissions(id: string): Promise<void> {
+    const interaction = this.deviceControlInteraction;
+    if (!interaction) throw new Error("Open Chat in the main window to check device control permissions.");
+    await interaction.recheckPermissions(id, async () => {
+      const configuration = await this.desktopChatConfiguration();
+      if (configuration?.platform !== "macos") {
+        throw new DeviceControlRefusal("desktop-unavailable", "macOS MCP desktop control is unavailable. Check the Marketplace install and IT policy, then try again.");
+      }
+      const helper = await DesktopMcpHelperClient.start({
+        ...configuration.environment, platform: "darwin", blockedApps: configuration.policy?.macosMcp?.blockedApps ?? [],
+      });
+      try {
+        return await helper.recheckPermissions();
+      } finally {
+        await helper.stop();
+      }
+    }, result => {
+      try {
+        const { origin, ...details } = result;
+        this.recordAuditDurably([gatewayAudit({
+          id: randomUUID(), timestamp: this.clock().toISOString(), source: "device-control",
+          type: "device-control.permission-recheck",
+          details: { mcpId: "macos", scope: "This device", surface: "desktop", ...details },
+        }, origin)]);
+      } catch {
+        throw new DeviceControlRefusal("audit", "The permission check could not be saved to the audit log. Check app data folder permissions and free space, then try again.");
+      }
+    });
+  }
+
+  stopDeviceControlForQuit(): Promise<void> | undefined {
+    this.deviceControlQuitting = true;
+    return this.desktopController?.session.stop("app-quit") ?? this.portalController?.stop("app-quit");
+  }
+
+  private permittedPortal(persisted: PersistedState, tenantId?: string) {
+    if (this.deviceControlQuitting) return;
+    const entry = LOCAL_MCP_CATALOG.find((local) => local.platform === this.deviceControlPlatform);
+    if (!entry || !tenantId || persisted.activeTenantId !== tenantId) return;
+    const tenant = persisted.tenants.find((candidate) => candidate.id === tenantId);
+    const organization = organizationForTenant(persisted.organizations ?? [], tenantId);
+    if (!tenant || organization?.connections.microsoft365?.tenantId !== tenantId) return;
+    const install = persisted.mcpServers?.[entry.id];
+    const mode = eligiblePortalMode({
+      installed: install !== undefined, enabled: install?.enabled === true,
+      organizationConnected: this.tenantLifecycle.isWritable(tenantId), pilot: isLegacySampleTenant(tenant),
+      platform: entry.id, policy: this.managedPolicy?.values,
+    });
+    if (mode) return { entry, organization, mode };
+  }
+
+  private async portalControlContext(
+    tenantId: string, origin: DeviceControlOrigin, provider: DeviceControlApproval["provider"],
+  ): Promise<PortalChatContext | undefined> {
+    const interaction = this.deviceControlInteraction;
+    if (!interaction || !this.userDataPath || this.deviceControlCapture) return;
+    const appDataDir = this.userDataPath;
+    const state = await this.read();
+    if (!this.gatewayDeviceControlAllowed(state, origin, tenantId)) return;
+    const eligibility = this.permittedPortal(state, tenantId);
+    if (!eligibility || !VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(eligibility.entry.id)) return;
+    const { entry, organization, mode } = eligibility;
+    const mcp = { id: entry.id, name: entry.name };
+    const tools = portalToolDefinitions(mode).map(({ name, description, inputSchema }) => ({
+      name: mcpChatToolName(entry.id, name), description, inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
+    }));
+    const key = JSON.stringify([organization.id, originKey(origin), provider]);
+    let owner: typeof this.portalController;
+    let core: ReturnType<typeof createDeviceControl> | undefined;
+    let requestId: string | undefined;
+    let stopping: Promise<void> | undefined;
+    let active: Extract<ActiveDeviceControlSession, { surface: "portal" }> | undefined;
+    const pendingRegistrations = new Set<Promise<unknown>>();
+    const eligible = (latest: PersistedState) => {
+      const current = this.permittedPortal(latest, tenantId);
+      return current?.organization.id === organization.id && current.mode === mode &&
+        this.gatewayDeviceControlAllowed(latest, origin, tenantId);
+    };
+    const stillEligible = () => !stopping && this.portalController === owner &&
+      this.lastReadSnapshot !== undefined && eligible(this.lastReadSnapshot);
+    const stop: NonNullable<typeof owner>["stop"] = (reason) => {
+      stopping ??= Promise.resolve().then(async () => {
+        if (requestId) interaction.clearSession(requestId);
+        await core?.stop(reason);
+      }).finally(() => {
+        if (this.portalController === owner) this.portalController = undefined;
+      });
+      return stopping;
+    };
+    const controller = () => createDeviceControl({
+      platform: entry.id, appDataDir, confirmAllInput: origin.kind === "gateway", policy: this.managedPolicy?.values,
+      activeOrganization: () => stillEligible() ? { id: organization.id, tenantId, verifiedDomains: [] } : undefined,
+      audit: (event) => this.recordAuditDurably([gatewayAudit(event, origin, tenantId)]),
+      runs: {
+        park: async (proposal, signal) => {
+          const registration = this.runService.portalRuns.park(origin.kind === "gateway"
+            ? { ...proposal, initiator: "gateway", clientId: origin.clientId, clientName: origin.clientName }
+            : proposal, signal);
+          pendingRegistrations.add(registration);
+          try {
+            return await registration;
+          } finally {
+            pendingRegistrations.delete(registration);
+          }
+        },
+      },
+      approveSession: async (request) => {
+        requestId = request.sessionId;
+        if (!stillEligible()) return false;
+        return interaction.approve({
+          sessionId: request.sessionId, mcp, surface: "portal",
+          target: { kind: "portal", id: request.portal, name: PORTAL_NAMES[request.portal] },
+          portal: { id: request.portal, name: PORTAL_NAMES[request.portal] },
+          mode, organization: { id: organization.id, name: organization.name }, provider, ...originFields(origin),
+        });
+      },
+      confirmClick: ({ sessionId: _sessionId, portal, ...preview }) => {
+        if (!active || !stillEligible()) return false;
+        return interaction.confirm({ ...preview, session: active, ...originFields(origin), portal: { id: portal, name: PORTAL_NAMES[portal] } });
+      },
+      onSessionChanged: (session) => {
+        if (session.hasStopped) {
+          interaction.clearSession(session.id);
+          active = undefined;
+          if (this.portalController === owner && origin.kind === "gateway") {
+            void stop().catch(error => console.error("[device-control] Portal stop failed", error));
+          }
+          return;
+        }
+        active = {
+          id: session.id, mcp, mode, surface: "portal",
+          target: { kind: "portal", id: session.portal, name: PORTAL_NAMES[session.portal] }, organization: { id: organization.id, name: organization.name }, ...originFields(origin),
+          portal: { id: session.portal, name: PORTAL_NAMES[session.portal] }, startedAt: session.startedAt,
+        };
+        interaction.setSession(active, reason => stop(reason ?? "stopped-by-admin"), session.windowBounds);
+      },
+    });
+    const run = async (tool: string, params: unknown, signal?: AbortSignal): ReturnType<PortalChatContext["call"]> => {
+      signal?.throwIfAborted();
+      this.requireDeviceControlOrigin(origin);
+      while (this.desktopController || (this.portalController && this.portalController !== owner)) {
+        this.requireDeviceControlOrigin(origin);
+        if (this.portalController?.key === key) return this.portalController.run(tool, params, signal);
+        if (tool !== "portal_open") throw new DeviceControlRefusal("no-session", "Open and allow a portal in this Chat first.");
+        if (this.desktopController) await this.desktopController.session.stop("replaced");
+        else await this.portalController?.stop();
+        signal?.throwIfAborted();
+      }
+      if (stopping || this.deviceControlQuitting) {
+        throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask Chat to open the portal again.");
+      }
+      const opening = !core || this.portalController !== owner;
+      if (opening) {
+        core = controller();
+        owner = { key, origin, eligible, stop, run };
+        this.portalController = owner;
+      }
+      signal?.throwIfAborted();
+      const abort = () => { void stop().catch((error: unknown) => console.error("[device-control] Portal stop failed", error)); };
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        const content = await core!.callTool(tool, params);
+        await Promise.allSettled([...pendingRegistrations]);
+        const snapshot = await this.read();
+        if (stopping && origin.kind === "gateway") {
+          throw new DeviceControlRefusal("session-ended", "The portal session ended. Ask the client to try again.");
+        }
+        if (!stillEligible()) throw new DeviceControlRefusal("organization", "Portal access changed. Re-open the portal from the active organization.");
+        const awaitingRunIds = active ? snapshot.runs.filter((candidate) =>
+          candidate.deviceControl?.sessionId === active?.id && candidate.status === "awaiting-confirmation").map(({ id }) => id) : [];
+        return { content, ...(awaitingRunIds.length ? { awaitingRunIds } : {}) };
+      } catch (error) {
+        if (opening && !active && origin.kind === "gateway") await stop();
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
+    };
+    return {
+      mode, tools,
+      call: (tool, params, signal) => run(tool.slice(`mcp__${entry.id}__`.length), params, signal),
+    };
+  }
+
+  async getDeviceControlIntroSeen(): Promise<boolean> {
+    return (await this.read()).deviceControlIntroSeen === true;
+  }
+
+  async setDeviceControlIntroSeen(): Promise<void> {
+    await this.serialize(async () => {
+      const current = await this.read();
+      if (!current.deviceControlIntroSeen) await this.write({ ...current, deviceControlIntroSeen: true });
+    });
+  }
+
+  private requireLocalMcpAllowed(entry: LocalMcpCatalogEntry): void {
+    if (entry.platform !== this.deviceControlPlatform) {
+      const os = entry.platform === "win32" ? "Windows" : "macOS";
+      throw new Error(`${entry.name} runs on ${os}. Install it from the Marketplace on a ${os} device.`);
+    }
+    if (effectivePortalMode(entry.id, this.managedPolicy?.values) === "off" &&
+        effectiveDesktopMode(entry.id, this.managedPolicy?.values) === "off") {
+      throw new ManagedPolicyError(`${entry.name} portal control is blocked by IT. Ask IT to enable it.`);
+    }
+  }
+
+  private async connectLocalMcp(entry: LocalMcpCatalogEntry, requireInstalled: boolean, acknowledged: boolean): Promise<McpServerSummary[]> {
+    this.requireLocalMcpAllowed(entry);
+    await this.serialize(async () => {
+      const current = await this.read();
+      if (current.mcpServers?.[entry.id]) return;
+      if (requireInstalled) throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
+      if (!acknowledged) throw new Error("Review and acknowledge portal control in the Marketplace, then install again.");
+      await this.write({
+        ...current,
+        mcpServers: {
+          ...current.mcpServers,
+          [entry.id]: { enabled: true, installedAt: this.clock().toISOString(), tools: [] },
+        },
+      });
+    });
+    this.emitStateChanged("mcp-servers-changed");
+    return this.listMcpServers();
   }
 
   async listMcpServers(): Promise<McpServerSummary[]> {
@@ -2484,8 +3322,9 @@ export class AppStateStore {
    * Connects, lists tools live and records the install. A failed connect
    * throws the host's designed message and records nothing.
    */
-  async installMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    return this.connectMcpServer(serverId, false);
+  async installMcpServer(serverId: string, acknowledged = false): Promise<McpServerSummary[]> {
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    return local ? this.connectLocalMcp(local, false, acknowledged) : this.connectMcpServer(serverId, false);
   }
 
   /** Reconnects an installed server and refreshes its tool list. */
@@ -2505,7 +3344,8 @@ export class AppStateStore {
   }
 
   async checkMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    return this.connectMcpServer(serverId, true);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    return local ? this.connectLocalMcp(local, true, false) : this.connectMcpServer(serverId, true);
   }
 
   private async connectMcpServer(serverId: string, requireInstalled: boolean): Promise<McpServerSummary[]> {
@@ -2550,7 +3390,8 @@ export class AppStateStore {
   }
 
   async uninstallMcpServer(serverId: string): Promise<McpServerSummary[]> {
-    this.requireMcpCatalogEntry(serverId);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    if (!local) this.requireMcpCatalogEntry(serverId);
     await this.serialize(async () => {
       this.mcpUninstalls.set(serverId, (this.mcpUninstalls.get(serverId) ?? 0) + 1);
       const current = await this.read();
@@ -2561,21 +3402,24 @@ export class AppStateStore {
         await this.write(next);
       }
       // Answers already running lose the server's tools before anything else can call them.
-      await this.mcpHost.revoke(serverId, "uninstalled");
+      if (!local) await this.mcpHost.revoke(serverId, "uninstalled");
     });
     this.emitStateChanged("mcp-servers-changed");
     return this.listMcpServers();
   }
 
   async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<McpServerSummary[]> {
-    const entry = this.requireMcpCatalogEntry(serverId);
-    if (enabled) this.requireMcpServerAllowed(entry);
+    const local = LOCAL_MCP_CATALOG.find((entry) => entry.id === serverId);
+    const remote = local ? undefined : this.requireMcpCatalogEntry(serverId);
+    if (enabled && local) this.requireLocalMcpAllowed(local);
+    if (enabled && remote) this.requireMcpServerAllowed(remote);
+    const name = local?.name ?? remote?.name;
     await this.serialize(async () => {
       const current = await this.read();
       const existing = current.mcpServers?.[serverId];
-      if (!existing) throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
+      if (!existing) throw new Error(`${name} is not installed. Install it from the Marketplace first.`);
       await this.write({ ...current, mcpServers: { ...current.mcpServers, [serverId]: { ...existing, enabled } } });
-      if (!enabled) await this.mcpHost.revoke(serverId, "disabled");
+      if (!enabled && !local) await this.mcpHost.revoke(serverId, "disabled");
     });
     this.emitStateChanged("mcp-servers-changed");
     return this.listMcpServers();
@@ -2593,18 +3437,95 @@ export class AppStateStore {
     }
   }
 
+  listSophosTargets(organizationId: string, search: string) {
+    return this.localResetGatedWork(async () => {
+      const state = await this.read();
+      const record = organizationForTenant(state.organizations ?? [], state.activeTenantId)?.connections.sophos;
+      if (!record) throw new Error("Connect Sophos Central for this organization in Connections.");
+      this.sophos.requireBinding(state, organizationId, record.connectionId);
+      return this.sophos.check(organizationId, record.connectionId, async () => {
+        const { api } = await this.sophos.binding(state, organizationId);
+        return listSophosTargets(api, record, search);
+      });
+    });
+  }
+
+  prepareSophosChange(input: PrepareSophosChangeInput) {
+    return this.localResetGatedWork(async () => {
+      const state = await this.read();
+      const tenantId = state.activeTenantId;
+      if (!tenantId) throw new OrganizationBoundaryError("Select the organization before preparing a Sophos Central change.");
+      const record = organizationForTenant(state.organizations ?? [], tenantId)?.connections.sophos;
+      if (!record) throw new Error("Connect Sophos Central for this organization in Connections.");
+      this.sophos.requireBinding(state, input.organizationId, record.connectionId);
+      const plan = await this.sophos.check(input.organizationId, record.connectionId, async () => {
+        const { api } = await this.sophos.binding(state, input.organizationId);
+        return prepareSophosPlan(api, record, input);
+      });
+      return this.runService.startSophosChangeRun(tenantId, {
+        organizationId: input.organizationId,
+        connectionId: record.connectionId,
+        host: record.host,
+        kind: input.kind,
+        ...(input.kind !== "scan" && typeof input.comment === "string" ? { comment: input.comment.trim() } : {}),
+      }, plan, (current) => this.sophos.requireBinding(current, input.organizationId, record.connectionId));
+    });
+  }
+
+  private applySophosAction(run: RunRecord, action: import("@openadminos/agent-sdk").WriteAction, signal: AbortSignal) {
+    return this.localResetGatedWork(async () => {
+      signal.throwIfAborted();
+      const plan = run.sophos;
+      const state = await this.read();
+      if (!plan || run.tenantId !== state.activeTenantId || action.kind !== "sophos-write" || !isSophosId(action.id)) {
+        throw new Error("Open the plan in its organization and prepare the Sophos Central change again.");
+      }
+      if (plan.kind !== "isolate" && plan.kind !== "release" && plan.kind !== "scan") {
+        throw new Error("Prepare a new Sophos Central plan in Connections.");
+      }
+      const { api, record } = await this.sophos.binding(state, plan.organizationId);
+      if (record.connectionId !== plan.connectionId || record.host !== plan.host) {
+        throw new Error("The Sophos Central connection changed. Prepare the plan again in Connections.");
+      }
+      const before = action.metadata?.before as { isolation?: unknown } | undefined;
+      await this.sophos.check(plan.organizationId, record.connectionId, async () => {
+        await recheckSophosTarget(api, record, plan.kind, action.id, before?.isolation, signal);
+        await this.serialize(async () => this.sophos.requireBinding(await this.read(), plan.organizationId, record.connectionId));
+        signal.throwIfAborted();
+        const result = await api.change(record, plan.kind, [action.id], plan.comment, signal);
+        verifySophosAcceptance(result, plan.kind, action.id);
+      }, false);
+    });
+  }
+
+  connectSophos(input: ConnectSophosInput) {
+    return this.localResetGatedWork(() => this.sophos.connect(input));
+  }
+
+  testSophos(organizationId: string) {
+    return this.localResetGatedWork(() => this.sophos.test(organizationId));
+  }
+
+  disconnectSophos(organizationId: string) {
+    return this.localResetGatedWork(() => this.sophos.disconnect(organizationId));
+  }
+
   async connectSplashtop(input: ConnectSplashtopInput): Promise<SplashtopConnectionSummary> {
-    this.requireActiveOrganization(await this.read(), input.organizationId);
-    return this.splashtop.connect(input);
+    return this.localResetGatedWork(async () => {
+      this.requireActiveOrganization(await this.read(), input.organizationId);
+      return this.splashtop.connect(input);
+    });
   }
 
   async testSplashtop(organizationId: string): Promise<SplashtopConnectionSummary> {
-    return this.splashtop.test(organizationId);
+    return this.localResetGatedWork(() => this.splashtop.test(organizationId));
   }
 
   async rotateSplashtopToken(input: RotateSplashtopTokenInput): Promise<SplashtopConnectionSummary> {
-    this.requireActiveOrganization(await this.read(), input.organizationId);
-    return this.splashtop.rotate(input);
+    return this.localResetGatedWork(async () => {
+      this.requireActiveOrganization(await this.read(), input.organizationId);
+      return this.splashtop.rotate(input);
+    });
   }
 
   /**
@@ -2613,9 +3534,14 @@ export class AppStateStore {
    * runs, no new apply can pick up the token.
    */
   async disconnectSplashtop(organizationId: string): Promise<void> {
+    return this.localResetGatedWork(() => this.disconnectSplashtopNow(organizationId));
+  }
+
+  private async disconnectSplashtopNow(organizationId: string): Promise<void> {
     this.splashtopDisconnecting.set(organizationId, (this.splashtopDisconnecting.get(organizationId) ?? 0) + 1);
     try {
-      await this.runService.stopSplashtopApplies(
+      await this.runService.stopVendorApplies(
+        "splashtop-change",
         organizationId,
         "Splashtop was disconnected while this plan applied. Nothing more was sent.",
       );
@@ -2640,6 +3566,8 @@ export class AppStateStore {
    * it at the typed confirmation gate. Nothing is applied here.
    */
   async prepareSplashtopChange(input: PrepareSplashtopChangeInput): Promise<RunRecord> {
+    // Before any Splashtop read, and again before the plan is saved.
+    if (this.localResetStarted) throw new LocalResetInProgressError();
     const persisted = await this.read();
     this.requireActiveOrganization(persisted, input.organizationId);
     const request = validateSplashtopChangeRequest(input);
@@ -2650,6 +3578,7 @@ export class AppStateStore {
       { api: binding.api, teamId: binding.record.teamId, teamLabel: SplashtopService.teamLabel(binding) },
       request,
     );
+    if (this.localResetStarted) throw new LocalResetInProgressError();
     return this.runService.startSplashtopChangeRun({
       tenantId,
       organizationId: binding.organization.id,
@@ -2710,6 +3639,25 @@ export class AppStateStore {
    * that holds this tenant. Every call checks again that the connection
    * and its token are the ones the answer started with.
    */
+  private async sophosChatContext(tenant: TenantRecord): Promise<SophosChatContext | undefined> {
+    const state = await this.read();
+    const organization = organizationForTenant(state.organizations ?? [], tenant.id);
+    const started = organization?.connections.sophos;
+    if (!organization || !started || !isSophosRegionHost(started.host) || state.activeTenantId !== tenant.id) return undefined;
+    return {
+      host: started.host,
+      read: async (tool, params, signal) => this.localResetGatedWork(async () => {
+        const currentState = await this.read();
+        this.sophos.requireBinding(currentState, organization.id, started.connectionId);
+        return this.sophos.check(organization.id, started.connectionId, async () => {
+          const current = await this.sophos.binding(currentState, organization.id);
+          signal?.throwIfAborted();
+          return readSophos(current.api, current.record, tool, params, signal);
+        });
+      }),
+    };
+  }
+
   private async splashtopChatContext(tenant: TenantRecord): Promise<SplashtopChatContext | undefined> {
     const started = await this.splashtop.bindingForTenant(await this.read(), tenant.id);
     if (!started) return undefined;
@@ -2776,78 +3724,6 @@ export class AppStateStore {
     };
   }
 
-  private async buildUsageTelemetry(): Promise<{
-    payload: UsageTelemetryPayload;
-    enabled: boolean;
-  }> {
-    const persisted = await this.read();
-    const providers = await this.listProviders();
-    const activeProvider = providers.find(
-      (provider) => provider.id === persisted.activeProviderId,
-    );
-    const retrievalStatus = await this.getRetrievalStatus();
-    const installId = persisted.installId ?? "anonymous";
-    const payload = buildUsageTelemetryPayload({
-      installId,
-      appVersion: this.appVersion,
-      platform: process.platform,
-      arch: process.arch,
-      providerIsLocal: activeProvider?.isLocal === true,
-      tenantCount: persisted.tenants.length,
-      installedAgentCount: persisted.installedAgents.length,
-      runCount: persisted.runs.length,
-      retrievalIndexInstalled: retrievalStatus.available,
-    });
-    return { payload, enabled: persisted.usageTelemetryEnabled === true };
-  }
-
-  /** The exact JSON the Privacy preview shows and a ping would send. */
-  async getUsageTelemetryPreview(): Promise<{
-    enabled: boolean;
-    endpointConfigured: boolean;
-    payload: UsageTelemetryPayload;
-  }> {
-    const { payload, enabled } = await this.buildUsageTelemetry();
-    return {
-      enabled,
-      endpointConfigured: this.usageTelemetryUrl.length > 0,
-      payload,
-    };
-  }
-
-  async setUsageTelemetryEnabled(enabled: boolean): Promise<AppState> {
-    await this.serialize(async () => {
-      const current = await this.read();
-      await this.write({ ...current, usageTelemetryEnabled: enabled });
-    });
-    if (enabled) void this.sendUsageTelemetry();
-    return this.getAppState();
-  }
-
-  /**
-   * Send one usage ping. No-op unless the user enabled telemetry AND a
-   * collector endpoint is configured. Errors are swallowed; telemetry
-   * must never affect the app.
-   */
-  async sendUsageTelemetry(): Promise<{ sent: boolean }> {
-    const { payload, enabled } = await this.buildUsageTelemetry();
-    if (!enabled || this.usageTelemetryUrl.length === 0) {
-      return { sent: false };
-    }
-    try {
-      await fetch(`${this.usageTelemetryUrl.replace(/\/$/, "")}/api/usage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(5_000),
-      });
-      return { sent: true };
-    } catch (error) {
-      console.debug("[telemetry] usage ping failed:", error);
-      return { sent: false };
-    }
-  }
-
   private retrievalIndex(): RetrievalIndex | undefined {
     if (!this.userDataPath) return undefined;
     if (!this.retrievalIndexInstance) {
@@ -2858,22 +3734,32 @@ export class AppStateStore {
     return this.retrievalIndexInstance;
   }
 
+  /** Index status plus the embedding model's state: what Settings shows, so no reply drops a warning. */
+  async getRetrievalStatusWithEmbedding(): Promise<RetrievalStatus> {
+    const status = await this.getRetrievalStatus();
+    const embedding = await embeddingModelState().catch((error: unknown) => ({
+      ollamaReachable: undefined,
+      installed: false,
+      error: `Could not check the embedding endpoint (${error instanceof Error ? error.message : String(error)}). Check the local Ollama address, then refresh.`,
+    }));
+    const pullError = (await this.read()).embeddingModelPullError;
+    const error = embedding.error ?? (embedding.ollamaReachable && !embedding.installed ? pullError : undefined);
+    return {
+      ...status,
+      ...(embedding.ollamaReachable === undefined ? {} : { ollamaReachable: embedding.ollamaReachable }),
+      embeddingModelInstalled: embedding.installed,
+      ...(error ? { embeddingModelError: error } : {}),
+    };
+  }
+
   /** Status plus, when known, a newer published index version. */
   async getRetrievalStatusWithUpdates(): Promise<RetrievalStatus> {
-    const status = await this.getRetrievalStatus();
-    const embedding = await embeddingModelState();
-    const pullError = (await this.read()).embeddingModelPullError;
-    const withEmbedding: RetrievalStatus = {
-      ...status,
-      ollamaReachable: embedding.ollamaReachable,
-      embeddingModelInstalled: embedding.installed,
-      ...(pullError && !embedding.installed ? { embeddingModelError: pullError } : {}),
-    };
-    if (!withEmbedding.available) return withEmbedding;
-    const manifest = await fetchIndexManifest();
-    return manifest && manifest.version !== withEmbedding.version
-      ? { ...withEmbedding, updateAvailable: manifest.version }
-      : withEmbedding;
+    const status = await this.getRetrievalStatusWithEmbedding();
+    if (!status.available || !await this.mayAutoInstallRetrieval()) return status;
+    const manifest = await fetchIndexManifest({ signal: AbortSignal.timeout(10_000) });
+    return manifest && manifest.version !== status.version
+      ? { ...status, updateAvailable: manifest.version }
+      : status;
   }
 
   async getRetrievalStatus(): Promise<RetrievalStatus> {
@@ -2903,16 +3789,51 @@ export class AppStateStore {
   ): Promise<Array<{ file: string; title?: string; text: string; score: number }>> {
     const index = this.retrievalIndex();
     if (!index || !index.status().available) return [];
-    const endpoint =
-      process.env.OPENADMINOS_EMBEDDING_ENDPOINT ?? "http://127.0.0.1:11434";
-    return index.retrieve(query, ollamaEmbedQuery(endpoint), { k: 12 });
+    // The same endpoint Settings checks, so its state and Chat's searches agree.
+    return index.retrieve(query, ollamaEmbedQuery(embeddingEndpoint()), { k: 12 });
   }
 
   /** Install an index from a local folder or a URL, then reload it. */
   async installRetrievalIndex(input: {
     sourceDir?: string;
     baseUrl?: string;
-  }): Promise<RetrievalStatus> {
+  }, cancellation?: AbortSignal): Promise<RetrievalStatus> {
+    // Refused once a reset has started, but not counted: a download of a few
+    // hundred megabytes must not hold a reset back. The commit aborts it, and
+    // the sealed data folder refuses whatever it would still write.
+    if (this.localResetStarted) {
+      throw new LocalResetInProgressError("OpenAdminOS is resetting and restarts in a moment. Nothing was changed.");
+    }
+    if (!cancellation) this.automaticIndexDownload?.abort(new Error("A manual index installation was requested."));
+    const controller = new AbortController();
+    this.indexDownloads.add(controller);
+    const signals = [controller.signal, AbortSignal.timeout(INDEX_DOWNLOAD_TIMEOUT_MS)];
+    if (cancellation) signals.push(cancellation);
+    const signal = AbortSignal.any(signals);
+    // All installations share the same staging directory.
+    const install = this.indexInstallTail.then(() => {
+      signal.throwIfAborted();
+      return this.installRetrievalIndexNow(input, signal);
+    });
+    this.indexInstallTail = install.then(() => undefined, () => undefined);
+    try {
+      return await install;
+    } finally {
+      this.indexDownloads.delete(controller);
+    }
+  }
+
+  /** Documentation index downloads under way, so the reset commit can stop them. */
+  private readonly indexDownloads = new Set<AbortController>();
+  private indexInstallTail = Promise.resolve();
+
+  private async installRetrievalIndexNow(
+    input: {
+      sourceDir?: string;
+      baseUrl?: string;
+    },
+    signal: AbortSignal,
+  ): Promise<RetrievalStatus> {
     if (!this.userDataPath) {
       throw new Error("Installing a documentation index needs a configured userData directory.");
     }
@@ -2925,6 +3846,7 @@ export class AppStateStore {
       await downloadIndex({
         baseUrl: input.baseUrl ?? DEFAULT_INDEX_BASE_URL,
         targetDir,
+        signal,
       });
     }
     this.retrievalIndexInstance?.reset();
@@ -2941,12 +3863,27 @@ export class AppStateStore {
     await this.serialize(async () => {
       const current = await this.read();
       await this.write({ ...current, retrievalAutoInstall: enabled });
+      if (!enabled) this.cancelAutomaticRetrievalDownloads();
     });
     if (enabled) {
       void this.autoInstallRetrievalIndex();
       void this.autoInstallEmbeddingModel();
     }
     return this.getRetrievalStatus();
+  }
+
+  private async mayAutoInstallRetrieval(persisted?: PersistedState): Promise<boolean> {
+    const current = persisted ?? await this.read();
+    return current.retrievalAutoInstall !== false &&
+      this.privacySettingEnabled("automaticNetworkRequests", current.automaticNetworkRequestsEnabled);
+  }
+
+  private automaticIndexDownload?: AbortController;
+
+  private cancelAutomaticRetrievalDownloads(): void {
+    const reason = new Error("Automatic documentation installation was turned off.");
+    this.automaticIndexDownload?.abort(reason);
+    this.embeddingDownload?.abort(reason);
   }
 
   /**
@@ -2960,20 +3897,26 @@ export class AppStateStore {
    * error dialog. Settings shows the resulting state either way.
    */
   async autoInstallRetrievalIndex(): Promise<void> {
+    if (!this.userDataPath || this.automaticIndexDownload || this.localResetStarted) return;
+    const controller = new AbortController();
+    this.automaticIndexDownload = controller;
+    const { signal } = controller;
     try {
-      if (!this.userDataPath) return;
       const persisted = await this.read();
-      if (persisted.retrievalAutoInstall === false) return;
+      if (!await this.mayAutoInstallRetrieval(persisted)) return;
+      signal.throwIfAborted();
 
       // Grounding cannot work without the local Ollama to embed
       // questions, so a machine without it would download 264 MB it can
       // never use. Skip quietly; a later launch after Ollama appears
       // fetches the index and the model together. Not counted as an
       // attempt, so no daily backoff applies to this case.
-      const embedding = await embeddingModelState();
-      if (!embedding.ollamaReachable) {
+      const embedding = await embeddingModelState(undefined, undefined, undefined, signal);
+      signal.throwIfAborted();
+      if (!embedding.ollamaReachable || embedding.error) {
         console.info(
-          "[retrieval] automatic index install skipped: Ollama is not reachable, so grounding could not use the index yet.",
+          "[retrieval] automatic index install skipped:",
+          embedding.error ?? "Ollama is not reachable, so grounding could not use the index yet.",
         );
         return;
       }
@@ -2983,7 +3926,11 @@ export class AppStateStore {
       // not yet published) means fall back to installing the pinned
       // release when nothing is installed at all.
       const status = await this.getRetrievalStatus();
-      const manifest = await fetchIndexManifest();
+      signal.throwIfAborted();
+      const manifest = await fetchIndexManifest({
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      });
+      signal.throwIfAborted();
       if (status.available) {
         if (!manifest || manifest.version === status.version) return;
       }
@@ -2993,17 +3940,19 @@ export class AppStateStore {
         const age = Date.now() - new Date(lastAttempt).getTime();
         if (Number.isFinite(age) && age < 24 * 60 * 60 * 1000) return;
       }
-      await this.serialize(async () => {
-        const current = await this.read();
-        await this.write({
-          ...current,
-          retrievalAutoInstallAttemptedAt: new Date().toISOString(),
-        });
-      });
-
-      await this.installRetrievalIndex(
-        manifest ? { baseUrl: manifest.baseUrl } : {},
-      );
+      const attemptedAt = new Date().toISOString();
+      try {
+        await this.installRetrievalIndex(manifest ? { baseUrl: manifest.baseUrl } : {}, signal);
+      } finally {
+        if (!signal.aborted) {
+          await this.serialize(async () => {
+            const current = await this.read();
+            if (!signal.aborted) {
+              await this.write({ ...current, retrievalAutoInstallAttemptedAt: attemptedAt });
+            }
+          });
+        }
+      }
       this.emitStateChanged("retrieval-index-installed");
     } catch (error) {
       // Never user-facing: a missing release, an offline machine or a
@@ -3013,61 +3962,86 @@ export class AppStateStore {
         "[retrieval] automatic index install skipped:",
         error instanceof Error ? error.message : error,
       );
+    } finally {
+      this.automaticIndexDownload = undefined;
     }
+  }
+
+  private embeddingDownload?: AbortController;
+  private embeddingDownloadsStopped = false;
+
+  /** Stops the app's embedding model pull and prevents new ones before exit. */
+  stopEmbeddingModelDownload(): void {
+    this.embeddingDownloadsStopped = true;
+    this.embeddingDownload?.abort(new Error("OpenAdminOS is closing."));
   }
 
   /**
    * Pull the embedding model in the background when Ollama is running
    * and the model is missing. Same contract as the index install: never
    * blocks, never dialogs, honours the same auto-install switch, and a
-   * failed pull is retried at most once a day. An unreachable Ollama is
+   * failed pull is retried at most once a day. An unreachable or stalled Ollama is
    * not counted as an attempt, so starting Ollama later gets the model
    * on the next launch rather than a day later.
    */
   async autoInstallEmbeddingModel(): Promise<void> {
+    const skipped = (reason: string) => console.info("[retrieval] automatic embedding model pull skipped:", reason);
+    if (this.embeddingDownloadsStopped) return skipped("OpenAdminOS is closing.");
+    if (this.localResetStarted) return skipped("OpenAdminOS is resetting.");
+    if (this.embeddingDownload) return skipped("An embedding model check or download is already running.");
+    const controller = new AbortController();
+    this.embeddingDownload = controller;
+    const { signal } = controller;
     try {
       const persisted = await this.read();
-      if (persisted.retrievalAutoInstall === false) return;
+      signal.throwIfAborted();
+      if (!await this.mayAutoInstallRetrieval(persisted)) return skipped("Automatic installation is off.");
+      signal.throwIfAborted();
       const endpoint = embeddingEndpoint();
-      const state = await embeddingModelState(endpoint);
-      if (!state.ollamaReachable || state.installed) return;
+      const state = await embeddingModelState(endpoint, undefined, undefined, signal);
+      signal.throwIfAborted();
+      if (state.error) throw new Error(state.error);
+      if (!state.ollamaReachable) return skipped("Ollama is not reachable.");
+      if (state.installed) return skipped("The embedding model is already installed.");
 
       const lastAttempt = persisted.embeddingModelPullAttemptedAt;
       if (lastAttempt) {
         const age = Date.now() - new Date(lastAttempt).getTime();
-        if (Number.isFinite(age) && age < 24 * 60 * 60 * 1000) return;
+        if (Number.isFinite(age) && age < 24 * 60 * 60 * 1000) return skipped("A download was attempted in the last 24 hours.");
       }
-      await this.serialize(async () => {
-        const current = await this.read();
-        await this.write({
-          ...current,
-          embeddingModelPullAttemptedAt: new Date().toISOString(),
-        });
-      });
-
+      // Record only settled attempts so quitting during a pull doesn't delay the next launch.
+      const attemptedAt = new Date().toISOString();
       try {
-        await pullEmbeddingModel(endpoint);
+        await pullEmbeddingModel(endpoint, undefined, undefined, signal);
       } catch (error) {
+        signal.throwIfAborted();
         // Not silent: Settings shows why, naming the registry and the proxy Ollama uses.
-        const message =
+        // A stall of the local Ollama is not a registry failure; its own message names the recovery.
+        const message = error instanceof EmbeddingPullStalledError ? error.message :
           (await describeNetworkFailure({ what: "The local index model download", url: "https://registry.ollama.ai/", error, path: "ollama" })) ??
           (error instanceof Error ? error.message : String(error));
+        // Like an unreachable Ollama, a stalled one is not the day's attempt, so the next launch tries again.
+        const stalled = error instanceof EmbeddingPullStalledError;
         await this.serialize(async () => {
-          await this.write({ ...(await this.read()), embeddingModelPullError: message });
+          const { embeddingModelPullAttemptedAt: _previous, ...current } = await this.read();
+          signal.throwIfAborted();
+          await this.write({ ...current, ...(stalled ? {} : { embeddingModelPullAttemptedAt: attemptedAt }), embeddingModelPullError: message });
         });
+        signal.throwIfAborted();
         this.emitStateChanged("retrieval-embedding-failed");
         throw error;
       }
       await this.serialize(async () => {
         const { embeddingModelPullError: _cleared, ...rest } = await this.read();
-        await this.write(rest);
+        signal.throwIfAborted();
+        await this.write({ ...rest, embeddingModelPullAttemptedAt: attemptedAt });
       });
+      signal.throwIfAborted();
       this.emitStateChanged("retrieval-embedding-installed");
     } catch (error) {
-      console.info(
-        "[retrieval] automatic embedding model pull skipped:",
-        error instanceof Error ? error.message : error,
-      );
+      skipped(error instanceof Error ? error.message : String(error));
+    } finally {
+      this.embeddingDownload = undefined;
     }
   }
 
@@ -3075,7 +4049,7 @@ export class AppStateStore {
     // Rebuilding/downloading the index is host infrastructure; here we
     // drop the cache so a freshly installed index is picked up.
     this.retrievalIndexInstance?.reset();
-    return this.getRetrievalStatus();
+    return this.getRetrievalStatusWithEmbedding();
   }
 
   private emptyAzureOpenAIConfig(): AzureOpenAIProviderConfig {
@@ -3148,17 +4122,42 @@ export class AppStateStore {
    *
    * Safe to call multiple times (e.g., on manual refresh).
    */
-  async initRegistry(): Promise<{ error: string | null; fromCache: boolean; cachedAt: string | null }> {
+  async initRegistry(trigger: "manual" | "automatic" = "manual"): Promise<{ error: string | null; fromCache: boolean; cachedAt: string | null }> {
+    return this.localResetGatedWork(async () => {
+      if (trigger === "manual") return this.initRegistryNow();
+      const controller = new AbortController();
+      this.automaticRegistryRefreshes.add(controller);
+      try {
+        return await this.initRegistryNow(controller.signal);
+      } finally {
+        this.automaticRegistryRefreshes.delete(controller);
+      }
+    });
+  }
+
+  private async initRegistryNow(signal?: AbortSignal): Promise<{ error: string | null; fromCache: boolean; cachedAt: string | null }> {
     if (!this.userDataPath) {
       // No userData path, fall back to filesystem only (tests / legacy ctor).
       return { error: null, fromCache: false, cachedAt: null };
     }
-    const persisted = await this.read().catch(() => defaultState);
+    const persisted = await this.read();
     const registrySource = persisted.registrySource ?? DEFAULT_REGISTRY_SOURCE;
+    if (signal && (signal.aborted ||
+        !this.privacySettingEnabled("automaticNetworkRequests", persisted.automaticNetworkRequestsEnabled))) {
+      if (!this.registryCacheEntries) {
+        const cached = readCachedRegistry(this.userDataPath, registrySource);
+        if (cached.fromCache) {
+          this.registryCacheEntries = cached.entries.map((entry) => entryToRegistrySummary(entry, this.appVersion));
+        }
+      }
+      return { error: null, fromCache: true, cachedAt: null };
+    }
     const result = await refreshRegistry(this.userDataPath, registrySource, {
       allowDevSource: this.allowDevRegistrySource,
+      ...(signal ? { signal } : {}),
       ...(this.resolveProxy ? { resolveProxy: this.resolveProxy } : {}),
     });
+    if (signal?.aborted) return { error: null, fromCache: true, cachedAt: null };
 
     const bothSourcesFailed = result.error !== null && !result.fromCache;
     if (bothSourcesFailed) {
@@ -3198,17 +4197,46 @@ export class AppStateStore {
     return this.initRegistry();
   }
 
+  private privacySettingEnabled(
+    key: "automaticNetworkRequests" | "registryInstallCounts",
+    preference: boolean | undefined,
+  ): boolean {
+    const value = this.managedPolicy?.values[key];
+    if (this.managedPolicy?.locked.includes(key)) return value !== "off";
+    return preference ?? (value !== "off");
+  }
+
+  private assertPrivacySettingUnlocked(key: "automaticNetworkRequests" | "registryInstallCounts", label: string): void {
+    if (this.managedPolicy?.locked.includes(key)) {
+      throw new ManagedPolicyError(`${label} is set by your IT department.`);
+    }
+  }
+
+  async getAutomaticNetworkRequestsEnabled(): Promise<boolean> {
+    return this.privacySettingEnabled("automaticNetworkRequests", (await this.read()).automaticNetworkRequestsEnabled);
+  }
+
+  async setAutomaticNetworkRequestsEnabled(enabled: boolean): Promise<void> {
+    await this.serialize(async () => {
+      this.assertPrivacySettingUnlocked("automaticNetworkRequests", "Automatic network requests");
+      const current = await this.read();
+      await this.write({ ...current, automaticNetworkRequestsEnabled: enabled });
+      if (!enabled) {
+        this.cancelAutomaticRetrievalDownloads();
+        for (const controller of this.automaticRegistryRefreshes) controller.abort();
+      }
+    });
+    if (enabled) {
+      void this.autoInstallRetrievalIndex();
+      void this.autoInstallEmbeddingModel();
+    }
+  }
+
   async setRegistryInstallCountsEnabled(enabled: boolean): Promise<AppState> {
     await this.serialize(async () => {
+      this.assertPrivacySettingUnlocked("registryInstallCounts", "Registry install counts");
       const current = await this.read();
-      const next: PersistedState = {
-        ...current,
-        registryInstallCountsEnabled: enabled,
-      };
-      if (!enabled) {
-        delete next.installId;
-      }
-      await this.write(next);
+      await this.write({ ...current, registryInstallCountsEnabled: enabled });
     });
     return this.getAppState();
   }
@@ -3493,6 +4521,7 @@ export class AppStateStore {
           this.tenantLifecycle.phase(tenantId) === "open",
       });
       await this.write({ ...persisted, gateway });
+      this.pruneGatewayRedactionMaps(gateway);
       return gateway;
     });
     this.emitStateChanged("gateway-config-changed");
@@ -3697,7 +4726,10 @@ export class AppStateStore {
     const pendingScan = (await this.read()).firstRunScan === "pending";
     // listProviders serves the scan's results or "not checked" while pending.
     const providers = await this.listProviders();
-    const persisted = pendingScan ? await this.read() : await this.autoSelectLocalProvider(await this.read(), providers);
+    const selected = pendingScan ? await this.read() : await this.autoSelectLocalProvider(await this.read(), providers);
+    const persisted = selected.installedAgents.some((agent) => agent.schedule && !agent.schedule.modelDestination)
+      ? await this.migrateScheduleDestinations(providers)
+      : selected;
     const activeProvider =
       providers.find((provider) => provider.id === persisted.activeProviderId) ??
       providers[0];
@@ -3728,8 +4760,12 @@ export class AppStateStore {
       listedInvalid,
     );
 
+    const automaticNetworkRequestsEnabled = this.privacySettingEnabled(
+      "automaticNetworkRequests", persisted.automaticNetworkRequestsEnabled,
+    );
     const state: AppState = {
       activeProviderId: activeProvider?.id ?? "ollama",
+      redaction: this.redactionSettings(persisted, [persisted.activeTenantId]),
       appVersion: this.appVersion,
       providers,
       registryAgents,
@@ -3747,11 +4783,12 @@ export class AppStateStore {
       lastRegistryRefresh: this.lastRegistryRefresh,
       registryRefreshError: this.registryRefreshError,
       registrySource: persisted.registrySource ?? DEFAULT_REGISTRY_SOURCE,
-      registryInstallCountsEnabled: persisted.registryInstallCountsEnabled !== false,
-      usageTelemetryEnabled: persisted.usageTelemetryEnabled === true,
+      automaticNetworkRequestsEnabled,
+      registryInstallCountsEnabled: this.privacySettingEnabled("registryInstallCounts", persisted.registryInstallCountsEnabled),
       schedulerStatus: this.deriveSchedulerStatus(persisted),
       office: this.officeService.state(),
       mcpServers: this.mcpServerSummaries(persisted),
+      sophosConnections: this.sophos.summaries(persisted),
       splashtopConnections: this.splashtop.summaries(persisted),
       chatToolUse: chatToolUseStatus({
         mode: this.intelligenceStore?.getChatInvestigationSettings().mode ?? "auto",
@@ -3760,6 +4797,10 @@ export class AppStateStore {
         ...(activeModel ? { model: activeModel } : {}),
       }),
     };
+    const portal = this.permittedPortal(persisted, persisted.activeTenantId);
+    state.deviceControlToolsOffered = Boolean(state.chatToolUse?.available &&
+      (this.permittedDesktop(persisted) ||
+        (portal && (this.deviceControlCapture || VERIFIED_DEVICE_CONTROL_PLATFORMS.includes(portal.entry.id)))));
     if (persisted.activeModelByProviderId) {
       state.activeModelByProviderId = persisted.activeModelByProviderId;
     }
@@ -3792,6 +4833,7 @@ export class AppStateStore {
     }
     if (persisted.firstRunScan === "pending") state.firstRunScanPending = true;
     if (persisted.firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStepPending = true;
+    if (persisted.firstRunCheckpoint) state.firstRunCheckpoint = persisted.firstRunCheckpoint;
     if (persisted.sampleDataRemovedNotice === true) state.sampleDataRemoved = true;
     const autoSelection = persisted.providerAutoSelection;
     if (
@@ -3831,15 +4873,19 @@ export class AppStateStore {
     }
     // HTTP cache populated: use it as base and overlay user-authored agents.
     const dir = this.userAgentsDir;
-    const listing = dir
-      ? listAllRegistryAgentsWithIssues(dir)
-      : { agents: [], invalid: [] };
+    const listing = listAllRegistryAgentsWithIssues(dir);
     const userAgents = dir
       ? listing.agents.filter((a) => a.registryPath?.startsWith(dir))
       : [];
+    const bundledCounts = new Map(listing.agents.map((agent) => [agent.slug, agent.installs]));
     const bySlug = new Map<string, RegistryAgentSummary>();
-    for (const a of this.registryCacheEntries) bySlug.set(a.slug, a);
-    for (const a of userAgents) bySlug.set(a.slug, withAgentCompatibility(a, this.appVersion));
+    for (const agent of this.registryCacheEntries) {
+      const installs = bundledCounts.get(agent.slug);
+      bySlug.set(agent.slug, installs !== undefined && isPublicRegistryManifest(agent)
+        ? { ...agent, installs }
+        : agent);
+    }
+    for (const agent of userAgents) bySlug.set(agent.slug, withAgentCompatibility(agent, this.appVersion));
     return {
       agents: [...bySlug.values()].sort((l, r) => l.name.localeCompare(r.name)),
       invalid: listing.invalid.filter((entry) => entry.source === "user"),
@@ -3866,6 +4912,7 @@ export class AppStateStore {
       return {
         ...preview,
         isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+        settingsPrecheck: await this.hasSettingsPrecheck(registryAgent, preview),
       };
     }
     // Fall back to an installed agent for the rare case where it's no
@@ -3880,7 +4927,14 @@ export class AppStateStore {
     return {
       ...preview,
       isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+      settingsPrecheck: await this.hasSettingsPrecheck(installed, preview),
     };
+  }
+
+  private async hasSettingsPrecheck(agent: AgentSummary | RegistryAgentSummary, preview: AgentManifestPreview) {
+    if (preview.manifest.execution?.kind !== "script" || preview.manifest.descriptor.mode !== "write") return false;
+    const module = await loadAgentModule(agent).catch(() => undefined);
+    return module?.mode === "write" && !!module.precheckSettings;
   }
 
   async listAgents(): Promise<AgentSummary[]> {
@@ -4116,6 +5170,12 @@ export class AppStateStore {
 
   /** The first-launch scan's checks, built on `checkProviderEntry`. */
   private async modelScanChecks(found: Map<ProviderId, ProviderSummary>): Promise<ModelScanCheck[]> {
+    const offer = (summary: ProviderSummary): ProviderSummary => {
+      // Keep the raw check for provider listing. Apply policy before offering a signed-in CLI.
+      // Copilot's installation-only result cannot establish whether its model is allowed by the account.
+      if (summary.isLocal || summary.cli?.state !== "ready") return summary;
+      return applyManagedPolicyToProviders([summary], this.managedPolicy)[0] ?? summary;
+    };
     return buildModelScanChecks({
       // The scan checks and offers only providers the IT policy file allows.
       catalog: providerCatalog.filter((provider) => managedProviderAllowed(this.managedPolicy, provider.id)),
@@ -4125,7 +5185,7 @@ export class AppStateStore {
           const listed = (await this.providerListFactory()).find((provider) => provider.id === providerId);
           if (!listed) throw new Error(`${providerId} is not listed.`);
           found.set(providerId, listed);
-          return listed;
+          return offer(listed);
         }
         const entry = providerCatalog.find((provider) => provider.id === providerId)!;
         // Azure OpenAI's check reads the saved configuration and its key from
@@ -4137,7 +5197,7 @@ export class AppStateStore {
           azure: async () => checkAzureOpenAI(entry, await this.getAzureOpenAIConfig()),
         });
         found.set(providerId, summary);
-        return summary;
+        return offer(summary);
       },
     });
   }
@@ -4397,6 +5457,25 @@ export class AppStateStore {
     return this.getAppState();
   }
 
+  async saveFirstRunCheckpoint(value: unknown): Promise<AppState> {
+    const checkpoint = parseFirstRunCheckpoint(value);
+    if (value !== null && !checkpoint) throw new Error("The first run checkpoint is invalid.");
+    await this.serialize(async () => {
+      const current = await this.read();
+      const next = { ...current };
+      delete next.firstRunCheckpoint;
+      if (checkpoint) {
+        next.firstRunCheckpoint = checkpoint;
+        if (next.firstRunScan === "pending") this.scanResultsServed = true;
+        delete next.firstRunScan;
+        delete next.firstRunMicrosoftStep;
+      }
+      await this.write(next);
+    });
+    this.emitStateChanged("first-run-checkpoint-changed");
+    return this.getAppState();
+  }
+
   async testProvider(
     providerId: ProviderId,
     model?: string,
@@ -4481,7 +5560,9 @@ export class AppStateStore {
         system:
           "Connectivity smoke test. Reply with exactly: OPENADMINOS_PROVIDER_OK",
         prompt: "Reply with exactly: OPENADMINOS_PROVIDER_OK",
-        maxTokens: 24,
+        // Room for models that always reason first (gpt-oss at low effort
+        // uses about 20 tokens here) to also write the reply.
+        maxTokens: 64,
       });
       const normalized = completion.text.trim();
       const ok = normalized.includes("OPENADMINOS_PROVIDER_OK");
@@ -4605,6 +5686,31 @@ export class AppStateStore {
     return this.chatService.getMultiTenantAgentBatch(id);
   }
 
+  async browseGraphCache(input: import("@openadminos/agent-sdk").GraphCachePageRequest) {
+    return this.serialize(async () => {
+      await this.assertCacheBrowserTenant(input.tenantId);
+      return this.requireIntelligenceStore().browseGraphCache(input);
+    });
+  }
+
+  async readGraphCacheRow(input: import("@openadminos/agent-sdk").GraphCacheDetailRequest) {
+    return this.serialize(async () => {
+      await this.assertCacheBrowserTenant(input.tenantId);
+      return this.requireIntelligenceStore().readGraphCacheRow(input);
+    });
+  }
+
+  private async assertCacheBrowserTenant(tenantId: string) {
+    const persisted = await this.read();
+    if (persisted.activeTenantId !== tenantId || !persisted.tenants.some((tenant) => tenant.id === tenantId)) {
+      throw new Error("Select the connected organization before browsing its cache.");
+    }
+    if (!this.tenantLifecycle.isWritable(tenantId)) {
+      throw new Error("The organization is disconnecting or is not ready.");
+    }
+    // Rows stay browsable after a service disconnect, with a note, until the cache is cleared (decided 2026-11-24).
+  }
+
   async getGraphCacheStatus(tenantId?: string): Promise<GraphCacheStatus> {
     return this.chatService.getGraphCacheStatus(tenantId);
   }
@@ -4683,7 +5789,10 @@ export class AppStateStore {
   }
 
   async startBaselineRollback(input: StartBaselineRollbackInput): Promise<RunRecord> {
+    if (this.localResetStarted) throw new LocalResetInProgressError();
     const built = await this.driftService.buildBaselineRollbackPlan(input);
+    // A reset may have started while the plan was built.
+    if (this.localResetStarted) throw new LocalResetInProgressError();
     return this.runService.startRollbackRun({
       tenantId: built.tenantId,
       baselineId: built.baselineId,
@@ -5059,17 +6168,17 @@ export class AppStateStore {
   }
 
   async approveSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion> {
-    return this.chatService.approveSelfTrainingSuggestion(id);
+    return this.localResetGatedWork(() => this.chatService.approveSelfTrainingSuggestion(id));
   }
 
   async rejectSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion> {
-    return this.chatService.rejectSelfTrainingSuggestion(id);
+    return this.localResetGatedWork(() => this.chatService.rejectSelfTrainingSuggestion(id));
   }
 
   async resetSelfTrainingSuggestions(
     input: ResetSelfTrainingInput,
   ): Promise<SelfTrainingSuggestion[]> {
-    return this.chatService.resetSelfTrainingSuggestions(input);
+    return this.localResetGatedWork(() => this.chatService.resetSelfTrainingSuggestions(input));
   }
 
   async listWorkspaces(tenantId?: string): Promise<WorkspaceSummary[]> {
@@ -5556,6 +6665,24 @@ export class AppStateStore {
     }
   }
 
+  /** Public voice reasoning uses only the session's model and endpoint. */
+  async novaPublicModel(providerId: ProviderId, model: string | undefined, endpoint: string | undefined, isLocal: boolean, sessionId?: string): Promise<RunLlmApi> {
+    const llm = await this.buildLlm(providerId, model, { endpoint }, sessionId
+      ? { tenantIds: [], sessionKey: `nova:${sessionId}` }
+      : undefined);
+    if (!isLocal || providerId !== "ollama" || this.llmFactory) return llm;
+    return {
+      ...llm,
+      complete: async (input) => {
+        if (!model || !(await ollamaModelIsOnDevice(model, endpoint))) {
+          throw new Error("Nova could not confirm the Ollama model runs on this device.");
+        }
+        input.signal?.throwIfAborted();
+        return llm.complete(input);
+      },
+    };
+  }
+
   /** Interpret a request with the session-pinned provider, without tools or tenant records. */
   async classifyNovaCommand(text: string, context: import("../src/shared/nova-command.js").NovaCommandContext, options: Pick<import("./nova.js").NovaChatOptions, "scope" | "signal">): Promise<string> {
     const check = async () => {
@@ -5563,7 +6690,7 @@ export class AppStateStore {
       const state = await this.getAppState();
       const provider = state.providers.find(p => p.id === state.activeProviderId);
       if (state.activeTenantId !== options.scope.tenantId || state.activeProviderId !== options.scope.providerId ||
-          resolveProviderDefaultModel(provider, state.activeModelByProviderId).model !== options.scope.model || provider?.isLocal !== options.scope.isLocal)
+          resolveProviderDefaultModel(provider, state.activeModelByProviderId).model !== options.scope.model || providerForModel(provider, options.scope.model)?.isLocal !== options.scope.isLocal)
         throw new Error("Nova's tenant or provider changed. Start a new conversation.");
     };
     await check();
@@ -5575,7 +6702,10 @@ export class AppStateStore {
     while (agents.length && Buffer.byteLength(novaCommandInstructions + prompt, "utf8") > budget) { agents.pop(); prompt = encode(); }
     if (Buffer.byteLength(novaCommandInstructions + prompt, "utf8") > budget)
       throw new Error("This command exceeds the reasoning model's input budget. Repeat it as one shorter request.");
-    const llm = await this.buildLlm(options.scope.providerId, options.scope.model);
+    const llm = await this.buildLlm(options.scope.providerId, options.scope.model, undefined, {
+      tenantIds: options.scope.tenantId ? [options.scope.tenantId] : [],
+      ...(options.scope.sessionId ? { sessionKey: `nova:${options.scope.sessionId}` } : {}),
+    });
     await check();
     const result = await llm.complete({ system: novaCommandInstructions, prompt,
       maxTokens: 400, temperature: 0, signal: options.signal });
@@ -5585,6 +6715,18 @@ export class AppStateStore {
 
   /** Called only after Nova consumes a one-use, session-scoped visual approval. */
   async sendNovaConnector(input: Parameters<import("./nova-actions.js").NovaActionHost["send"]>[0]): Promise<unknown> {
+    // Once Reset OpenAdminOS has started nothing more is sent; a send under
+    // way holds the reset until it has its answer.
+    if (this.localResetStarted) throw new Error("OpenAdminOS is resetting. Nothing more was sent.");
+    this.localResetWorkInFlight += 1;
+    try {
+      return await this.sendNovaConnectorNow(input);
+    } finally {
+      this.localResetWorkInFlight -= 1;
+    }
+  }
+
+  private async sendNovaConnectorNow(input: Parameters<import("./nova-actions.js").NovaActionHost["send"]>[0]): Promise<unknown> {
     const persisted = await this.read();
     input.signal.throwIfAborted();
     if (persisted.activeTenantId !== input.tenantId) throw new Error("Tenant changed. Prepare the message again.");
@@ -5655,35 +6797,51 @@ export class AppStateStore {
   }
 
   async getWhatsAppWebStatus(): Promise<WhatsAppWebStatus> {
-    return this.whatsAppWebClient().restoreSession(1_500);
+    return this.localResetGatedWork(() => this.whatsAppWebClient().restoreSession(1_500));
   }
 
   async startWhatsAppWebLogin(): Promise<WhatsAppWebStatus> {
-    const status = await this.whatsAppWebClient().startLogin();
-    await this.persistConnectorTestStatus(
-      WHATSAPP_WEB_CONNECTOR_ID,
-      whatsappWebStatusToConnectorStatus(status),
-      status.message,
-    );
-    return status;
+    return this.localResetGatedWork(async () => {
+      const status = await this.whatsAppWebClient().startLogin();
+      await this.persistConnectorTestStatus(
+        WHATSAPP_WEB_CONNECTOR_ID,
+        whatsappWebStatusToConnectorStatus(status),
+        status.message,
+      );
+      return status;
+    });
   }
 
   async disconnectWhatsAppWeb(): Promise<WhatsAppWebStatus> {
-    const status = await this.whatsAppWebClient().disconnect();
-    await this.persistConnectorTestStatus(
-      WHATSAPP_WEB_CONNECTOR_ID,
-      whatsappWebStatusToConnectorStatus(status),
-      status.message,
-    );
-    await this.clearWhatsAppTargetsAfterDisconnect();
-    return status;
+    return this.localResetGatedWork(async () => {
+      const status = await this.whatsAppWebClient().disconnect();
+      await this.persistConnectorTestStatus(
+        WHATSAPP_WEB_CONNECTOR_ID,
+        whatsappWebStatusToConnectorStatus(status),
+        status.message,
+      );
+      await this.clearWhatsAppTargetsAfterDisconnect();
+      return status;
+    });
   }
 
   async listWhatsAppWebGroups(): Promise<WhatsAppWebGroupRef[]> {
-    return this.whatsAppWebClient().listGroups();
+    return this.localResetGatedWork(() => this.whatsAppWebClient().listGroups());
   }
 
   async sendWhatsAppWebTestMessage(to: string): Promise<WhatsAppWebSendResult> {
+    // Like every connector send: refused once a reset has started, and a
+    // send under way holds the reset until it has its answer.
+    if (this.localResetStarted) throw new Error("OpenAdminOS is resetting. Nothing was sent.");
+    this.localResetWorkInFlight += 1;
+    try {
+      return await this.sendWhatsAppWebTestMessageNow(to);
+    } finally {
+      this.localResetWorkInFlight -= 1;
+    }
+  }
+
+  private async sendWhatsAppWebTestMessageNow(to: string): Promise<WhatsAppWebSendResult> {
     const result = await this.whatsAppWebClient().sendMessage({
       to,
       text: `OpenAdminOS test notification\n\nSent ${new Date().toISOString()}.`,
@@ -5769,6 +6927,128 @@ export class AppStateStore {
     this.connectorConfigCache.set(WHATSAPP_WEB_CONNECTOR_ID, defaultConfig);
   }
 
+  private async activeSettingsTenant(tenantId: string | null) {
+    const persisted = await this.read();
+    const tenant = tenantId && persisted.activeTenantId === tenantId
+      ? persisted.tenants.find(record => record.id === tenantId) : undefined;
+    if (!tenant) throw new Error("Connect or select an organization in Connections, then try again.");
+    return tenant;
+  }
+
+  private async settingsReadGraph(tenant: TenantRecord, allowedScopes: string[]): Promise<RunGraphApi> {
+    const { createGraph } = await this.buildGraph(tenant.id, allowedScopes);
+    const graph = createGraph(() => {});
+    return {
+      ...graph,
+      listManagedDevices: async () => { throw new Error("Use a declared read for settings checks."); },
+      retireManagedDevice: async () => { throw new Error("Settings checks cannot change devices."); },
+      request: async input => {
+        await this.activeSettingsTenant(tenant.id);
+        const scopes = input.optionalScopes ?? allowedScopes;
+        if (input.method !== "GET" || !scopes.length || scopes.some(scope => !allowedScopes.includes(scope))) {
+          throw new Error("This read is outside the agent's settings permissions.");
+        }
+        const value = await graph.request({ ...input, optionalScopes: scopes });
+        await this.activeSettingsTenant(tenant.id);
+        return value;
+      },
+    };
+  }
+
+  private async installedSettingsAgent(slug: string) {
+    const agent = (await this.read()).installedAgents.find(entry => entry.slug === slug);
+    if (!agent) throw new Error("Install the agent before configuring its settings.");
+    return agent;
+  }
+
+  private async directorySetting(slug: string, field: string) {
+    const agent = await this.installedSettingsAgent(slug);
+    const preview = loadAgentManifestPreview(agent);
+    const kind = preview?.manifest.definition.settings?.find(setting => setting.id === field)?.picker;
+    const scope = kind && DIRECTORY_PICKER_SCOPES[kind];
+    if (!kind || !scope || !agent.scopes.includes(scope)) {
+      throw new Error("This agent does not declare directory read access for this setting.");
+    }
+    return { kind, scope };
+  }
+
+  async searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup> {
+    if (!tenantId) return { status: "no-tenant", message: "Connect an organization to search the directory, or paste an ID." };
+    try {
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const { kind, scope } = await this.directorySetting(slug, field);
+      if (!grantedScopeSet(tenant).has(scope)) {
+        return { status: "consent", message: "Grant read access to search the directory, or paste an ID." };
+      }
+      const graph = await this.settingsReadGraph(tenant, [scope]);
+      return { status: "ok", items: await lookupDirectory(graph, kind, query, ids) };
+    } catch (error) {
+      if (/\b403\b/.test(agentSettingError(error).message)) {
+        return { status: "consent", message: "Directory access was refused. Grant read access or ask your administrator to review your permissions." };
+      }
+      return { status: "error", message: "The directory search did not finish. Retry, check the sign-in in Connections, or paste an ID." };
+    }
+  }
+
+  async grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState> {
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const { scope } = await this.directorySetting(slug, field);
+    if (tenant.appRegistration?.kind === "custom") {
+      throw new Error(`Add ${scope} to your app registration, then choose Check again in Connections.`);
+    }
+    return this.runTenantCheck(tenant, "access", async operation => {
+      try {
+        const result = await this.tenantCheckSignIn(operation, tenant, toResourceScopes([scope]));
+        assertSignedInAccount(result, connectedAccountOf(tenant));
+        const grants = grantsFromTokenScopes(result.scopes);
+        await this.saveCheckGrants(operation, entry => mergeGrantedScopes(entry, grants));
+        operation.grants = "added";
+        return this.getAppState();
+      } catch (error) {
+        throw await this.signInFailure(error, tenant.appRegistration);
+      }
+    });
+  }
+
+  async precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null> {
+    try {
+      const agent = await this.installedSettingsAgent(slug);
+      const module = await loadAgentModule(agent);
+      if (module.mode !== "write" || !module.precheckSettings) return null;
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const services = missingServicesForAgent(tenant, agentServiceIds(agent));
+      if (services.length) {
+        return { ok: false, error: { message: `Connect ${services.map(service => service.title).join(" and ")} in Connections, then retry.` } };
+      }
+      const readScopes = this.settingsReadScopes(agent);
+      const missing = readScopes.filter(scope => !grantedScopeSet(tenant).has(scope));
+      if (missing.length) {
+        return { ok: false, error: { message: `Grant these read permissions in Connections, then retry: ${missing.join(", ")}.` } };
+      }
+      return module.precheckSettings(await this.settingsReadGraph(tenant, readScopes), settings ?? agent.settings ?? {});
+    } catch (error) {
+      return { ok: false, error: agentSettingError(error) };
+    }
+  }
+
+  async suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions> {
+    const agent = await this.installedSettingsAgent(slug);
+    const module = await loadAgentModule(agent);
+    if (module.mode !== "write" || !module.suggestSettings) return {};
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const scopes = this.settingsReadScopes(agent);
+    if (missingServicesForAgent(tenant, agentServiceIds(agent)).length ||
+        scopes.some(scope => !grantedScopeSet(tenant).has(scope))) return {};
+    const auditor = (await this.read()).installedAgents.find(entry => entry.slug === "intune-rbac-auditor");
+    return module.suggestSettings(await this.settingsReadGraph(tenant, scopes), settings, auditor?.settings ?? {});
+  }
+
+  private settingsReadScopes(agent: AgentSummary) {
+    const skills = loadAgentManifestPreview(agent)?.manifest.skills ?? [];
+    return [...new Set(skills.flatMap(skill => skill.format === "graph" && skill.settings.method === "GET"
+      ? (skill.settings.scopes ?? []).filter(scope => !/write|privilegedoperations/i.test(scope)) : []))];
+  }
+
   /**
    * Persist per-install overrides for an agent's `definition.settings[]`.
    * The manifest is the source of truth for the legal key set and type
@@ -5822,9 +7102,48 @@ export class AppStateStore {
     return this.getAppState();
   }
 
+  private async captureScheduleModel(
+    state: PersistedState,
+    agent: AgentSummary,
+    providers: readonly ProviderSummary[],
+  ): Promise<ScheduleModelDestination> {
+    const destination = scheduleModelDestination(state, agent, providers);
+    return { ...destination, endpointFingerprint: await this.providerDestination(destination.providerId) };
+  }
+
+  private async migrateScheduleDestinations(providers?: readonly ProviderSummary[]): Promise<PersistedState> {
+    const persisted = await this.read();
+    const unpinned = (agent: AgentSummary) => agent.schedule && !agent.schedule.modelDestination;
+    if (!persisted.installedAgents.some(unpinned)) return persisted;
+
+    return this.serialize(async () => {
+      const current = await this.read();
+      if (!current.installedAgents.some(unpinned)) return current;
+      const listed = providers ?? await this.listProviders();
+      const installedAgents = await Promise.all(current.installedAgents.map(async (agent) => {
+        if (!agent.schedule || agent.schedule.modelDestination) return agent;
+        const modelDestination = await this.captureScheduleModel(current, agent, listed);
+        const provider = listed.find((entry) => entry.id === modelDestination.providerId);
+        const needsReview = !provider || !isOnDeviceModel(provider, modelDestination.model);
+        const lastSkipReason = agent.schedule.lastSkipReason ?? (needsReview
+          ? modelDestination.ollamaCloud
+            ? "Skipped: This schedule uses Ollama Cloud on ollama.com. Review the schedule to continue."
+            : "Skipped: Review the schedule to continue with the current model destination."
+          : undefined);
+        return {
+          ...agent,
+          schedule: { ...agent.schedule, modelDestination, ...(lastSkipReason ? { lastSkipReason } : {}) },
+        };
+      }));
+      const next = { ...current, installedAgents };
+      await this.write(next);
+      return next;
+    });
+  }
+
   async updateAgentSchedule(
     slug: string,
-    schedule: AgentSchedule | null,
+    schedule: AgentScheduleInput | null,
   ): Promise<AppState> {
     const updatedAt = new Date().toISOString();
     if (schedule !== null) {
@@ -5848,6 +7167,7 @@ export class AppStateStore {
           throw new Error(`updateAgentSchedule: ${key} must be a boolean when provided.`);
         }
       }
+      if (schedule.enabled && schedule.reviewModelDestination !== true) await this.migrateScheduleDestinations();
     }
 
     await this.serialize(async () => {
@@ -5869,10 +7189,18 @@ export class AppStateStore {
         const { schedule: _, ...rest } = existing;
         next[idx] = rest;
       } else {
-        const activationAnchor =
-          schedule.enabled && existing.schedule?.enabled !== true
-            ? updatedAt
-            : undefined;
+        const reviewModel = schedule.enabled && (existing.schedule?.enabled !== true || schedule.reviewModelDestination === true);
+        const modelDestination = reviewModel || !existing.schedule?.modelDestination
+          ? await this.captureScheduleModel(persisted, existing, await this.listProviders())
+          : existing.schedule.modelDestination;
+        if (reviewModel && schedule.reviewModelDestination && modelDestination.ollamaCloud === false && modelDestination.model) {
+          const liveCloud = await readLocalOllamaModelCloud(modelDestination.model);
+          if (liveCloud !== false) {
+            throw new Error(`OpenAdminOS could not confirm that ${modelDestination.model} still runs on this device. Refresh Ollama in Settings, Providers, then review the schedule again.`);
+          }
+        }
+        const activationAnchor = reviewModel ? updatedAt : undefined;
+        const lastSkipReason = reviewModel ? undefined : existing.schedule?.lastSkipReason;
         // Ownership is decided once, when the schedule is created: it
         // belongs to the active organization, or waits unassigned with
         // none active. An edit keeps it, including unassigned, so changing
@@ -5889,6 +7217,8 @@ export class AppStateStore {
             ...(organizationId ? { organizationId } : {}),
             enabled: schedule.enabled,
             intervalSeconds: Math.floor(schedule.intervalSeconds),
+            modelDestination,
+            ...(lastSkipReason ? { lastSkipReason } : {}),
             notifyOnSuccess: schedule.notifyOnSuccess ?? existing.schedule?.notifyOnSuccess ?? true,
             notifyOnFailure: schedule.notifyOnFailure ?? existing.schedule?.notifyOnFailure ?? true,
             notifyOnChangeOnly:
@@ -5959,7 +7289,7 @@ export class AppStateStore {
    * same app entrypoint in hidden mode while the user is signed in.
    */
   async fireDueSchedules(): Promise<void> {
-    const persisted = await this.read();
+    const persisted = await this.migrateScheduleDestinations();
     const nowMs = Date.now();
     const activeTenant = persisted.activeTenantId
       ? persisted.tenants.find((tenant) => tenant.id === persisted.activeTenantId)
@@ -5986,7 +7316,7 @@ export class AppStateStore {
 
     for (const agent of persisted.installedAgents) {
       const schedule = agent.schedule;
-      if (!schedule?.enabled) continue;
+      if (!schedule?.enabled || schedule.lastSkipReason) continue;
       if (nowMs < scheduleDueAtMs(agent, nowMs)) continue;
       if (!activeOrganization || schedule.organizationId !== activeOrganization.id) {
         waiting += 1;
@@ -6012,14 +7342,6 @@ export class AppStateStore {
 
       try {
         await this.startRun(agent.slug, { trigger: "schedule" });
-        await this.updateAgentSchedule(agent.slug, {
-          enabled: true,
-          intervalSeconds: schedule.intervalSeconds,
-          notifyOnSuccess: schedule.notifyOnSuccess,
-          notifyOnFailure: schedule.notifyOnFailure,
-          notifyOnChangeOnly: schedule.notifyOnChangeOnly,
-          lastScheduledRunAt: new Date(nowMs).toISOString(),
-        });
       } catch (error) {
         // The organization changed after this tick read the state, or the
         // schedule lost its assignment: it waits for its organization. No
@@ -6065,7 +7387,7 @@ export class AppStateStore {
       : undefined;
     const message = error instanceof Error ? error.message : String(error);
     const accessDenial = graphAccessDenialFromError(error);
-    const summary = humanizeScheduledRunError(message, accessDenial);
+    const summary = humanizeScheduledRunError(message, accessDenial, true);
     const runId = `run_${nowMs.toString(36)}_${randomUUID().slice(0, 8)}`;
     const failedRun: RunRecord = {
       id: runId,
@@ -6081,6 +7403,7 @@ export class AppStateStore {
       summary,
       error: message,
       ...(accessDenial ? { accessDenial } : {}),
+      graphDenialChecked: true,
       steps: [],
       logs: [
         {
@@ -6093,13 +7416,18 @@ export class AppStateStore {
       ],
     };
     if (failedRun.tenantId) await this.persistRunSnapshot(failedRun);
-    await this.updateAgentSchedule(agent.slug, {
-      enabled: true,
-      intervalSeconds: schedule.intervalSeconds,
-      notifyOnSuccess: schedule.notifyOnSuccess,
-      notifyOnFailure: schedule.notifyOnFailure,
-      notifyOnChangeOnly: schedule.notifyOnChangeOnly,
-      lastScheduledRunAt: now,
+    await this.serialize(async () => {
+      const latest = await this.read();
+      const installedAgents = latest.installedAgents.map((entry) =>
+        entry.slug === agent.slug && entry.schedule?.enabled && !entry.schedule.lastSkipReason &&
+          entry.schedule.lastScheduledRunAt === schedule.lastScheduledRunAt &&
+          (entry.schedule.organizationId === schedule.organizationId || !entry.schedule.organizationId) &&
+          JSON.stringify(entry.schedule.modelDestination) === JSON.stringify(schedule.modelDestination)
+          ? { ...entry, schedule: { ...entry.schedule, lastScheduledRunAt: now } }
+          : entry);
+      if (installedAgents.some((entry, index) => entry !== latest.installedAgents[index])) {
+        await this.write({ ...latest, installedAgents });
+      }
     });
   }
 
@@ -6231,9 +7559,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           },
     );
 
-    const provider = (await this.listProviders()).find(
+    const endpoint = (await this.listProviders()).find(
       (candidate) => candidate.id === persisted.activeProviderId,
     );
+    const provider = activeModelProvider(endpoint, persisted.activeModelByProviderId);
     checks.push(
       this.providerCanRun(provider)
         ? {
@@ -6311,6 +7640,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * agent (the user gets a clear error and can rename their draft).
    */
   async saveAgentDraft(yamlSource: string): Promise<AppState> {
+    return this.localResetGatedWork(() => this.saveAgentDraftNow(yamlSource));
+  }
+
+  private async saveAgentDraftNow(yamlSource: string): Promise<AppState> {
     if (typeof yamlSource !== "string" || yamlSource.trim().length === 0) {
       throw new Error("saveAgentDraft: yamlSource must be a non-empty string.");
     }
@@ -6341,6 +7674,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   async updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState> {
+    return this.localResetGatedWork(() => this.updateUserAgentDraftNow(slug, yamlSource));
+  }
+
+  private async updateUserAgentDraftNow(slug: string, yamlSource: string): Promise<AppState> {
     if (!this.userAgentsDir) {
       throw new Error("updateUserAgentDraft: user-agents directory is not configured.");
     }
@@ -6552,6 +7889,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   async uninstallAgent(slug: string): Promise<AppState> {
+    return this.localResetGatedWork(() => this.uninstallAgentNow(slug));
+  }
+
+  private async uninstallAgentNow(slug: string): Promise<AppState> {
     let userAuthoredDir: string | undefined;
     let downloadedManifestDir: string | undefined;
 
@@ -6587,14 +7928,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       });
     });
 
-    if (userAuthoredDir) {
+    if (userAuthoredDir && !dataFolderSealed()) {
       try {
         await rm(userAuthoredDir, { recursive: true, force: true });
       } catch (error) {
         console.error("[uninstall] failed to remove user-authored dir", error);
       }
     }
-    if (downloadedManifestDir) {
+    if (downloadedManifestDir && !dataFolderSealed()) {
       try {
         await rm(downloadedManifestDir, { recursive: true, force: true });
       } catch (error) {
@@ -6614,8 +7955,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   async installAgent(agentId: string): Promise<AppState> {
-    let installedSlug: string | undefined;
-    let installIdForReport: string | undefined;
+    return this.localResetGatedWork(() => this.installAgentNow(agentId));
+  }
+
+  private async installAgentNow(agentId: string): Promise<AppState> {
     const initialCandidate = this.listRegistryAgents().find(
       (agent) =>
         agent.id === agentId ||
@@ -6649,13 +7992,16 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       );
       assertAgentCompatible(compatibleRegistryAgent, "install");
 
-      const registryInstallCountsEnabled =
-        persisted.registryInstallCountsEnabled !== false;
-      const installId = registryInstallCountsEnabled
-        ? persisted.installId ?? randomUUID()
-        : persisted.installId;
-
-      const installedAt = new Date();
+      const installedAt = this.clock();
+      const countedYear = installedAt.getUTCFullYear();
+      const slug = compatibleRegistryAgent.slug;
+      const storedYear = persisted.registryInstallCountYears?.[slug];
+      const reportInstall = this.statsApiUrl.length > 0 &&
+        this.privacySettingEnabled("automaticNetworkRequests", persisted.automaticNetworkRequestsEnabled) &&
+        this.privacySettingEnabled("registryInstallCounts", persisted.registryInstallCountsEnabled) &&
+        !this.isUserAuthoredSlug(slug) &&
+        (!downloaded || isPublicRegistryManifest(downloaded.target)) &&
+        (typeof storedYear !== "number" || storedYear < countedYear);
       const installed = toInstalledAgent(compatibleRegistryAgent, installedAt);
       installed.provenance = buildAgentProvenance({
         agent: compatibleRegistryAgent,
@@ -6671,7 +8017,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       const commitState = () =>
         this.write({
           ...persisted,
-          ...(installId ? { installId } : {}),
+          ...(reportInstall ? {
+            registryInstallCountYears: { ...persisted.registryInstallCountYears, [slug]: countedYear },
+          } : {}),
           installedAgents: [...persisted.installedAgents, installed],
         });
       if (downloaded) {
@@ -6684,13 +8032,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         await commitState();
       }
 
-      installedSlug = compatibleRegistryAgent.slug;
-      installIdForReport = registryInstallCountsEnabled ? installId : undefined;
+      // Reserve the attempt in the install commit so a restart or lost response
+      // cannot send another request for this slug in the same year.
+      if (reportInstall) this.reportInstall(slug);
     });
-
-    if (installedSlug && installIdForReport) {
-      this.reportInstall(installedSlug, installIdForReport);
-    }
 
     return this.getAppState();
   }
@@ -6713,13 +8058,15 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     }
     return installed.map((agent) => {
       const candidate = bySlug.get(agent.slug) ?? bySlug.get(agent.id);
+      // Whether the installed copy runs depends on the installed manifest.
+      // A newer registry entry that needs a newer app only gates its update.
       const compatibleAgent = withAgentCompatibility(
         {
           ...agent,
           minAppVersion:
-            candidate?.minAppVersion ??
             agent.minAppVersion ??
-            agent.provenance?.minAppVersion,
+            agent.provenance?.minAppVersion ??
+            candidate?.minAppVersion,
         },
         this.appVersion,
       );
@@ -6731,9 +8078,11 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ...compatibleAgent,
         updateAvailable: {
           version: candidate.version,
+          changes: candidate.changes,
           manifestUrl: candidate.manifestUrl,
           manifestSha256: candidate.manifestSha256,
           minAppVersion: candidate.minAppVersion,
+          supported: appVersionSatisfies(this.appVersion, candidate.minAppVersion || "0.1.0"),
         },
       };
     });
@@ -6770,6 +8119,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   async updateAgent(
+    slug: string,
+    options?: { confirmTrustChanges?: boolean },
+  ): Promise<AppState> {
+    return this.localResetGatedWork(() => this.updateAgentNow(slug, options));
+  }
+
+  private async updateAgentNow(
     slug: string,
     options?: { confirmTrustChanges?: boolean },
   ): Promise<AppState> {
@@ -6842,6 +8198,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         scopes: target.scopes,
         writeLimits: parsedManifest.descriptor.writeLimits,
         author: target.author,
+        // The installed manifest decides whether the agent runs here.
+        ...(target.minAppVersion ? { minAppVersion: target.minAppVersion } : {}),
         ...(hasRemainingSettings ? { settings: prunedSettings } : {}),
         provenance: buildAgentProvenance({
           agent: target,
@@ -6989,6 +8347,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       throw new Error("Agent manifest storage is unavailable.");
     }
     const agentDir = join(updatesRoot, slug);
+    if (dataFolderSealed()) throw new DataFolderSealedError();
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
     const finalPath = join(agentDir, "manifest.yaml");
     const tmpPath = `${finalPath}.${randomUUID()}.tmp`;
@@ -7002,12 +8361,19 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const normalized = manifestText.endsWith("\n")
       ? manifestText
       : `${manifestText}\n`;
+    if (dataFolderSealed()) throw new DataFolderSealedError();
     await writeFile(tmpPath, normalized, { encoding: "utf8", mode: 0o600 });
     try {
-      await atomicRename(tmpPath, finalPath);
+      await atomicRename(tmpPath, finalPath, {
+        beforeAttempt: () => {
+          if (dataFolderSealed()) throw new DataFolderSealedError();
+        },
+      });
       try {
         await commitState();
       } catch (stateError) {
+        // A reset sealed the folder meanwhile: nothing more is written there.
+        if (dataFolderSealed()) throw stateError;
         if (previousManifest === undefined) {
           await rm(finalPath, { force: true });
         } else {
@@ -7036,14 +8402,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * never report because they don't exist in the public registry, so the
    * aggregator would reject the slug anyway.
    */
-  private reportInstall(slug: string, installId: string): void {
-    if (this.statsApiUrl.length === 0) return;
-    if (this.userAgentsDir && this.isUserAuthoredSlug(slug)) return;
-
+  private reportInstall(slug: string): void {
     const url = `${this.statsApiUrl.replace(/\/$/, "")}/api/install`;
     const body = JSON.stringify(createRegistryInstallCountPayload({
       slug,
-      rawInstallId: installId,
       version: this.appVersion,
       platform: process.platform,
     }));
@@ -7079,6 +8441,17 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ? providerLockedMessage(this.providerName(locked))
         : providerNotAllowedMessage(this.providerName(id)),
     );
+  }
+
+  /** Remove the former identifier and usage preference from profiles on upgrade. */
+  async removeLegacyTelemetryState(): Promise<void> {
+    await this.serialize(async () => {
+      const persisted = await this.read();
+      const raw: unknown = JSON.parse(await readFile(this.filePath, "utf8"));
+      if (isPlainRecordValue(raw) && (Object.hasOwn(raw, "installId") || Object.hasOwn(raw, "usageTelemetryEnabled"))) {
+        await this.write(persisted);
+      }
+    });
   }
 
   /**
@@ -7191,9 +8564,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * organization, or with `tenantId` for that tenant's organization (a
    * voice session reads its own organization's instructions).
    */
-  async novaProfile(tenantId?: string): Promise<{ profile: NovaProfile | undefined; effective: EffectiveNovaProfile; policy: ManagedPolicyStatus | undefined }> {
+  async novaProfile(tenantId?: string | null): Promise<{ profile: NovaProfile | undefined; effective: EffectiveNovaProfile; policy: ManagedPolicyStatus | undefined }> {
     const persisted = await this.read();
-    const organizationId = tenantId === undefined ? this.activeOrganizationIdOf(persisted) : organizationForTenant(persisted.organizations ?? [], tenantId)?.id;
+    const organizationId = tenantId === null ? undefined : tenantId === undefined ? this.activeOrganizationIdOf(persisted) : organizationForTenant(persisted.organizations ?? [], tenantId)?.id;
     return {
       profile: persisted.novaProfile,
       effective: effectiveNovaProfile(persisted.novaProfile, this.managedPolicy, organizationId),
@@ -7207,13 +8580,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * every hosted-provider consent: in the Chat database and the audit log,
    * and with the pending audit events when the audit log cannot take it.
    */
-  recordNovaVoiceConsent(input: { tenantId: string; sessionId: string; acknowledgedAt: string; voiceModel: string; reasoningProviderId: ProviderId; reasoningModel?: string; includesProfile: boolean; includesMemory: boolean }): void {
+  recordNovaVoiceConsent(input: { tenantId?: string; sessionId: string; acknowledgedAt: string; voiceModel: string; reasoningProviderId: ProviderId; reasoningModel?: string; includesProfile: boolean; includesMemory: boolean }): void {
     const consent: HostedProviderConsentAuditRecord = {
       id: `event_${randomUUID()}`,
-      tenantId: input.tenantId,
+      tenantId: input.tenantId ?? null,
       source: "nova-voice",
       payload: {
-        tenantIds: [input.tenantId],
+        tenantIds: input.tenantId ? [input.tenantId] : [],
+        ...(!input.tenantId ? { organizationScope: "none" } : {}),
         providerId: "openai-voice",
         providerName: "OpenAI",
         model: input.voiceModel,
@@ -7239,7 +8613,18 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     }
     const kept = this.recordHostedProviderConsent(consent);
     // Audio, instructions and notes go to OpenAI only with the consent on this device.
-    if (!keptInChat && !kept) throw new Error(NOVA_VOICE_CONSENT_NOT_KEPT);
+    if (!kept && (!input.tenantId || !keptInChat)) throw new Error(NOVA_VOICE_CONSENT_NOT_KEPT);
+  }
+
+  recordNovaScreenShare(consent: boolean, details: ReturnType<typeof import("./nova-screen-question.js").screenAudit>): void {
+    const timestamp = this.clock().toISOString();
+    this.appendAuditEvents([
+      ...(consent ? [{
+        id: `event_${randomUUID()}`, timestamp, type: "nova.screen-consent",
+        source: "nova" as const, details: { destination: details.destination },
+      }] : []),
+      { id: `event_${randomUUID()}`, timestamp, type: "nova.screen-shared", source: "nova", details },
+    ]);
   }
 
   private activeOrganizationIdOf(persisted: PersistedState): string | undefined {
@@ -7354,7 +8739,43 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     };
   }
 
-  /** Where a provider is reached now; see novaProviderEndpoint. */
+  async localModelManagementEndpoint(runtime: LocalModelRuntime = "ollama"): Promise<string | undefined> {
+    this.requireProviderAllowed(runtime);
+    return (await this.providerTarget(runtime)).endpoint;
+  }
+
+  async getLocalModelSpeeds(runtime: LocalModelRuntime): Promise<Record<string, LocalModelSpeedMeasurement>> {
+    return (await this.read()).localModelSpeeds?.[runtime] ?? {};
+  }
+
+  async saveLocalModelSpeed(runtime: LocalModelRuntime, name: string, speed: LocalModelSpeedMeasurement): Promise<void> {
+    await this.serialize(async () => {
+      const state = await this.read();
+      const key = (runtime === "ollama" ? ollamaSpeedKey : lmStudioSpeedKey)(name, speed.digest);
+      const existing = Object.entries(state.localModelSpeeds?.[runtime] ?? {}).filter(([entry]) => entry !== key).slice(-127);
+      const speeds = Object.fromEntries([...existing, [key, speed]]);
+      await this.write({ ...state, localModelSpeeds: { ...state.localModelSpeeds, [runtime]: speeds } });
+    });
+  }
+
+  async recheckLocalModelProvider(runtime: LocalModelRuntime): Promise<void> {
+    const entry = providerCatalog.find((provider) => provider.id === runtime);
+    if (!entry) return;
+    const summary = await this.checkProviderEntry(entry, undefined, undefined, { localOnly: true });
+    if (this.scanResultsServed) this.modelScanProviders.set(runtime, summary);
+  }
+
+  /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
+  async providerDestination(providerId: ProviderId): Promise<string> {
+    return (await this.providerTarget(providerId)).destination;
+  }
+
+  /** Where a provider is reached and its fingerprint, from one read, so a check and a binding cannot disagree. */
+  async providerTarget(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }> {
+    const endpoint = modelFitProviderEndpoint(providerId, providerId === "azure-openai" ? await this.read() : undefined);
+    return { endpoint, destination: createHash("sha256").update(`${providerId}\0${endpoint ?? ""}`).digest("hex").slice(0, 32) };
+  }
+
   async novaProviderEndpoint(providerId: ProviderId): Promise<string | undefined> {
     return novaProviderEndpoint(providerId, providerId === "azure-openai" ? await this.read() : undefined);
   }
@@ -7382,7 +8803,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const model = resolveProviderDefaultModel(provider, state.activeModelByProviderId).model;
     if (state.activeProviderId !== input.providerId || model !== input.model) throw new Error(NOVA_FOLLOW_UP_PROVIDER_CHANGED);
     const organizationId = state.activeOrganizationId;
-    const hosted = !provider?.isLocal;
+    const hosted = !providerForModel(provider, model)?.isLocal;
     const acknowledgedAt = this.clock().toISOString();
     // Where the provider runs is part of the follow-up: a local provider
     // moved off this device later does not get the question. A hosted
@@ -7437,8 +8858,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * sent anywhere. Also expires proposed notes past their review window.
    */
   async fireDueNovaFollowUps(): Promise<void> {
-    if (this.novaFollowUpsFiring) return;
+    if (this.novaFollowUpsFiring || this.localResetStarted) return;
     this.novaFollowUpsFiring = true;
+    this.localResetWorkInFlight += 1;
     try {
       // Follow-ups run only inside these passes, one after another, so at
       // the start of one no follow-up of this session is running: a row
@@ -7463,6 +8885,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         console.warn("[nova] follow-ups could not be checked", errorText(error));
     } finally {
       this.novaFollowUpsFiring = false;
+      this.localResetWorkInFlight -= 1;
     }
   }
 
@@ -7489,14 +8912,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         tenantConnected: state.tenants.some((tenant) => tenant.id === followUp.tenantId) && this.tenantLifecycle.isWritable(followUp.tenantId),
         activeProviderId: state.activeProviderId,
         ...(activeModel ? { activeModel } : {}),
-        activeProviderLocal: provider?.isLocal === true,
+        activeProviderLocal: providerForModel(provider, activeModel)?.isLocal === true,
         ...(activeEndpoint ? { activeProviderEndpoint: activeEndpoint } : {}),
         providerAllowed,
       });
       let reason: string | undefined;
       if (decision === "skipped-provider" && !providerAllowed) reason = NOVA_FOLLOW_UP_PROVIDER_NOT_ALLOWED;
       else if (decision === "skipped-provider" && state.activeProviderId === followUp.providerId &&
-          ((provider?.isLocal === true) !== followUp.providerLocal || (followUp.providerEndpoint ?? undefined) !== activeEndpoint))
+          ((providerForModel(provider, activeModel)?.isLocal === true) !== followUp.providerLocal || (followUp.providerEndpoint ?? undefined) !== activeEndpoint))
         reason = NOVA_FOLLOW_UP_PROVIDER_MOVED;
       return { decision, provider, ...(activeEndpoint ? { endpoint: activeEndpoint } : {}), ...(reason ? { reason } : {}) };
     };
@@ -7544,7 +8967,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
                 () => undefined,
                 {
                   signal: AbortSignal.any([signal, controller.signal]),
-                  scope: { tenantId: followUp.tenantId, providerId: followUp.providerId, ...(followUp.model ? { model: followUp.model } : {}), isLocal: provider?.isLocal === true },
+                  scope: { tenantId: followUp.tenantId, providerId: followUp.providerId, ...(followUp.model ? { model: followUp.model } : {}), isLocal: providerForModel(provider, followUp.model)?.isLocal === true },
                   // Checked against the stored follow-up instead of the five-minute window of a typed send.
                   scheduledConsent: (check) => this.novaFollowUpConsentMatches(followUp.id, check, fresh.endpoint),
                   // The model is built for the endpoint the follow-up was set for, not one saved since.
@@ -7805,7 +9228,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       persisted.activeTenantId,
     )?.id;
     const next = [...scheduledAgents
-      .filter((agent) => activeOrganizationId !== undefined && agent.schedule?.organizationId === activeOrganizationId)
+      .filter((agent) => !agent.schedule?.lastSkipReason && activeOrganizationId !== undefined && agent.schedule?.organizationId === activeOrganizationId)
       .map((agent) => {
         const schedule = agent.schedule;
         const last = schedule?.lastScheduledRunAt
@@ -7820,8 +9243,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const scheduledRuns = persisted.runs.filter((run) => run.trigger === "schedule");
     const latestWake = scheduledRuns[0];
     const latestSuccess = scheduledRuns.find((run) => run.status === "completed");
-    const latestFailureMessage = latestWake?.status === "failed"
-      ? humanizeScheduledRunError(latestWake.error ?? latestWake.summary ?? "Scheduled run failed.", latestWake.accessDenial)
+    // Destination-review skips were recorded as failed runs without a start time.
+    // Their current review notice comes from the schedule, even after a restart.
+    const skipMessage = latestWake?.error ?? latestWake?.summary;
+    const skippedForReview = !latestWake?.startedAt &&
+      skipMessage?.startsWith("Skipped: ") &&
+      skipMessage.endsWith("Review the schedule to continue.");
+    const latestFailureMessage = latestWake?.status === "failed" && !skippedForReview
+      ? humanizeScheduledRunError(latestWake.error ?? latestWake.summary ?? "Scheduled run failed.", latestWake.accessDenial, latestWake.graphDenialChecked === true)
       : undefined;
     return {
       supported: process.platform !== "linux",
@@ -8613,8 +10042,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // says so); otherwise the record would outlive its tenant.
       if (persisted.organizations) {
         next.organizations = persisted.organizations.map((organization) => {
-          if (organization.connections.microsoft365?.tenantId !== id || !("splashtop" in organization.connections)) return organization;
-          const { splashtop: _removed, ...connections } = organization.connections;
+          if (organization.connections.microsoft365?.tenantId !== id) return organization;
+          const { splashtop: _removed, sophos: _sophos, ...connections } = organization.connections;
           return { ...organization, connections };
         });
       }
@@ -8648,6 +10077,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         this.tenantLifecycle.abortClose(id);
         throw cause;
       }
+      if (gatewayUnbound) this.pruneGatewayRedactionMaps(gatewayConfigOf(next));
     });
     // A license check of the removed connection saves nothing.
     this.supersedeTenantCheck(id, "disconnected");
@@ -8748,8 +10178,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // 4. Tokens of other services of the removed organization, such as Splashtop.
       try {
         await this.splashtop.sweep(await this.read());
+        await this.sophos.sweep();
       } catch (cause) {
-        throw new Error(`Its Splashtop API token could not be deleted. ${errorText(cause)}`, { cause });
+        throw new Error(`A vendor service credential could not be deleted. ${errorText(cause)}`, { cause });
       }
     } catch (cause) {
       failure = errorText(cause);
@@ -8780,7 +10211,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   async resumeTenantCleanups(): Promise<void> {
     const removals = (await this.read()).tenantRemovals ?? [];
     for (const removal of removals) await this.runTenantCleanup(removal.tenantId);
-    // A token whose organization went away while the app was closed is deleted too.
+    // Delete credentials whose organization went away while the app was closed.
+    await this.sophos.sweep().catch(() => {
+      console.warn("[sophos] A removed organization's credential could not be deleted. Cleanup will retry next launch.");
+    });
     await this.splashtop.sweep(await this.read()).catch((error: unknown) => {
       console.warn("[splashtop] could not delete the token of a removed organization:", errorText(error));
     });
@@ -8800,7 +10234,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     options: StartRunOptions = {},
     boundary: { activeOrganizationOnly?: boolean } = {},
   ): Promise<RunRecord> {
-    return this.runService.startRun(agentSlug, options, boundary);
+    if (this.localResetStarted) throw new LocalResetInProgressError();
+    this.localResetWorkInFlight += 1;
+    try {
+      if (options.trigger === "schedule" && !options.office) await this.migrateScheduleDestinations();
+      return await this.runService.startRun(agentSlug, options, boundary);
+    } finally {
+      this.localResetWorkInFlight -= 1;
+    }
   }
 
   async confirmRun(
@@ -8808,7 +10249,15 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     phrase: string,
     boundary: { activeOrganizationOnly?: boolean } = {},
   ): Promise<RunRecord> {
-    return this.runService.confirmRun(runId, phrase, boundary);
+    if (this.localResetStarted) {
+      throw new Error("OpenAdminOS is resetting and restarts in a moment. Nothing was applied.");
+    }
+    this.confirmationsInFlight += 1;
+    try {
+      return await this.runService.confirmRun(runId, phrase, boundary);
+    } finally {
+      this.confirmationsInFlight -= 1;
+    }
   }
 
   async rejectRun(runId: string): Promise<RunRecord> {
@@ -8819,10 +10268,84 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     return this.runService.getRun(id);
   }
 
+  private withGatewayRedaction<T>(tenantId: string, clientId: string, work: (context: GatewayRedactionContext) => T): Promise<T> {
+    return this.serialize(async () => {
+      const state = await this.read();
+      const gateway = gatewayConfigOf(state);
+      if (!gateway.enabled || gateway.boundTenantId !== tenantId ||
+          !gateway.clients.some(client => client.id === clientId && client.tokenHash)) {
+        throw new Error("The gateway pairing changed. Check Settings > Gateway and pair the client again.");
+      }
+      const store = this.requireIntelligenceStore();
+      return work({
+        settings: this.redactionSettings(state, [tenantId]),
+        values: () => [...store.redactionValues(tenantId), ...this.redactionIdentityValues(state, [tenantId])],
+        load: () => store.readGatewayRedactionMap(tenantId, clientId),
+        save: entries => store.saveGatewayRedactionMap(tenantId, clientId, entries),
+      });
+    });
+  }
+
+  private pruneGatewayRedactionMaps(gateway: GatewayConfig): void {
+    this.intelligenceStore?.pruneGatewayRedactionMaps(
+      gateway.enabled ? gateway.boundTenantId : undefined,
+      gateway.enabled ? gateway.clients.filter(client => client.tokenHash).map(client => client.id) : [],
+    );
+  }
+
+  private redactionIdentityValues(state: PersistedState, tenantIds: readonly string[]): RedactionValue[] {
+    const values: RedactionValue[] = [];
+    for (const id of tenantIds) {
+      const tenant = state.tenants.find(record => record.id === id);
+      const organization = organizationForTenant(state.organizations ?? [], id);
+      if (tenant) collectRedactionValues({
+        tenantDisplayName: tenant.displayName, id: tenant.id, userPrincipalName: tenant.username,
+        ...(organization ? { organizationName: organization.name } : {}),
+      }, "organization", value => values.push(value));
+    }
+    return values;
+  }
+
+  private redactionSettings(state: PersistedState, tenantIds: readonly (string | undefined)[]): RedactionSettings {
+    const organizations = tenantIds.map(id => organizationForTenant(state.organizations ?? [], id)?.id);
+    return resolveRedactionSettings(state.redaction, organizations, this.managedPolicy?.values.redaction);
+  }
+
+  async setRedaction(input: unknown): Promise<RedactionSettings> {
+    if (!input || typeof input !== "object") throw new Error("Choose a redaction setting and try again.");
+    const { setting, value, organizationId } = input as Partial<RedactionSettingChange>;
+    if (typeof value !== "boolean" || !setting ||
+        (setting !== "enabled" && setting !== "localModels" && !REDACTION_CATEGORIES.includes(setting))) {
+      throw new Error("Choose a valid redaction setting and try again.");
+    }
+    return this.serialize(async () => {
+      const current = await this.read();
+      const organization = organizationForTenant(current.organizations ?? [], current.activeTenantId);
+      const effective = this.redactionSettings(current, [current.activeTenantId]);
+      const preferences = readRedactionPreferences(current.redaction);
+      if (setting === "enabled") {
+        if (!organization || organizationId !== organization.id) throw new Error("The organization changed. Reopen Settings and try again.");
+        if (effective.locks.enabled) throw new ManagedPolicyError("Redaction is set by your IT department.");
+        preferences.disabledOrganizations = { ...preferences.disabledOrganizations, [organization.id]: !value };
+      } else if (setting === "localModels") {
+        if (effective.locks.localModels) throw new ManagedPolicyError("Redaction for local models is set by your IT department.");
+        preferences.localModels = value;
+      } else {
+        if (effective.locks.categories.includes(setting)) throw new ManagedPolicyError("This redaction category is set by your IT department.");
+        preferences.categories = { ...preferences.categories, [setting]: value };
+      }
+      const updated = { ...current, redaction: preferences };
+      await this.write(updated);
+      this.emitStateChanged("redaction-changed");
+      return this.redactionSettings(updated, [updated.activeTenantId]);
+    });
+  }
+
   private async buildLlm(
     providerId: ProviderId,
     model: string | undefined,
     binding?: ProviderEndpointBinding,
+    redaction?: RedactionScope,
   ): Promise<RunLlmApi> {
     // Chat, agents, Office, voice and drafts all build their model here, so the IT policy file is enforced here.
     this.requireProviderAllowed(providerId);
@@ -8837,12 +10360,101 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const requireBound = (endpoint: string | undefined) => {
       if (binding && (endpoint ?? undefined) !== (binding.endpoint ?? undefined)) throw new ProviderEndpointChangedError();
     };
-    if (binding) requireBound(novaProviderEndpoint(providerId, providerId === "azure-openai" ? await this.read() : undefined));
+    if (binding) {
+      const persistedForEndpoint = providerId === "azure-openai" ? await this.read() : undefined;
+      requireBound(binding.scope === "model-fit" || binding.scope === "schedule" ? modelFitProviderEndpoint(providerId, persistedForEndpoint) : novaProviderEndpoint(providerId, persistedForEndpoint));
+      // An Azure OpenAI request goes to the configured deployment, so a model fit request for the
+      // deployment the admin reviewed is refused when another one is configured now.
+      if (binding.scope === "model-fit" && persistedForEndpoint && model !== undefined && model.trim() !== this.azureOpenAIConfigFromState(persistedForEndpoint).deployment.trim()) {
+        throw new ProviderEndpointChangedError();
+      }
+    }
+    const persisted = await this.read();
+    const tenantIds = redaction?.tenantIds ?? (persisted.activeTenantId ? [persisted.activeTenantId] : []);
+    const settings = this.redactionSettings(persisted, tenantIds);
+    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
+      if (local && !settings.localModels && !localOllamaEndpoint) return base;
+      const intelligence = this.intelligenceStore;
+      const conversationId = redaction?.conversationId;
+      const mapKey = redaction?.sessionKey ? JSON.stringify([tenantIds, redaction.sessionKey]) : undefined;
+      const sessionMap = conversationId && intelligence ? {
+        load: () => intelligence.readChatRedactionMap(conversationId),
+        save: (entries: RedactionEntry[]) => intelligence.saveChatRedactionMap(conversationId, entries),
+      } : mapKey ? {
+        load: () => this.redactionMaps.get(mapKey) ?? [],
+        save: (entries: RedactionEntry[]) => {
+          this.redactionMaps.delete(mapKey);
+          this.redactionMaps.set(mapKey, entries);
+          if (this.redactionMaps.size > 64) {
+            const oldest = this.redactionMaps.keys().next().value;
+            if (oldest !== undefined) this.redactionMaps.delete(oldest);
+          }
+        },
+      } : {};
+      const identityValues = this.redactionIdentityValues(persisted, tenantIds);
+      let sourceValues: readonly (readonly RedactionValue[] | undefined)[] | undefined;
+      let combinedValues: readonly RedactionValue[] = identityValues;
+      const values = () => {
+        const current = tenantIds.map(id => intelligence?.redactionValues(id));
+        if (!sourceValues || current.some((cache, index) => cache !== sourceValues?.[index])) {
+          sourceValues = current;
+          combinedValues = [...current.flatMap(cache => cache ?? []), ...identityValues];
+        }
+        return combinedValues;
+      };
+      const wrap = (categories: RedactionCategories, hosted: boolean) => withHostedRedaction(base, new HostedRedactionSession({
+        categories, values,
+        providerName: hosted && localOllamaEndpoint ? "Ollama Cloud" : this.providerName(providerId),
+        redactSecrets: text => redactSupportSecrets(text, false),
+        ...(hosted && settings.enabled && redaction?.disclosure ? { disclosure: redaction.disclosure } : {}),
+        ...sessionMap,
+      }));
+      const disabled = Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, false])) as RedactionCategories;
+      const hosted = wrap(settings.enabled ? settings.categories : disabled, true);
+      const onDevice = settings.localModels ? wrap(settings.categories, false) : base;
+      if (!localOllamaEndpoint) return local ? onDevice : hosted;
+      const select = async (options: LlmOptions) => {
+        const actual = options.model ?? base.defaultModel;
+        const cloud = actual ? await readLocalOllamaModelCloud(actual, localOllamaEndpoint) : undefined;
+        if (options.images?.length && (cloud === undefined || cloud !== (actual === ollamaCloudModel))) {
+          throw new Error("OpenAdminOS could not confirm where this Ollama model runs. Review the selected model and try again.");
+        }
+        if (!actual || cloud !== false) return { llm: hosted, options };
+        return {
+          llm: onDevice,
+          options: {
+            ...options,
+            beforeOllamaSend: async () => {
+              await options.beforeOllamaSend?.();
+              if (await readLocalOllamaModelCloud(actual, localOllamaEndpoint) !== false) {
+                throw new Error("OpenAdminOS could not confirm that the Ollama model still runs on this device. Review the model and try again.");
+              }
+            },
+          },
+        };
+      };
+      return {
+        ...base,
+        async complete(options) {
+          const selected = await select(options);
+          return selected.llm.complete(selected.options);
+        },
+        async *stream(options) {
+          const selected = await select(options);
+          yield* selected.llm.stream(selected.options);
+        },
+      } satisfies RunLlmApi;
+    };
     if (this.llmFactory) {
       // Test seam only: it returns before the in-branch endpoint comparison
       // below, so only the check above applies to it. Production adapters
       // must be built in the branches below, not through a factory like this.
-      return await this.llmFactory(providerId, model);
+      const base = await this.llmFactory(providerId, model);
+      const local = providerId === "apple-foundation" ||
+        (providerId === "ollama" && classifyOllamaEndpoint(resolveOllamaEndpoint()).isLocal && !isOllamaCloudModel(model ?? base.defaultModel ?? "")) ||
+        (providerId === "lm-studio" && classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal) ||
+        (providerId === "lemonade" && classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal);
+      return protect(base, local);
     }
     const providers = await this.listProviders();
     const provider = providers.find((entry) => entry.id === providerId);
@@ -8858,35 +10470,55 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // The endpoint is resolved once and given to the adapter, so the one compared is the one used.
       const endpoint = resolveOllamaEndpoint();
       requireBound(endpoint.replace(/\/$/, ""));
-      const options: { defaultModel?: string; endpoint?: string } = binding ? { endpoint } : {};
-      if (defaultModel) {
-        options.defaultModel = defaultModel;
-      }
-      return createOllamaLlm(options);
+      // The adapter reads the model's current family from /api/tags before
+      // each request, so a model replaced under its name gets its own think value.
+      const isLocal = classifyOllamaEndpoint(endpoint).isLocal;
+      return protect(createOllamaLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(isLocal ? { imageFetch: directFetch } : {}),
+      }), false, isLocal ? endpoint : undefined,
+        isRemoteBackedModel(provider, defaultModel) ? defaultModel : undefined);
     }
     if (providerId === "apple-foundation") {
-      return createAppleFoundationLlm({ defaultModel });
+      return protect(createAppleFoundationLlm({ defaultModel }), true);
     }
     if (providerId === "lm-studio") {
       const endpoint = resolveLmStudioEndpoint();
       requireBound(endpoint.replace(/\/$/, ""));
-      const options: { defaultModel?: string; endpoint?: string } = binding ? { endpoint } : {};
-      if (defaultModel) {
-        options.defaultModel = defaultModel;
-      }
-      return createLmStudioLlm(options);
+      const isLocal = classifyLmStudioEndpoint(endpoint).isLocal;
+      return protect(createLmStudioLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(isLocal ? { imageFetch: directFetch } : {}),
+      }), isLocal);
     }
     if (providerId === "lemonade") {
-      return createLemonadeLlm(defaultModel ? { defaultModel } : {});
+      const endpoint = resolveLemonadeEndpoint();
+      const local = classifyLemonadeEndpoint(endpoint).isLocal;
+      // A model fit binding is checked on the address the adapter is built with.
+      if (binding?.scope === "model-fit" || binding?.scope === "schedule") {
+        requireBound(endpoint.replace(/\/$/, ""));
+      }
+      return protect(createLemonadeLlm({
+        endpoint,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(local ? {
+          imageFetch: async (url, init) => {
+            const target = url instanceof Request ? url.url : String(url);
+            return (await fetchLoopback(target, "", init ?? {})).response;
+          },
+        } : {}),
+      }), local);
     }
     if (providerId === "anthropic") {
-      return createClaudeCodeLlm({ defaultModel });
+      return protect(createClaudeCodeLlm({ defaultModel }), false);
     }
     if (providerId === "openai") {
-      return createCodexLlm({ defaultModel });
+      return protect(createCodexLlm({ defaultModel }), false);
     }
-    if (providerId === "copilot") return createCopilotLlm({ defaultModel });
-    if (providerId === "gemini") return createGeminiLlm({ defaultModel });
+    if (providerId === "copilot") return protect(createCopilotLlm({ defaultModel }), false);
+    if (providerId === "gemini") return protect(createGeminiLlm({ defaultModel }), false);
     if (providerId === "azure-openai") {
       let options: Awaited<ReturnType<AppStateStore["azureOpenAIRuntimeOptions"]>>;
       try {
@@ -8896,7 +10528,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         return noopLlm;
       }
       requireBound(`${options.endpoint.trim().replace(/\/$/, "")}#${options.deployment.trim()}`);
-      return createAzureOpenAiLlm(options);
+      if (binding?.scope === "model-fit" && model !== undefined && model.trim() !== options.deployment.trim()) throw new ProviderEndpointChangedError();
+      return protect(createAzureOpenAiLlm(options), false);
     }
     return noopLlm;
   }
@@ -9044,20 +10677,41 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
             return recordTokenScopes({ accessToken: result.accessToken, scopes: result.scopes });
           };
     return {
-      createGraph: (log) => this.graphFactory
-        ? this.graphFactory({ tenantId: tenant.id, scopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
-        : createGraphAdapter({ tokenProvider, log, signal: execution?.signal,
-            // The Graph egress choke point: every request and retry for a
-            // closing tenant is refused and aborted with its signal.
-            fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
-            // Every write is in the audit log before it is sent.
-            writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
-            accessContext: (method, path) => ({
-              requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
-              entraTier: tenant.entraTier,
-              intuneLicensed: tenant.intuneLicensed,
-            }),
-          }),
+      createGraph: (log) => {
+        const adapter = (requestedScopes: string[], provideToken: typeof tokenProvider) => this.graphFactory
+          ? this.graphFactory({ tenantId: tenant.id, scopes: requestedScopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
+          : createGraphAdapter({ tokenProvider: provideToken, log, signal: execution?.signal,
+              fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
+              writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
+              accessContext: (method, path) => ({
+                requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
+                entraTier: tenant.entraTier,
+                intuneLicensed: tenant.intuneLicensed,
+              }),
+            });
+        const graph = adapter(scopes, tokenProvider);
+        return {
+          ...graph,
+          request: async ({ optionalScopes, ...request }) => {
+            if (!optionalScopes?.length) return graph.request(request);
+            const granted = grantedScopeSet(tenant);
+            if (request.method !== "GET" || optionalScopes.some(scope => !granted.has(scope))) {
+              throw new Error("Optional Graph read consent was not granted.");
+            }
+            const optionalGraph = adapter(optionalScopes, async () => {
+              const result = await acquireTokenSilent({
+                client,
+                account: connectedAccountOf(tenant),
+                authority: tenant.appRegistration?.authority,
+                scopes: optionalScopes,
+                signal: execution?.signal,
+              });
+              return recordTokenScopes({ accessToken: result.accessToken, scopes: result.scopes });
+            });
+            return optionalGraph.request(request);
+          },
+        };
+      },
       tenantId: tenant.id,
       tenantSession,
     };
@@ -9097,7 +10751,15 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   async processPendingRunDeliveries(): Promise<void> {
-    return this.runDeliveryService.processPendingRunDeliveries();
+    // No report goes out once Reset OpenAdminOS has started; a delivery pass
+    // under way holds the reset until it ends.
+    if (this.localResetStarted) return;
+    this.localResetWorkInFlight += 1;
+    try {
+      return await this.runDeliveryService.processPendingRunDeliveries();
+    } finally {
+      this.localResetWorkInFlight -= 1;
+    }
   }
 
   private async enqueueRunDeliveries(run: RunRecord): Promise<void> {
@@ -9151,6 +10813,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     try {
       raw = await readFile(this.filePath, "utf8");
     } catch (error) {
+      if (isNodeError(error) && error.code === "ENOENT" && this.localResetStarted) {
+        // A reset is being checked or is under way: a missing state file is
+        // never created, since the folder there now may be one a restore or
+        // another process put in place of the profile being reset. The
+        // reset's own checks work from the state this process last knew.
+        return this.lastReadSnapshot ?? { ...structuredClone(defaultState), firstRunScan: "pending" };
+      }
       if (isNodeError(error) && error.code === "ENOENT") {
         // A fresh install: the first-launch model scan runs once. The
         // bootstrap state is written through the same chain as every other
@@ -9234,6 +10903,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           : undefined;
 
       const state: PersistedState = {
+        ...(parsed.redaction ? { redaction: readRedactionPreferences(parsed.redaction) } : {}),
         activeProviderId: isProviderId(parsed.activeProviderId)
           ? parsed.activeProviderId
           : defaultState.activeProviderId,
@@ -9262,7 +10932,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
               // pins a tenant, so a tenant-less scheduled run can only be
               // one of these records.
               .filter((run) => !(run.trigger === "schedule" && !run.tenantId))
-              .map((run) => ({ ...run, usage: run.usage ?? null }))
+              .map((run) => withoutMisclassifiedGraphDenial({ ...run, usage: run.usage ?? null }))
           : defaultState.runs,
         tenants,
       };
@@ -9321,14 +10991,17 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           noticeDismissed: autoSelection.noticeDismissed === true,
         };
       }
-      if (typeof parsed.installId === "string" && parsed.installId.length > 0) {
-        state.installId = parsed.installId;
+      if (typeof parsed.automaticNetworkRequestsEnabled === "boolean") {
+        state.automaticNetworkRequestsEnabled = parsed.automaticNetworkRequestsEnabled;
       }
       if (typeof parsed.registryInstallCountsEnabled === "boolean") {
         state.registryInstallCountsEnabled = parsed.registryInstallCountsEnabled;
       }
-      if (typeof parsed.usageTelemetryEnabled === "boolean") {
-        state.usageTelemetryEnabled = parsed.usageTelemetryEnabled;
+      if (isPlainRecordValue(parsed.registryInstallCountYears)) {
+        const years = Object.entries(parsed.registryInstallCountYears).filter(([slug, year]) =>
+          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && Number.isSafeInteger(year) && year >= 1970,
+        );
+        state.registryInstallCountYears = Object.fromEntries(years);
       }
       if (typeof parsed.retrievalAutoInstall === "boolean") {
         state.retrievalAutoInstall = parsed.retrievalAutoInstall;
@@ -9372,6 +11045,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
                 id: record.id,
                 name: record.name,
                 createdAt: record.createdAt,
+                deviceControl: record.deviceControl === true,
                 ...(typeof record.tokenHash === "string" ? { tokenHash: record.tokenHash } : {}),
               }];
             }),
@@ -9392,6 +11066,16 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         } catch {
           // Ignore invalid legacy state. New writes validate before persistence.
         }
+      }
+      for (const runtime of ["ollama", "lm-studio"] as const) {
+        const rawSpeeds = parsed.localModelSpeeds?.[runtime];
+        if (!rawSpeeds || typeof rawSpeeds !== "object" || Array.isArray(rawSpeeds)) continue;
+        const speeds = Object.entries(rawSpeeds).slice(-128).filter(([key, speed]) =>
+          key.length > 0 && key.length <= 512 && typeof speed?.digest === "string"
+          && speed.digest.length > 0 && speed.digest.length <= 128
+          && Number.isFinite(speed.decodeTps) && speed.decodeTps > 0
+          && (runtime === "lm-studio" || (typeof speed.prefillTps === "number" && Number.isFinite(speed.prefillTps) && speed.prefillTps > 0)));
+        state.localModelSpeeds = { ...state.localModelSpeeds, [runtime]: Object.fromEntries(speeds) };
       }
       const rawActiveModels = (parsed as { activeModelByProviderId?: unknown })
         .activeModelByProviderId;
@@ -9428,10 +11112,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (Array.isArray(parsed.novaConnectorAudit)) {
         state.novaConnectorAudit = parsed.novaConnectorAudit.filter(item => typeof item?.tenantId === "string" && typeof item.timestamp === "string" && readConnectorAuditEntry(item.entry)).slice(-200);
       }
-      const mcpServers = sanitizeMcpServers((parsed as { mcpServers?: unknown }).mcpServers, this.mcpCatalog);
+      const mcpServers = sanitizeMcpServers((parsed as { mcpServers?: unknown }).mcpServers, [...this.mcpCatalog, ...LOCAL_MCP_CATALOG]);
+      if ((parsed as { deviceControlIntroSeen?: unknown }).deviceControlIntroSeen === true) state.deviceControlIntroSeen = true;
       if (mcpServers) state.mcpServers = mcpServers;
       if ((parsed as { firstRunScan?: unknown }).firstRunScan === "pending") state.firstRunScan = "pending";
       if ((parsed as { firstRunMicrosoftStep?: unknown }).firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStep = "pending";
+      const checkpoint = parseFirstRunCheckpoint(parsed.firstRunCheckpoint);
+      if (checkpoint) state.firstRunCheckpoint = checkpoint;
       if ((parsed as { sampleDataRemovedNotice?: unknown }).sampleDataRemovedNotice === true) state.sampleDataRemovedNotice = true;
       const rawConnectors = (parsed as { connectors?: unknown }).connectors;
       if (
@@ -9884,6 +11571,11 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   private async writeNow(unfiltered: PersistedState, audit: WriteAudit): Promise<void> {
+    // Checked when the write runs, so one already queued when the reset was
+    // committed is refused too, before any audit record is written.
+    if (this.localResetCommitted) {
+      throw new LocalResetInProgressError("OpenAdminOS is resetting and restarts in a moment. Nothing was saved.");
+    }
     // The persistence choke point of the state file: a write may remove
     // anything, but never adds or changes a record of a tenant that is
     // being disconnected, or one written by work of an older generation.
@@ -9908,6 +11600,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       organizations: reconciled.organizations,
       installedAgents: reconciled.installedAgents,
     };
+    const checkpoint = state.firstRunCheckpoint;
+    if (checkpoint && "organizationId" in checkpoint) {
+      const organization = reconciled.organizations.find(entry => entry.id === checkpoint.organizationId);
+      if (!organization || (checkpoint.step === "result" && state.runs.some(run =>
+        run.id === checkpoint.runId && run.agentSlug === checkpoint.agentId &&
+        run.tenantId === organization.connections.microsoft365?.tenantId && run.status === "completed",
+      ))) delete state.firstRunCheckpoint;
+    }
     if (reconciled.notice) state.organizationMigration = reconciled.notice;
     else delete state.organizationMigration;
     // What the last state showed is recorded before a write, such as a
@@ -9939,9 +11639,26 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       }
       // Flushed through the handle that wrote it: Windows needs write access to flush.
       await writeFileDurably(tmpPath, serialized, { durable, mode: 0o600 });
-      await atomicRename(tmpPath, this.filePath);
+      // Checked again before the rename and before every Windows retry of
+      // it: a write already under way when the reset was committed does not
+      // replace the file either.
+      await atomicRename(tmpPath, this.filePath, {
+        beforeAttempt: () => {
+          if (this.localResetCommitted) {
+            throw new LocalResetInProgressError("OpenAdminOS is resetting and restarts in a moment. Nothing was saved.");
+          }
+        },
+      });
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
+      const controller = this.portalController;
+      if (controller && !controller.eligible(state)) {
+        void controller.stop("organization-changed").catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
+      }
+      const desktop = this.desktopController;
+      if (desktop && !desktop.eligible(state)) {
+        void desktop.session.stop("policy-changed").catch(error => console.error("[device-control] Desktop stop failed", error));
+      }
       this.recordAuditLogSafely(state);
       if (this.migrationAuditInFlight) {
         this.migrationAuditInFlight = undefined;

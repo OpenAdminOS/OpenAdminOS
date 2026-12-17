@@ -66,6 +66,13 @@ const LOKKA_VERIFIED_IDS: Record<string, string> = {
   "ThreatHunting.Read.All": "b152eca8-ea73-4a48-8c98-1a6742673d99",
 };
 
+// Delegated IDs from Microsoft Graph's permissions reference.
+const PIM_PERMISSION_IDS: Record<string, string> = {
+  "RoleEligibilitySchedule.Read.Directory": "eb0788c2-6d4e-4658-8c9e-c0fb8053f03d",
+  "RoleAssignmentSchedule.Read.Directory": "344a729c-0285-42c6-9014-f12b9b8d6129",
+  "PrivilegedEligibilitySchedule.Read.AzureADGroup": "8f44f93d-ecef-46ae-a9bf-338508d44d6b",
+};
+
 // The read set every tenant consented to before services existed.
 const PRE_SERVICES_DEFAULT_SCOPES = [
   "DeviceManagementManagedDevices.Read.All",
@@ -106,6 +113,14 @@ describe("service registry", () => {
       requestedScopes([]).map((scope) => scope.name),
       [...BASELINE_SCOPES],
     );
+  });
+
+  it("only requests PIM consent when the optional service part is selected", () => {
+    const pim = Object.keys(PIM_PERMISSION_IDS).sort();
+    assert(!partIdsFor(["entra"]).includes("entra.pim"));
+    assert(pim.every(scope => !grantedScopeSet({}).has(scope)));
+    assert.deepEqual(requestedScopes(["entra.pim"]).map(scope => scope.name)
+      .filter(scope => !(BASELINE_SCOPES as readonly string[]).includes(scope)).sort(), pim);
   });
 
   it("covers every pre-services default read scope except Directory.Read.All", () => {
@@ -150,12 +165,13 @@ describe("service registry", () => {
     }
   });
 
-  it("pins every permission ID to the Lokka verified table", () => {
-    assert.deepEqual({ ...GRAPH_DELEGATED_PERMISSION_IDS }, LOKKA_VERIFIED_IDS);
+  it("pins every permission ID to the Graph permission reference", () => {
+    const expected = { ...LOKKA_VERIFIED_IDS, ...PIM_PERMISSION_IDS };
+    assert.deepEqual({ ...GRAPH_DELEGATED_PERMISSION_IDS }, expected);
     const idsByName = new Map<string, string>();
     for (const scope of allScopes()) {
       assert.match(scope.permissionId, GUID, `${scope.name} has no GUID`);
-      assert.equal(scope.permissionId, LOKKA_VERIFIED_IDS[scope.name], `${scope.name} ID differs from Lokka`);
+      assert.equal(scope.permissionId, expected[scope.name], `${scope.name} ID differs from its reference`);
       const known = idsByName.get(scope.name);
       if (known) assert.equal(known, scope.permissionId);
       idsByName.set(scope.name, scope.permissionId);

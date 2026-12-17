@@ -1,4 +1,4 @@
-import type { ProviderSummary } from "../shared/openAdminOS";
+import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
 
 export interface TrustScope {
   tenantNames: string[];
@@ -33,14 +33,14 @@ export interface ToolHostsCopy {
 
 /** The local composer line. With MCP tools on, only the model and the tenant data stay local: words from the question can leave. */
 export const LOCAL_BOUNDARY_COPY = {
-  plain: "Local model. Tenant data stays on this device.",
+  plain: "Local model. Tenant data and prompts stay on this device.",
   withTools: "Local model. Graph and cache data stay on this device.",
   /** Local model, nothing connected and no reference added. */
-  noTenant: "Local model. No organization. Nothing leaves this device.",
+  noTenant: "Local model. No organization. Questions and answers stay on this device.",
 } as const;
 
 /** The status strip segment for a local model with no reference enabled. */
-export const NOTHING_LEAVES_COPY = "nothing leaves this device";
+export const LOCAL_PROMPTS_COPY = "tenant data and prompts stay here";
 
 /**
  * Where a hosted provider sends prompts, as the status strip, the composer
@@ -76,6 +76,7 @@ const HOSTED_DATA_LOCATIONS: Readonly<Record<string, { label: string; detail?: s
 
 /** The short label: the status strip, the composer model chip and the confirmation's "Goes to". */
 export function providerDataLocation(provider: Pick<ProviderSummary, "name"> & Partial<Pick<ProviderSummary, "id">>): string {
+  if (provider.id === "ollama" && provider.name === OLLAMA_CLOUD_NAME) return OLLAMA_CLOUD_LOCATION;
   return (provider.id && HOSTED_DATA_LOCATIONS[provider.id]?.label) || `${provider.name} · location not stated`;
 }
 
@@ -89,6 +90,7 @@ export function providerDataLocation(provider: Pick<ProviderSummary, "name"> & P
 export function promptsGoTo(provider: Pick<ProviderSummary, "name"> & Partial<Pick<ProviderSummary, "id">>, withTenantData = false): string {
   const entry = provider.id ? HOSTED_DATA_LOCATIONS[provider.id] : undefined;
   const what = withTenantData ? "Prompts and tenant data" : "Prompts";
+  if (provider.id === "ollama" && provider.name === OLLAMA_CLOUD_NAME) return `${what} are sent to ollama.com for processing by Ollama Cloud`;
   if (entry?.through) {
     const [through, where] = entry.label.split(" · ");
     return `${what} leave this device through ${through}; ${where}`;
@@ -199,7 +201,7 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
 
   if (input.provider.isLocal && input.noTenant) {
     return {
-      strip: toolHosts ? `local model · ${toolHosts.strip}` : "local-only · no data leaves this device",
+      strip: toolHosts ? `local model · ${toolHosts.strip}` : `local-only · ${LOCAL_PROMPTS_COPY}`,
       ...(toolHosts ? { toolHosts } : {}),
       confirmTitle: "Process your question on this device",
       confirmBody: `${providerName}${modelDetail} will answer locally. No organization is active, so no tenant data is used.`,
@@ -212,7 +214,7 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
 
   if (input.provider.isLocal) {
     return {
-      strip: toolHosts ? `local model · ${toolHosts.strip}` : "local-only · no data leaves this device",
+      strip: toolHosts ? `local model · ${toolHosts.strip}` : `local-only · ${LOCAL_PROMPTS_COPY}`,
       ...(toolHosts ? { toolHosts } : {}),
       ...(attachments
         ? { boundary: `${attachments} will be included. Processing stays on this device.` }

@@ -11,8 +11,9 @@ import type {
   WritePlan,
   WriteLimits,
 } from "@openadminos/agent-sdk";
-import { assertWritePlanLimits, WritePlanLimitError } from "@openadminos/agent-sdk";
+import { assertWritePlanLimits, contextTooSmallFromError, graphAccessDenialFromError, WritePlanLimitError, type ContextTooSmallFailure } from "@openadminos/agent-sdk";
 import { DRY_RUN_WRITE_ERROR } from "./dry-run.js";
+import { isReasoningWithoutAnswerError } from "./llm-ollama.js";
 import { confirmationPhraseProblem } from "./confirmation-phrase.js";
 import { fenceTenantData, withTenantDataInstructions, withTenantDataOutputFilter } from "./tenant-data.js";
 
@@ -28,17 +29,57 @@ export interface SandboxBrokerAgentPolicy {
 export interface SandboxBroker {
   handle(request: SandboxBrokerRequest): Promise<SandboxBrokerResponse>;
   getWritePlan(): WritePlan | undefined;
+  /**
+   * The typed Graph denial behind a script failure. The script only sees a
+   * denial's message, so a denial counts only when it answered the script's
+   * last brokered request (log calls aside) and the script's output carries
+   * its message. A denial the script recovered from is followed by other
+   * requests and never counts.
+   */
+  graphDenialFor(scriptOutput: string): Error | undefined;
+  /**
+   * A model request refused because it did not fit the context window, when
+   * that refusal answered the script's last brokered request (log calls
+   * aside). The caller still checks that the script ended on it.
+   */
+  getContextFailure(): ContextTooSmallFailure | undefined;
+  /**
+   * The typed model failure (a reply with reasoning and no answer) behind a
+   * script failure, from the error the script's own process recorded it ended
+   * with: a failure of the broker request id that error (or its cause chain)
+   * carries whose message, or the "<method>: <message>" the bundled scripts
+   * throw, the error carrying the id has; none without an id. Returned only
+   * when every such failure is a reply with reasoning and no answer.
+   */
+  llmFailureFor(endedWith: ScriptExitRecord): Error | undefined;
+  /**
+   * The broker failures the error the script ended with is, matched the same
+   * way: none when the script ended on an error of its own.
+   */
+  failuresEndedWith(endedWith: ScriptExitRecord): Error[];
+}
+
+/** The error a script ended with, as its process recorded it. */
+export interface ScriptExitRecord {
+  message: string;
+  /** The broker request whose failure the error, or one in its cause chain, carries. */
+  brokerRequestId?: string;
+  /** The message of the error that carries `brokerRequestId`, which may be a cause of the one the script ended with. */
+  brokerErrorMessage?: string;
 }
 
 export interface SandboxBrokerInput {
   agent: SandboxBrokerAgentPolicy;
   ctx: RunContext;
+  allowWritePlan?: boolean;
+  validateScriptWritePlan?: (plan: WritePlan, ctx: RunContext) => Promise<void>;
 }
 
 type BrokerErrorCode =
   | "invalid_request"
   | "policy_denied"
   | "not_available"
+  | "context-too-small"
   | "host_error";
 
 class SandboxBrokerError extends Error {
@@ -55,12 +96,19 @@ class SandboxBrokerError extends Error {
 
 export function createSandboxBroker(input: SandboxBrokerInput): SandboxBroker {
   let writePlan: WritePlan | undefined;
+  let writePlanRevision = 0;
+  // The error that answered the last brokered request, log calls aside.
+  let lastFailure: unknown;
+  // Every failure a brokered request answered with, kept per request id. A
+  // script may reuse an id, so a later failure never replaces an earlier one.
+  const failures = new Map<string, Array<{ method: string; error: Error }>>();
 
   return {
     async handle(request) {
       const id = typeof request?.id === "string" && request.id.length > 0
         ? request.id
         : "unknown";
+      if (request?.method !== "log") lastFailure = undefined;
       try {
         assertBaseRequest(request);
         switch (request.method) {
@@ -70,10 +118,16 @@ export function createSandboxBroker(input: SandboxBrokerInput): SandboxBroker {
             return ok(id, await handleLlmRequest(input, request.params));
           case "connector.invoke":
             return ok(id, await handleConnectorRequest(input, request.params));
-          case "write.plan":
+          case "write.plan": {
+            const revision = ++writePlanRevision;
             writePlan = undefined;
-            writePlan = handleWritePlanRequest(input, request.params);
+            const candidate = await handleWritePlanRequest(input, request.params);
+            if (revision !== writePlanRevision) {
+              throw new SandboxBrokerError("A newer write plan replaced this request.", "policy_denied");
+            }
+            writePlan = candidate;
             return ok(id, writePlan);
+          }
           case "log":
             input.ctx.log(
               request.params.level,
@@ -88,10 +142,41 @@ export function createSandboxBroker(input: SandboxBrokerInput): SandboxBroker {
             );
         }
       } catch (error) {
+        if (request?.method !== "log") lastFailure = error;
+        if (request?.method !== "log" && error instanceof Error) {
+          const entry = { method: String(request?.method ?? ""), error };
+          const list = failures.get(id);
+          if (list) list.push(entry);
+          else failures.set(id, [entry]);
+        }
         return failure(id, error);
       }
     },
     getWritePlan: () => writePlan,
+    getContextFailure: () => contextTooSmallFromError(lastFailure),
+    graphDenialFor: (scriptOutput) =>
+      lastFailure instanceof Error && graphAccessDenialFromError(lastFailure) && scriptOutput.includes(lastFailure.message)
+        ? lastFailure
+        : undefined,
+    llmFailureFor(endedWith) {
+      const candidates = this.failuresEndedWith(endedWith);
+      // Attribute the cause only when every candidate agrees on it.
+      if (candidates.length === 0 || !candidates.every((error) => isReasoningWithoutAnswerError(error))) return undefined;
+      return candidates[candidates.length - 1];
+    },
+    failuresEndedWith(endedWith) {
+      const matches = (message: string) => ({ method, error }: { method: string; error: Error }) =>
+        message === error.message || message === `${method}: ${error.message}`;
+      // Without a request id the error is the script's own, even with the
+      // same text as a failure it handled before.
+      if (endedWith.brokerRequestId === undefined) return [];
+      // Only a failure under the id whose message the error carrying the id
+      // has, which may be a cause the script wrapped. An answer the broker
+      // never handled, such as a refused request file, reuses no failure.
+      return (failures.get(endedWith.brokerRequestId) ?? [])
+        .filter(matches(endedWith.brokerErrorMessage ?? endedWith.message))
+        .map(({ error }) => error);
+    },
   };
 }
 
@@ -126,7 +211,9 @@ async function handleGraphRequest(
     );
   }
   validateSelectSubset(operation, request);
-  return await input.ctx.graph.request(request);
+  return await input.ctx.graph.request(operation.optionalScopes?.length
+    ? { ...request, optionalScopes: operation.optionalScopes }
+    : request);
 }
 
 async function handleLlmRequest(
@@ -241,17 +328,24 @@ async function handleConnectorRequest(
   return await method(args);
 }
 
-function handleWritePlanRequest(
+async function handleWritePlanRequest(
   input: SandboxBrokerInput,
   params: WritePlan,
-): WritePlan {
+): Promise<WritePlan> {
   if (input.agent.mode !== "write") {
     throw new SandboxBrokerError(
       `Read agent "${input.agent.slug}" cannot return a write plan.`,
       "policy_denied",
     );
   }
-  validateWritePlan(params, input.agent);
+  if (!input.allowWritePlan) {
+    throw new SandboxBrokerError(
+      "Only verified bundled scripts can return a write plan.",
+      "policy_denied",
+    );
+  }
+  validateBrokeredWritePlan(params, input.agent);
+  await input.validateScriptWritePlan?.(params, input.ctx);
   return params;
 }
 
@@ -411,7 +505,7 @@ function validateSelectSubset(
   }
 }
 
-function validateWritePlan(
+export function validateBrokeredWritePlan(
   plan: WritePlan,
   agent: SandboxBrokerAgentPolicy,
 ): void {
@@ -437,6 +531,15 @@ function validateWritePlan(
   if (!Array.isArray(plan.actions)) {
     throw new SandboxBrokerError(
       `Agent "${agent.slug}" returned a plan without an actions array.`,
+      "invalid_request",
+    );
+  }
+
+  if (plan.skipped !== undefined && (!Array.isArray(plan.skipped) || plan.skipped.some(entry =>
+    !isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string" || typeof entry.reason !== "string"
+  ))) {
+    throw new SandboxBrokerError(
+      `Agent "${agent.slug}" returned invalid skipped changes. Run the agent again to review a fresh plan.`,
       "invalid_request",
     );
   }
@@ -484,7 +587,7 @@ function validateWriteActionRequest(
     );
   }
   const path = readNonEmptyString(request.path, "request.path");
-  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://")) {
+  if (!path.startsWith("/") || /[?#%\\]/.test(path) || path.includes("//") || path.split("/").some(part => part === "." || part === "..")) {
     throw new SandboxBrokerError(
       "Write action Graph path must be a relative Microsoft Graph path starting with one slash.",
       "invalid_request",
@@ -531,6 +634,10 @@ function ok(id: string, result?: unknown): SandboxBrokerResponse {
 }
 
 function failure(id: string, error: unknown): SandboxBrokerResponse {
+  const tooLarge = contextTooSmallFromError(error);
+  if (tooLarge) {
+    return { id, ok: false, error: { message: error instanceof Error ? error.message : String(error), code: "context-too-small", detail: tooLarge } };
+  }
   if (error instanceof WritePlanLimitError) {
     return { id, ok: false, error: { message: error.message, code: "policy_denied" } };
   }

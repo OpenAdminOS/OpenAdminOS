@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Routes, Route, useLocation } from "react-router";
 
+import { buildPlan } from "../../../../agents/intune-rbac-hardener/plan.mjs";
+import { contosoHardenerEvidence, contosoHardenerSettings } from "../../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs";
+
 import { RERUN_COPY } from "../copy";
 import RunResult from "./RunResult";
 import Agents from "./Agents";
@@ -11,11 +14,113 @@ import {
   createMockAgent,
   createMockAppState,
   makeMockBridge,
+  mockProviders,
   renderRoute,
   renderWithAppState,
 } from "../test/test-utils";
+import { readPendingIntent } from "../setup/pending-intent";
 
 describe("RunResult write confirmation", () => {
+  it("renders the hardener before and after rows and the expiry warning before typed confirmation", async () => {
+    const plan = buildPlan(contosoHardenerEvidence(), contosoHardenerSettings);
+    const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", plan });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findAllByText("Before")).toHaveLength(2);
+    expect(screen.getAllByText("After")).toHaveLength(2);
+    expect(screen.getByText(/Approval requests expire after 3 days/)).toBeInTheDocument();
+    expect(screen.getByText(/Permissions: ManagedDevices/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeDisabled();
+  });
+
+  it("shows a partial hardener outcome with recovery for the failed object", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({
+      agentSlug: "intune-rbac-hardener", status: "completed", plan: undefined,
+      result: {
+        completed: [{ id: "role", name: "Create Server Operations (No Wipe)" }],
+        failed: [{ id: "policy", name: "Require approval for Device actions", error: "Check pending approvals in Intune before retrying." }],
+      },
+    });
+    const openExternal = vi.fn().mockRejectedValue(new Error("Could not open browser"));
+    const bridge = makeMockBridge({ openExternal }, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const outcomes = within(await screen.findByRole("region", { name: /Change outcomes/ }));
+    expect(outcomes.getByText("Applied")).toBeInTheDocument();
+    expect(outcomes.getByText("Failed")).toBeInTheDocument();
+    expect(outcomes.getByText("Check pending approvals in Intune before retrying.")).toBeInTheDocument();
+    expect(outcomes.getByText("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.")).toBeInTheDocument();
+    expect(outcomes.getAllByRole("button")).toHaveLength(1);
+    await user.click(outcomes.getByRole("button", { name: "Open Intune admin center" }));
+    expect(openExternal).toHaveBeenCalledWith("https://intune.microsoft.com/");
+    expect(await screen.findByText("Open the Intune admin center in your browser and choose Tenant administration.")).toBeInTheDocument();
+  });
+
+  const undoSourceId = "contoso-original";
+  const skipped = { id: "servers-scope-tag", label: "Servers", reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." };
+
+  it.each(["tenant-1", "contoso-other"])("opens the run review first for undo in the original organization (%s)", async (activeTenantId) => {
+    const run = createAwaitingConfirmationRun({ id: undoSourceId, agentSlug: "intune-rbac-hardener",
+      status: "completed", plan: undefined, result: { completed: [
+        { id: "contoso-role", objectId: "contoso-role-id", kind: "role", name: "Create Contoso Operators" },
+      ], failed: [] } });
+    const contoso = createMockAppState().tenants[0]!;
+    const bridge = makeMockBridge({}, createMockAppState({
+      runs: [run], activeTenantId, installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })],
+      tenants: [contoso, { ...contoso, id: "contoso-other", displayName: "Contoso Other" }],
+    }));
+    renderWithAppState(<Routes>
+      <Route path="/runs/:id" element={<RunResult />} />
+      <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
+    </Routes>, { route: `/runs/${run.id}`, bridge });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Undo changes" }));
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    if (activeTenantId === run.tenantId) {
+      const review = within(await screen.findByRole("dialog", { name: "Review run" }));
+      expect(review.getByText("Contoso IT")).toBeInTheDocument();
+      await user.click(review.getByRole("button", { name: "Prepare changes" }));
+      await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
+        undoRunId: run.id, tenantId: run.tenantId,
+      })));
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Undo can only run in Contoso IT, where the original run was applied. Switch to Contoso IT and try again.");
+      expect(bridge.startRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it("shows undo diffs, skipped objects and typed confirmation", async () => {
+    const plan = { summary: "2 Intune RBAC objects to delete. 1 skipped.", confirmationPhrase: "DELETE 2 RBAC OBJECTS", skipped: [skipped],
+      actions: ([["operationApprovalPolicies", "Contoso Approval"], ["roleDefinitions", "Contoso Operators"]] as const).map(([collection, label]) => ({
+        id: label, kind: "graph-write", label: `Delete ${label}`, severity: "destructive" as const, metadata: { before: label, after: "Deleted" },
+        request: { method: "DELETE" as const, path: `/deviceManagement/${collection}/contoso-object` },
+      })) };
+    const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", undoOfRunId: undoSourceId, plan });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findAllByText("Before")).toHaveLength(2);
+    expect(screen.getAllByText("Deleted")).toHaveLength(2);
+    expect(screen.getByRole("heading", { name: "Skipped" })).toBeInTheDocument();
+    expect(screen.getByText(skipped.label).closest("li")).toHaveTextContent(skipped.reason);
+    expect(screen.getByText(plan.confirmationPhrase)).toBeInTheDocument();
+  });
+
+  it("shows deleted and already removed objects and pending approvals for a completed undo", async () => {
+    const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", undoOfRunId: undoSourceId,
+      status: "completed", plan: undefined, result: { mode: "undo", completed: [{ id: "contoso-role", name: "Delete Contoso Operators" }],
+        alreadyRemoved: [{ id: "contoso-assignment", name: "Delete Contoso Assignment" }],
+        pendingApproval: [{ id: "contoso-policy", name: "Delete Contoso Approval" }], skipped: [skipped], failed: [] } });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const outcomes = within(await screen.findByRole("region", { name: "Change outcomes" }));
+    expect(outcomes.getByText("Deleted")).toBeInTheDocument();
+    expect(outcomes.getByText("Already removed")).toBeInTheDocument();
+    expect(outcomes.getByText("Pending approval in Intune")).toBeInTheDocument();
+    expect(outcomes.getByText("A second admin must approve this removal in Intune. Requests expire after 3 days.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo changes" })).not.toBeInTheDocument();
+  });
+
   it("requires danger acknowledgement and the exact phrase, and marks the affected action", async () => {
     const user = userEvent.setup();
     const run = createAwaitingConfirmationRun();
@@ -27,7 +132,7 @@ describe("RunResult write confirmation", () => {
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     const acknowledgement = await screen.findByRole("checkbox", { name: "I have reviewed the flagged actions" });
     const apply = screen.getByRole("button", { name: "Apply 2 changes" });
-    const phrase = screen.getByPlaceholderText("Type here to enable Apply");
+    const phrase = screen.getByRole("textbox", { name: "Type confirmation phrase" });
     expect(screen.getByRole("region", { name: "Write plan risk flags" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: `Risk flags for ${run.plan!.actions[0]!.label}` })).getByText("Danger: Destructive managed device action")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: `Risk flags for ${run.plan!.actions[1]!.label}` })).not.toBeInTheDocument();
@@ -51,7 +156,7 @@ describe("RunResult write confirmation", () => {
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     expect(await screen.findByText("Unusual plan size")).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), "OFFBOARD 2 DEVICES");
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "OFFBOARD 2 DEVICES");
     expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeEnabled();
   });
 
@@ -62,7 +167,7 @@ describe("RunResult write confirmation", () => {
     const bridge = makeMockBridge({ getAppState: vi.fn(async () => appState) }, appState);
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     await user.click(await screen.findByRole("checkbox", { name: "I have reviewed the flagged actions" }));
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), "OFFBOARD 2 DEVICES");
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "OFFBOARD 2 DEVICES");
     appState = structuredClone(appState);
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(screen.getByRole("checkbox")).toBeChecked();
@@ -70,7 +175,7 @@ describe("RunResult write confirmation", () => {
     appState = { ...appState, runs: [{ ...run, plan: { ...run.plan!, summary: "A changed proposal needs a fresh review." } }] };
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(screen.getByRole("checkbox")).not.toBeChecked();
-    expect(screen.getByPlaceholderText("Type here to enable Apply")).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Type confirmation phrase" })).toHaveValue("");
     expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeDisabled();
   });
 
@@ -84,7 +189,7 @@ describe("RunResult write confirmation", () => {
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     expect(await screen.findByRole("alert")).toHaveTextContent(/Risk check could not run:.*Review every action manually/);
     expect(screen.queryByText(/No flags from the current rules/)).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), "OFFBOARD 2 DEVICES");
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "OFFBOARD 2 DEVICES");
     await user.click(screen.getByRole("button", { name: "Apply 2 changes" }));
     await waitFor(() => expect(bridge.confirmRun).toHaveBeenCalledWith(run.id, "OFFBOARD 2 DEVICES"));
   });
@@ -130,7 +235,7 @@ describe("RunResult write confirmation", () => {
     ).toBeInTheDocument();
 
     const applyButton = screen.getByRole("button", { name: "Apply 2 changes" });
-    const phraseInput = screen.getByPlaceholderText("Type here to enable Apply");
+    const phraseInput = screen.getByRole("textbox", { name: "Type confirmation phrase" });
 
     expect(applyButton).toBeDisabled();
 
@@ -170,12 +275,46 @@ describe("RunResult write confirmation", () => {
     });
 
     await screen.findByText("Type the phrase below to confirm");
+    expect(screen.getByRole("textbox", { name: "Type confirmation phrase" }))
+      .toHaveAccessibleDescription(run.plan!.confirmationPhrase);
 
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Reject plan" }));
 
     await waitFor(() => {
       expect(bridge.rejectRun).toHaveBeenCalledWith(run.id);
     });
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+  });
+
+  it.each(["default", "destructive"] as const)("shows the warning and hint only for a destructive plan (%s)", async severity => {
+    const user = userEvent.setup();
+    const fixture = createAwaitingConfirmationRun();
+    const run = { ...fixture, plan: { ...fixture.plan!, actions: [
+      { id: "action-first", kind: "graph-write", label: "Update a setting", severity: "default" as const },
+      { id: "action-second", kind: "graph-write", label: "Change a device assignment", severity },
+    ] } };
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const apply = await screen.findByRole("button", { name: "Apply 2 changes" });
+    expect(screen.getByRole("heading", { name: "Type the phrase below to confirm" })).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "Type confirmation phrase" });
+    expect(input).toHaveAttribute("placeholder", "Type here to enable Apply");
+    const warning = screen.queryByText(/Every destructive operation requires a typed phrase/);
+    const hint = screen.queryByText(/OpenAdminOS will not proceed until the exact phrase is typed/);
+    const destructiveCount = screen.queryByText(/· \d+ destructive/);
+    if (severity === "destructive") {
+      expect(warning).toBeVisible();
+      expect(hint).toBeVisible();
+      expect(destructiveCount).toHaveTextContent("1 destructive");
+    } else {
+      expect(warning).toBeNull();
+      expect(hint).toBeNull();
+      expect(destructiveCount).toBeNull();
+    }
+    expect(apply).toBeDisabled();
+    await user.type(input, run.plan.confirmationPhrase);
+    expect(apply).toBeEnabled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
 
   it("keeps paused confirmation focused by hiding empty telemetry and detail tabs", async () => {
@@ -486,6 +625,40 @@ it("shows the complete dry-run plan without Apply and starts a fresh normal run"
   expect(bridge.confirmRun).not.toHaveBeenCalled();
 });
 
+it("keeps a model fit dry run's safeguards when Run for real opens setup", async () => {
+  const user = userEvent.setup();
+  window.localStorage.clear();
+  const run = { ...createAwaitingConfirmationRun({ status: "planned", dryRun: true, finishedAt: "2026-10-31T12:00:00Z", providerId: "openai", model: "gpt-5" }),
+    providerEndpointBinding: { endpoint: undefined, scope: "model-fit" as const } };
+  // Codex is not ready, so Run for real opens setup first.
+  const providers = mockProviders.map((provider) => (provider.id === "openai" ? { ...provider, status: "error" as const } : provider));
+  const bridge = makeMockBridge({}, createMockAppState({ runs: [run], providers }));
+  renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+  await user.click(await screen.findByRole("button", { name: "Run for real" }));
+  await waitFor(() => expect(readPendingIntent()).toMatchObject({ kind: "agent-run", runForRealOfRunId: run.id, providerId: "openai", safeguards: { onDevice: false } }));
+  expect(bridge.startRun).not.toHaveBeenCalled();
+});
+
+it("blocks Run for real when its saved on-device model is now an Ollama Cloud alias", async () => {
+  const user = userEvent.setup();
+  const alias = "original-model";
+  const run = createAwaitingConfirmationRun({
+    status: "planned", dryRun: true, providerId: "ollama", model: alias,
+    requireOnDeviceModel: true,
+    providerEndpointBinding: { endpoint: "http://127.0.0.1:11434", scope: "model-fit" },
+  });
+  const providers = mockProviders.map((provider) => provider.id === "ollama"
+    ? { ...provider, models: [alias, "other-local-model"], remoteModels: [alias] }
+    : provider);
+  const bridge = makeMockBridge({}, createMockAppState({ runs: [run], providers }));
+  renderWithPreflight(run.id, bridge);
+  await user.click(await screen.findByRole("button", { name: "Run for real" }));
+  const dialog = await screen.findByRole("dialog", { name: "Check the dry run provider" });
+  expect(within(dialog).getByText("The dry run model now runs in Ollama Cloud. Restore the local model, then recheck.")).toBeInTheDocument();
+  expect(readPendingIntent()).toMatchObject({ runForRealOfRunId: run.id, model: alias, safeguards: { onDevice: true } });
+  expect(bridge.startRun).not.toHaveBeenCalled();
+});
+
 it("does not present host status text as the report while a run is live", async () => {
   const run = createAwaitingConfirmationRun({
     status: "running",
@@ -688,7 +861,7 @@ describe("applying a plan from another organization (review round 3)", () => {
       renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
       const alert = (await screen.findAllByRole("alert")).find((element) => element.textContent?.includes("This plan was prepared in Contoso IT"))!;
       expect(alert).toHaveTextContent("Contoso IT is not the active organization, so the plan cannot be applied now. The plan is kept unchanged.");
-      await user.type(screen.getByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+      await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
       expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
       expect(bridge.confirmRun).not.toHaveBeenCalled();
       await user.click(within(alert).getByRole("button", { name: "Switch to Contoso IT" }));
@@ -708,7 +881,7 @@ describe("applying a plan from another organization (review round 3)", () => {
       createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })], runs: [run] }),
     );
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
-    await user.type(await screen.findByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+    await user.type(await screen.findByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
     await user.click(screen.getByRole("button", { name: /^Apply / }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.queryByText(/Error invoking remote method/)).not.toBeInTheDocument();
@@ -726,6 +899,44 @@ it("shows a refused Run again start inside the review (review round 3)", async (
   await user.click(within(dialog).getByRole("button", { name: "Start run" }));
   expect(await within(dialog).findByText("The run did not start.")).toBeInTheDocument();
   expect(within(dialog).getByText(/Ollama isn't reachable/)).toBeInTheDocument();
+});
+
+it.each([
+  { id: "openai", name: "Codex", readyStatus: "connected" },
+  { id: "azure-openai", name: "Azure OpenAI", readyStatus: "available" },
+] as const)("keeps Run for real on the dry run model when setup rechecks $name", async ({ id, name, readyStatus }) => {
+  const user = userEvent.setup();
+  const run = createAwaitingConfirmationRun({
+    status: "planned", dryRun: true, tenantId: "tenant-1", providerId: id, model: "original-model",
+  });
+  const buildState = (checked: number) => createMockAppState({
+    providers: mockProviders.map((provider) => provider.id === id
+      ? { ...provider, status: checked ? readyStatus : "error", models: [checked >= 2 ? "original-model" : "different-model"] }
+      : provider),
+    runs: [run],
+    installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })],
+  });
+  let checked = 0;
+  const recheckProvider = vi.fn(async () => { checked += 1; });
+  const bridge = makeMockBridge({ recheckProvider, getAppState: vi.fn(async () => buildState(checked)) }, buildState(checked));
+  renderWithPreflight(run.id, bridge);
+  await user.click(await screen.findByRole("button", { name: /Run for real/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Check the dry run provider" });
+  expect(within(dialog).getByText(/with original-model/)).toBeInTheDocument();
+  expect(within(dialog).getByText(`Connect ${name} to continue.`)).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: /Ollama|different-model|Continue/ })).not.toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Open agent page" })).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("button", { name: "Recheck" }));
+  await waitFor(() => expect(recheckProvider).toHaveBeenCalledWith(id));
+  expect(await within(dialog).findByText(`${name} no longer lists original-model. Restore the model, then recheck.`)).toBeInTheDocument();
+  const recheck = within(dialog).getByRole("button", { name: "Recheck dry run provider" });
+  expect(within(dialog).queryByRole("button", { name: /Review .* run/ })).not.toBeInTheDocument();
+  await user.click(recheck);
+  await user.click(await screen.findByRole("button", { name: /Review .* run/ }));
+  const review = await screen.findByRole("dialog", { name: /Review run/ });
+  expect(within(review).getByText("original-model")).toBeInTheDocument();
+  expect(bridge.setActiveProvider).not.toHaveBeenCalled();
+  expect(bridge.startRun).not.toHaveBeenCalled();
 });
 
 it("runs Run for real after Switch from No organization without opening setup (Muse round 3)", async () => {
@@ -757,7 +968,7 @@ describe("a plan stored with an empty tenant (Muse round 5)", () => {
     const alert = (await screen.findAllByRole("alert")).find((element) => element.textContent?.includes(RERUN_COPY.planNoOrganizationTitle))!;
     expect(alert).toHaveTextContent(RERUN_COPY.planNoOrganizationBody);
     expect(screen.queryByText(/This plan was prepared in/)).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
     expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
     expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
@@ -777,7 +988,7 @@ describe("a plan prepared with no organization (Muse round 4)", () => {
     expect(alert).toHaveTextContent(RERUN_COPY.planNoOrganizationBody);
     expect(screen.queryByText(/Apply will be simulated/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This plan was prepared in/)).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
     expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
     expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
@@ -807,4 +1018,283 @@ it("says Run again did not continue when the run page closes before the switch l
   expect(await screen.findByText("Runs list")).toBeInTheDocument();
   expect(await screen.findByText(RERUN_COPY.rerunNotContinued)).toBeInTheDocument();
   expect(bridge.startRun).not.toHaveBeenCalled();
+});
+
+describe("Run with another provider after a model fit failure (mockup 36, section F)", () => {
+  const CONTEXT_ERROR = "Ollama context size too small: This request needs 40,652 tokens of context, but Ollama could only give llama3.1 16,384, usually because free memory ran out.";
+  const REASONING_ERROR = 'Ollama returned only reasoning from "llama3.1" and no answer. Retry, or pick a model that answers without reasoning.';
+  // What the host records with such a failure, after confirming the model ran on this device.
+  const FIT = { modelFit: { reason: "context-too-small" as const, providerId: "ollama" as const, model: "llama3.1", neededTokens: 40652, limitTokens: 16384 } };
+
+  it.each([
+    "",
+    "The proposal could not be checked against the tenant before applying, so nothing was applied. ",
+  ])("uses kept-context recovery even with a stored model fit issue: %j", async (wrapper) => {
+    const error = wrapper + "Ollama could not load llama3.1 with the 45,056 token context size kept from an earlier request, usually because free memory ran out. Ollama said: out of memory";
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, models: ["llama3.1", "gpt-oss:20b"] }
+      : provider);
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error, ...FIT });
+    const getModelFitContextWindow = vi.fn(async () => 65536);
+    const bridge = makeMockBridge({ getModelFitContextWindow }, createMockAppState({ providers, runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByText("Ollama failed with a kept context size")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "llama3.1 cannot fit this run" })).not.toBeInTheDocument();
+    expect(getModelFitContextWindow).not.toHaveBeenCalled();
+  });
+
+  it("offers the ready hosted provider with its location label, accepts in the run review, and reruns with it", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: CONTEXT_ERROR, ...FIT });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    const notice = await screen.findByRole("region", { name: "llama3.1 cannot fit this run" });
+    expect(within(notice).getByText("This run needs about 40,652 tokens. llama3.1 is set to 16,384.")).toBeInTheDocument();
+    expect(within(notice).getByText("Codex · location set by your account")).toBeInTheDocument();
+    await user.click(within(notice).getByRole("button", { name: "Run with Codex" }));
+
+    // The run review is the accept step: it names the provider, where prompts go and why.
+    const dialog = await screen.findByRole("dialog", { name: /Review run/ });
+    expect(within(dialog).getByText("llama3.1 could not fit the last run, so this run uses Codex. This run only: the agent keeps its model for later runs.")).toBeInTheDocument();
+    expect(within(dialog).getByText(/leave this device through Codex; location set by your account/)).toBeInTheDocument();
+    // A write agent still stops at the diff.
+    expect(within(dialog).getByText("Pauses for a diff and typed confirmation before anything is applied.")).toBeInTheDocument();
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Prepare changes" }));
+    // Pinned to the organization the review showed, so a switch before admission cannot move it.
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({ providerId: "openai", model: "gpt-5", tenantId: "tenant-1", bindProviderEndpoint: true, expectedProviderDestination: "dest-openai" })));
+  });
+
+  it.each([
+    "Nothing was applied: The proposal could not be checked against the tenant before applying, so nothing was applied. ",
+    'MXC script agent "intune-device-posture-auditor" failed: Error: llm.complete: ',
+  ])("keeps the recovery card and offers on-device alternatives for an older reasoning-only failure wrapped with %s", async (prefix) => {
+    const run = createAwaitingConfirmationRun({
+      status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1",
+      error: prefix + REASONING_ERROR,
+    });
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, models: ["llama3.1", "cloud-alias", "qwen:32b-cloud", "qwen:4b", "custom"], remoteModels: ["cloud-alias"] }
+      : provider);
+    const getModelFitContextWindow = vi.fn();
+    const bridge = makeMockBridge({ getModelFitContextWindow }, createMockAppState({ providers, runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+
+    const notice = await screen.findByRole("region", { name: "llama3.1 reasoned without answering" });
+    expect(screen.getByText("Model reasoned without answering")).toBeInTheDocument();
+    expect(screen.getByText(/run it with another model below/)).toBeInTheDocument();
+    expect(screen.queryByText(/pick a model that answers without reasoning in Settings/)).not.toBeInTheDocument();
+    expect(within(notice).getByText("Run this agent with another model")).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Use qwen:4b" })).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Use custom" })).toBeInTheDocument();
+    expect(within(notice).queryByRole("button", { name: /Use (llama3\.1|cloud-alias|qwen:32b-cloud)/ })).toBeNull();
+    expect(within(notice).queryByText(/context|tokens/i)).toBeNull();
+    expect(getModelFitContextWindow).not.toHaveBeenCalled();
+  });
+
+  it("requires hosted review for a reasoning-only write rerun and still waits for diff confirmation", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({
+      status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1",
+      failureCause: "reasoning-without-answer", error: REASONING_ERROR,
+    });
+    const proposed = createAwaitingConfirmationRun({
+      id: "hosted-rerun", agentSlug: run.agentSlug, providerId: "openai", model: "gpt-5", tenantId: "tenant-1",
+    });
+    const state = createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })], runs: [run] });
+    let runs = [run];
+    const bridge = makeMockBridge({
+      startRun: vi.fn(async () => { runs = [proposed, run]; return proposed; }),
+      getAppState: vi.fn(async () => ({ ...state, runs })),
+    }, state);
+    renderWithPreflight(run.id, bridge);
+
+    const notice = await screen.findByRole("region", { name: "llama3.1 reasoned without answering" });
+    expect(within(notice).getByText("Codex · location set by your account")).toBeInTheDocument();
+    await user.click(within(notice).getByRole("button", { name: "Run with Codex" }));
+    const review = await screen.findByRole("dialog", { name: "Review run" });
+    expect(within(review).getByText(/llama3\.1 reasoned without answering on the last run, so this run uses Codex/)).toBeInTheDocument();
+    expect(within(review).getByText(/leave this device through Codex; location set by your account/)).toBeInTheDocument();
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    await user.click(within(review).getByRole("button", { name: "Prepare changes" }));
+    expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
+      providerId: "openai", model: "gpt-5", tenantId: "tenant-1", bindProviderEndpoint: true, expectedProviderDestination: "dest-openai",
+    }));
+    expect(await screen.findByRole("button", { name: "Apply 2 changes" })).toBeDisabled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ollamaCloud: true },
+    { ollamaOffDevice: true as const },
+  ])("keeps the reasoning card without an offer for an off-device run: %j", async (destination) => {
+    const run = createAwaitingConfirmationRun({
+      status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", error: REASONING_ERROR, ...destination,
+    });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByText("Model reasoned without answering")).toBeInTheDocument();
+    expect(screen.getByText(/pick a model that answers without reasoning in Settings → LLM Providers, then re-run/)).toBeInTheDocument();
+    expect(screen.queryByText(/run it with another model below/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "llama3.1 reasoned without answering" })).toBeNull();
+  });
+
+  it("keeps the full reasoning recovery when no other model is available", async () => {
+    const run = createAwaitingConfirmationRun({
+      status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", error: REASONING_ERROR,
+    });
+    const providers = mockProviders.filter((provider) => provider.id === "ollama");
+    const bridge = makeMockBridge({}, createMockAppState({ providers, runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+
+    const notice = await screen.findByRole("region", { name: "llama3.1 reasoned without answering" });
+    expect(within(notice).queryByText("Run this agent with another model")).not.toBeInTheDocument();
+    expect(screen.getByText(/pick a model that answers without reasoning in Settings/)).toBeInTheDocument();
+  });
+
+  it("shows one recovery for a typed context failure: the notice, not also the remediation text", async () => {
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: CONTEXT_ERROR, ...FIT,
+      failureReason: { code: "context-too-small", promptTokens: 40000, answerTokens: 652, neededTokens: 40652, limitTokens: 16384, model: "llama3.1" } });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByRole("region", { name: "llama3.1 cannot fit this run" })).toBeInTheDocument();
+    expect(screen.queryByText("Prompt larger than the model's context")).toBeNull();
+  });
+
+  it("does not start a model fit rerun when the review cannot read where the provider is reached", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: CONTEXT_ERROR, ...FIT });
+    const bridge = makeMockBridge({ getProviderDestination: vi.fn(async () => { throw new Error("no answer"); }) }, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    await user.click(within(await screen.findByRole("region", { name: "llama3.1 cannot fit this run" })).getByRole("button", { name: "Run with Codex" }));
+    const dialog = await screen.findByRole("dialog", { name: /Review run/ });
+    expect(await within(dialog).findByText("OpenAdminOS could not read where Codex is reached, so this run cannot start. Close the review and choose the provider again.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Start run" })).toBeDisabled();
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
+
+  it("asks the host to check a larger local model again before the rerun", async () => {
+    const user = userEvent.setup();
+    const providers = mockProviders.map((provider) => (provider.id === "ollama" ? { ...provider, models: ["llama3.1", "gpt-oss:20b"] } : provider));
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "openadmin-8b", tenantId: "tenant-1", error: CONTEXT_ERROR, modelFit: { ...FIT.modelFit, model: "openadmin-8b" } });
+    const bridge = makeMockBridge({ getModelFitContextWindow: vi.fn(async () => 65536) }, createMockAppState({ providers, installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    const notice = await screen.findByRole("region", { name: "OpenAdmin 8B cannot fit this run" });
+    const useLocalModel = await within(notice).findByRole("button", { name: "Use gpt-oss:20b" });
+    expect(within(notice).getByText("Reported context window: 65,536 tokens.")).toBeInTheDocument();
+    expect(bridge.getModelFitContextWindow).toHaveBeenCalledWith("ollama", "gpt-oss:20b");
+    await user.click(useLocalModel);
+    const dialog = await screen.findByRole("dialog", { name: /Review run/ });
+    await user.click(within(dialog).getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({ providerId: "ollama", model: "gpt-oss:20b", requireOnDeviceModel: true })));
+  });
+
+  it("blocks a reviewed on-device rerun when its Ollama model is now a Cloud alias", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({
+      status: "failed", plan: undefined, providerId: "ollama", model: "alias",
+      tenantId: "tenant-1", requireOnDeviceModel: true,
+      providerEndpointBinding: { endpoint: "http://127.0.0.1:11434", scope: "model-fit" },
+    });
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, models: ["alias", "llama3.1"], remoteModels: ["alias"] }
+      : provider);
+    const bridge = makeMockBridge({}, createMockAppState({ providers, runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    await user.click(await screen.findByRole("button", { name: "Run again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Review run" });
+    expect(within(dialog).getByText("alias is unavailable for an on-device rerun. Choose a model that runs on this device.")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Prompts stay on this device/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Prepare changes" })).toBeDisabled();
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { error: CONTEXT_ERROR, ...FIT },
+    { error: REASONING_ERROR, failureCause: "reasoning-without-answer" as const },
+  ])("keeps a failed dry run a dry run when it is run again with another provider: %j", async (failure) => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, dryRun: true, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", ...failure });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    await user.click(await screen.findByRole("button", { name: "Run with Codex" }));
+    const dialog = await screen.findByRole("dialog", { name: /Review dry run/ });
+    await user.click(within(dialog).getByRole("button", { name: /Start/ }));
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({ dryRun: true, providerId: "openai" })));
+  });
+
+  it("keeps a model fit rerun's safeguards when it is run again", async () => {
+    const user = userEvent.setup();
+    const run = { ...createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: "OpenAdminOS could not confirm that llama3.1 still runs on this device, so nothing was sent to it. Start the run again." }),
+      requireOnDeviceModel: true as const, providerEndpointBinding: { endpoint: "http://127.0.0.1:11434", scope: "model-fit" as const } };
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    await user.click(await screen.findByRole("button", { name: "Run again" }));
+    const dialog = await screen.findByRole("dialog", { name: /Review run/ });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start run" })).toBeEnabled());
+    await user.click(within(dialog).getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
+      providerId: "ollama", model: "llama3.1", requireOnDeviceModel: true, bindProviderEndpoint: true, expectedProviderDestination: "dest-ollama", tenantId: "tenant-1",
+    })));
+  });
+
+  it("keeps Run again on the run's own provider", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: CONTEXT_ERROR, ...FIT });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    await user.click(await screen.findByRole("button", { name: "Run again" }));
+    const dialog = await screen.findByRole("dialog", { name: /Review run/ });
+    expect(within(dialog).queryByText(/could not fit the last run/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({ providerId: "ollama", model: "llama3.1" })));
+  });
+
+  it("keeps the chosen provider through Run in the active organization, and drops it on Cancel", async () => {
+    const user = userEvent.setup();
+    const fabrikam = { ...createMockAppState().tenants[0]!, id: "tenant-2", displayName: "Fabrikam" };
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-2", error: CONTEXT_ERROR, ...FIT });
+    const state = createMockAppState({ tenants: [createMockAppState().tenants[0]!, fabrikam], installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run] });
+    const bridge = makeMockBridge({}, state);
+    const first = renderWithPreflight(run.id, bridge);
+    const notice = await screen.findByRole("region", { name: "llama3.1 cannot fit this run" });
+    // Cancel drops the choice: a later Run again keeps the run's own provider.
+    await user.click(within(notice).getByRole("button", { name: "Run with Codex" }));
+    await user.click(within(await screen.findByRole("dialog", { name: /This run was in Fabrikam/ })).getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Run again" }));
+    await user.click(within(await screen.findByRole("dialog", { name: /This run was in Fabrikam/ })).getByRole("button", { name: "Run in Contoso IT" }));
+    let review = await screen.findByRole("dialog", { name: /Review run/ });
+    expect(within(review).queryByText(/could not fit the last run/)).toBeNull();
+    first.unmount();
+
+    renderWithPreflight(run.id, bridge);
+    await user.click(within(await screen.findByRole("region", { name: "llama3.1 cannot fit this run" })).getByRole("button", { name: "Run with Codex" }));
+    await user.click(within(await screen.findByRole("dialog", { name: /This run was in Fabrikam/ })).getByRole("button", { name: "Run in Contoso IT" }));
+    review = await screen.findByRole("dialog", { name: /Review run/ });
+    expect(within(review).getByText(/could not fit the last run, so this run uses Codex/)).toBeInTheDocument();
+    await user.click(within(review).getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({ providerId: "openai", model: "gpt-5" })));
+  });
+
+  it("does not offer anything for a run on a remote-backed model of a local server", async () => {
+    const providers = mockProviders.map((provider) => (provider.id === "ollama" ? { ...provider, remoteModels: ["llama3.1"] } : provider));
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: CONTEXT_ERROR, ...FIT });
+    const bridge = makeMockBridge({}, createMockAppState({ providers, installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run] }));
+    renderWithPreflight(run.id, bridge);
+    await screen.findByRole("button", { name: "Run again" });
+    expect(screen.queryByRole("region", { name: /cannot fit this run/ })).toBeNull();
+  });
+
+  it("does not offer a hosted provider for a failure that is not about the context, or a run on a hosted provider", async () => {
+    const run = createAwaitingConfirmationRun({ status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", tenantId: "tenant-1", error: "Ollama not reachable at http://127.0.0.1:11434: connect ECONNREFUSED" });
+    const hosted = createAwaitingConfirmationRun({ id: "run-hosted", status: "failed", plan: undefined, providerId: "openai", model: "gpt-5", tenantId: "tenant-1", error: CONTEXT_ERROR });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "read" })], runs: [run, hosted] }));
+    const { unmount } = renderWithPreflight(run.id, bridge);
+    await screen.findByRole("button", { name: "Run again" });
+    expect(screen.queryByRole("region", { name: /cannot fit this run/ })).toBeNull();
+    unmount();
+    renderWithPreflight(hosted.id, bridge);
+    await screen.findByRole("button", { name: "Run again" });
+    expect(screen.queryByRole("region", { name: /cannot fit this run/ })).toBeNull();
+  });
 });

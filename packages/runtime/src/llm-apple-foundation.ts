@@ -91,6 +91,8 @@ export function createAppleFoundationLlm(
     available: true,
     defaultModel,
     streamsIncrementally: true,
+    // Image prompts require the macOS 27 SDK, and the release helper builds with the macOS 26 SDK.
+    acceptsImages: async () => false,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(opts)) {
@@ -106,6 +108,9 @@ export function createAppleFoundationLlm(
       };
     },
     async *stream(opts: LlmOptions): AsyncIterable<LlmStreamChunk> {
+      if (opts.images?.length) {
+        throw new Error("Image input is unavailable in this Apple Foundation helper. Select a model with vision support or remove the image.");
+      }
       const model = opts.model ?? defaultModel;
       if (model !== APPLE_FOUNDATION_MODEL_ID) {
         throw new Error(

@@ -3,17 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'web/**'
   pull_request:
-    paths-ignore:
-      - 'web/**'
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  TURBO_TELEMETRY_DISABLED: "1"
+  DO_NOT_TRACK: "1"
   # Opt into Node 24 for JavaScript actions ahead of GitHub's June 2026
   # forced cutover. Silences the EOL warnings the runner emits otherwise.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -50,7 +49,9 @@ jobs:
           key: msgraph-skill-${{ env.OPENAGENTS_QA_SKILL_REF }}
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: |
+          npm ci --no-audit --no-fund
+          npm --prefix web ci --no-audit --no-fund
 
       - name: Typecheck
         run: npm run typecheck
@@ -97,3 +98,50 @@ jobs:
 
       - name: Support issue smoke test
         run: xvfb-run -a node scripts/smoke-report-issue.mjs
+
+  windows-mcp-helper:
+    name: Windows MCP helper
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/desktop/native/windows-mcp/global.json
+      - name: Restore helper dependencies
+        working-directory: apps/desktop/native/windows-mcp
+        run: dotnet restore OaosWindowsMcp.csproj --locked-mode
+      - name: Build helper
+        working-directory: apps/desktop/native/windows-mcp
+        run: dotnet build OaosWindowsMcp.csproj --no-restore
+      - name: Run console tests
+        working-directory: apps/desktop/native/windows-mcp
+        run: dotnet run --project tests/OaosWindowsMcp.Tests.csproj -p:RestoreLockedMode=true
+      - name: Publish Native AOT helper
+        env:
+          OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"
+        run: node scripts/build-windows-mcp-helper.mjs
+      - name: Smoke test the published helper
+        run: node scripts/smoke-windows-mcp-helper.mjs apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
+
+  macos-mcp-helper:
+    name: macOS MCP helper
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Swift tests
+        working-directory: apps/desktop/native/macos-mcp
+        run: swift test
+      - name: Build release helper
+        env:
+          OPENADMINOS_REQUIRE_MACOS_MCP_HELPER: "1"
+        run: node scripts/build-macos-mcp-helper.mjs
+      - name: Smoke test the release helper
+        run: node scripts/smoke-macos-mcp-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp

@@ -22,6 +22,14 @@ export type MarkdownBlock =
       text: string;
     }
   | {
+      type: "image";
+      src: string;
+      alt: string;
+      caption?: string;
+      width: number;
+      height: number;
+    }
+  | {
       type: "unordered-list" | "ordered-list";
       items: string[];
     }
@@ -42,6 +50,7 @@ export interface BlogPost {
   description: string;
   category: string;
   authorName: string;
+  authorType: "Person" | "Organization";
   imagePath: string;
   imageAlt: string;
   publishedAt: string;
@@ -64,16 +73,21 @@ interface BlogPostFrontmatter {
   seo_title?: string;
   slug?: string;
   description?: string;
+  author?: string;
+  published_at?: string;
+  updated_at?: string;
   primary_keyword?: string;
   secondary_keywords?: string[];
 }
 
 const BLOG_CONTENT_DIR = resolveBlogContentDir();
+const BLOG_PUBLIC_DIR = path.resolve(BLOG_CONTENT_DIR, "../../public");
 const PUBLISHED_AT = "2026-06-05";
 const UPDATED_AT = "2026-06-05";
 const AUTHOR_NAME = "OpenAdminOS editorial";
 
 const POST_ORDER = [
+  "from-the-intune-portal-to-natural-language",
   "what-is-an-ai-agent-for-microsoft-365-admins",
   "powershell-vs-logic-apps-vs-ai-agents",
   "microsoft-graph-and-ai-agents",
@@ -82,6 +96,7 @@ const POST_ORDER = [
 ] as const;
 
 const CATEGORY_BY_SLUG: Record<string, string> = {
+  "from-the-intune-portal-to-natural-language": "Field notes",
   "what-is-an-ai-agent-for-microsoft-365-admins": "Definitions",
   "powershell-vs-logic-apps-vs-ai-agents": "Automation",
   "microsoft-graph-and-ai-agents": "Microsoft Graph",
@@ -90,6 +105,11 @@ const CATEGORY_BY_SLUG: Record<string, string> = {
 };
 
 const TAKEAWAYS_BY_SLUG: Record<string, string[]> = {
+  "from-the-intune-portal-to-natural-language": [
+    "Every search starts with a question, and plain language beats clicking through portal blades.",
+    "Query Microsoft Graph, cache it locally, keep only the fields that matter, then let AI reason on top.",
+    "Local LLMs keep data on the device; with Claude Code or Codex, OpenAdminOS redacts sensitive details first.",
+  ],
   "what-is-an-ai-agent-for-microsoft-365-admins": [
     "A Microsoft 365 admin agent is a declared workflow, not a chatbot with broad Graph access.",
     "The runtime contract matters: scopes, active tenant, model boundary, and write mode should be visible.",
@@ -118,6 +138,12 @@ const TAKEAWAYS_BY_SLUG: Record<string, string[]> = {
 };
 
 const RELATED_LINKS_BY_SLUG: Record<string, BlogPostLink[]> = {
+  "from-the-intune-portal-to-natural-language": [
+    { href: "/trust-model", label: "Trust model" },
+    { href: "/llm-providers", label: "LLM providers" },
+    { href: "/blog/why-run-microsoft-365-ai-agents-on-your-own-device", label: "Why run agents on your own device?" },
+    { href: "/blog/microsoft-graph-and-ai-agents", label: "Microsoft Graph and agents" },
+  ],
   "what-is-an-ai-agent-for-microsoft-365-admins": [
     { href: "/trust-model", label: "Trust model" },
     { href: "/registry", label: "Agent registry" },
@@ -183,11 +209,9 @@ export function blogPostingSchema(post: BlogPost) {
     keywords: post.keywords.join(", "),
     image: [absoluteUrl(post.imagePath)],
     thumbnailUrl: absoluteUrl(post.imagePath),
-    author: {
-      "@type": "Organization",
-      name: post.authorName,
-      url: SITE_URL,
-    },
+    author: post.authorType === "Person"
+      ? { "@type": "Person", name: post.authorName }
+      : { "@type": "Organization", name: post.authorName, url: SITE_URL },
     publisher: {
       "@type": "Organization",
       "@id": `${SITE_URL}/#organization`,
@@ -254,6 +278,7 @@ function readBlogPost(filePath: string): BlogPost {
       ? frontmatter.seo_title
       : title;
   const description = requiredString(frontmatter.description, "description", filePath);
+  const author = optionalString(frontmatter.author, "author", filePath);
   const primaryKeyword = requiredString(
     frontmatter.primary_keyword,
     "primary_keyword",
@@ -263,7 +288,7 @@ function readBlogPost(filePath: string): BlogPost {
     ? frontmatter.secondary_keywords.filter((keyword): keyword is string => typeof keyword === "string")
     : [];
   const publishableMarkdown = stripInternalSections(stripFirstHeading(match[2]));
-  const blocks = parseMarkdownBlocks(publishableMarkdown);
+  const blocks = parseMarkdownBlocks(publishableMarkdown, filePath);
   const wordCount = countWords(publishableMarkdown);
 
   return {
@@ -272,11 +297,12 @@ function readBlogPost(filePath: string): BlogPost {
     seoTitle,
     description,
     category: CATEGORY_BY_SLUG[slug] ?? "Microsoft 365",
-    authorName: AUTHOR_NAME,
+    authorName: author ?? AUTHOR_NAME,
+    authorType: author === undefined ? "Organization" : "Person",
     imagePath: `/blog/og/${slug}.png`,
     imageAlt: `${title} - OpenAdminOS blog preview`,
-    publishedAt: PUBLISHED_AT,
-    updatedAt: UPDATED_AT,
+    publishedAt: optionalString(frontmatter.published_at, "published_at", filePath) ?? PUBLISHED_AT,
+    updatedAt: optionalString(frontmatter.updated_at, "updated_at", filePath) ?? UPDATED_AT,
     readingTime: `${Math.max(4, Math.ceil(wordCount / 220))} min read`,
     primaryKeyword,
     keywords: [primaryKeyword, ...secondaryKeywords],
@@ -289,7 +315,7 @@ function readBlogPost(filePath: string): BlogPost {
   };
 }
 
-function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
+function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[] {
   const lines = markdown.split("\n");
   const blocks: MarkdownBlock[] = [];
   let index = 0;
@@ -356,6 +382,12 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
+    if (line.trimStart().startsWith("![")) {
+      blocks.push(parseImage(line.trimStart(), filePath));
+      index += 1;
+      continue;
+    }
+
     const paragraphLines: string[] = [];
     while (index < lines.length && isParagraphLine(lines[index] ?? "")) {
       paragraphLines.push((lines[index] ?? "").trim());
@@ -365,6 +397,67 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   }
 
   return blocks;
+}
+
+function parseImage(line: string, filePath: string): Extract<MarkdownBlock, { type: "image" }> {
+  const match = line.match(/^!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)$/);
+  if (!match?.[2]) {
+    throw new Error(`Invalid blog image syntax in ${filePath}: ${line}`);
+  }
+
+  const [, rawAlt = "", src, caption] = match;
+  const alt = rawAlt.trim();
+  if (!alt) {
+    throw new Error(`Blog image requires alt text in ${filePath}: ${src}`);
+  }
+  if (!/^\/blog\/images\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.webp$/i.test(src)) {
+    throw new Error(`Blog image must be a WebP under /blog/images/ in ${filePath}: ${src}`);
+  }
+
+  const imagePath = path.join(BLOG_PUBLIC_DIR, src);
+  let data: Buffer;
+  try {
+    data = fs.readFileSync(imagePath);
+  } catch (error) {
+    throw new Error(`Cannot read blog image ${src} in ${filePath}: ${String(error)}`);
+  }
+
+  const dimensions = readWebpDimensions(data);
+  if (!dimensions?.width || !dimensions.height) {
+    throw new Error(`Invalid WebP dimensions for blog image ${src} in ${filePath}`);
+  }
+
+  return { type: "image", src, alt, caption, ...dimensions };
+}
+
+function readWebpDimensions(data: Buffer) {
+  if (data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WEBP") {
+    return;
+  }
+
+  // The first WebP chunk carries the canvas size. Its payload starts at byte 20.
+  switch (data.toString("ascii", 12, 16)) {
+    case "VP8X":
+      if (data.length < 30) return;
+      return {
+        width: data.readUIntLE(24, 3) + 1,
+        height: data.readUIntLE(27, 3) + 1,
+      };
+    case "VP8L": {
+      if (data.length < 25 || data[20] !== 0x2f) return;
+      const packed = data.readUInt32LE(21);
+      return {
+        width: (packed & 0x3fff) + 1,
+        height: ((packed >>> 14) & 0x3fff) + 1,
+      };
+    }
+    case "VP8 ":
+      if (data.length < 30 || data.readUIntBE(23, 3) !== 0x9d012a) return;
+      return {
+        width: data.readUInt16LE(26) & 0x3fff,
+        height: data.readUInt16LE(28) & 0x3fff,
+      };
+  }
 }
 
 function parseTable(lines: string[]): Extract<MarkdownBlock, { type: "table" }> | null {
@@ -396,6 +489,7 @@ function isParagraphLine(line: string) {
     !trimmed.startsWith("|") &&
     !trimmed.startsWith("- ") &&
     !trimmed.startsWith("> ") &&
+    !trimmed.startsWith("![") &&
     !/^\d+\.\s+/.test(trimmed)
   );
 }
@@ -437,6 +531,10 @@ function requiredString(value: unknown, field: string, filePath: string) {
   }
 
   return value;
+}
+
+function optionalString(value: unknown, field: string, filePath: string) {
+  return value === undefined ? undefined : requiredString(value, field, filePath);
 }
 
 function normalizeOrderIndex(index: number) {

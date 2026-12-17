@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Route, Routes, useLocation } from "react-router";
 
-import IntuneChat, { createHostedBatchProviderConsent } from "./IntuneChat";
+import IntuneChat, { ChatAnswerTable, createHostedBatchProviderConsent } from "./IntuneChat";
 import Agents from "./Agents";
 import { AppShell } from "../components/AppShell";
-import { DataBoundaryProvider, useAppState } from "../state";
+import { ConversationWorkspaceProvider, DataBoundaryProvider, useAppState, useConversations } from "../state";
 import {
   createAwaitingConfirmationRun,
   createMockAgent,
@@ -23,6 +23,7 @@ import type {
   GraphCacheStatus,
   IntuneChatConversation,
   IntuneChatMessage,
+  MultiTenantChatJob,
   OpenAdminOSApi,
   ProviderSummary,
   SendIntuneChatMessageResult,
@@ -31,7 +32,7 @@ import type {
 import { partIdsFor, requestedScopes } from "../shared/openAdminOS";
 import { CHAT_COPY, FIRST_RUN_CHAT_COPY, NOT_CONNECTED_COPY, PROVIDER_DETECTION_COPY } from "../copy";
 
-const LOCAL_NO_TENANT = "Local model. No organization. Nothing leaves this device.";
+const LOCAL_NO_TENANT = "Local model. No organization. Questions and answers stay on this device.";
 
 function LocationProbe() {
   return <output data-testid="location">{useLocation().pathname}</output>;
@@ -77,6 +78,20 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
       state,
     );
 
+  it("announces a blocked hosted request as an error in the transcript", async () => {
+    const error = "OpenAdminOS stopped this request. Nothing from this request was sent to Claude Code. Review Settings > Privacy > Redaction.";
+    const getIntuneChatMessages = vi.fn(async (): Promise<IntuneChatMessage[]> => [
+      cardMessages[0]!,
+      { ...cardMessages[1]!, status: "failed", content: error, error, notConnected: undefined },
+    ]);
+    renderRoute(<IntuneChat />, {
+      path: "/chat/:conversationId?",
+      route: `/chat/${guestConversation.id}`,
+      bridge: cardBridge({ getIntuneChatMessages }),
+    });
+    expect(await screen.findByText(error)).toHaveAttribute("role", "alert");
+  });
+
   it("opens with two columns of starters and reference suggestions, the destination once, and no setup dialog", async () => {
     const bridge = makeMockBridge({}, guestState());
     renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
@@ -93,7 +108,10 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
     expect(screen.getByText("Questions go to www.kqlsearch.com")).toBeInTheDocument();
     expect(screen.queryByText("Questions go to www.intuneautomation.com")).toBeNull();
     expect(screen.getByText(/4 more in the/)).toBeInTheDocument();
-    expect(screen.getByText(LOCAL_NO_TENANT)).toBeInTheDocument();
+    const privacy = screen.getByRole("button", { name: "Local model · Processing stays on this device. Privacy details" });
+    const panel = document.getElementById(privacy.getAttribute("popovertarget")!);
+    expect(panel).toHaveTextContent(LOCAL_NO_TENANT);
+    expect(privacy).not.toHaveTextContent(LOCAL_NO_TENANT);
     expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveAttribute("placeholder", FIRST_RUN_CHAT_COPY.placeholderNoTenant);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(bridge.installMcpServer).not.toHaveBeenCalled();
@@ -256,6 +274,132 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
     expect(refreshProviders).not.toHaveBeenCalled();
   });
 
+  it("announces readiness and focuses the composer when Retry closes the model choice", async () => {
+    const user = userEvent.setup();
+    const activeProvider = mockProviders.find((provider) => provider.id === "ollama")!;
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, status: "error" as const, models: [], checkFailed: true, detail: "Ollama timed out." }
+      : provider);
+    let state = guestState({ providers, activeProviderId: "ollama" });
+    const recheckProvider = vi.fn(async () => {
+      state = { ...state, providers: providers.map((provider) => provider.id === "ollama" ? activeProvider : provider) };
+    });
+    const bridge = makeMockBridge({ getAppState: vi.fn(async () => state), recheckProvider }, state);
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+
+    const retry = await screen.findByRole("button", { name: "Check Ollama again" });
+    retry.focus();
+    await user.keyboard("{Enter}");
+    expect(recheckProvider).toHaveBeenCalledWith("ollama");
+    await waitFor(() => expect(screen.queryByRole("heading", { name: FIRST_RUN_CHAT_COPY.modelChoiceTitle })).toBeNull());
+    expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveFocus();
+    expect(screen.getByText("Ollama is ready. You can send a message.")).toHaveAttribute("role", "status");
+  });
+
+  it("keeps focus where the admin moved it while Retry ran, and still announces readiness (PR #206 review round 1)", async () => {
+    const activeProvider = mockProviders.find((provider) => provider.id === "ollama")!;
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, status: "error" as const, models: [], checkFailed: true, detail: "Ollama timed out." }
+      : provider);
+    let state = guestState({ providers, activeProviderId: "ollama" });
+    let finish: () => void = () => undefined;
+    const recheckProvider = vi.fn(() => new Promise<void>((resolve) => {
+      finish = () => {
+        state = { ...state, providers: providers.map((provider) => provider.id === "ollama" ? activeProvider : provider) };
+        resolve();
+      };
+    }));
+    const bridge = makeMockBridge({ getAppState: vi.fn(async () => state), recheckProvider }, state);
+    renderRoute(<><IntuneChat /><button type="button">Elsewhere</button></>, { path: "/chat/:conversationId?", route: "/chat", bridge });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Check Ollama again" }));
+    await waitFor(() => expect(recheckProvider).toHaveBeenCalledWith("ollama"));
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    finish();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: FIRST_RUN_CHAT_COPY.modelChoiceTitle })).toBeNull());
+    expect(await screen.findByText("Ollama is ready. You can send a message.")).toHaveAttribute("role", "status");
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it("announces readiness and focuses the composer when Start or Scan again closes the model choice (PR #206 review round 1, Muse)", async () => {
+    const user = userEvent.setup();
+    const ready = mockProviders.find((provider) => provider.id === "ollama")!;
+    const stopped = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, status: "available" as const, installed: true, models: [], defaultModel: undefined }
+      : provider);
+    let state = guestState({ providers: stopped, activeProviderId: "ollama" });
+    const nowReady = () => {
+      state = { ...state, providers: stopped.map((provider) => provider.id === "ollama" ? ready : provider) };
+    };
+    const startLocalRuntime = vi.fn(async () => {
+      nowReady();
+      return { started: true };
+    });
+    const bridge = makeMockBridge({
+      getAppState: vi.fn(async () => state),
+      startLocalRuntime,
+      setActiveProvider: vi.fn(async (id: ProviderSummary["id"]) => ({ ...state, activeProviderId: id })),
+    }, state);
+    const view = renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.click(await screen.findByRole("button", { name: "Start Ollama" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: FIRST_RUN_CHAT_COPY.modelChoiceTitle })).toBeNull());
+    expect(startLocalRuntime).toHaveBeenCalledWith("ollama");
+    expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveFocus();
+    expect(screen.getByText("Ollama is ready. You can send a message.")).toHaveAttribute("role", "status");
+    view.unmount();
+
+    // Scan again: LM Studio without a loaded model, which then has one.
+    const lmReady = { ...mockProviders.find((provider) => provider.id === "lm-studio")!, status: "connected" as const, installed: true, models: ["qwen3-8b"], defaultModel: "qwen3-8b" };
+    const lmEmpty = { ...lmReady, models: [], defaultModel: undefined };
+    state = guestState({ providers: mockProviders.map((provider) => provider.id === "lm-studio" ? lmEmpty : provider), activeProviderId: "lm-studio" });
+    const recheckProvider = vi.fn(async () => {
+      state = { ...state, providers: state.providers.map((provider) => provider.id === "lm-studio" ? lmReady : provider) };
+    });
+    const rescanBridge = makeMockBridge({ getAppState: vi.fn(async () => state), recheckProvider }, state);
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge: rescanBridge });
+    await user.click(await screen.findByRole("radio", { name: /^LM Studio/ }));
+    await user.click(screen.getByRole("button", { name: "Scan again" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: FIRST_RUN_CHAT_COPY.modelChoiceTitle })).toBeNull());
+    expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveFocus();
+    expect(screen.getByText("LM Studio is ready. You can send a message.")).toHaveAttribute("role", "status");
+  });
+
+  it("drops the readiness line when Chat switches to another ready provider, and does not bring it back (PR #206 review round 2)", async () => {
+    const user = userEvent.setup();
+    const ollama = mockProviders.find((provider) => provider.id === "ollama")!;
+    const lmStudio = { ...mockProviders.find((provider) => provider.id === "lm-studio")!, status: "connected" as const, installed: true, models: ["qwen3-8b"], defaultModel: "qwen3-8b" };
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, status: "error" as const, models: [], checkFailed: true, detail: "Ollama timed out." }
+      : provider.id === "lm-studio" ? lmStudio : provider);
+    let state = guestState({ providers, activeProviderId: "ollama" });
+    let changed: () => void = () => undefined;
+    const recheckProvider = vi.fn(async () => {
+      state = { ...state, providers: providers.map((provider) => provider.id === "ollama" ? ollama : provider) };
+    });
+    const bridge = makeMockBridge({
+      getAppState: vi.fn(async () => state),
+      recheckProvider,
+      onAppStateChanged: vi.fn((listener: () => void) => {
+        changed = listener;
+        return () => undefined;
+      }),
+    }, state);
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.click(await screen.findByRole("button", { name: "Check Ollama again" }));
+    expect(await screen.findByText("Ollama is ready. You can send a message.")).toBeInTheDocument();
+
+    state = { ...state, activeProviderId: "lm-studio" };
+    await act(async () => changed());
+    await waitFor(() => expect(screen.queryByText("Ollama is ready. You can send a message.")).toBeNull());
+    state = { ...state, activeProviderId: "ollama" };
+    const reads = vi.mocked(bridge.getAppState).mock.calls.length;
+    await act(async () => changed());
+    await waitFor(() => expect(vi.mocked(bridge.getAppState).mock.calls.length).toBeGreaterThan(reads));
+    await act(async () => undefined);
+    expect(screen.queryByText("Ollama is ready. You can send a message.")).toBeNull();
+  });
+
   it("offers starters for what was connected, one line per service (mockup 32, section B)", async () => {
     const user = userEvent.setup();
     const base = createMockAppState();
@@ -292,9 +436,6 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
     const bridge = makeMockBridge({}, guestState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }));
     renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
 
-    expect(await screen.findByRole("note")).toHaveTextContent(
-      "Prompts leave this device through Codex; location set by your account while this model is selected. No organization is active, so no tenant data is included.",
-    );
     await user.type(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel }), "Explain Autopatch rings");
     await user.click(screen.getByRole("button", { name: "Send" }));
     // Inline above the composer, so the typed question stays visible (design round, D).
@@ -337,7 +478,7 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
 
   it("asks again after a model change when the no-tenant decision was remembered for another model (finding 10)", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem("openadminos:intune-chat-hosted-consent:v2:no-tenant:openai:gpt-4", "true");
+    window.localStorage.setItem("openadminos:intune-chat-hosted-consent:v3:no-tenant:openai:gpt-4", "true");
     try {
       const bridge = makeMockBridge({}, guestState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }));
       renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
@@ -346,13 +487,13 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
       expect(await screen.findByRole("dialog", { name: "Send this question through Codex?" })).toBeInTheDocument();
       expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
     } finally {
-      window.localStorage.removeItem("openadminos:intune-chat-hosted-consent:v2:no-tenant:openai:gpt-4");
+      window.localStorage.removeItem("openadminos:intune-chat-hosted-consent:v3:no-tenant:openai:gpt-4");
     }
   });
 
   it("asks again with the tenant-bound confirmation once a tenant is connected, even after remembering the no-tenant one", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem("openadminos:intune-chat-hosted-consent:v2:no-tenant:openai:gpt-5", "true");
+    window.localStorage.setItem("openadminos:intune-chat-hosted-consent:v3:no-tenant:openai:gpt-5", "true");
     try {
       const bridge = makeMockBridge({}, createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }));
       renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
@@ -362,7 +503,7 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
       expect(within(dialog).getByText(/Selected cached data from .+ is included\./)).toBeInTheDocument();
       expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
     } finally {
-      window.localStorage.removeItem("openadminos:intune-chat-hosted-consent:v2:no-tenant:openai:gpt-5");
+      window.localStorage.removeItem("openadminos:intune-chat-hosted-consent:v3:no-tenant:openai:gpt-5");
     }
   });
 });
@@ -801,7 +942,7 @@ describe("IntuneChat agent picker", () => {
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
-  it("starts read-only agents through the existing run flow", async () => {
+  it("opens the same review for a read agent and waits for Start run", async () => {
     const user = userEvent.setup();
     const readAgent = createMockAgent({
       id: "inactive-devices",
@@ -818,6 +959,7 @@ describe("IntuneChat agent picker", () => {
     renderWithAppState(
       <Routes>
         <Route path="/chat/:conversationId?" element={<><IntuneChat /><LocationProbe /></>} />
+        <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
         <Route path="*" element={<LocationProbe />} />
       </Routes>,
       { route: "/chat", bridge },
@@ -827,7 +969,13 @@ describe("IntuneChat agent picker", () => {
     await user.click(await screen.findByRole("option", { name: /Inactive Devices/ }));
     await user.click(screen.getByRole("button", { name: "Send" }));
 
-    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("inactive-devices", undefined));
+    const review = await screen.findByRole("dialog", { name: "Review run" });
+    const start = within(review).getByRole("button", { name: "Start run" });
+    expect(within(review).queryByRole("button", { name: /Prepare changes|Dry run/ })).toBeNull();
+    await waitFor(() => expect(start).toHaveFocus());
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    await user.click(start);
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("inactive-devices", expect.objectContaining({ providerId: "ollama" })));
     expect(screen.getByTestId("location")).toHaveTextContent("/runs/run-new-1");
   });
 
@@ -865,9 +1013,9 @@ describe("IntuneChat agent picker", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
-      expect(bridge.startRun).toHaveBeenCalledWith("device-audit", undefined),
+      expect(screen.getByTestId("location")).toHaveTextContent("/agents/device-audit/confirm"),
     );
-    expect(bridge.startRun).not.toHaveBeenCalledWith("device", undefined);
+    expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
   it("keeps trailing agent instructions in the composer and explains recovery", async () => {
@@ -915,46 +1063,44 @@ describe("IntuneChat hosted-provider disclosure", () => {
     { id: "a-h", conversationId: conversation.id, role: "assistant" as const, content: "Two devices are stale.", status: "completed" as const, createdAt: conversation.updatedAt, providerId: "openai" as const, model },
   ]);
 
-  it("folds the sentence into an icon once the conversation sent with this model, keeping it reachable by keyboard and screen reader", async () => {
-    const user = userEvent.setup();
+  it.each(["gpt-5", "gpt-4.1"])("keeps the hosted destination visible after a conversation used %s", async (previousModel) => {
     const bridge = makeMockBridge(
-      { listIntuneChatConversations: vi.fn(async () => [conversation]), getIntuneChatMessages: answered("gpt-5") },
+      { listIntuneChatConversations: vi.fn(async () => [conversation]), getIntuneChatMessages: answered(previousModel) },
       createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }),
     );
-    renderRoute(<IntuneChat />, { path: "/chat/:conversationId", route: "/chat/conversation-hosted", bridge });
+    renderRoute(<DataBoundaryProvider><IntuneChat /></DataBoundaryProvider>, { path: "/chat/:conversationId", route: "/chat/conversation-hosted", bridge });
     expect(await screen.findByText("Two devices are stale.")).toBeInTheDocument();
-    const icon = screen.getByRole("button", { name: "Where data goes" });
-    // The tooltip adds what the location depends on; the line under the composer stays short.
-    expect(icon).toHaveAccessibleDescription(`${sentence} ${CODEX_LOCATION_DETAIL}`);
-    expect(icon).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("note")).toBeNull();
-    // The status strip pill is unchanged; the composer icon opens the full sentence on demand.
-    await user.click(icon);
-    expect(icon).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("note")).toHaveTextContent(sentence);
-    await user.click(icon);
-    expect(screen.queryByRole("note")).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Hosted · Codex · location set by your account. Privacy details" });
+    const panel = document.getElementById(trigger.getAttribute("popovertarget")!);
+    expect(panel).toHaveAttribute("popover", "auto");
+    expect(panel).toHaveTextContent(sentence);
+    expect(panel).toHaveTextContent(CODEX_LOCATION_DETAIL);
+    expect(trigger).not.toHaveTextContent(sentence);
   });
 
-  it("shows the sentence in full again after switching the model", async () => {
-    const bridge = makeMockBridge(
-      { listIntuneChatConversations: vi.fn(async () => [conversation]), getIntuneChatMessages: answered("gpt-4.1") },
-      createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }),
-    );
-    renderRoute(<IntuneChat />, { path: "/chat/:conversationId", route: "/chat/conversation-hosted", bridge });
-    expect(await screen.findByText("Two devices are stale.")).toBeInTheDocument();
-    expect(screen.getByRole("note")).toHaveTextContent(sentence);
-    expect(screen.getByRole("button", { name: "Where data goes" })).toHaveAttribute("aria-expanded", "true");
-  });
   it("says no tenant data is sent with a hosted model and no organization (design round review, Muse D)", async () => {
     const { activeTenantId: _none, ...state } = createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } });
     renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge: makeMockBridge({}, state) });
-    const note = await screen.findByRole("note");
+    const note = (await screen.findByText(/^Prompts leave this device through Codex/)).closest("[popover]");
     expect(note).toHaveTextContent("Prompts leave this device through Codex; location set by your account while this model is selected. No organization is active, so no tenant data is included.");
     expect(note).not.toHaveTextContent("tenant data go to");
   });
 
-  it("adds the MCP disclosure to the hosted sentence and the shield tooltip when MCP servers are on", async () => {
+  it("includes the Copilot Fusion prompt-visibility disclosure", async () => {
+    const copilot: ProviderSummary = {
+      id: "copilot", name: "GitHub Copilot CLI", isLocal: false, status: "connected",
+      description: "", models: ["fusion-high"], defaultModel: "fusion-high",
+    };
+    const bridge = makeMockBridge({}, createMockAppState({
+      providers: [...mockProviders, copilot], activeProviderId: "copilot",
+    }));
+    renderRoute(<DataBoundaryProvider><IntuneChat /></DataBoundaryProvider>, { path: "/chat", route: "/chat", bridge });
+    const trigger = await screen.findByRole("button", { name: "Hosted · GitHub Copilot CLI · location not stated. Privacy details" });
+    const panel = document.getElementById(trigger.getAttribute("popovertarget")!);
+    expect(panel).toHaveTextContent("Several models may see each prompt.");
+  });
+
+  it("keeps the hosted destination visible and lists MCP details in the popover", async () => {
     const bridge = makeMockBridge(
       { listIntuneChatConversations: vi.fn(async () => [conversation]), getIntuneChatMessages: answered("gpt-5") },
       createMockAppState({
@@ -964,16 +1110,77 @@ describe("IntuneChat hosted-provider disclosure", () => {
     );
     renderRoute(<DataBoundaryProvider><IntuneChat /></DataBoundaryProvider>, { path: "/chat/:conversationId", route: "/chat/conversation-hosted", bridge });
     expect(await screen.findByText("Two devices are stale.")).toBeInTheDocument();
-    const full = `${sentence} MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to learn.microsoft.com. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.`;
-    // The shield carries the full text and opens the same line.
-    const icon = screen.getByRole("button", { name: "Where data goes" });
-    expect(icon).toHaveAccessibleDescription(full.replace(sentence, `${sentence} ${CODEX_LOCATION_DETAIL}`));
-    await userEvent.setup().click(icon);
-    expect(screen.getByRole("note")).toHaveTextContent(full);
+    const trigger = screen.getByRole("button", { name: "Hosted · Codex · location set by your account. Tool & privacy details" });
+    const panel = document.getElementById(trigger.getAttribute("popovertarget")!);
+    expect(panel).toHaveTextContent(sentence);
+    expect(panel).toHaveTextContent(CODEX_LOCATION_DETAIL);
+    expect(panel).toHaveTextContent("MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to learn.microsoft.com. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.");
+    expect(trigger).not.toHaveTextContent("learn.microsoft.com");
   });
 });
 
 describe("IntuneChat hosted-provider consent", () => {
+  it("groups models from the same Ollama server by location and confirms a Cloud send", async () => {
+    const user = userEvent.setup();
+    const providers = mockProviders.map((provider) => provider.id === "ollama"
+      ? { ...provider, models: ["llama3.1", "cloud-alias"], remoteModels: ["cloud-alias"] }
+      : provider);
+    const bridge = makeMockBridge({}, createMockAppState({
+      providers, activeProviderId: "ollama", activeModelByProviderId: { ollama: "cloud-alias" },
+    }));
+    renderRoute(<DataBoundaryProvider><IntuneChat /></DataBoundaryProvider>, {
+      path: "/chat/:conversationId?", route: "/chat", bridge,
+    });
+
+    await user.click(await screen.findByLabelText("Model: cloud-alias"));
+    const menu = screen.getByRole("menu", { name: "Models" });
+    expect(within(menu).getByText("Hosted").parentElement).toContainElement(
+      within(menu).getByRole("menuitemradio", { name: /cloud-alias.*Ollama Cloud/ }),
+    );
+    expect(within(menu).getByText("On this device").parentElement).toContainElement(
+      within(menu).getByRole("menuitemradio", { name: /llama3.1/ }),
+    );
+    await user.click(screen.getByLabelText("Model: cloud-alias"));
+    await user.type(screen.getByRole("combobox", { name: "Ask about your Microsoft 365 tenant" }), "Which Windows devices are stale?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Send this question to Ollama Cloud?" });
+    expect(within(dialog).getByText("Ollama Cloud · prompts processed on ollama.com")).toBeInTheDocument();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Send to Ollama Cloud" }));
+    await waitFor(() => expect(bridge.streamIntuneChatMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(bridge.streamIntuneChatMessage).mock.calls[0]?.[0].hostedProviderConsent).toMatchObject({
+      providerId: "ollama", model: "cloud-alias", tenantId: "tenant-1", ollamaDestination: "ollama-cloud",
+    });
+  });
+
+  it.each([
+    { cloud: true, otherDestination: "ollama-endpoint", name: "Send this question to Ollama Cloud?" },
+    { cloud: false, otherDestination: "ollama-cloud", name: "Send this question to Ollama?" },
+  ])("asks again for the selected Ollama destination when $otherDestination was remembered", async ({ cloud, otherDestination, name }) => {
+    const user = userEvent.setup();
+    const old = "openadminos:intune-chat-hosted-consent:v1:tenant-1:ollama";
+    const other = `openadminos:intune-chat-hosted-consent:v3:tenant-1:ollama:${otherDestination}`;
+    window.localStorage.setItem(old, "true");
+    window.localStorage.setItem(other, "true");
+    try {
+      const providers = mockProviders.map((provider) => provider.id === "ollama" ? {
+        ...provider, isLocal: cloud, models: ["alias"], remoteModels: cloud ? ["alias"] : [],
+      } : provider);
+      const bridge = makeMockBridge({}, createMockAppState({
+        providers, activeProviderId: "ollama", activeModelByProviderId: { ollama: "alias" },
+      }));
+      renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+      await user.type(await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel }), "Which Windows devices are stale?");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      expect(await screen.findByRole("dialog", { name })).toBeInTheDocument();
+      expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+    } finally {
+      window.localStorage.removeItem(old);
+      window.localStorage.removeItem(other);
+    }
+  });
+
   it("shows consent copy and waits for explicit confirmation before sending tenant context", async () => {
     const user = userEvent.setup();
     const bridge = makeMockBridge(
@@ -994,10 +1201,6 @@ describe("IntuneChat hosted-provider consent", () => {
       name: "Ask about your Microsoft 365 tenant",
     });
     expect(document.querySelector("header")?.textContent ?? "").not.toContain("Prompts and tenant data go to");
-    // A new conversation shows the hosted sentence in full under the composer.
-    expect(await screen.findByRole("note")).toHaveTextContent(
-      "Prompts and tenant data leave this device through Codex; location set by your account while this model is selected.",
-    );
 
     await user.type(composer, "Which Windows devices are stale?");
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -1129,26 +1332,34 @@ describe("IntuneChat trust presentation", () => {
     await screen.findByRole("combobox", { name: "Ask about your Microsoft 365 tenant" });
     expect(document.querySelector("header")?.textContent ?? "").not.toContain("Ollama");
     expect(screen.queryByText("Local provider")).not.toBeInTheDocument();
-    expect(screen.getByText("Local model. Tenant data stays on this device.")).toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "Local model · Processing stays on this device. Privacy details" });
+    const panel = document.getElementById(trigger.getAttribute("popovertarget")!);
+    expect(panel).toHaveTextContent("Local model. Tenant data and prompts stay on this device.");
+    expect(panel).not.toHaveTextContent("MCP queries");
   });
 
-  it("names the MCP hosts in the local boundary footnote when MCP servers are on", async () => {
+  it("flags tool queries in the local footer and names the enabled hosts in the popover", async () => {
     renderRoute(
       <DataBoundaryProvider><IntuneChat /></DataBoundaryProvider>,
       {
         path: "/chat/:conversationId?",
         route: "/chat",
         bridge: makeMockBridge({}, createMockAppState({
-          mcpServers: createMockMcpServers({ "microsoft-learn": { installed: true, enabled: true }, "kql-search": { installed: true, enabled: true } }),
+          mcpServers: createMockMcpServers({
+            "microsoft-learn": { installed: true, enabled: true },
+            "kql-search": { installed: true, enabled: true },
+            "intuneautomation": { installed: true, enabled: false },
+          }),
         })),
       },
     );
     await screen.findByRole("combobox", { name: "Ask about your Microsoft 365 tenant" });
-    // With MCP tools on, the local line keeps the claim for the model and the tenant data only.
-    expect(screen.getByText(/^Local model\. Graph and cache data stay on this device\./)).toHaveTextContent(
-      "Local model. Graph and cache data stay on this device. MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to learn.microsoft.com and www.kqlsearch.com. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.",
-    );
-    expect(screen.queryByText(/Tenant data stays on this device/)).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "Local model · Tool queries can leave this device. Privacy details" });
+    const panel = document.getElementById(trigger.getAttribute("popovertarget")!);
+    expect(panel).toHaveTextContent("Local model. Graph and cache data stay on this device.");
+    expect(panel).toHaveTextContent("MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to learn.microsoft.com and www.kqlsearch.com. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.");
+    expect(panel).not.toHaveTextContent("intuneautomation.com");
+    expect(trigger).not.toHaveTextContent("learn.microsoft.com");
   });
 
   it("activates the provider when picking another provider's model", async () => {
@@ -2070,7 +2281,7 @@ describe("IntuneChat conversation routes", () => {
   });
 });
 
-it("routes a suggested write-agent dry run through the dry-run preflight", async () => {
+it.each([false, true])("reviews a suggested write agent before starting (dry run %s)", async dryRun => {
   const user = userEvent.setup();
   const conversation = { id: "dry-chat", title: "Dry run", tenantId: "tenant-1", scopeKind: "single-tenant" as const,
     createdAt: "2026-10-31T12:00:00Z", updatedAt: "2026-10-31T12:00:00Z" };
@@ -2083,12 +2294,18 @@ it("routes a suggested write-agent dry run through the dry-run preflight", async
   });
   function StateProbe() { const location = useLocation(); return <output data-testid="dry-location">{JSON.stringify({ path: location.pathname, state: location.state })}</output>; }
   renderWithAppState(<Routes><Route path="/chat/:conversationId" element={<IntuneChat />} /><Route path="/agents/:slug/confirm" element={<><Agents startRunOnOpen /><StateProbe /></>} /></Routes>, { route: "/chat/dry-chat", bridge });
-  await user.click(await screen.findByRole("button", { name: "Dry run" }));
+  const [prepare, preview] = await screen.findAllByRole("button", { name: /^(Prepare changes|Dry run)$/ });
+  expect(prepare).toHaveTextContent("Prepare changes");
+  expect(prepare).toHaveAttribute("data-variant", "primary");
+  expect(preview).toHaveTextContent("Dry run");
+  expect(preview).toHaveAttribute("data-variant", "secondary");
+  await user.click(dryRun ? preview : prepare);
   expect(screen.getByTestId("dry-location")).toHaveTextContent("/agents/device-offboard/confirm");
   expect(bridge.startRun).not.toHaveBeenCalled();
-  expect(await screen.findByRole("heading", { name: "Review dry run" })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Start dry run" }));
-  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", { dryRun: true }));
+  const review = within(await screen.findByRole("dialog", { name: dryRun ? "Review dry run" : "Review run" }));
+  await user.click(review.getByRole("button", { name: dryRun ? "Start dry run" : "Prepare changes" }));
+  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", expect.objectContaining({ expectedOllamaCloud: false })));
+  expect(vi.mocked(bridge.startRun).mock.calls[0]?.[1]?.dryRun).toBe(dryRun ? true : undefined);
 });
 
 /**
@@ -2406,4 +2623,208 @@ it("says Azure OpenAI answers through the Azure OpenAI API in the hosted confirm
   const dialog = await screen.findByRole("dialog", { name: "Send this question to Azure OpenAI?" });
   expect(dialog).toHaveTextContent("Azure OpenAI answers through the Azure OpenAI API.");
   expect(dialog).not.toHaveTextContent("Azure OpenAI answers through Azure OpenAI.");
+});
+
+describe("IntuneChat timestamp presentation", () => {
+  const locale = "de-DE";
+  const timeZone = "Europe/Berlin";
+  const timestamp = "2020-04-02T23:15:00.000Z";
+  const dateOptions = { timeZone, year: "numeric", month: "short", day: "numeric" } as const;
+  const conversation = {
+    id: "timestamp-conversation",
+    title: "Windows devices",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    tenantId: "tenant-1",
+    scopeKind: "single-tenant",
+  } satisfies IntuneChatConversation;
+  const answer = {
+    id: "timestamp-answer",
+    conversationId: conversation.id,
+    role: "assistant",
+    content: "One Windows device.",
+    createdAt: timestamp,
+    status: "completed",
+  } satisfies IntuneChatMessage;
+
+  function renderTimestampChat(overrides: Partial<OpenAdminOSApi>) {
+    const bridge = makeMockBridge({
+      chatDateTimeLocale: { locale, timeZone },
+      listIntuneChatConversations: async () => [conversation],
+      getIntuneChatMessages: async () => [answer],
+      ...overrides,
+    });
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId", route: `/chat/${conversation.id}`, bridge });
+  }
+
+  it("localizes the inline refresh timestamp on a legacy cache trace", async () => {
+    const user = userEvent.setup();
+    const dateTime = new Intl.DateTimeFormat(locale, { ...dateOptions, hour: "2-digit", minute: "2-digit" });
+    renderTimestampChat({
+      getIntuneChatMessages: async () => [{
+        ...answer,
+        toolTrace: [{
+          id: "legacy-cache-trace",
+          tool: "query_cache",
+          params: {},
+          resultSummary: `1 row; snapshot ${timestamp}`,
+          durationMs: 1,
+          createdAt: timestamp,
+          completedAt: timestamp,
+        }],
+      }],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "How the answer was made" }));
+    await user.click(screen.getByRole("button", { name: /What ran/ }));
+    expect(screen.getByText(`1 row · Snapshot refreshed ${dateTime.format(new Date(timestamp))}`)).toBeInTheDocument();
+  });
+
+  it("labels an epoch timestamp as stale in the answer tooltip", async () => {
+    renderTimestampChat({
+      getIntuneChatMessages: async () => [{ ...answer, createdAt: "1970-01-01T00:00:00.000Z" }],
+    });
+
+    expect(await screen.findByTitle("Answered Before the last write (stale)")).toBeInTheDocument();
+  });
+
+  it("shows the localized sync date without a time in the expanded device table", async () => {
+    const user = userEvent.setup();
+    const dateOnly = new Intl.DateTimeFormat(locale, dateOptions);
+    const counts = { windowsDevices: 1, compliant: 1, nonCompliant: 0, unknown: 0 };
+    const tenant = { tenantId: "tenant-1", tenantName: "Contoso" };
+    const job: MultiTenantChatJob = {
+      id: "timestamp-job",
+      conversationId: conversation.id,
+      prompt: conversation.title,
+      tenantScope: { kind: "all" },
+      resolvedTenantIds: [tenant.tenantId],
+      providerId: "ollama",
+      providerName: "Ollama",
+      providerIsLocal: true,
+      status: "completed",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      preflight: {
+        id: "timestamp-preflight",
+        prompt: conversation.title,
+        tenantScope: { kind: "all" },
+        resolvedTenantIds: [tenant.tenantId],
+        resolvedGroups: [],
+        resources: ["managedDevices"],
+        providerId: "ollama",
+        providerName: "Ollama",
+        providerIsLocal: true,
+        generatedAt: timestamp,
+        tenants: [],
+        canRun: true,
+      },
+      progress: [],
+      summary: { ...counts, tenantsScanned: 1, failedTenants: 0, skippedTenants: 0, staleTenants: 0 },
+      comparisons: [{ ...tenant, ...counts, status: "ready", lastRefresh: timestamp, warnings: [] }],
+      deviceRows: [{
+        ...tenant,
+        deviceName: "WIN-01",
+        complianceState: "compliant",
+        operatingSystem: "Windows",
+        lastSyncDateTime: timestamp,
+        stale: false,
+      }],
+      assistantText: answer.content,
+      exportDossierMarkdown: "",
+    };
+    renderTimestampChat({
+      listIntuneChatConversations: async () => [{ ...conversation, scopeKind: "multi-tenant", multiTenantJobId: job.id }],
+      getMultiTenantChatJob: async () => job,
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Contoso" }));
+    const deviceTable = screen.getByRole("columnheader", { name: "Last sync" }).closest("table")!;
+    const deviceRow = within(deviceTable).getByRole("row", { name: /WIN-01/ });
+    expect(within(deviceRow).getByRole("cell", { name: dateOnly.format(new Date(timestamp)) })).toBeInTheDocument();
+  });
+});
+
+it("expands an attached list and exports all rows as safe CSV", async () => {
+  const saveTextFile = vi.fn().mockResolvedValue({ canceled: false });
+  const rows = Array.from({ length: 216 }, (_, index) => [`app-${index}`, index ? `App ${index}` : "=1+1"]);
+  renderWithAppState(<ChatAnswerTable table={{
+    resource: "mobileApps", filters: "All cached rows", totalCount: rows.length,
+    columns: ["id", "displayName"], rows, refreshedAt: "2026-11-24T06:39:00.000Z",
+  }} />, { bridge: makeMockBridge({ saveTextFile }) });
+  const toggle = screen.getByRole("button", { name: /216 rows · mobileApps/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(toggle);
+  expect(screen.getByText("App 199")).toBeVisible();
+  expect(screen.queryByText("App 215")).not.toBeInTheDocument();
+  expect(screen.getByText(/Showing the first 200 of 216 rows/)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+  const lines = saveTextFile.mock.calls[0]?.[0].content.trimEnd().split("\n");
+  expect(lines).toHaveLength(217);
+  expect(lines[0]).toBe("id,displayName");
+  expect(lines[1]).toContain("'=1+1");
+});
+
+it("exports 10,000 cached rows beyond the general text-file size limit", async () => {
+  const saveTextFile = vi.fn().mockResolvedValue({ canceled: false });
+  const rows = Array.from({ length: 10_000 }, (_, index) => [`app-${index}`, "x".repeat(220)]);
+  renderWithAppState(<ChatAnswerTable table={{
+    resource: "mobileApps", filters: "Windows apps", totalCount: rows.length,
+    columns: ["id", "displayName"], rows, refreshedAt: "2026-11-24T06:39:00.000Z",
+  }} />, { bridge: makeMockBridge({ saveTextFile }) });
+  await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+  const exported = saveTextFile.mock.calls[0]?.[0];
+  expect(exported.suggestedName).toBe("mobileApps-Windows-apps-10000-2026-11-24.csv");
+  expect(exported.content.length).toBeGreaterThan(2_000_000);
+  expect(exported.content.length).toBeLessThan(8 * 1024 * 1024);
+  expect(exported.content.trimEnd().split("\n")).toHaveLength(10_001);
+  expect(exported.content).toContain("app-9999,");
+});
+
+it.each([
+  ["cache", 3, true],
+  ["live", 3, false],
+  ["cache", 0, false],
+  ["cache", 3, false, "other"],
+  ["cache", 3, false, "unknown"],
+  ["cache", 3, false, "multi"],
+  ["cache", 3, false, "error"],
+  ["cache", 3, false, "pending"],
+] as const)("offers the cached-data link for source %s with %s rows when eligible", async (source, rows, visible, scenario?) => {
+  const conversation: IntuneChatConversation = {
+    id: "cache-footer", title: "Device inventory", tenantId: scenario === "other" ? "tenant-2" : "tenant-1",
+    ...(scenario === "multi" || scenario === "pending" ? { scopeKind: "multi-tenant" } : {}),
+    createdAt: "2026-11-24T09:00:00.000Z", updatedAt: "2026-11-24T09:00:00.000Z",
+  };
+  const bridge = makeMockBridge({
+    listIntuneChatConversations: vi.fn(async () => scenario === "pending" || scenario === "unknown" ? [] : [conversation]),
+    getIntuneChatMessages: vi.fn(async (): Promise<IntuneChatMessage[]> => [{
+      id: "cache-answer", role: "assistant", conversationId: conversation.id, status: "completed",
+      createdAt: conversation.createdAt, content: "Device inventory is ready.",
+      sources: [{ resource: "managedDevices", label: "Managed devices", source, rows, ...(scenario === "error" ? { error: "Refresh failed" } : {}), refreshedAt: conversation.updatedAt }],
+    }]),
+  });
+  function PendingChat() {
+    const { setPendingConversation } = useConversations();
+    return <>
+      <button onClick={() => setPendingConversation(conversation)}>Set pending conversation</button>
+      <IntuneChat />
+    </>;
+  }
+  renderRoute(scenario === "pending"
+    ? <ConversationWorkspaceProvider><PendingChat /></ConversationWorkspaceProvider>
+    : <IntuneChat />, { path: "/chat/:conversationId", route: "/chat/cache-footer", bridge });
+  if (scenario === "pending") {
+    await screen.findByRole("heading", { name: "Conversation not found" });
+    fireEvent.click(screen.getByRole("button", { name: "Set pending conversation" }));
+    const answer = await screen.findByText("Device inventory is ready.");
+    expect(within(answer.closest("[data-message-id]") as HTMLElement).getByText("Multiple tenants")).toBeInTheDocument();
+  } else if (scenario === "other" || scenario === "unknown") {
+    await screen.findByRole("heading", { name: "Conversation not found" });
+  } else {
+    await screen.findByText("Device inventory is ready.");
+  }
+  const link = screen.queryByRole("link", { name: /View cached data/ });
+  if (visible) expect(link).toHaveAttribute("href", "/settings/data?resource=managedDevices");
+  else expect(link).not.toBeInTheDocument();
 });

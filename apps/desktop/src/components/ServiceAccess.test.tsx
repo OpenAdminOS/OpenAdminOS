@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { ServiceGate, ServiceNotConnectedPanel } from "./ServiceAccess";
+import { ServiceAccessDialog, ServiceGate, ServiceNotConnectedPanel } from "./ServiceAccess";
 import { createMockAppState, makeMockBridge, renderWithAppState } from "../test/test-utils";
 
 function intuneOnlyTenant(custom = false) {
@@ -59,6 +59,27 @@ describe("service not connected panel", () => {
     expect(within(dialog).getByRole("button", { name: "Check again" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Continue to Microsoft" })).not.toBeInTheDocument();
   });
+});
+
+it("keeps the own-registration fix open when unchecked required parts are still missing", async () => {
+  const user = userEvent.setup();
+  const tenant = intuneOnlyTenant(true);
+  const state = createMockAppState({ tenants: [tenant] });
+  const onClose = vi.fn();
+  const bridge = makeMockBridge({}, state);
+  renderWithAppState(
+    <ServiceAccessDialog tenant={tenant} serviceId="defender" initialPartIds={["defender.score"]} onlyInitialParts open onClose={onClose} />,
+    { bridge },
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Add Defender permissions" });
+  const part = within(dialog).getByRole("checkbox");
+  await user.click(part);
+  expect(part).not.toBeChecked();
+  const check = within(dialog).getByRole("button", { name: "Check again" });
+  await user.click(check);
+  await waitFor(() => expect(bridge.refreshTenantGrants).toHaveBeenCalledWith(tenant.id));
+  await waitFor(() => expect(check).toBeEnabled());
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 describe("service gate", () => {

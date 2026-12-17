@@ -12,10 +12,14 @@ import {
 } from "@openadminos/agent-sdk";
 
 import { MAX_AGENTIC_ITERATIONS, partialFinalAnswer, runAgenticChat } from "./agentic-loop.js";
+import { addCacheTable, cacheMobileAppAssignments, cacheTableAnswer, chatCacheTable, resolveCachedAppAssignments } from "./cache-table.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import { executeIntuneChatTool } from "./tools.js";
-import { TENANT_DATA_INSTRUCTIONS } from "@openadminos/runtime";
+import { resolveRedactionSettings } from "../hosted-redaction.js";
+import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
+import { fencePortalOutput } from "../device-control/snapshot.js";
+import { HostedRedactionSession, TENANT_DATA_INSTRUCTIONS, withHostedRedaction } from "@openadminos/runtime";
 import { VOICE_ANSWER_INSTRUCTIONS } from "./voice-context.js";
 import { NOVA_PROFILE_BLOCK_END } from "../nova-profile.js";
 
@@ -513,6 +517,98 @@ describe("Intune Chat agentic loop", () => {
       store.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+it("does not accept a zero after a rejected count_cached call", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-count-guard-"));
+  const store = seededStore(dir);
+  try {
+    const llm = scriptedLlm([
+      JSON.stringify({ tool: "count_cached", params: { resource: "managedDevices" } }),
+      JSON.stringify({ tool: "count_cached", params: { resource: "managedDevices", groupBy: ["noSuchField"] } }),
+      JSON.stringify({ final: true, answer: "0 devices match." }),
+    ]);
+    const result = await runAgenticChat(baseInput(store, llm));
+    assert.equal(result.ok, true);
+    if (result.ok) assert.match(result.answer, /could not establish which records match/);
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+describe("compact budget for a local model in Chat", () => {
+  const counting = (responses: string[]) => {
+    const llm = scriptedLlm(responses);
+    let calls = 0;
+    return { llm: { ...llm, complete: async (options: Parameters<RunLlmApi["complete"]>[0]) => { calls += 1; return llm.complete(options); } } as RunLlmApi, calls: () => calls };
+  };
+
+  it("falls back after two malformed replies, where the default budget takes four", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-compact-"));
+    const store = seededStore(dir);
+    try {
+      const compact = counting(["```json\n{\"tool\": \"query_ca\n```"]);
+      const result = await runAgenticChat({ ...baseInput(store, compact.llm), budget: "compact" });
+      assert.equal(result.ok, false);
+      if (!result.ok) {
+        assert.equal(result.failureReason, "malformed");
+        assert.equal(result.fallbackNotice, "The local model did not return a valid tool request. Answered from cached data instead.");
+      }
+      assert.equal(compact.calls(), 2);
+      // Without the compact budget (a hosted model, or always investigative) the established budget and wording stay.
+      const full = counting(["```json\n{\"tool\": \"query_ca\n```"]);
+      const hosted = await runAgenticChat({ ...baseInput(store, full.llm), providerId: "anthropic", providerIsLocal: false });
+      assert.equal(full.calls(), 4);
+      if (!hosted.ok) {
+        assert.equal(hosted.failureReason, "malformed");
+        assert.match(hosted.fallbackNotice, /malformed tool JSON 4 times/);
+      }
+    } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("falls back on a second progress message instead of keeping it as the answer", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-compact-"));
+    const store = seededStore(dir);
+    try {
+      const result = await runAgenticChat({ ...baseInput(store, scriptedLlm([
+        JSON.stringify({ tool: "query_cache", params: { resource: "managedDevices" } }),
+        JSON.stringify({ final: true, answer: "I'll check that now." }),
+        JSON.stringify({ final: true, answer: "Let me look into it." }),
+      ])), budget: "compact" });
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.equal(result.failureReason, "unfinished");
+    } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("names a reply with nothing in it thinking-only, and a context overflow context-too-small", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-compact-"));
+    const store = seededStore(dir);
+    try {
+      const empty = await runAgenticChat({ ...baseInput(store, scriptedLlm([""])), budget: "compact" });
+      assert.equal(empty.ok, false);
+      if (!empty.ok) {
+        assert.equal(empty.failureReason, "thinking-only");
+        assert.equal(empty.fallbackNotice, "The local model returned only its reasoning and no answer. Answered from cached data instead.");
+      }
+      const overflow: RunLlmApi = { available: true, async complete() { throw new Error("Ollama context size too small: This request needs 40,652 tokens of context, but openadmin-8b supports at most 16,384."); }, async *stream() {} };
+      const tooSmall = await runAgenticChat({ ...baseInput(store, overflow), budget: "compact" });
+      assert.equal(tooSmall.ok, false);
+      if (!tooSmall.ok) {
+        assert.equal(tooSmall.failureReason, "context-too-small");
+        assert.match(tooSmall.failureDetail ?? "", /needs 40,652 tokens of context, but openadmin-8b supports at most 16,384/);
+      }
+      // Without the compact budget the provider error is the provider's, as before.
+      await assert.rejects(runAgenticChat(baseInput(store, overflow)), /context size too small/);
+      // The agent runtime's typed prompt fit refusal (PR #214) is a context limit too.
+      const typedError = Object.assign(new Error("llm.complete: This request needs about 20,100 tokens of context (20,000 for the prompt and 100 for the answer), but m accepts 16,384."), { code: "context-too-small" });
+      const typed: RunLlmApi = { available: true, async complete() { throw typedError; }, async *stream() {} };
+      const typedResult = await runAgenticChat({ ...baseInput(store, typed), budget: "compact" });
+      assert.equal(typedResult.ok, false);
+      if (!typedResult.ok) assert.equal(typedResult.failureReason, "context-too-small");
+      // A reply with reasoning and no answer fails with its own cause, even when its text (a model name) reads like a context limit.
+      const reasoning = Object.assign(new Error('Ollama returned only reasoning from "team-num_ctx:latest" and no answer.'), { name: "OllamaReasoningWithoutAnswerError" });
+      const reasoned: RunLlmApi = { available: true, async complete() { throw reasoning; }, async *stream() {} };
+      await assert.rejects(runAgenticChat({ ...baseInput(store, reasoned), budget: "compact" }), (error) => error === reasoning);
+    } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
   });
 });
 
@@ -1078,7 +1174,7 @@ describe("stop during a streamed reply", () => {
 // context; the Splashtop set is read-only and MCP servers are reference
 // servers, and a side-effecting tool added there needs its own test.
 describe("the tool set behind Nova shortcuts and follow-ups", () => {
-  const READ_TOOLS = new Set(["list_cached_resources", "query_cache", "find_graph_endpoint", "graph_get", "refresh_resource", "query_drift", "web_search"]);
+  const READ_TOOLS = new Set(["list_cached_resources", "query_cache", "count_cached", "find_graph_endpoint", "graph_get", "refresh_resource", "query_drift", "resolve_intune_access", "web_search"]);
   const WRITE_ASKS = ["send_message", "connector_send", "start_run", "run_agent", "remember_note", "create_follow_up", "graph_post", "retire_managed_device"];
 
   for (const voice of [true, false]) {
@@ -1126,5 +1222,406 @@ describe("the tool set behind Nova shortcuts and follow-ups", () => {
         }
       } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
     });
+  }
+});
+
+it("attaches complete cached app lists outside the model prompt and pages every row", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-app-list-"));
+  const store = seededStore(dir);
+  try {
+    const types = [...Array(75).fill("win32LobApp"), ...Array(19).fill("winGetApp"), "windowsUniversalAppX", "officeSuiteApp", "microsoftStoreForBusinessApp", "windowsMobileMSI"];
+    const rows = Array.from({ length: 216 }, (_, index) => ({
+      id: `app-${String(index).padStart(3, "0")}`,
+      displayName: `Synthetic App ${String(index === 9 ? 8 : index).padStart(3, "0")}`,
+      assignmentIntents: [index % 4 === 3 ? "uninstall" : ["available", "required", "availableWithoutEnrollment"][index % 4]],
+      availableInCompanyPortal: index % 4 !== 3,
+      "@odata.type": `#microsoft.graph.${types[index] ?? ["iosStoreApp", "androidLobApp", "macOSPkgApp", "macOSOfficeSuiteApp", "webApp"][index % 5]}`,
+    }));
+    store.replaceGraphResources({
+      tenantId: tenant.id, resource: "mobileApps", label: "Apps", scopeSet: [],
+      refreshedAt: "2026-11-24T06:39:00.000Z", rows: [...rows].reverse(),
+    });
+    const tables: import("@openadminos/agent-sdk").ChatDataTable[] = [];
+    const tools = { ...toolContext(store), attachTable: (table: (typeof tables)[number]) => { tables.push(table); } };
+    const params = { resource: "mobileApps", list: true };
+    const all = await executeIntuneChatTool(tools, "count_cached", params);
+    assert.equal((all.result as { totalCount: number }).totalCount, 216);
+    const windows = await executeIntuneChatTool(tools, "count_cached", { ...params, where: { appPlatform: "Windows" } });
+    assert.equal((windows.result as { totalCount: number }).totalCount, 98);
+    for (const [index, total] of [216, 98].entries()) {
+      const table = tables[index]!;
+      assert.equal(table.totalCount, total);
+      assert.deepEqual(table.rows.map(row => row[table.columns.indexOf("id")]), rows.slice(0, total).map(row => row.id));
+    }
+    const available = await executeIntuneChatTool(tools, "count_cached", { ...params, where: { appPlatform: "Windows", availableInCompanyPortal: true } });
+    assert.equal((available.result as { totalCount: number }).totalCount, 74);
+    assert.deepEqual(tables[2]!.rows.map(row => row[tables[2]!.columns.indexOf("id")]), rows.slice(0, 98).filter(row => row.availableInCompanyPortal).map(row => row.id));
+    const paged: string[] = [];
+    for (const offset of [0, 50, 100, 150, 200, 250]) {
+      const page = (await executeIntuneChatTool(tools, "query_cache", { resource: "mobileApps", offset, limit: 50 })).result as {
+        totalCount: number; returnedRows: number; hasMore: boolean; nextOffset: number | null; rows: { row: { id: string } }[];
+      };
+      assert.equal(page.totalCount, 216);
+      assert.equal(page.returnedRows, Math.max(0, Math.min(50, 216 - offset)));
+      assert.equal(page.hasMore, offset < 200);
+      assert.equal(page.nextOffset, offset < 200 ? offset + 50 : null);
+      paged.push(...page.rows.map(entry => entry.row.id));
+    }
+    assert.deepEqual(paged, rows.map(row => row.id));
+
+    const prompts: string[] = [];
+    const llm = scriptedLlm([
+      '```json\n{"tool":"count_cached","params":{"resource":"mobileApps","list":true}}\n```',
+      '```json\n{"final":true,"answer":"The complete list of 216 apps is attached."}\n```',
+    ]);
+    const result = await runAgenticChat({
+      ...baseInput(store, { ...llm, async complete(options) {
+        prompts.push(JSON.stringify(options));
+        return llm.complete(options);
+      } }),
+      question: "List all Intune apps",
+      plannedResources: ["mobileApps"],
+      tools,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(tables[3]?.rows.length, 216);
+    assert.match(prompts.join("\n"), /216 cached rows match/);
+    for (const index of [50, 100, 215]) assert.doesNotMatch(prompts.join("\n"), new RegExp(`Synthetic App ${String(index).padStart(3, "0")}`));
+    assert.equal((prompts.join("\n").match(/Synthetic App \d{3}/g) ?? []).length, 50);
+    const conversation = store.createConversation({ id: "app-list", tenantId: tenant.id, title: "App list", now: tenant.addedAt });
+    store.insertMessage({ id: "answer", conversationId: conversation.id, role: "assistant", status: "completed",
+      content: result.answer ?? "", createdAt: new Date().toISOString(), dataTables: [tables[3]!] });
+    assert.deepEqual(store.listMessages(conversation.id)[0]?.dataTables, [tables[3]]);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+it("handles app assignment coverage and cached table boundaries", async () => {
+  assert.deepEqual(cacheMobileAppAssignments({
+    id: "app", assignments: [{ intent: "required" }, { intent: "available" }, { intent: "available" }],
+  }), { id: "app", assignmentIntents: ["available", "required"], availableInCompanyPortal: true });
+  assert.deepEqual(cacheMobileAppAssignments({ id: "app" }), { id: "app", assignmentIntents: null });
+  assert.deepEqual(cacheMobileAppAssignments({ id: "app", assignments: [{ intent: "uninstall" }] }),
+    { id: "app", assignmentIntents: ["uninstall"], availableInCompanyPortal: false });
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-table-boundaries-"));
+  const store = seededStore(dir);
+  try {
+    const rows = Array.from({ length: 10_001 }, (_, index) => ({
+      id: `app-${index}`, displayName: `App ${index} ${"x".repeat(220)}`,
+    }));
+    const seed = (total: number) => store.replaceGraphResources({
+      tenantId: tenant.id, resource: "mobileApps", label: "Apps", scopeSet: [],
+      refreshedAt: "2026-11-24T06:39:00.000Z", rows: rows.slice(0, total),
+    });
+    for (const total of [50, 51, 10_000, 10_001]) {
+      seed(total);
+      const tables: import("@openadminos/agent-sdk").ChatDataTable[] = [];
+      const notices = new Set<string>();
+      const tools = { ...toolContext(store), attachTable: (table: (typeof tables)[number]) => addCacheTable(tables, table),
+        noteTableOmission: (note: string) => { notices.add(note); } };
+      const params = { resource: "mobileApps", list: true };
+      const result = await executeIntuneChatTool(tools, "count_cached", params);
+      assert.equal((result.result as { totalCount: number }).totalCount, total);
+      assert.equal(tables[0]?.rows.length, total === 51 || total === 10_000 ? total : undefined);
+      if (total === 10_000) assert.ok(JSON.stringify(tables[0]).length > 2_000_000);
+      if (total === 10_001) {
+        const model = scriptedLlm([
+          JSON.stringify({ tool: "count_cached", params }),
+          JSON.stringify({ final: true, answer: "10,001 apps match. The complete list is attached below." }),
+        ]);
+        const response = await runAgenticChat({ ...baseInput(store, model), question: "List all apps", plannedResources: ["mobileApps"], tools });
+        assert.equal(response.ok, true);
+        const answer = cacheTableAnswer(response.answer ?? "", tables.length, notices, true);
+        assert.match(answer, /10,001 apps match/);
+        assert.match(answer, /10,000|10000/);
+        assert.doesNotMatch(answer, /attached below/);
+      }
+    }
+    for (const tool of ["query_cache", "count_cached"] as const) {
+      const result = await executeIntuneChatTool(toolContext(store), tool, { resource: "mobileApps", where: { availableInCompanyPortal: false } });
+      assert.match(JSON.stringify(result), /cache predates assignment data.*0 apps/);
+    }
+    store.replaceGraphResources({
+      tenantId: tenant.id, resource: "mobileApps", label: "Apps", scopeSet: [],
+      refreshedAt: new Date().toISOString(),
+      rows: [
+        cacheMobileAppAssignments({ id: "unknown", displayName: "Pending App", isAssigned: true }),
+        cacheMobileAppAssignments({ id: "known", assignments: [{ intent: "available" }] }),
+      ],
+    });
+    const incomplete = await executeIntuneChatTool(toolContext(store), "count_cached", {
+      resource: "mobileApps", where: { availableInCompanyPortal: true },
+    });
+    assert.match(JSON.stringify(incomplete), /incomplete for 1 app \(Pending App\).*Apps with assignment data counted: 1/);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+it("bounds cached table payloads and deduplicates them per answer", () => {
+  const refreshedAt = "2026-11-24T06:39:00.000Z";
+  const oversized = Array.from({ length: 5_000 }, (_, index) => ({ id: `app-${index}`, displayName: "x".repeat(900) }));
+  assert.equal(chatCacheTable("mobileApps", "All apps", refreshedAt, oversized), undefined);
+  const table = chatCacheTable("mobileApps", "Windows apps", refreshedAt, [{ id: "app" }], true)!;
+  assert.equal(table.partial, true);
+  const tables = [table];
+  assert.equal(addCacheTable(tables, { ...table }), true);
+  assert.equal(tables.length, 1);
+  assert.equal(addCacheTable(tables, { ...table, filters: "macOS apps" }), true);
+  assert.equal(addCacheTable(tables, { ...table, filters: "Android apps" }), true);
+  assert.equal(addCacheTable(tables, { ...table, filters: "iOS apps" }), false);
+  assert.equal(tables.length, 3);
+});
+
+it("only removes explicit attachment claims from cache list answers without tables", () => {
+  const valid = [
+    "The list below shows each one.",
+    "The table below summarizes compliance by OS.",
+    "Several rows, e.g. the table rows below the header, are stale.",
+  ].join("\n");
+  const claims = ["I have attached the full data.", "Attachment follows with every app.", "Attached is the complete list."];
+  const answer = [valid, ...claims].join("\n");
+  assert.equal(cacheTableAnswer(answer, 0, new Set(), true), valid);
+  assert.equal(cacheTableAnswer(answer, 0, new Set(), false), answer);
+  assert.equal(cacheTableAnswer(claims[0]!, 0, new Set(), true), claims[0]);
+});
+
+it("resolves incomplete expanded app assignments through beta continuation pages", async () => {
+  const paths: string[] = [];
+  const graph = {
+    request: async ({ path, query }) => {
+      paths.push(path);
+      return query?.$skiptoken
+        ? { value: [{ intent: "required" }] }
+        : { value: [{ intent: "uninstall" }], "@odata.nextLink": `https://graph.microsoft.com/beta${path}?$skiptoken=next` };
+    },
+  } as import("@openadminos/agent-sdk").RunGraphApi;
+  const app = { id: "app", isAssigned: true, assignments: [], "assignments@odata.nextLink": "next" };
+  assert.deepEqual(await resolveCachedAppAssignments(graph, app), {
+    id: "app", isAssigned: true, assignmentIntents: ["required", "uninstall"], availableInCompanyPortal: true,
+  });
+  assert.deepEqual(paths, Array(2).fill("/deviceAppManagement/mobileApps/app/assignments"));
+});
+
+it("deduplicates cached tables by snapshot freshness and coverage", () => {
+  const table = chatCacheTable("mobileApps", "All cached rows", "2026-11-24T10:00:00Z", [{ id: "app" }])!;
+  const tables: Array<typeof table> = [];
+  assert.equal(addCacheTable(tables, table), true);
+  assert.equal(addCacheTable(tables, { ...table }), true);
+  assert.equal(addCacheTable(tables, { ...table, partial: true }), true);
+  assert.equal(addCacheTable(tables, { ...table, refreshedAt: "2026-11-24T11:00:00Z" }), true);
+  assert.equal(addCacheTable(tables, { ...table, refreshedAt: "2026-11-24T12:00:00Z" }), false);
+  assert.equal(tables.length, 3);
+});
+
+it("keeps local portal text on device and redacts it at the hosted dispatch boundary", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-observation-"));
+  const store = seededStore(dir);
+  const email = "fixture-user@example.test";
+  try {
+    for (const local of [false, true]) {
+      const prompts: string[] = [];
+      const tool = "mcp__windows__portal_snapshot";
+      const base: RunLlmApi = {
+        available: true,
+        async complete({ prompt }) {
+          prompts.push(prompt);
+          return {
+            text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the portal." }),
+            model: "fixture",
+          };
+        },
+        async *stream() {},
+      };
+      const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+        categories: resolveRedactionSettings(undefined, [], undefined).categories,
+        redactSecrets: (text) => text,
+      }));
+      let executed = 0;
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        providerIsLocal: local,
+        question: "Read the visible portal.",
+        tools: {
+          ...toolContext(store),
+          portal: {
+            mode: "read",
+            tools: [{ name: tool, description: "Read the current portal.", inputSchema: { type: "object" } }],
+            async call() {
+              executed++;
+              return { content: fencePortalOutput({ account: email }) };
+            },
+          },
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(executed, 1);
+      assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+      assert.equal(prompts[1]?.includes(email), local);
+      assert.match(prompts[1]!, /<tenant_data source="third-party:managed-portal"/);
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+for (const platform of ["windows", "macos"] as const) {
+  it(`fences ${platform} desktop observations and applies hosted redaction`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-observation-"));
+    const store = seededStore(dir);
+    const email = "fixture-user@example.test";
+    const device = "FIXTURE-LAPTOP-1";
+    try {
+      for (const [local, noTenant] of [[false, false], [false, true], [true, false]] as const) {
+        const prompts: string[] = [];
+        const tool = `mcp__${platform}__desktop_list_windows` as const;
+        const base: RunLlmApi = {
+          available: true,
+          async complete({ prompt, system }) {
+            prompts.push(prompt);
+            assert.match(system ?? "", /Use desktop tools only for questions about this device/);
+            assert.ok(!system?.includes(`mcp__${platform}__desktop_capture`));
+            return {
+              text: JSON.stringify(prompts.length === 1 ? { tool, params: {} } : { final: true, answer: "Reviewed the desktop." }),
+              model: "fixture",
+            };
+          },
+          async *stream() {},
+        };
+        const settings = resolveRedactionSettings(undefined, noTenant ? [] : ["fixture-org"], undefined);
+        const llm = local ? base : withHostedRedaction(base, new HostedRedactionSession({
+          categories: settings.categories,
+          values: noTenant ? [] : [{ value: device, kind: "DEVICE" }],
+          redactSecrets: text => text,
+        }));
+        let executed = 0;
+        const result = await runAgenticChat({
+          ...baseInput(store, llm),
+          providerIsLocal: local, noTenant,
+          question: "List open windows on this device.",
+          tools: {
+            ...toolContext(store),
+            desktop: {
+              mode: "read", platform, tools: desktopToolDefinitions("read", false, platform),
+              async call() {
+                executed++;
+                return { windows: [{ title: `${device} ${email}` }] };
+              },
+            },
+          },
+        });
+        assert.equal(result.ok, true);
+        assert.equal(executed, 1);
+        assert.equal(result.toolTrace[0]?.mcpSource, undefined);
+        assert.equal(prompts[1]?.includes(email), local);
+        assert.equal(prompts[1]?.includes(device), local || noTenant);
+        assert.ok(prompts[1]?.includes(`<tenant_data source="third-party:${platform}-desktop"`));
+      }
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+it("reports a held portal write as waiting and keeps its run link in the local trace", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-portal-review-"));
+  const store = seededStore(dir);
+  const tool = "mcp__macos__portal_submit";
+  const run = "run_fixture_portal";
+  try {
+    let calls = 0;
+    const llm: RunLlmApi = {
+      available: true,
+      async complete({ prompt }) {
+        if (calls++ === 0) return { text: JSON.stringify({ tool, params: { elementId: 7 } }), model: "fixture" };
+        assert.match(prompt, /waiting for the admin to review it in Runs/);
+        assert.doesNotMatch(prompt, new RegExp(run));
+        return { text: JSON.stringify({ final: true, answer: "The request is waiting for your review." }), model: "fixture" };
+      },
+      async *stream() {},
+    };
+    const result = await runAgenticChat({
+      ...baseInput(store, llm),
+      tools: {
+        ...toolContext(store),
+        portal: {
+          mode: "write",
+          tools: [{ name: tool, description: "Submit the selected button.", inputSchema: {} }],
+          async call() {
+            return { content: fencePortalOutput({ outcome: "Input delivered." }), awaitingRunIds: [run] };
+          },
+        },
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.toolTrace[0]?.awaitingRunIds, [run]);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("offers captures for vision models and attaches each image to one call without tracing its bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-desktop-images-"));
+  const store = seededStore(dir);
+  const responses = [
+    { tool: "mcp__windows__desktop_capture", params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_capture", params: { windowId: "sample" } },
+    { tool: "mcp__windows__desktop_list_windows", params: {} },
+    { final: true, answer: "Reviewed the sample window." },
+  ];
+  try {
+    for (const [vision, permitted] of [[false, true], [true, false], [true, true]] as const) {
+      const calls: Parameters<RunLlmApi["complete"]>[0][] = [];
+      const captures: string[] = [];
+      const offered = vision && permitted;
+      const llm: RunLlmApi = {
+        available: true, acceptsImages: async () => vision,
+        async complete(options) {
+          calls.push(options);
+          assert.equal(options.system?.includes("mcp__windows__desktop_capture"), offered);
+          return { text: JSON.stringify(offered ? responses[calls.length - 1] : responses.at(-1)), model: "fixture" };
+        },
+        async *stream() {},
+      };
+      const result = await runAgenticChat({
+        ...baseInput(store, llm),
+        question: "Inspect this desktop window.",
+        desktopQuestion: true,
+        tools: {
+          ...toolContext(store),
+          desktop: {
+            mode: "read", tools: desktopToolDefinitions("read"),
+            captureTool: permitted ? desktopToolDefinitions("read", true).find(tool => tool.name === "mcp__windows__desktop_capture") : undefined,
+            async call(tool, _params, _signal, _waiting, attach) {
+              if (tool !== "mcp__windows__desktop_capture") return { windows: [] };
+              const base64 = Buffer.from(`synthetic-window-image-${captures.length}`).toString("base64");
+              captures.push(base64);
+              attach?.({ mimeType: "image/png", base64 });
+              return { content: "Capture of Sample Notes attached." };
+            },
+          },
+        },
+      });
+      if (!offered) {
+        assert.deepEqual(captures, []);
+        continue;
+      }
+      assert.equal(result.ok, true);
+      assert.deepEqual(calls.map(call => call.images?.map(image => image.base64)), [undefined, [captures[0]], [captures[1]], undefined]);
+      assert.match(calls[3]?.prompt ?? "", /Capture of Sample Notes attached/);
+      const persisted = JSON.stringify({ result, prompts: calls.map(call => call.prompt) });
+      for (const base64 of captures) assert.equal(persisted.includes(base64), false);
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

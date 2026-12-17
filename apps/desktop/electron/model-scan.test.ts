@@ -122,7 +122,7 @@ describe("first-launch model scan", () => {
       assert.equal(fetched, false);
       assert.equal(checked, false);
       assert.equal(probe!.state, "could-not-check");
-      assert.equal(probe!.summary, "Endpoint outside this device");
+      assert.equal(probe!.summary, "Not checked");
       assert.equal(probe!.notContacted, true, "the closing line lists it as not contacted (Muse round 3, M3)");
       assert.match(probe!.facts[0]!, /The scan only checks this device\./);
     });
@@ -133,7 +133,7 @@ describe("first-launch model scan", () => {
       const running = scanProbeFromProvider(ollamaReady(["openadminos/openadmin-8b:latest", "qwen3:8b"]));
       assert.equal(running.state, "found");
       assert.equal(running.ready, true);
-      assert.equal(running.summary, "Running, 2 models");
+      assert.equal(running.summary, "Ready");
       assert.equal(running.hasOpenAdmin8B, true);
       assert.equal(running.facts[0], "OpenAdmin 8B is on this device.");
 
@@ -149,7 +149,7 @@ describe("first-launch model scan", () => {
     it("reads hosted CLIs from their sign-in status", () => {
       assert.deepEqual(
         { ...scanProbeFromProvider(claudeReady), durationMs: undefined },
-        { providerId: "anthropic", name: "Claude Code", where: "hosted", target: "claude --version, claude auth status", models: ["claude-sonnet-5-5"], state: "found", ready: true, summary: "Signed in", facts: ["Version 2.4.0"], durationMs: undefined },
+        { providerId: "anthropic", name: "Claude Code", where: "hosted", target: "claude --version, claude auth status", models: ["claude-sonnet-5-5"], state: "found", ready: true, summary: "Ready", facts: ["Version 2.4.0"], durationMs: undefined },
       );
       const signedOut = scanProbeFromProvider({ ...catalog("openai"), status: "error", detail: "Run `codex login`.", models: [], cli: { state: "signed-out" } });
       assert.equal(signedOut.summary, "Installed, not signed in");
@@ -487,7 +487,7 @@ describe("review round 1 on PR #175", () => {
     const empty: ProviderSummary = { ...catalog("lm-studio"), status: "connected", models: [] };
     const line = scanProbeFromProvider(empty);
     assert.equal(line.ready, false);
-    assert.equal(line.summary, "Running, no model loaded");
+    assert.equal(line.summary, "No model yet");
     assert.deepEqual(scanOutcome([empty], { activeProviderId: "ollama", providerChosenByUser: false }), { kind: "nothing" });
   });
 
@@ -980,6 +980,10 @@ describe("an Ollama whose capability read redirects, and Start against a redirec
       const summary = await checkOllama(providerCatalog.find((provider) => provider.id === "ollama")!, { localOnly: true });
       assert.deepEqual(summary.models, ["good-model:1"]);
       assert.match(summary.detail ?? "", /answered with a redirect to another address/);
+      const probe = scanProbeFromProvider(summary);
+      assert.equal(probe.ready, true);
+      assert.match(summary.capabilityWarning ?? "", /answered with a redirect to another address/);
+      assert.equal(probe.warning, summary.capabilityWarning);
       assert.equal(pair.hits(), 0);
     } finally {
       for (const [key, value] of [["OPENAGENTS_OLLAMA_URL", original.ollama], ["OLLAMA_HOST", original.host]] as const) {
@@ -1166,6 +1170,50 @@ describe("reads that overlap a manual scan (review round 5, item 1)", () => {
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+});
+
+it("shows Codex recovery details from sign-in detection and the Settings smoke test", { skip: process.platform === "win32" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-codex-test-"));
+  const filePath = join(dir, "state.json");
+  const binaryPath = join(dir, "codex");
+  const signedInMarker = join(dir, "signed-in");
+  await writeFile(filePath, JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
+  await writeFile(binaryPath, `#!/bin/sh
+case "$1" in
+  --version) echo "codex-cli 9.9.9" ;;
+  login)
+    if [ -f "${signedInMarker}" ]; then exit 0; fi
+    echo "Not logged in." >&2
+    exit 1 ;;
+  exec)
+    cat >/dev/null
+    echo '{"type":"turn.failed","error":{"message":"HTTP 403: Workspace policy disabled Codex."}}'
+    exit 1 ;;
+esac
+`);
+  await chmod(binaryPath, 0o755);
+  const originalBinary = process.env.OPENADMINOS_CODEX_BINARY;
+  const originalCodexHome = process.env.CODEX_HOME;
+  process.env.OPENADMINOS_CODEX_BINARY = binaryPath;
+  process.env.CODEX_HOME = dir;
+  const store = new AppStateStore({ filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+  try {
+    const signedOut = await store.testProvider("openai");
+    assert.equal(signedOut.ok, false);
+    assert.match(signedOut.message ?? "", /Run `codex login` in a terminal/);
+
+    await writeFile(signedInMarker, "");
+    const denied = await store.testProvider("openai");
+    assert.equal(denied.ok, false);
+    assert.match(denied.message ?? "", /Ask your workspace admin to allow Codex/);
+  } finally {
+    if (originalBinary === undefined) delete process.env.OPENADMINOS_CODEX_BINARY;
+    else process.env.OPENADMINOS_CODEX_BINARY = originalBinary;
+    if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = originalCodexHome;
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("Gemini Test refreshes what listing serves (review round 4, item 2)", { skip: process.platform === "win32" }, () => {
@@ -1485,7 +1533,7 @@ describe("Lemonade in the scan", () => {
     assert.equal(probe!.target, "localhost:13305");
     assert.equal(probe!.state, "found");
     assert.equal(probe!.ready, true);
-    assert.equal(probe!.summary, "Running, 1 model");
+    assert.equal(probe!.summary, "Ready");
     assert.deepEqual(probe!.models, ["Qwen3-0.6B-GGUF"]);
   });
 
@@ -1506,7 +1554,7 @@ describe("Lemonade in the scan", () => {
     });
     assert.equal(fetched, false);
     assert.equal(checked, false);
-    assert.equal(probe!.summary, "Endpoint outside this device");
+    assert.equal(probe!.summary, "Not checked");
     assert.equal(probe!.notContacted, true);
   });
 
@@ -1514,7 +1562,7 @@ describe("Lemonade in the scan", () => {
     const empty = scanProbeFromProvider({ ...catalog("lemonade"), status: "connected", models: [] });
     assert.equal(empty.state, "found");
     assert.equal(empty.ready, false);
-    assert.equal(empty.summary, "Running, no chat model");
+    assert.equal(empty.summary, "No model yet");
     assert.deepEqual(empty.facts, ["Download a chat model in Lemonade, then scan again."]);
 
     const stopped = (platform: NodeJS.Platform) =>
@@ -1534,7 +1582,7 @@ describe("Lemonade in the scan", () => {
     }) as typeof fetch;
     const provider = await checkLemonade(catalog("lemonade"));
     assert.equal(provider.status, "not-installed");
-    assert.equal(provider.detail, lemonadeStartHint());
+    assert.equal(provider.detail, `The connection to Lemonade on http://127.0.0.1:13305/v1 was refused. ${lemonadeStartHint()}`);
     assert.doesNotMatch(provider.detail ?? "", /`/, "the model choice shows the detail as plain text");
   });
 

@@ -1,3 +1,4 @@
+import { isSophosReadTool } from "../sophos/reads.js";
 import type {
   GraphCacheResourceKind,
   IntuneChatDocumentationSource,
@@ -7,13 +8,14 @@ import type {
   IntuneChatToolTraceEntry,
 } from "@openadminos/agent-sdk";
 
-import { definitionForResource, planChatContext } from "./planner.js";
+import { asksAboutMicrosoftRoadmap, definitionForResource, planChatContext } from "./planner.js";
 import { normalizeSourceUrl } from "../../src/shared/chat-steps.js";
-import { isMcpChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
+import { desktopChatToolMcpName, isMcpChatToolName, isPortalChatToolName, isDesktopChatToolName, isTenantTool, mcpChatServerOf, type McpChatContext, type McpChatServer, type McpChatTool } from "./tools.js";
 import { isSplashtopReadTool } from "../splashtop/reads.js";
 import { MCP_CATALOG } from "../mcp/catalog.js";
 
 export const LEARN_SERVER_ID = "microsoft-learn";
+export const RELEASE_COMMUNICATIONS_SERVER_ID = "release-communications";
 export const ON_DEVICE = "On device";
 export const MICROSOFT_GRAPH = "Microsoft Graph";
 export const SPLASHTOP_OPEN_API = "Splashtop Open API";
@@ -228,7 +230,9 @@ export function planChatSources(input: {
   lead?: string;
 }): ChatSourcePlan {
   const lower = input.question.toLowerCase().replace(/[\u2018\u2019]/g, "'");
-  const chosen = new Map(namedServers(input.question, input.servers).map((server) => [server.id, server]));
+  const roadmap = asksAboutMicrosoftRoadmap(input.question) ? input.servers.find((server) => server.id === RELEASE_COMMUNICATIONS_SERVER_ID) : undefined;
+  const named = namedServers(input.question, input.servers);
+  const chosen = new Map((roadmap ? [roadmap, ...named] : named).map((server) => [server.id, server]));
   if (input.kind !== "tenant") {
     for (const server of input.servers) {
       const text = questionFor(server, lower, input.servers);
@@ -267,7 +271,7 @@ export function planChatSources(input: {
  * veto, by keyword rules after the model gave no kind, or by keyword
  * rules alone on a path where the model does not classify.
  */
-export type QuestionKindReason = "model" | "veto" | "fallback" | "keywords";
+export type QuestionKindReason = "model" | "veto" | "roadmap" | "fallback" | "keywords";
 
 /**
  * The kind of one answer and the first step that shows it. The kind is
@@ -327,7 +331,8 @@ export class QuestionKindTracker {
     const phrase = kind === "docs" ? "a docs question" : kind === "tenant" ? "a tenant question" : "a docs and tenant question";
     const lead = reason === "veto"
       ? `Treated as docs and tenant: ${veto ?? "the question mentions your tenant"}.`
-      : reason === "model" ? `Classified as ${phrase}.`
+      : reason === "roadmap" ? `Treated as ${phrase} because the question asks about the roadmap.`
+        : reason === "model" ? `Classified as ${phrase}.`
         : reason === "fallback" ? `The model gave no question kind, so keyword rules decided: ${phrase}.`
           : this.planShown ? `Keyword rules decided: ${phrase}.` : undefined;
     this.plan = planChatSources({ ...context, kind, declaredServerIds, ...(lead ? { lead } : {}) });
@@ -415,6 +420,7 @@ export function mcpSentText(params: unknown): string {
 const TOOL_STEP: Record<string, { active: string; done: string; failed: string; origin: "device" | "graph" }> = {
   list_cached_resources: { active: "Checking the cache inventory", done: "Checked the cache inventory", failed: "Could not read the cache inventory", origin: "device" },
   query_cache: { active: "Querying cached data", done: "Queried cached data", failed: "Cache query failed", origin: "device" },
+  count_cached: { active: "Counting cached data", done: "Counted cached data", failed: "Cache count failed", origin: "device" },
   find_graph_endpoint: { active: "Looking up Graph endpoints", done: "Looked up Graph endpoints", failed: "Endpoint lookup failed", origin: "device" },
   graph_get: { active: "Reading Microsoft Graph", done: "Read Microsoft Graph", failed: "Graph read failed", origin: "graph" },
   refresh_resource: { active: "Refreshing tenant data", done: "Refreshed tenant data", failed: "Refresh failed", origin: "graph" },
@@ -442,6 +448,10 @@ export function toolStepStart(
   mcp: McpChatTool | undefined,
   modelLabel: string,
 ): Omit<IntuneChatStep, "id" | "status" | "startedAt"> {
+  if (isDesktopChatToolName(tool)) return { kind: "tool", title: `Using ${desktopChatToolMcpName(tool)}`, origin: "device", originLabel: ON_DEVICE };
+  if (isPortalChatToolName(tool)) {
+    return { kind: "tool", title: "Using the managed portal", origin: "device", originLabel: ON_DEVICE };
+  }
   if (isMcpChatToolName(tool)) {
     return {
       kind: "mcp",
@@ -452,6 +462,9 @@ export function toolStepStart(
     };
   }
   if (tool === "web_search") return { kind: "tool", title: "Searching the web", origin: "model", originLabel: modelLabel };
+  if (isSophosReadTool(tool)) {
+    return { kind: "tool", title: "Reading Sophos Central", origin: "graph", originLabel: "Sophos Central API" };
+  }
   if (isSplashtopReadTool(tool)) {
     return { kind: "tool", title: "Reading Splashtop", detail: splashtopToolLabel(tool), origin: "graph", originLabel: SPLASHTOP_OPEN_API };
   }
@@ -487,7 +500,12 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
     }
     // A call that stopped before sending (bad params, the query writer, the cache index, a server turned off) sent nothing.
     if (entry.error && !entry.mcpSource.sentToHost) return { status: "failed", title: `Did not send a ${serverName} query`, detail: `${tool} · ${entry.error}`, sent: undefined, durationMs };
-    if (entry.error && entry.mcpSource.toolError) return { status: "failed", title: `${serverName} returned an error`, detail: `${tool} · ${entry.error}`, durationMs };
+    if (entry.error && entry.mcpSource.toolError) {
+      const title = `${serverName} returned an error`;
+      const prefix = `${title}: `;
+      const detail = entry.error.startsWith(prefix) ? entry.error.slice(prefix.length) : entry.error;
+      return { status: "failed", title, detail: `${tool} · ${detail}`, durationMs };
+    }
     if (entry.error) return { status: "failed", title: `Could not reach ${serverName}`, detail: `${tool} · ${entry.error}`, durationMs };
     if (entry.mcpSource.empty) return { status: "completed", title: `${serverName} found nothing`, detail: `${tool} · no results for this query`, durationMs };
     const count = results?.length ?? 0;
@@ -499,11 +517,31 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
     return { status: "completed", title: `Asked ${serverName}`, detail: `${tool} · ${item || (count > 0 ? shown : `answer from ${host}`)}${more}`, durationMs };
   }
   if (entry.tool === "web_search") return entry.error ? { status: "failed", title: "Web search failed", detail: entry.error, durationMs } : { status: "completed", title: "Searched the web", detail: entry.resultSummary, durationMs };
+  if (isSophosReadTool(entry.tool)) {
+    return entry.error
+      ? { status: "failed", title: "Sophos Central read failed", detail: entry.error, durationMs }
+      : { status: "completed", title: "Read Sophos Central", detail: entry.resultSummary, durationMs };
+  }
   if (isSplashtopReadTool(entry.tool)) {
     const what = splashtopToolLabel(entry.tool);
     return entry.error
       ? { status: "failed", title: "Splashtop read failed", detail: `${what} · ${entry.error}`, durationMs }
       : { status: "completed", title: "Read Splashtop", detail: `${what} · ${entry.resultSummary}`, durationMs };
+  }
+  if (isDesktopChatToolName(entry.tool)) return {
+    status: entry.error ? "failed" : "completed",
+    title: entry.error ? `${desktopChatToolMcpName(entry.tool)} stopped this action` : `Used ${desktopChatToolMcpName(entry.tool)}`,
+    detail: entry.error ?? entry.resultSummary,
+    durationMs,
+  };
+  if (isPortalChatToolName(entry.tool)) {
+    return {
+      status: entry.error ? "failed" : "completed",
+      title: entry.error ? "Portal control stopped this action" : entry.awaitingRunIds?.length ? "Waiting for portal write confirmation" : "Used the managed portal",
+      detail: entry.error ?? entry.resultSummary,
+      durationMs,
+      ...(entry.awaitingRunIds?.length ? { awaitingRunIds: entry.awaitingRunIds } : {}),
+    };
   }
   const copy = TOOL_STEP[entry.tool];
   const label = resourceLabel(entry.params);
@@ -521,6 +559,9 @@ export function toolStepHooks(steps: ChatStepRecorder, mcp: McpChatContext | und
     sending(tool: IntuneChatInvestigationToolName, params: Record<string, unknown>): void {
       if (current) steps.update(current, toolStepSending(tool, params, mcp?.tools.find((entry) => entry.name === tool)));
     },
+    waiting(message: string): void {
+      if (current) steps.update(current, { title: "Waiting for desktop confirmation", detail: message });
+    },
     finish(entry: IntuneChatToolTraceEntry): void {
       if (current) steps.finish(current, toolStepFinish(entry, Boolean(mcp?.tools.find((tool) => tool.name === entry.tool)?.itemIds?.params?.length)));
       current = undefined;
@@ -532,7 +573,11 @@ export function toolStepHooks(steps: ChatStepRecorder, mcp: McpChatContext | und
 export type ModelStepOutcome =
   | { kind: "tool"; tool: IntuneChatInvestigationToolName; params: unknown }
   | { kind: "final"; passages: number; trace: readonly IntuneChatToolTraceEntry[] }
-  | { kind: "repair"; reason: "malformed" | "kind" | "sources" | "evidence" | "unfinished" | "lookup" | "empty" | "documentation" | "excerpts" };
+  | { kind: "repair"; reason: "malformed" | "kind" | "sources" | "evidence" | "unfinished" | "lookup" | "empty" | "documentation" | "excerpts" | "budget" | "budget-spent" | "roadmap-first" | "roadmap"; ends?: true }
+  /** The prompt did not fit the model's context window: the loop ends and Chat answers from cached data. */
+  | { kind: "context-limit" }
+  /** The request did not reach the model: the loop ends with provider-unavailable. */
+  | { kind: "unreachable" };
 
 export interface ModelStepHooks {
   start(): void;
@@ -560,6 +605,10 @@ const REPAIR: Record<Extract<ModelStepOutcome, { kind: "repair" }>["reason"], st
   empty: "Reply was an empty answer",
   documentation: "Answered before the local docs passages arrived",
   excerpts: "Answered from search excerpts",
+  budget: "Lookup skipped: no model call left",
+  "budget-spent": "Tool skipped: no model call left",
+  "roadmap-first": "Asked the model to check the roadmap first",
+  "roadmap": "Could not verify the roadmap answer",
 };
 
 /** A resource label inside a sentence: product names keep their capital, other labels read as plain words. */
@@ -569,12 +618,16 @@ function midSentenceLabel(label: string): string {
 
 /** The plain decision of a tool call, such as "Chose to ask Microsoft Learn" or "Chose to query cached managed devices". */
 export function toolDecision(tool: IntuneChatInvestigationToolName, params: unknown, mcp: McpChatTool | undefined): string {
+  if (isPortalChatToolName(tool)) return "Chose to use the managed portal";
+  if (isDesktopChatToolName(tool)) return `Chose to use ${desktopChatToolMcpName(tool)}`;
   if (isMcpChatToolName(tool)) return `Chose to ask ${mcp?.serverName ?? "an MCP server"}`;
+  if (isSophosReadTool(tool)) return "Chose to read Sophos Central";
   if (isSplashtopReadTool(tool)) return `Chose to read Splashtop ${splashtopToolLabel(tool)}`;
-  if (tool === "query_cache") {
+  if (tool === "query_cache" || tool === "count_cached") {
+    const verb = tool === "count_cached" ? "count" : "query";
     const label = resourceLabel(params);
-    if (!label) return "Chose to query cached data";
-    return `Chose to query cached ${midSentenceLabel(label)}`;
+    if (!label) return `Chose to ${verb} cached data`;
+    return `Chose to ${verb} cached ${midSentenceLabel(label)}`;
   }
   return DECISION[tool] ?? "Chose a tool";
 }
@@ -610,9 +663,14 @@ export function modelStepHooks(steps: ChatStepRecorder, model: AnswerModel, mcp:
       if (!current) return;
       const title = outcome.kind === "final" ? "Wrote the answer"
         : outcome.kind === "tool" ? toolDecision(outcome.tool, outcome.params, mcp?.tools.find((tool) => tool.name === outcome.tool))
-          : REPAIR[outcome.reason];
+          : outcome.kind === "context-limit" ? "Prompt did not fit the model's context window"
+            : outcome.kind === "unreachable" ? "Could not reach the model"
+              : REPAIR[outcome.reason];
       const detail = outcome.kind === "final" ? `${name} · ${answerInputs(outcome.passages, outcome.trace)}`
-        : outcome.kind === "repair" ? `${name} · ${outcome.reason === "excerpts" ? "asked the model to read the best match first" : "asked the model to try again"}` : name;
+        : outcome.kind === "repair" ? `${name} · ${outcome.ends ? "the tool loop ended here" : outcome.reason === "excerpts" ? "asked the model to read the best match first" : outcome.reason === "budget" ? "asked the model to answer now" : outcome.reason === "budget-spent" ? "the tool was not run; the tool loop ended here" : "asked the model to try again"}`
+          // The loop step says only that the loop ended; the cached-data answer step after it reports its own outcome.
+          : outcome.kind === "context-limit" ? `${name} · the tool loop ended here`
+            : outcome.kind === "unreachable" ? `${name} · the request did not connect` : name;
       steps.finish(current.id, { title, detail: classification ? `${detail} · ${classification}` : detail, durationMs: Math.max(0, Date.now() - current.startedAt) });
       current = undefined;
     },

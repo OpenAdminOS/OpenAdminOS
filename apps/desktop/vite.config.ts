@@ -9,7 +9,8 @@ import tailwindcss from "@tailwindcss/vite";
 // the desktop package.json at build time so prepare-release.mjs is the
 // only place we ever need to bump it. Without this, sidebar / status
 // strip / Settings / Onboarding can drift like they did at v0.1.5.
-const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "package.json");
+const root = dirname(fileURLToPath(import.meta.url));
+const pkgPath = join(root, "package.json");
 const pkgVersion = JSON.parse(readFileSync(pkgPath, "utf8")).version as string;
 
 export default defineConfig({
@@ -23,6 +24,7 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(pkgVersion),
   },
+  build: { rolldownOptions: { input: [join(root, "index.html"), join(root, "device-control-confirmation.html")] } },
   server: {
     port: 5173,
     strictPort: true,

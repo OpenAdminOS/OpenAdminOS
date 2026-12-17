@@ -16,7 +16,7 @@
     },
     "allowedProviders": {
       "type": "array",
-      "description": "The AI providers this device may use. Any other provider is not offered or selectable, and the app refuses it for Chat, agents and provider tests.",
+      "description": "The AI providers this device may use. Any other provider is not offered or selectable, and the app refuses it for Chat, agents and provider tests. Allowing ollama includes Ollama Cloud models and aliases on a signed-in Ollama. Each Chat send to a cloud model requires the usual hosted confirmation. To limit Ollama to an installed local model, set defaultProvider to ollama and lock defaultModel to that model. The lock pins the model name, so keep that name backed by a model that runs on this device.",
       "items": { "$ref": "#/$defs/providerId" },
       "uniqueItems": true
     },
@@ -64,6 +64,14 @@
       "type": "boolean",
       "description": "Skip the first-run model scan when the policy's provider is ready, and open Chat with it."
     },
+    "automaticNetworkRequests": {
+      "enum": ["on", "off"],
+      "description": "Controls app update checks, automatic registry refreshes, documentation index and embedding model downloads, and public registry install counts."
+    },
+    "registryInstallCounts": {
+      "enum": ["on", "off"],
+      "description": "Controls aggregate public registry install counts. Counts are paused whenever automaticNetworkRequests is off."
+    },
     "novaVoiceModes": {
       "type": "array",
       "description": "The voice modes Nova may use. Without this key both are allowed. An empty list turns Nova voice off.",
@@ -91,12 +99,31 @@
           ]
         },
         "startAgents": { "type": "boolean", "description": "Preparing agent runs, always confirmed with a click." },
+        "screenQuestions": { "type": "boolean", "description": "Reading a selected screen area on request." },
         "navigation": { "type": "boolean", "description": "Opening app pages on request." }
       }
     },
+    "windowsMcp": { "$ref": "#/$defs/deviceControl", "propertyNames": { "not": { "const": "browserElementPicks" } } },
+    "macosMcp": { "$ref": "#/$defs/deviceControl" },
+    "novaScreen": { "enum": ["off", "local", "any"], "description": "Controls screen questions and their reasoning destination." },
     "novaMemory": {
       "enum": ["off"],
       "description": "\"off\" turns Nova's notes off: none are added, and saved notes are kept but never reach a prompt."
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forceOn": { "const": true },
+        "localModels": { "type": "boolean" },
+        "categories": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["users", "devices", "groups", "apps", "policies", "scripts", "certificates", "organization", "network", "hardwareIds", "objectIds", "posture"]
+          },
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
     },
     "lock": {
       "type": "array",
@@ -109,6 +136,21 @@
     "defaultModel": ["defaultProvider"]
   },
   "$defs": {
+    "deviceControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "portal": { "enum": ["off", "read", "write"], "default": "write" },
+        "desktop": { "enum": ["off", "read", "write"], "default": "write" },
+        "browserElementPicks": { "type": "boolean", "default": false, "description": "On macOS, allows read-only browser inspection by the Nova element picker." },
+        "blockedApps": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "hostedCaptures": { "enum": ["ask", "off"], "default": "ask" },
+        "portals": {
+          "type": "array",
+          "items": { "enum": ["intune", "entra", "m365-admin", "azure", "defender", "purview", "exchange-admin", "teams-admin"] }
+        }
+      }
+    },
     "providerId": {
       "enum": ["ollama", "apple-foundation", "lm-studio", "lemonade", "anthropic", "openai", "copilot", "gemini", "azure-openai"]
     },
@@ -116,7 +158,7 @@
       "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai"]
     },
     "settingKey": {
-      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory"]
+      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]
     }
   }
 }

@@ -1,3 +1,4 @@
+import { MODEL_GIB } from "@openadminos/agent-sdk";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import { createMockAppState, createMockMcpServers, makeMockBridge, renderWithApp
 import { ModelScanGate, ScanAgainButton } from "./FirstRunScan";
 
 const probe = (providerId: ProviderId, name: string, where: "local" | "hosted", target: string, rest: Partial<ModelScanProbe> = {}): ModelScanProbe => ({
-  providerId, name, where, target, state: "found", summary: "Signed in", facts: [], ready: true, models: [], ...rest,
+  providerId, name, where, target, state: "found", summary: "Ready", facts: [], ready: true, models: [], ...rest,
 });
 const PROBES: ModelScanProbe[] = [
   probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Installed, not running", ready: false, facts: ["Start it with `ollama serve`, then scan again."] }),
@@ -38,7 +39,7 @@ function scanBridge(outcome: ModelScanOutcome, probes: ModelScanProbe[] = PROBES
         };
       })),
       retryModelScanProbe: vi.fn(async (id: ProviderId): Promise<ModelScanResult> => {
-        const retried = probes.map((entry) => (entry.providerId === id ? { ...entry, state: "found" as const, summary: "Signed in", ready: true, facts: [] } : entry));
+        const retried = probes.map((entry) => (entry.providerId === id ? { ...entry, state: "found" as const, summary: "Ready", ready: true, facts: [] } : entry));
         const hosted = retried.filter((entry) => entry.where === "hosted" && entry.ready).map((entry) => entry.providerId);
         return { ...result, probes: retried, outcome: hosted.length > 0 ? { kind: "hosted-detected", providerIds: hosted } : outcome, finishedAt: "retried" };
       }),
@@ -103,6 +104,51 @@ describe("first-launch model scan screen", () => {
   reducedMotion();
   const radio = (name: string) => screen.getByRole("radio", { name: new RegExp(`^${name}`) });
 
+  it("offers a selectable command when clipboard access fails and checks sign-in in place", async () => {
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe("openai", "Codex", "hosted", "codex login status", {
+        summary: "Installed, not signed in", ready: false,
+      }),
+    ]);
+    vi.mocked(bridge.writeClipboardText).mockRejectedValueOnce(new Error("Clipboard unavailable"));
+    renderGate(bridge);
+    await finish();
+    const user = userEvent.setup();
+    const row = await screen.findByRole("radio", { name: /^Codex/ });
+    expect(row).toBeDisabled();
+    expect(row.closest("label")).toHaveTextContent("Installed, not signed in");
+    expect(row).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Use Codex" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Copy sign-in command for Codex" }));
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith("codex login");
+    expect(await screen.findByText("Could not copy the command. Select and copy it manually.")).toBeInTheDocument();
+    expect(screen.getByText("codex login", { selector: "code" })).toHaveClass("select-text", "font-mono", "text-[0.92em]");
+
+    await user.click(screen.getByRole("button", { name: "Check Codex again" }));
+    expect(bridge.retryModelScanProbe).toHaveBeenCalledWith("openai");
+    await waitFor(() => expect(radio("Codex")).toBeEnabled());
+    expect(radio("Codex")).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Copy sign-in command for Codex" })).toBeNull();
+  });
+
+  it("offers a terminal command and a Settings test for a provider that cannot recheck sign-in here", async () => {
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe("gemini", "Gemini CLI", "hosted", "gemini --version", {
+        summary: "Installed, not signed in", ready: false,
+      }),
+    ]);
+    renderGate(bridge);
+    await finish();
+
+    const row = await screen.findByRole("radio", {
+      name: /Run gemini in a terminal, then test it in Settings, Providers\./,
+    });
+    expect(row).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Check Gemini CLI again" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Copy sign-in command for Gemini CLI" }));
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith("gemini");
+  });
+
   it("shows before anything else on a fresh install, one line per check while it runs", async () => {
     const { bridge, finish } = scanBridge({ kind: "hosted-detected", providerIds: ["anthropic"] });
     renderGate(bridge);
@@ -123,6 +169,24 @@ describe("first-launch model scan screen", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Scan finished\./));
     // What ran says what each signed-in tool's location depends on (maintainer decision, 2026-11-09).
     expect(screen.getByText(/^Claude Code: Claude Code sends prompts to Anthropic, or to Amazon Bedrock or Google Vertex/)).toBeInTheDocument();
+  });
+
+  it("disables a signed-in tool ruled out by policy with its reason and no Retry", async () => {
+    const reason = "Your IT department set the model missing-model, which Claude Code does not offer. Ask IT to choose a model it offers, then refresh providers.";
+    const probes = [probe("anthropic", "Claude Code", "hosted", "claude --version, claude auth status", {
+      state: "unavailable", ready: false, summary: "Unavailable", facts: [reason],
+    })];
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, probes);
+    renderGate(bridge);
+    await finish();
+    const group = await screen.findByRole("radiogroup", { name: "What answers in Chat" });
+    const row = within(group).getByRole("radio", { name: /^Claude Code/ });
+    expect(row).toBeDisabled();
+    expect(row.closest("label")).toHaveTextContent("Unavailable");
+    expect(row.closest("label")).toHaveTextContent(reason);
+    expect(within(group).queryByRole("button", { name: /check Claude Code again/i })).toBeNull();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use Claude Code" })).toBeNull();
   });
 
   it("shows the settled state with no motion under reduced motion", async () => {
@@ -198,16 +262,16 @@ describe("first-launch model scan screen", () => {
     expect(radio("Ollama")).toBeChecked();
   });
 
-  it("names a ready local model large, says nothing leaves the device and opens Chat", async () => {
+  it("names a ready local model large, says prompts and responses stay on this device and opens Chat", async () => {
     const user = userEvent.setup();
-    const local = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Running, 2 models", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true })];
+    const local = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Ready", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true })];
     const { bridge, finish } = scanBridge({ kind: "local-selected", providerId: "ollama", model: "openadminos/openadmin-8b:latest" }, local);
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
 
     expect(await screen.findByRole("heading", { name: "OpenAdmin 8B is ready on this device" })).toBeInTheDocument();
-    expect(screen.getAllByText(MODEL_SCAN_COPY.nothingLeaves).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(MODEL_SCAN_COPY.localPrompts).length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.openChat }));
     await waitFor(() => expect(bridge.completeFirstRunScan).toHaveBeenCalledOnce());
     expect(bridge.setActiveProvider).not.toHaveBeenCalled();
@@ -218,7 +282,7 @@ describe("first-launch model scan screen", () => {
     const user = userEvent.setup();
     const stopped = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Installed, not running", ready: false })];
     const { bridge, finish } = scanBridge({ kind: "nothing" }, stopped, createMockAppState({ tenants: [], activeTenantId: undefined, firstRunScanPending: true, activeProviderId: "anthropic" }));
-    const running = probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Running, 1 model", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true });
+    const running = probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Ready", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true });
     vi.mocked(bridge.startLocalRuntime!).mockResolvedValue({
       started: true,
       scan: { probes: [running], outcome: { kind: "local-ready", providerId: "ollama", model: "openadminos/openadmin-8b:latest" }, startedAt: "", finishedAt: "later" },
@@ -235,17 +299,17 @@ describe("first-launch model scan screen", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/chat");
   });
 
-  it("says No model yet and offers OpenAdmin 8B when a started Ollama has no model", async () => {
+  it("shows model recommendations when a started Ollama has no model", async () => {
     const user = userEvent.setup();
     const stopped = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Installed, not running", ready: false })];
     const { bridge, finish } = scanBridge({ kind: "nothing" }, stopped);
-    const empty = probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Running, no model loaded", ready: false, models: [] });
+    const empty = probe("ollama", "Ollama", "local", "localhost:11434", { summary: "No model yet", ready: false, models: [] });
     vi.mocked(bridge.startLocalRuntime!).mockResolvedValue({ started: true, scan: { probes: [empty], outcome: { kind: "nothing" }, startedAt: "", finishedAt: "later", generation: 9 } });
     renderGate(bridge);
     await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
     await user.click(await screen.findByRole("button", { name: "Start Ollama and open Chat" }));
-    expect(await screen.findByRole("button", { name: "Get OpenAdmin 8B" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Recommended for this device" })).toBeVisible();
     expect(within(screen.getByRole("radiogroup")).getByText("No model yet")).toBeInTheDocument();
     expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
   });
@@ -269,19 +333,111 @@ describe("first-launch model scan screen", () => {
     expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toBeEnabled();
   });
 
-  it("offers OpenAdmin 8B and all providers when nothing is found, and no sample data (maintainer decision, 2026-11-09)", async () => {
+  it("keeps the stopped runtime's Start button primary when switching from model setup", async () => {
+    const user = userEvent.setup();
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      PROBES[0]!,
+      probe("lm-studio", "LM Studio", "local", "localhost:1234", { summary: "No model yet", ready: false }),
+    ]);
+    renderGate(bridge);
+    await finish();
+
+    const start = await screen.findByRole("button", { name: "Start Ollama and open Chat" });
+    expect(start).toHaveAttribute("data-variant", "primary");
+    expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+    await user.click(radio("LM Studio"));
+    expect(screen.getByRole("region", { name: "Recommended for this device" })).toBeVisible();
+    await user.click(radio("Ollama"));
+    expect(screen.queryByRole("region", { name: "Recommended for this device" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start Ollama and open Chat" })).toHaveAttribute("data-variant", "primary");
+  });
+
+  it.each([
+    { id: "ollama", name: "Ollama" },
+    { id: "lm-studio", name: "LM Studio" },
+  ] as const)("offers $name model downloads in place when the runtime is empty", async ({ id, name }) => {
+    const user = userEvent.setup();
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe(id, name, "local", "localhost", { summary: "No model yet", ready: false }),
+    ]);
+    vi.mocked(bridge.getLocalModelRecommendations!).mockResolvedValue({
+      runtime: id,
+      revision: 1,
+      installed: {},
+      activity: {},
+      hardware: {
+        cpu: { value: "Fixture CPU", source: "Fixture" },
+        ramBytes: { value: 32 * MODEL_GIB, source: "Fixture" },
+        ramBandwidthGBps: { value: 80, source: "Fixture" },
+        freeDiskBytes: { value: 250e9, source: "Fixture" },
+        gpu: {
+          kind: "unified",
+          memoryBytes: { value: 32 * MODEL_GIB, source: "Fixture" },
+          bandwidthGBps: { value: 80, source: "Fixture" },
+        },
+      },
+    });
+    renderGate(bridge);
+    await finish();
+
+    const recommendations = within(await screen.findByRole("region", { name: "Recommended for this device" }));
+    const model = await recommendations.findByText("OpenAdmin 8B");
+    await user.click(within(model.closest("li")!).getByRole("button", { name: "Download" }));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith(
+      ...(id === "lm-studio"
+        ? ["https://huggingface.co/OpenAdminOS/openadmin-8b#Q4_K_M", "download", "lm-studio"] as const
+        : ["openadminos/openadmin-8b:latest", "download"] as const),
+    );
+    expect(screen.queryByRole("button", { name: "Download Ollama." })).not.toBeInTheDocument();
+    expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
+  });
+
+  it("shows a manual download URL when opening the browser fails", async () => {
+    const user = userEvent.setup();
+    const { bridge, finish } = scanBridge({ kind: "nothing" }, [
+      probe("ollama", "Ollama", "local", "localhost", { state: "not-found", summary: "Not installed", ready: false }),
+    ]);
+    vi.mocked(bridge.openExternal).mockRejectedValueOnce(new Error("Browser unavailable"));
+    renderGate(bridge);
+    await finish();
+
+    const steps = within(screen.getByRole("navigation", { name: "Setup steps" }));
+    expect(steps.getByRole("list", { name: "Setup steps" }).querySelector('[aria-current="step"]')).toHaveTextContent("Model");
+    await user.click(await screen.findByRole("button", { name: "Download Ollama." }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not open the download page. Open https://ollama.com/download in your browser.");
+  });
+
+  it("checks again inside the install guide and stays on the model step until the admin proceeds", async () => {
     const user = userEvent.setup();
     const none = [probe("lm-studio", "LM Studio", "local", "localhost:1234", { state: "not-found", summary: "Not installed", ready: false })];
     const { bridge, finish } = scanBridge({ kind: "nothing" }, none);
+    const startModelScan = vi.mocked(bridge.startModelScan!);
+    startModelScan
+      .mockImplementationOnce(startModelScan.getMockImplementation()!)
+      .mockResolvedValueOnce({
+        probes: [probe("lm-studio", "LM Studio", "local", "localhost:1234", { models: ["local-model"] })],
+        outcome: { kind: "local-selected", providerId: "lm-studio", model: "local-model" },
+        startedAt: "", finishedAt: "after-install", generation: 2,
+      });
     renderGate(bridge);
-    await screen.findByRole("heading", { level: 1, name: MODEL_SCAN_COPY.title });
     await finish();
 
-    expect(await screen.findByRole("heading", { name: MODEL_SCAN_COPY.nothingTitle })).toBeInTheDocument();
-    expect(screen.getByText(MODEL_SCAN_COPY.installCommand)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: MODEL_SCAN_COPY.allProviders })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /sample data/i })).toBeNull();
-    void user;
+    const guide = await screen.findByRole("region", { name: "Set up a local model" });
+    expect(within(guide).getByText(MODEL_SCAN_COPY.installCommand)).toBeInTheDocument();
+    expect(within(guide).getByText("ollama serve")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: MODEL_SCAN_COPY.allProviders })).toBeNull();
+    await user.click(within(guide).getByRole("button", { name: "Download LM Studio." }));
+    expect(bridge.openExternal).toHaveBeenCalledWith("https://lmstudio.ai");
+    await user.click(within(guide).getByRole("button", { name: "Check again" }));
+
+    expect(await screen.findByRole("heading", { name: "local-model is ready on this device" })).toBeInTheDocument();
+    expect(bridge.startModelScan).toHaveBeenCalledTimes(2);
+    expect(bridge.startLocalRuntime).not.toHaveBeenCalled();
+    expect(bridge.completeFirstRunScan).not.toHaveBeenCalled();
+    expect(screen.getByRole("list", { name: "Setup steps" }).querySelector('[aria-current="step"]')).toHaveTextContent("Model");
+    await user.click(screen.getByRole("button", { name: MODEL_SCAN_COPY.continueWithoutModel }));
+    await leaveMicrosoftStep(user);
+    expect(await screen.findByTestId("where")).toHaveTextContent("/chat");
   });
 
   it("shows a check that could not finish with Retry, and announces the new result", async () => {
@@ -295,7 +451,7 @@ describe("first-launch model scan screen", () => {
     expect(radio("GitHub Copilot CLI")).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Check GitHub Copilot CLI again" }));
     await waitFor(() => expect(bridge.retryModelScanProbe).toHaveBeenCalledWith("copilot"));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("GitHub Copilot CLI: Signed in."), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("GitHub Copilot CLI: Ready."), { timeout: 3000 });
   });
 
   it("offers a hosted tool a Retry found, when the first scan found no model", async () => {
@@ -320,7 +476,7 @@ describe("first-launch model scan screen", () => {
   it("offers the local model while the admin's own hosted choice stays selected, and switches in one call", async () => {
     const user = userEvent.setup();
     const both = [
-      probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Running, 1 model", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true }),
+      probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Ready", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true }),
       probe("anthropic", "Claude Code", "hosted", "claude --version, claude auth status"),
     ];
     const state = createMockAppState({ tenants: [], activeTenantId: undefined, firstRunScanPending: true, activeProviderId: "anthropic" });
@@ -389,7 +545,7 @@ describe("first-launch model scan screen", () => {
     expect(screen.getByRole("button", { name: "Check Codex again" })).toBeDisabled();
     // Codex is found by a scan numbered 5; Claude Code still could not be checked.
     const newer: ModelScanResult = {
-      probes: timedOut.map((entry) => (entry.providerId === "openai" ? { ...entry, state: "found", summary: "Signed in", ready: true } : entry)),
+      probes: timedOut.map((entry) => (entry.providerId === "openai" ? { ...entry, state: "found", summary: "Ready", ready: true } : entry)),
       outcome: { kind: "hosted-detected", providerIds: ["openai"] }, startedAt: "", finishedAt: "b", generation: 5,
     };
     const older: ModelScanResult = { probes: timedOut, outcome: { kind: "nothing" }, startedAt: "", finishedAt: "a", generation: 4 };
@@ -404,16 +560,31 @@ describe("first-launch model scan screen", () => {
     expect(radio("Codex")).toBeEnabled();
   });
 
-  it("does not claim nothing leaves when a public reference is enabled (round 2, item 9)", async () => {
-    const local = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Running, 1 model", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true })];
+  it("shows where question words can go when a public reference is enabled (round 2, item 9)", async () => {
+    const local = [probe("ollama", "Ollama", "local", "localhost:11434", { summary: "Ready", models: ["openadminos/openadmin-8b:latest"], hasOpenAdmin8B: true })];
     const withReference = createMockAppState({ mcpServers: createMockMcpServers({ "microsoft-learn": { installed: true, enabled: true } }) });
     const { bridge, finish } = scanBridge({ kind: "local-ready", providerId: "ollama", model: "openadminos/openadmin-8b:latest" }, local, withReference);
     renderGate(bridge);
     await userEvent.setup().click(await screen.findByRole("button", { name: MODEL_SCAN_COPY.scanAgain }));
     await finish();
     await screen.findByRole("heading", { level: 1, name: "OpenAdmin 8B is ready on this device" });
-    expect(screen.queryByText(MODEL_SCAN_COPY.nothingLeaves)).not.toBeInTheDocument();
+    expect(screen.queryByText(MODEL_SCAN_COPY.localPrompts)).not.toBeInTheDocument();
     expect(screen.getAllByText("Runs on this device. Your references get tool queries to learn.microsoft.com.").length).toBeGreaterThan(0);
+  });
+
+  it("shows a ready model's capability warning in What ran", async () => {
+    const warning = "Some model capabilities could not be verified. Ollama answered with a redirect to another address.";
+    const probes = [probe("ollama", "Ollama", "local", "localhost:11434", {
+      summary: "Ready", models: ["llama3.1:8b"], warning,
+    })];
+    const { bridge, finish } = scanBridge({ kind: "local-ready", providerId: "ollama", model: "llama3.1:8b" }, probes);
+    renderGate(bridge);
+    await finish();
+    const ledger = await screen.findByText(MODEL_SCAN_COPY.whatRan, { selector: "summary" });
+    await userEvent.click(ledger);
+    expect(within(ledger.closest("details")!).getByText(warning)).toBeVisible();
+    expect(radio("Ollama")).toBeEnabled();
+    expect(radio("Ollama").closest("label")).toHaveTextContent("Ready");
   });
 
   it("can be left before it settles, completing the first run without selecting anything (round 2, item N)", async () => {
@@ -430,7 +601,7 @@ describe("first-launch model scan screen", () => {
 
   it("does not list a refused off-device endpoint as something that ran (Muse round 3, M3)", async () => {
     const probes = [
-      probe("ollama", "Ollama", "local", "10.0.0.5:11434", { state: "could-not-check", summary: "Endpoint outside this device", ready: false, notContacted: true }),
+      probe("ollama", "Ollama", "local", "10.0.0.5:11434", { state: "could-not-check", summary: "Not checked", ready: false, notContacted: true }),
       probe("anthropic", "Claude Code", "hosted", "claude --version, claude auth status"),
     ];
     const { bridge, finish } = scanBridge({ kind: "hosted-detected", providerIds: ["anthropic"] }, probes);

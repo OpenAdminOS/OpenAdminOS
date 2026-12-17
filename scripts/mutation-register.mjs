@@ -122,8 +122,8 @@ export const REGISTER = [
   {
     id: "confirm-run-crosses-organization",
     path: "apps/desktop/electron/runs.ts",
-    find: "if (boundary.activeOrganizationOnly && run.tenantId !== persisted.activeTenantId) {",
-    replace: "if (boundary.activeOrganizationOnly && false) {",
+    find: 'if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {',
+    replace: 'if ((boundary.activeOrganizationOnly || run.origin === "device-control") && false) {',
     tests: ["apps/desktop/electron/organizations.test.ts"],
     why: "A plan prepared in another organization must not be applied while a different one is active.",
   },
@@ -210,16 +210,16 @@ export const REGISTER = [
   {
     id: "gateway-names-another-client",
     path: "apps/desktop/electron/gateway/service.ts",
-    find: 'if (match) return { kind: "client", client: { id: match.id, name: match.name } };',
-    replace: 'if (match) return { kind: "client", client: { id: match.id, name: config.clients[0].name } };',
+    find: 'if (match) return { kind: "client", client: clientIdentity(match) };',
+    replace: 'if (match) return { kind: "client", client: clientIdentity({ ...match, name: config.clients[0].name }) };',
     tests: ["apps/desktop/electron/gateway/service.test.ts"],
     why: "A proposal carries the name of the client record its token belongs to, not another one.",
   },
   {
     id: "gateway-tool-skips-reauthorization",
     path: "apps/desktop/electron/gateway/server.ts",
-    find: 'if (auth.kind === "client") return tool();',
-    replace: "if (auth.kind || true) return tool();",
+    find: "const auth = await host.authorize(client);",
+    replace: 'const auth = { kind: "client", client };',
     tests: ["apps/desktop/electron/gateway/service.test.ts"],
     why: "A request authenticates from its headers before its body arrives; a client revoked meanwhile must not read or propose.",
   },
@@ -331,7 +331,10 @@ export const REGISTER = [
   {
     id: "nova-hosted-start-skips-context-check",
     path: "apps/desktop/electron/nova.ts",
-    find: "      if (sessionContextDiffers(session, latest, activeTenantId, endpoint)) throw new Error(\"Nova's tenant or provider changed. Start a new conversation.\");",
+    find: `      if (sessionContextDiffers(session, latest, activeTenantId, endpoint)) {
+        if (duringAnswer) this.invalidate();
+        throw new Error(duringAnswer ? NOVA_SESSION_CONTEXT_CHANGED : "Nova's tenant or provider changed. Start a new conversation.");
+      }`,
     replace: "",
     tests: ["apps/desktop/electron/nova-notes-followups.test.ts"],
     why: "A hosted voice start sends nothing after its organization, connection or reasoning provider changed while it started.",

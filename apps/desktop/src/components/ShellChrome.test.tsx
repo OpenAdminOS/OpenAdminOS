@@ -69,15 +69,15 @@ describe("shell chrome", () => {
     expect(screen.getByText("Nightly")).toBeInTheDocument();
   });
 
-  it("says nothing leaves the device with a local model, nothing connected and no reference", async () => {
+  it("says tenant data and prompts stay here with a local model and no reference", async () => {
     renderRoute(<AppShell><div /></AppShell>, {
       path: "*",
       route: "/chat",
       bridge: makeMockBridge({}, createMockAppState({ tenants: [], activeTenantId: undefined, mcpServers: createMockMcpServers() })),
     });
     expect(
-      await screen.findByRole("status", { name: "Local · Ollama · llama3.1 · nothing leaves this device" }),
-    ).toBeInTheDocument();
+      await screen.findByRole("status", { name: "Local · Ollama · llama3.1 · tenant data and prompts stay here" }),
+    ).toHaveTextContent("tenant data and prompts stay here");
   });
 
   it("names the hosted provider and its region with nothing connected, before any reference is added", async () => {
@@ -114,6 +114,24 @@ describe("shell chrome", () => {
     expect(tooltip).toHaveTextContent("Ollama using llama3.1. The model, Graph and cache data, and chat history stay on this device. MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to learn.microsoft.com and www.kqlsearch.com. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.");
     expect(tooltip.textContent).not.toMatch(/prompts, and chat history stay/);
     expect(screen.queryByText(/www\.intuneautomation\.com/)).not.toBeInTheDocument();
+  });
+
+  it("names the active Sophos Central host in the local model status", async () => {
+    const state = createMockAppState({ mcpServers: [] });
+    const host = "api-eu01.central.sophos.com";
+    renderRoute(<AppShell><div /></AppShell>, {
+      path: "*",
+      route: "/chat",
+      bridge: makeMockBridge({}, { ...state, sophosConnections: [{
+        organizationId: `org-${state.activeTenantId}`,
+        tenantId: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+        host, region: "EU01", connectionId: "fixture",
+        connectedAt: "2026-11-24T12:00:00Z", lastCheckedAt: "2026-11-24T13:00:00Z",
+      }] }),
+    });
+    const status = await screen.findByRole("status", { name: /tool queries to api-eu01\.central\.sophos\.com/ });
+    expect(status).toHaveTextContent(host);
+    expect(status).not.toHaveAccessibleName(/tenant data and prompts stay here/i);
   });
 
   it("names the second-wave hosts while their servers are on", async () => {
@@ -344,7 +362,7 @@ describe("shell chrome", () => {
       { path: "*", route: "/chat", bridge: makeMockBridge() },
     );
 
-    expect(screen.getByTestId("boundary-kind")).toHaveTextContent("local:Local · Ollama");
+    await waitFor(() => expect(screen.getByTestId("boundary-kind")).toHaveTextContent("local:Local · Ollama"));
     await user.click(screen.getByRole("button", { name: "Start hosted voice" }));
     expect(screen.getByTestId("boundary-kind")).toHaveTextContent(
       "hosted:Voice · OpenAI",

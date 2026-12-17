@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, realpathSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { load as parseYaml } from "js-yaml";
 import { fileURLToPath } from "node:url";
@@ -39,9 +39,20 @@ import { withTenantDataInstructions, withTenantDataOutputFilter } from "./tenant
 export { TENANT_DATA_INSTRUCTIONS, fenceTenantData, stripTenantDataFences,
   withTenantDataInstructions, withTenantDataOutputFilter } from "./tenant-data.js";
 import { accumulateRunUsage } from "./run-usage.js";
-import { graphAccessDenialFromError } from "@openadminos/agent-sdk";
+import { contextTooSmallFromError, graphAccessDenialFromError } from "@openadminos/agent-sdk";
+import { assertPromptFits, resolveContextWindow } from "./prompt-fit.js";
+export {
+  assertPromptFits,
+  checkPromptFit,
+  DEFAULT_ANSWER_RESERVE_TOKENS,
+  estimateTokens,
+  resolveContextWindow,
+  type PromptFit,
+  type PromptFitInput,
+} from "./prompt-fit.js";
+export { parseOllamaLoadedContext, parseOllamaShow, readOllamaContextWindow } from "./ollama-context.js";
 
-import { createOllamaLlm, noopLlm } from "./llm-ollama.js";
+import { createOllamaLlm, noopLlm, reasoningWithoutAnswerInChain } from "./llm-ollama.js";
 import { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
 import { createClaudeCodeLlm, probeClaudeCodeLlm } from "./llm-claude-code.js";
 import { createLmStudioLlm, probeLmStudioLlm } from "./llm-lm-studio.js";
@@ -56,6 +67,7 @@ import {
   agentTemplateToRegistrySummary,
 } from "./agent-template.js";
 import { scriptAgentTemplateToModule } from "./script-agent.js";
+import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
 import {
   disposeBuiltConnectors,
   noSecrets,
@@ -68,14 +80,22 @@ import {
 
 export {
   classifyOllamaEndpoint,
+  beginOllamaModelRead,
   createOllamaLlm,
+  isReasoningWithoutAnswerError,
   noopLlm,
+  reasoningWithoutAnswerInChain,
   ollamaEndpointOverride,
   ollamaHostEndpoint,
+  recordOllamaModelFamily,
+  recordOllamaModelList,
+  refreshOllamaModelFamily,
   resolveOllamaEndpoint,
+  ollamaModelName,
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
 export { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
+export { CodexCliError } from "./codex-failure.js";
 export {
   createClaudeCodeLlm,
   createClaudeCodeProcessEnv,
@@ -92,6 +112,7 @@ export {
   modelServerRedirect,
   redirectRefusedDetail,
   probeLmStudioLlm,
+  readLmStudioLoadedContextWindow,
   resolveLmStudioEndpoint,
   type LmStudioEndpointTrust,
   type LmStudioProbeResult,
@@ -102,6 +123,7 @@ export {
   createLemonadeLlm,
   lemonadeChatModelIds,
   probeLemonadeLlm,
+  readLemonadeContextWindow,
   resolveLemonadeEndpoint,
   type LemonadeEndpointTrust,
   type LemonadeProbeResult,
@@ -123,7 +145,6 @@ export {
 export {
   createRegistryInstallCountPayload,
   type RegistryInstallCountPayload,
-  type RegistryInstallCountPayloadInput,
 } from "./install-stats.js";
 export {
   ManifestValidationError,
@@ -861,9 +882,22 @@ function wrapLlmWithThinking(base: RunLlmApi, hooks: ThinkingHooks, signal?: Abo
     }
   };
 
+  // One lookup per model and run: map steps call the model many times.
+  const windows = new Map<string, Promise<number | undefined>>();
+  const contextWindow = (model?: string) => {
+    const key = model ?? "";
+    let window = windows.get(key);
+    if (!window) {
+      window = resolveContextWindow(base, model);
+      windows.set(key, window);
+    }
+    return window;
+  };
+
   return {
     available: base.available,
     defaultModel: base.defaultModel,
+    contextWindow,
     async complete(options) {
       guardAvailable();
       let last: LlmStreamChunk | undefined;
@@ -883,6 +917,21 @@ function wrapLlmWithThinking(base: RunLlmApi, hooks: ThinkingHooks, signal?: Abo
       guardAvailable();
       signal?.throwIfAborted();
       options = { ...options, system: withTenantDataInstructions(options.system), signal: signal && options.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options.signal };
+      // Check the size before anything is sent. A model whose window is
+      // unknown (every hosted provider) is never blocked here.
+      const model = options.model ?? runModel ?? base.defaultModel;
+      const window = await contextWindow(model);
+      signal?.throwIfAborted();
+      assertPromptFits({
+        // An adapter's own suffix (the self-training overlay) is sent too.
+        system: [options.system, base.systemSuffix].filter(Boolean).join("\n\n"),
+        prompt: options.prompt,
+        ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+        ...(window !== undefined ? { contextWindow: window } : {}),
+        ...(model ? { model } : {}),
+      });
+      // The adapter refuses too if it learns a limit this check could not see.
+      options = { ...options, enforceContextWindow: true };
       const stepId = hooks.getCurrentStepId();
       let usageRecorded = false;
       const reset = () => {
@@ -943,13 +992,18 @@ async function failPhase(
   const finishedAt = new Date().toISOString();
   const message = error instanceof Error ? error.message : String(error);
   const accessDenial = graphAccessDenialFromError(error);
+  const failureReason = contextTooSmallFromError(error);
   const failed: RunRecord = {
     ...working,
     status: "failed",
     finishedAt,
     summary: `${input.agent.name} failed: ${message}`,
     error: message,
+    ...(error instanceof Error && "field" in error && typeof error.field === "string" ? { errorField: error.field } : {}),
     ...(accessDenial ? { accessDenial } : {}),
+    ...(failureReason ? { failureReason } : {}),
+    graphDenialChecked: true,
+    ...(reasoningWithoutAnswerInChain(error) ? { failureCause: "reasoning-without-answer" as const } : {}),
     logs: [
       ...working.logs,
       buildLog(working.id, "error", `Agent failed: ${message}`, finishedAt),
@@ -1228,6 +1282,19 @@ export async function loadAgentModule(
   }
   const manifest = parseAgentTemplate(readFileSync(yamlPath, "utf8"));
   if (manifest.execution?.kind === "script") {
+    if (agent.slug === "intune-rbac-hardener" && manifest.descriptor.id === agent.slug &&
+        (!agent.registryPath || agent.registryPath === "agents/intune-rbac-hardener")) {
+      const agentsRoot = findBundledScriptAgentsRoot();
+      const bundledDir = join(agentsRoot, agent.slug);
+      const auditorDir = join(agentsRoot, "intune-rbac-auditor");
+      const files = [join(bundledDir, "manifest.yaml"), join(bundledDir, "agent.mjs"),
+        join(bundledDir, "plan.mjs"), ...["access.mjs", "collect.mjs", "broker.mjs"].map(name => join(auditorDir, name))];
+      if (agentDir === bundledDir && files.every(file => existsSync(file) && realpathSync(file) === file) &&
+          manifest.skills.filter(skill => skill.format === "write").every(skill =>
+            skill.settings.scopes?.includes("DeviceManagementRBAC.ReadWrite.All"))) {
+        return scriptAgentTemplateToModule(manifest, agentDir, {}, intuneRbacWritePolicy(agentDir, auditorDir));
+      }
+    }
     return scriptAgentTemplateToModule(manifest, agentDir);
   }
   return agentTemplateToModule(manifest);
@@ -1237,7 +1304,7 @@ export async function loadAgentModule(
  * Optional override directory for OTA-updated agent manifests. When set,
  * `resolveAgentDirectory` checks `<dir>/<slug>/manifest.yaml` before the
  * bundled tree, so an over-the-air update applied from the public registry
- * takes precedence over the manifest shipped with the app. Set once at
+ * takes precedence for non-script agents. Set once at
  * desktop startup via `setAgentUpdatesDir`. Defaults to undefined (no
  * override) so runtime tests and the CLI continue to read straight from
  * the bundled tree.
@@ -1272,6 +1339,27 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+const NIGHTLY_VERSION = /^(\d+\.\d+\.\d+)-nightly\.(\d+)$/;
+
+/**
+ * Whether an app version meets an agent's minAppVersion. A plain minimum
+ * keeps the compareSemver rule, where a nightly previews its release. A
+ * nightly minimum, such as 0.7.3-nightly.20261120040000, names the first
+ * nightly with the runtime features the manifest uses: an earlier nightly of
+ * that release does not meet it, a later one does, and the stable release
+ * always does. Released apps read the same minimum with compareSemver, which
+ * also refuses the earlier nightlies.
+ */
+export function appVersionSatisfies(appVersion: string, minAppVersion: string): boolean {
+  const min = NIGHTLY_VERSION.exec(minAppVersion.trim());
+  if (!min) return compareSemver(appVersion, minAppVersion) >= 0;
+  const app = NIGHTLY_VERSION.exec(appVersion.trim());
+  const release = compareSemver(app ? app[1]! : appVersion, min[1]!);
+  if (release !== 0) return release > 0;
+  if (!app) return true;
+  return BigInt(app[2]!) >= BigInt(min[2]!);
+}
+
 function resolveAgentDirectory(agent: AgentSummary | RegistryAgentSummary): string {
   // 0. OTA-updated manifest (if any) overrides the bundled copy. User-
   //    authored agents with an absolute registryPath still take precedence
@@ -1282,7 +1370,15 @@ function resolveAgentDirectory(agent: AgentSummary | RegistryAgentSummary): stri
     if (existsSync(overrideDir) && statSync(overrideDir).isDirectory()) {
       const overrideManifest = join(overrideDir, "manifest.yaml");
       if (existsSync(overrideManifest)) {
-        return overrideDir;
+        // Only manifests are downloaded. Script code ships with the app.
+        try {
+          if (parseAgentTemplate(readFileSync(overrideManifest, "utf8")).execution?.kind !== "script") {
+            return overrideDir;
+          }
+        } catch {
+          // Keep the override so the caller can report the manifest error.
+          return overrideDir;
+        }
       }
     }
   }
@@ -1322,8 +1418,15 @@ function isAbsolutePath(value: string): boolean {
   return /^[/\\]/.test(value) || /^[A-Za-z]:[/\\]/.test(value);
 }
 
-function findAgentsRoot(): string {
-  for (const startPath of getSearchStartPaths()) {
+function findBundledScriptAgentsRoot(): string {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  return findAgentsRoot(resourcesPath
+    ? [resourcesPath, dirname(fileURLToPath(import.meta.url))]
+    : [dirname(fileURLToPath(import.meta.url))]);
+}
+
+function findAgentsRoot(startPaths = getSearchStartPaths()): string {
+  for (const startPath of startPaths) {
     let currentPath = resolve(startPath);
 
     while (true) {
@@ -1472,3 +1575,14 @@ export { createGeminiLlm, GEMINI_DEFAULT_MODEL, probeGeminiLlm } from "./llm-gem
 export type { CliProbe, CliFailure } from "./cli-provider.js";
 export { discoverCli } from "./cli-provider.js";
 export { cliSpawn } from "./cli-invocation.js";
+
+export { classifyNetworkFailure, type NetworkFailureKind } from "./network-failure.js";
+export { describeModelServerCheckFailure, modelServerHttpFailure } from "./model-server-check-failure.js";
+
+export { lookupDirectory } from "./directory-settings.js";
+export * from "./redaction.js";
+export * from "./canonical-egress.js";
+export * from "./redaction-stopwords.js";
+export * from "./ollama-model-management.js";
+
+export * from "./lm-studio-model-management.js";

@@ -8,7 +8,7 @@
 
 **OpenAdminOS** is an open-source desktop platform for IT administrators to run AI agents against the services they manage. The first is Microsoft 365, starting with Intune, Entra and Defender. Agents are TypeScript modules contributed by the community, run locally on the admin's machine, and operate against the tenant via Microsoft Graph.
 
-The product is local-first: by default, tenant data and LLM prompts never leave the user's device. The user can opt into hosted LLM providers (Anthropic, OpenAI, Azure OpenAI), and when they do, the UI honestly reflects that data leaves the device.
+The product is local-first. Local models process tenant data and prompts on the device. The UI names the destination when a hosted model processes them and discloses configured public references and result destinations. The desktop app also makes limited requests for updates, the agent registry, the docs index, and install counts.
 
 ### Distribution surface
 
@@ -27,6 +27,12 @@ There is no separate CLI. Power users get the same GUI; contributor tooling (age
 Most AI tools for IT admins today are wrappers around ChatGPT: single-purpose, cloud-only, no extensibility. OpenAdminOS is a **platform**: the runtime, the registry, the trust model. Community-contributed agents accumulate over time. The closest mental model is **Home Assistant for IT admins**: local-first runtime, GitHub-hosted integrations, opinionated UX. The product is service-agnostic: each service in the admin's IT stack is a connector behind a common interface. Microsoft 365 (Intune, Entra, Defender through Microsoft Graph) is the first supported service. Public copy leads with the agents and why admins need them (the backlog of recurring admin work), then privacy, security, and governance. It stays vendor-neutral, avoids abstract umbrella terms such as "systems" or "IT stack", and lists a service as available only when the app can use it today; planned services are labeled as planned.
 
 ---
+
+### Glossary
+
+- **Agent** is the runnable unit installed from the registry or created in OpenAdminOS. A **workflow** is a sequence of steps an agent runs.
+- **Teammate** is a persistent persona that takes assignments in **Agent Team**.
+- **Agent Team** is the product surface for managing teammates. **Office** names its visual workspace view.
 
 ## 2. Architecture
 
@@ -114,13 +120,18 @@ maintainer, both on Microsoft Teams and booked on Cal.com under the
 maintainer's account: a 30-minute demo (`cal.com/ugur-koc/openadminos-demo`)
 and a 60-minute call where we build an agent for one of the customer's tasks
 (`cal.com/ugur-koc/openadminos-agent-build`, event title "We build an
-OpenAdminOS agent for you"; the booking form asks what the agent should do).
+OpenAdminOS agent for you"). Both booking forms require a name and email address
+and accept optional notes and additional guests' email addresses. The agent-build
+form also requires an answer to "What should the agent do?" Cal.com processes
+booking details in the United States on our behalf. We keep booking details for
+12 months after the call. Calls use our EU-hosted Microsoft 365 tenant, and we
+do not record them.
 The header shows "Book a demo" as an outlined button next to Download and links
 to `/book`, which presents both calls. The homepage hero and closing section
 link to the demo, and a band after the registry section presents the build
 call. On the build call the customer shares their screen and runs every step
-in their own app and tenant; we never sign in to their tenant, never ask for a
-password, and do not record the call. The site only links to Cal.com and loads
+in their own app and tenant. We never sign in to their tenant or ask for a
+password. The site only links to Cal.com and loads
 nothing from it, and the privacy policy names Cal.com as the booking service.
 Between the `lg` and `xl` breakpoints the header leaves out Blog and Roadmap so
 both buttons fit; the footer and the mobile menu keep them.
@@ -166,13 +177,76 @@ copy explicitly identifies it as the Impressum / provider identification under
 is Ugurlabs UG (haftungsbeschränkt), Fährstraße 217, 40221 Düsseldorf, Germany,
 registered at Amtsgericht Düsseldorf under HRB 113979, reachable at
 `support@openadminos.com`. The managing director is Ugur Koc. The privacy policy
-names the company as GDPR controller, the terms name it as the provider, and
+names the company as controller for its own processing and the administrator's
+organization as controller for personal data in its Microsoft 365 tenant. The
+policy describes the website theme choice stored in the browser. The terms name
+Ugurlabs as the provider, and
 the footer copyright uses the company name. The details live once in
 `web/src/app/seo.tsx`, including the VAT ID (DE464886395, § 27a UStG), which is
 also in the organization structured data. One shared Microsoft notice in the
 footer, legal notice, and terms states that Ugurlabs is a member of the
 Microsoft AI Cloud Partner Program and that OpenAdminOS is an independent
 product, not made, endorsed, or sponsored by Microsoft.
+
+The privacy notice uses Art. 6(1)(f) GDPR for hosting logs, rate limiting and
+deduplication, install counts, Plausible analytics, GitHub release and registry
+distribution, public agent submissions, support for people who are not
+customers, and public support reports. It states the legitimate interest for
+each activity. Customer support email and call bookings use Art. 6(1)(b) GDPR
+for a contract or steps requested before a contract.
+
+Ugurlabs has no data protection officer. Fewer than 20 people regularly carry
+out automated processing of personal data at Ugurlabs (§ 38 BDSG). Privacy
+requests go to the support address (`SUPPORT_EMAIL`). The competent authority
+is the [Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen](https://www.ldi.nrw.de)
+(LDI NRW) in Düsseldorf. People can complain to any EU data protection
+supervisory authority, in particular where they live or work.
+
+Microsoft 365 Exchange Online hosts the support mailbox in our EU tenant. The
+domain receives mail through Exchange Online Protection. Support email is
+deleted 12 months after the request closes, with statutory retention for business correspondence
+for six years and records in the ten-year category for ten years (§ 257 HGB
+and § 147 AO).
+
+The privacy notice was last updated on 2026-11-25. Vercel hosts the website and
+APIs on its Pro plan, with server functions in Frankfurt, Germany (`fra1`).
+Routing Middleware (the CSP proxy in `web/src/proxy.ts`) still runs in all
+Vercel regions; it stores nothing and is covered by the edge network disclosure.
+Runtime logs include request details such as the user agent. Vercel keeps them
+for one day on Pro and up to 30 days with Observability Plus. The notice states
+the 30-day maximum. No log drains are configured. Build logs contain no visitor
+data.
+
+Plausible stores aggregate statistics only, stores no personal data, and uses
+no cookies. Plausible is hosted in the EU with no third-country transfer.
+The privacy notice lists safeguards for international transfers by provider.
+Vercel's global edge network and support can still involve processing in the
+United States.
+Vercel Inc., GitHub, and Microsoft Corporation participate in the EU-U.S. Data
+Privacy Framework, its UK Extension, and the Swiss-U.S. Data Privacy Framework.
+Cal.com, Inc. participates in the EU-U.S. framework and its UK Extension.
+Vercel's data processing addendum includes EU standard contractual clauses
+(SCCs) where applicable. GitHub's privacy statement describes its use of SCCs.
+Microsoft uses SCCs under its data protection addendum for enterprise services.
+Cal.com's data processing agreement uses SCCs for transfers outside its
+framework coverage, including Switzerland. Supabase (Supabase Pte. Ltd.) is
+our Singapore-based processor for install counts, pseudonymous rate-limit keys,
+and support report deduplication hashes. It hosts the database in Frankfurt,
+Germany (AWS `eu-central-1`). For international transfers to Supabase, we rely
+on the SCCs in its data processing agreement. Copies of the safeguards are
+available via the support address.
+
+Provenance, checked 2026-11-25: Data Privacy Framework status from the official
+list at dataprivacyframework.gov (searched by participant name; Supabase not
+listed); Supabase entity from supabase.com/privacy and SCCs from
+supabase.com/legal/dpa; Vercel runtime log retention from
+vercel.com/docs/logs/runtime (1 day on Pro, 30 days with Observability Plus);
+the Pro plan and absence of log drains from the Vercel API; the
+EU tenant region from the openadminos.com Entra ID OpenID configuration
+(`tenant_region_scope: EU`); booking fields from the two public Cal.com booking
+forms. The Vercel function region (`fra1`) is pinned in `web/vercel.json`.
+Re-check these sources when the privacy notice changes.
+
 Marketing headers use a compact mobile stack menu below the desktop breakpoint.
 The trigger sits in the same row as the OpenAdminOS logo and the menu closes on
 outside click, Escape, or link activation.
@@ -194,8 +268,9 @@ Mistral, Cohere, Sierra, Harvey, Factory, Cognition, Linear, ElevenLabs,
 Decagon, Glean): product windows always sit on an art stage, the site owns a
 visual language, and credibility comes from real momentum rather than claims.
 Order: a release announcement bar; a split hero (serif headline left, deck and
-OS-aware download right); the real Chat capture in a window frame on a
-relief-map stage with two floating cards quoting real app strings; a
+OS-aware download right); the Offboarding agent paused for write confirmation
+in a window frame on a relief-map stage, with the proposed device retirements
+and typed confirmation field visible; a
 works-with grid of model providers and model families (Ollama, LM Studio,
 Apple Foundation, Mistral, Muse by Meta, Claude Code, OpenAI Codex, GitHub
 Copilot, Google Gemini, Microsoft AI, Azure OpenAI, and a closing "Other local
@@ -209,8 +284,8 @@ use of its logo); on hover each cell
 fills from the bottom with
 a shaded tint of that company's brand color; a
 two-tone lead and three isometric line figures (FIG 0.1 to 0.3) that draw
-themselves once on reveal; a product tour of real captures (Chat, Agents,
-Agent Team, Write confirmation, Models), shown as five tabs over one
+themselves once on reveal; a product tour of real captures (Chat, Marketplace,
+Agent Team, Write confirmation, Connections), shown as five tabs over one
 full-width capture on large screens and as an accordion with a sidebar-free
 crop below that, that auto-advances while visible unless reduced motion is
 set, pauses under the pointer or while keyboard focus is inside it, offers a
@@ -238,10 +313,13 @@ desktop captures from `npm run screenshots:landing`: the app lays out at
 Xvfb with X11 forced so a Wayland session cannot clamp the window), in light
 and dark, into `docs/screenshots/landing/`, then converted to WebP under
 `web/public/app/` and swapped with the site theme. The landing capture uses the
-website demo tenant (Contoso, three Agent Team teammates) and realistic display
-values (`gpt-oss:20b`, `admin@contoso.com`, the connected Ollama endpoint) in
-place of the smoke-test fixtures; smoke tests and the layout captures are
-unchanged. Captures are taken with no focused control and the pointer parked,
+single fictional Contoso tenant (with three Agent Team teammates) and demo display
+values (`gpt-oss:20b`, `admin@contoso.invalid`, the simulated Ollama endpoint) in
+place of the smoke-test display values. Chat lists two devices from the
+fictional Intune cache, with their OS, sync age, and the snapshot used as
+evidence. Both themes reuse one conversation and capture it at the latest
+message. The mobile write confirmation shows the tenant and local provider
+in the top bar. Captures are taken with no focused control and the pointer parked,
 so no focus rings or hover states appear. Crops scale a region of a capture
 and never redraw the interface. The earlier clickable screenshot viewer, its
 captures, and its interaction contract were removed with the calm redesign
@@ -271,22 +349,29 @@ Scroll-reveal sections are shown in print, and reveal elements mounted after
 the first pass are picked up by a MutationObserver. Historical demo video assets are rendered offline from the top-level `remotion/`
 project (not part of the npm workspace, never installed on Vercel) and retained
 under `web/public/videos/`.
-Blog articles live as Markdown in `web/content/blog/`, are server-rendered into
-the Next.js blog routes at build time, are listed in the sitemap and `llms.txt`,
+Blog articles live as Markdown in `web/content/blog/`, are server-rendered by
+the Next.js blog routes, are listed in the sitemap and `llms.txt`,
 use `BlogPosting` structured data, and answer real Microsoft 365 admin
 questions without generic AI-hype language. Markdown sections titled "Related
 reading" and "LinkedIn draft" are editorial notes and are not rendered on the
 public article page. Blog frontmatter may include `seo_title` when the on-page
 H1 should stay descriptive but the browser title should be shorter for search
-display. Public article pages show an "OpenAdminOS editorial" byline and author
-summary until a named author profile is intentionally added. Each public blog
+display. Posts may set a named author and article dates in frontmatter using
+`author`, `published_at`, and `updated_at`. Missing fields default to the
+"OpenAdminOS editorial" byline and the date `2026-06-05`. Each public blog
 post has an article-specific 1200x630 preview image under `web/public/blog/og/`
 that is used in Open Graph metadata, Twitter metadata, JSON-LD, article headers,
-and blog index cards. Because Vercel mirrors `web/.next` to the repository root
+and blog index cards. Articles may embed WebP images from `web/public/blog/images/<slug>/`
+using `![alt](/blog/images/... "caption")` with required alt text and an optional
+caption, rendered as a figure linking to the full-size file.
+The blog loader reads the WebP files to determine image dimensions.
+Next.js includes these files in the traces for the blog index, article pages,
+and sitemap so they are available when the loader runs on Vercel.
+Because Vercel mirrors `web/.next` to the repository root
 for finalization, the blog loader must tolerate both `web/` and repo-root
 working directories, and the Vercel postbuild mirror must expose traced
-`web/content` Markdown files and missing website `node_modules` packages at
-repository-root paths.
+`web/content` Markdown files, `web/public` images, and missing website
+`node_modules` packages at repository-root paths.
 
 The Vercel project is configured with `web/` as its Root Directory. As of the
 June 2026 Vercel Git Integration behavior, successful Next.js builds for
@@ -306,6 +391,17 @@ run results, analytics events, support diagnostics, tokens, provider credentials
 or Microsoft Graph payloads through website analytics. Privacy copy must keep
 the website analytics boundary separate from the desktop app's no tenant telemetry
 guarantee.
+
+The website sends a Content Security Policy, a referrer policy, MIME sniffing
+protection, a permissions policy, and HSTS on all routes. Next renders HTML
+per request so its scripts, JSON-LD, the theme initializer, and the homepage
+image preload can use a fresh nonce. Fingerprinted static assets keep their
+immutable caching. The policy allows self-hosted assets and limits
+Plausible to its configured script and event URLs on marketing pages. Docs
+HTML allows same-origin connections for search. Inline style attributes are
+needed for chart sizes and SVG graphics. The built-in Next error stylesheet
+is allowed by hash. API responses and static files use a policy with no
+resource loading. Release data keeps its fetch revalidation intervals.
 
 ### LLM provider abstraction
 
@@ -332,7 +428,7 @@ Concrete providers, required for v1 unless marked optional:
 
 Current implementation note: OpenAI support is delivered through the user's
 locally installed Codex CLI (`codex`) rather than a stored OpenAI API key.
-OpenAdminOS probes the CLI and `~/.codex/auth.json`, then invokes
+OpenAdminOS probes the CLI and its configured authentication, then invokes
 `codex exec --ephemeral --skip-git-repo-check -s read-only` for agent LLM
 steps from a temporary directory with a minimal allowlisted environment: path,
 home, proxy, certificate, temp, locale, and `CODEX_HOME`. It does not pass the
@@ -380,6 +476,14 @@ status becomes available after endpoint, deployment, API version, and key are
 present; the Settings test action runs a minimal chat completion before admins
 send tenant context.
 
+Azure OpenAI, Lemonade and GitHub Copilot CLI accept PNG captures when the
+selected model supports image input. Azure OpenAI recognizes GPT-4o, GPT-4o mini, GPT-4.1 (including mini and nano), GPT-5 (including mini and nano), o3 and o4-mini, including dated variants. It also checks the model name returned by the configured deployment. Lemonade requires a
+downloaded local chat model with the `vision` label and rechecks the label
+before sending each image. Copilot requires an explicit model that advertises
+vision in its catalog. Gemini CLI's private working folder is untrusted in
+headless mode, and the Apple Foundation helper builds with the macOS 26 SDK,
+so both remain text-only.
+
 Local-provider trust is endpoint-sensitive. Ollama is local only when the
 configured endpoint is loopback (`localhost`, `127.0.0.0/8`, IPv6 loopback, or
 IPv4-mapped loopback) or a Unix socket. The endpoint is `OPENAGENTS_OLLAMA_URL`
@@ -392,6 +496,98 @@ model's result by digest. If the resolved endpoint points at a
 LAN, internet, wildcard, invalid, or otherwise non-loopback endpoint, the
 provider summary flips to external/hosted-style trust messaging and Intune Chat
 requires hosted-provider confirmation before tenant context is sent.
+
+Reasoning models on Ollama (added 2026-11-21, PR #222). Every request sends
+`think: false`, except to gpt-oss, which ignores `false` and always reasons, so
+it gets `think: "low"`. The model family that provider detection reads from
+`/api/tags` on every check (`gptoss` or `gpt-oss`) decides, so a copy under
+another name, or a name replaced and restored, gets the right value before its
+first request; the chat path adds no `/api/show` call for a model the list
+names. Before each request, the
+app reads the model's entry from `/api/tags` (which loads no model; a name
+it does not list, such as a server alias, is read with `/api/show`, which
+reports the family of the model it points to; on Ollama 0.17, where
+`/api/show` does not know server aliases but Chat resolves them, a 404 there
+is followed by `GET /api/experimental/aliases` (an exact alias, else the
+longest prefix alias on the short name, then exact aliases from there, a
+cycle resolving to nothing); only which model the alias points to is kept,
+and the alias then resolves to that installed model like a lone `:local`
+does, so its family, version and limits are the target's when each send and
+lookup is made, while Chat still gets the alias; a list read without such a
+name keeps what `/api/show` showed, which only a "not found" from it clears; a
+list read overtaken by a newer one never skips that lookup,
+and without a digest a new `modified_at` counts as another version), so a model
+replaced under the name since the provider check, or between two requests of
+one answer, gets its own family and version; names are compared as Ollama
+resolves them (a `:local` after a tag is dropped; a lone `x:local` is
+`x:latest` on Ollama 0.18 and later, which drop the suffix, and the model
+tagged `local` before that, read from `/api/version` only for such a name
+(a failed read is tried once more; when both fail, the name is read as
+current Ollama does until a read succeeds),
+before each send and retry, so an upgraded server is followed; a version
+read that started before the newest one applied for the endpoint does not
+decide, and a newer one applied while the list was read does;
+what is known is kept under the installed model the name resolves to), a read that started before another is ignored, and the retry
+after a context overflow reads the family again. Every successful model list read,
+from the provider check or the adapter, is ignored when an older one than the
+last applied for the endpoint, and forgets what was learned about a model
+it no longer lists, also for a reply still in flight, and the fallback after a
+rejected level reads the list again. A family Ollama reported decides. For a model without
+one, Ollama's answers decide, per endpoint and model and only for the version
+(digest) the request was sent to and learned against: a rejected level (`think value ... is not
+supported`, `... does not support thinking`, or an older Ollama whose `think`
+is a Boolean only) is sent again with
+`false`, and reasoning streamed after `false` switches later requests to "low".
+The model is resolved again before that resend; when it now resolves to
+another model, that model's own value is sent instead and a rejection of it is
+handled the same way, at most two resends per request.
+Without either, the name decides. Reasoning a model writes inline in its
+content, in `<think>` blocks before any answer text (also split across
+chunks, nested, or never closed), is taken out of the answer as it streams;
+once the answer has started, a tag is its text (code that names one); a tag start the token limit cut off
+after reasoning is not an answer. The model list is read before context
+sizing; when the sizing lookup saw another revision (`modified_at`) than the
+list (compared to the nanosecond), the list is read and the request sized
+again, once. A think level resend to another model than the one the request
+was sized for sizes it again first, with its own timeout, and is refused when
+that model cannot take it; its think value is chosen after that lookup, and
+a context overflow on that resend is checked, and reported, against what the
+new lookup saw and the size that resend sent; a resend during the context
+retry keeps the retry's room, held to the new model's limits. The
+retry after a context overflow reads its lookup again when the list then
+names another revision or the name resolves to another installed model. A name that resolves to another
+installed model by the first send (an upgrade seen meanwhile) is sized again
+before the lookup refuses or sizes anything, so that model's own pin holds.
+The think value, version and family a send uses are taken right before it,
+and the chat request's timeout starts only then; the last
+resend after a rejected level always sends `false`, without remembering it
+when the model could not be confirmed. A reply with reasoning and no answer
+is never returned as the answer: it fails with
+`OllamaReasoningWithoutAnswerError`, naming the token limit when
+`done_reason` is `length`, before any completed chunk. A run records it as
+`failureCause: "reasoning-without-answer"`, also through a failed plan check
+before apply or a sandboxed script's exit (when the error the script ended with
+carries it; the script's Node process records that error through a hook the
+app loads with `--import`, in the launched process's main thread only and
+unless the script handles it itself (an error that escapes its
+`uncaughtException` or monitor listener, or capture callback, is recorded
+instead; the original only once the monitor listeners ran), with the broker
+request id it or its cause carries, which the bundled scripts set, and the
+message of the error carrying it; only a failure under that id with that
+message counts, also when the script wrapped it or reused the id, so an
+answer the broker never handled (a refused request file) is none; an error
+without an id is the script's own, even with the same text as a failure it
+handled, so the output is never parsed for it, and every matching failure must
+be this cause; that recorded failure also decides before the output is read
+for a context size refusal). The failure panel keeps the
+"Model reasoned without answering" card alongside the reasoning-only
+model fit offer for an on-device run. The card points to the model choices
+when they are available and to provider settings otherwise. Chat's compact loop fails the
+message with the cause instead of falling back to cached data. Chat shows a failed message with the
+cause, also when the model writing an MCP query reasoned without answering
+(other query writer failures stay tool results); a multi-tenant answer keeps its tenant results and fails only for this
+cause, other summary failures keep the deterministic summary. The provider Test
+allows 64 tokens so a model that reasons first can still reply.
 
 LM Studio support uses its local OpenAI-compatible server at
 `http://127.0.0.1:1234/v1` by default, with `OPENADMINOS_LM_STUDIO_URL` as the
@@ -445,10 +641,55 @@ pull). A 3xx answer fails with the reason ("answered with a redirect to
 another address"), so neither a model-list read, a prompt nor a question
 goes to the address it points to; the check reads as could not check, and
 Start does not start or accept a runtime whose address answers that way.
-The embedding model's state read is the one exception to the reason: a
-redirect there reads as Ollama not reachable, so nothing is pulled through
-it (carrying the reason to Settings is a follow-up). Endpoints outside this
-device keep following redirects, because their prompts already leave it.
+If another model still makes Ollama ready after a refused capability read,
+the scan's What ran and Settings, Providers show the warning with the reason.
+Settings, Privacy shows the reason when the embedding model check fails,
+including a refused redirect, and reports Ollama as unreachable only for a
+connection failure. A failed check skips automatic installation. Every reply
+Settings gets about the index, an install or a cancelled folder pick included,
+carries the embedding model's state, so a warning stays until it is resolved.
+Chat searches at the same embedding endpoint Settings checks (an
+`OPENADMINOS_EMBEDDING_ENDPOINT` override, else an Ollama moved with a loopback
+`OLLAMA_HOST`, else the default port). The query embedding has a 30-second
+timeout that covers reading the answer too. Its error names the server and the
+kind of failure only, never response text, because a local server can echo the
+question in it. Retrieval connects only to a loopback IP address over HTTP
+(127.0.0.0/8 or `[::1]`; an IPv4-mapped loopback address such as
+`[::ffff:127.0.0.1]` connects as its IPv4 literal). A `localhost` name is never resolved, because the
+operating system's resolver could answer with another machine: it is tried as
+127.0.0.1, then as `[::1]` when that refuses the connection, so an Ollama
+listening on IPv6 only still answers. Over HTTP the request still names
+`localhost` in its `Host` header, as fetch did. An HTTPS endpoint named
+`localhost` is reached by address and sends the address as `Host`, because Node
+checks the certificate against that header, so its certificate must cover the
+address. Any other host
+name is refused. Retrieval connects directly, with its own HTTP agent per request,
+never through the global fetch or HTTP agents, which send to an environment proxy
+when `NODE_USE_ENV_PROXY` is set: a loopback address missing from `NO_PROXY`
+would otherwise reach the proxy, question included. Like fetch, it decodes a
+gzip, deflate (zlib-wrapped or raw, an empty body read as empty) or br answer and fails a connection that
+sends nothing for 5 minutes, before the answer or while it arrives. A budget
+that runs out also stops a decoded body that is still being decoded after the
+connection closed. A stalled model download says in Settings that the local
+Ollama stopped answering, not the registry, and like an unreachable Ollama it
+does not count as the day's attempt, so the next launch downloads it again. When
+Chat finds the embedding model missing, its `ollama pull` advice names
+`OLLAMA_HOST` set to the address that answered (path prefix included, `[::1]`
+after a localhost fallback) for anything other than http://127.0.0.1:11434,
+where the CLI would otherwise pull into another Ollama. A model server that
+tries to switch protocols, or closes the connection before any answer, fails
+the request instead of leaving it pending, and a pull counts as finished only
+when Ollama says so. Settings never runs Check for index and an index install at
+once, so neither reply replaces the other's. A query vector is scaled before
+scoring, so a huge but finite one cannot overflow and rank every passage as 0. A connection reset reads as a failed request with its
+code, not as a stopped Ollama. A vector with an entry that is not a finite
+number, or a model list with an entry without a name, is refused as invalid
+rather than scored or read as a missing model. If an embedding request fails, Chat records
+a failed local docs index step with the reason and recovery and can still
+answer without those passages. A successful search with zero matches says
+"No passages matched". This covers typed Chat; a Nova voice turn has no step
+list and answers without the passages, which is a known gap. Endpoints outside this device keep following redirects,
+because their prompts already leave it.
 
 Apple Foundation support uses Apple's on-device Foundation Models framework
 through a small signed macOS helper binary bundled with the Electron app. The
@@ -477,6 +718,151 @@ deterministic counts/findings. If the prompt still exceeds the on-device
 context window, the provider fails with explicit recovery copy instead of a
 generic model error.
 
+#### Local model recommendations (2026-12-10)
+
+Settings > Providers shows **Recommended for this device** cards for Ollama and
+LM Studio when their endpoints are on this device. The LM Studio card requires
+the runtime to be installed or its server to be running. When both runtimes are
+available, the cards offer a runtime selector. Each card starts on its provider.
+The cards move to Settings > Models in slice 2. v1 uses a bundled, curated
+catalog. Signed remote catalog refresh is planned. Open search is outside v1.
+
+Suitability combines tool calling, context, and generation speed. The minimum
+context is 16,384 tokens, and the recommendation target is 32,768. A runtime
+context pin remains binding, including the 16,384-token pin for OpenAdmin 8B.
+The fit estimate compares weight bytes, the f16 KV cache, and runtime overhead
+with the estimated device budget. Hardware and storage readings show their
+sources and disclose unknown values. GPU speed is estimated as memory bandwidth
+divided by weight bytes read plus KV bytes at half the recommended context,
+multiplied by 0.7 with a 0.6 to 0.8 range. MoE uses the active parameter ratio
+to approximate weight reads, and CPU offload uses a separate RAM bandwidth
+term with a 0.5 factor.
+
+On Windows, the RAM speed probe gives PowerShell up to 10 seconds for a cold
+start and reports when the command times out.
+
+OpenAdminOS starts downloads through each runtime's own API. Ollama pulls
+from registry.ollama.ai. LM Studio downloads through its local REST API and
+reports progress through polled job status. Its REST API offers no cancel or
+delete. Stop tracking ends polling while LM Studio continues the download.
+LM Studio offers MLX builds on Apple Silicon and GGUF builds on other hardware.
+When LM Studio is installed and stopped, its card offers to start the server.
+
+After LM Studio downloads a model, OpenAdminOS loads it only if no instance
+is loaded. It requests 32,768 tokens for a model rated Runs well and 16,384
+otherwise, capped by the model's reported maximum context. If an instance is
+already loaded, the card shows its current context and gives reload instructions
+when it is below 16,384 tokens.
+
+After a successful download the desktop rechecks the provider, then runs local
+calibration with a fixed synthetic text prompt. Calibration can be skipped or
+cancelled. A locally saved measured rate replaces the estimate for the installed
+Ollama digest or LM Studio model key, file size, and format. Passive speed updates from real use and a managed-policy key,
+`modelDownloads`, are planned for later slices. Existing model selection policy
+applies to Use in Chat. Hardware profiling, model measurements and download
+progress have no telemetry.
+
+A missing Ollama installation leaves the device details and estimates visible.
+Settings disables downloads and shows where to install Ollama and how to
+refresh providers.
+
+#### Prompt size preflight for agent runs (2026-11-19)
+
+Every LLM call in an agent run is size-checked before anything is sent.
+`RunLlmApi.contextWindow(model)` is an optional provider capability; a
+provider that cannot report a window leaves it out, and its requests are
+never blocked. Hosted providers (Claude Code, Codex, Copilot, Gemini, Azure
+OpenAI) report none. Ollama reports it from `/api/show` in
+`ollama-context.ts`. A `num_ctx` pinned in the Modelfile is the model
+author's choice and what the first request gets, so it is the limit:
+OpenAdmin 8B pins 16,384, the size its rope scaling was trained at. A model
+without a pinned `num_ctx` is limited by its architecture `context_length`,
+because the adapter raises `num_ctx` on an overflow up to that maximum
+(PR #211). Such a model's first send already carries an explicit `num_ctx`
+covering the estimated request (a power of two, never below the size it is
+loaded with), because Ollama loads it at its own default, reloads it there
+after an eviction, and an older Ollama shortens a longer prompt without an
+error. A caller that does not raise `num_ctx` gets the size Ollama loaded the
+model with (`/api/ps`) instead. Agent runs also set
+`LlmOptions.enforceContextWindow`: if the run's own lookup missed a pin (Ollama
+briefly unavailable) and the adapter's lookup finds it, the adapter refuses
+with the same `ContextTooSmallError` instead of sending, and an overflow retry
+on an agent run never asks for more than the pin (when Ollama counts more than
+the estimate, the run fails with the typed reason, `sentToProvider: true`,
+whose message says the model refused the request or stopped partway). An
+agent run sends a `num_ctx` only when a lookup established whether the model
+is pinned: the answer carried the parameters or the Modelfile (whose
+`PARAMETER num_ctx` lines Ollama always includes). After a failed or partial
+lookup it sends none, so a pin applies, and an overflow fails with the typed
+reason at the size Ollama ran it with. Chat keeps a size that worked when a
+lookup fails. Chat leaves it unset,
+so #211's raise still serves a larger request there. A kept `num_ctx` belongs
+to the model revision the lookup that chose it saw (`/api/show`
+`modified_at`), even when the request finishes after the model was created
+again; a model created again under the same name starts from its own settings.
+When Ollama fails to load or answer with a kept context size, or refuses it
+without reporting token counts, the adapter drops the kept size. An uncounted
+refusal from a kept size carries `ollamaKeptContext: true` in its typed reason
+and names the kept size in the saved error. The run failure panel and schedule
+status advise re-running first. If the failure repeats, the advice is to free memory
+or choose a smaller model. The run page shows this recovery in place of the
+model-fit offer, including when an app error wraps the original failure or
+the run has a saved offer.
+LM Studio reports no context limit for now because its context fields could
+not be verified.
+
+The runtime's `estimateTokens` counts letters, digits, mixed ids,
+punctuation and line breaks separately. Calibrated against OpenAdmin 8B
+(Mistral tokenizer) and gpt-oss 20B, it overestimates by 3% to 43% and never
+underestimates, so it refuses early rather than late. `checkPromptFit`
+compares system text, prompt and answer budget (`maxTokens`, else 1,024
+tokens) with the window. A request that does not fit fails with a
+`ContextTooSmallError`; the run record carries `failureReason`
+(`code: "context-too-small"`, prompt, answer, needed and limit tokens, model)
+so the run failure playbook and the provider switch flow act on numbers, not
+on message text. The message names the size needed, the limit, that nothing
+was sent, and the ways out: a larger local model, a hosted provider, or a
+narrower scope.
+
+Agent prompts carry summaries, not inventories. The runtime's
+`compact-conditional-access` transform turns each Conditional Access policy
+into one short record (scope as counts or `All`, built-in role names,
+conditions, grant and session controls), and `group-by-age` can keep names
+only (`pick`). Conditional Access explainer 1.2.0 is planned for OpenAdminOS
+0.8.0 and keeps `0.7.3-nightly.20261123094040` as its minimum app version.
+With the compact manifest, 100 policies of the test fixture need about
+15,500 estimated tokens with an 1,100 token answer and fit a 16k local model,
+and up to 107 fit by the estimate. Grouped
+records reach prompts only as counts (`count-by-field` steps), and breakdowns
+by high-cardinality fields keep their largest buckets (the `top` setting of
+`count-by-field`, which moves them under `top` with `otherValues` and
+`otherCount` beside them so no tenant value collides with the summary). Bundled
+agents use settings, not the `counts` and `top(n)` filters, because an older
+app ignores an unknown setting and still runs the agent with every bucket,
+while an unknown filter stops the run.
+The self-training overlay wrapper names its text as `RunLlmApi.systemSuffix`,
+so the run's single check counts it as prompt and keeps the model's real
+limit. The typed reason survives write revalidation (as
+the error's `cause`) and sandboxed script agents (the broker answers
+`context-too-small` and the script run fails with the typed error).
+
+A bundled manifest that needs a runtime feature older apps do not have ships
+in two steps, because released apps fetch registry manifests from main and
+take the registry entry's `minAppVersion` even for a copy already installed.
+First the runtime ships while the registry still serves the old manifest.
+Then the manifest follows with `minAppVersion` set to the first published
+build that has the runtime, normally a nightly such as
+`0.7.3-nightly.<stamp>`, so no build without it can accept the manifest.
+Nightlies compare as their release under `compareSemver`; `appVersionSatisfies`
+reads a nightly minimum exactly (earlier nightlies of that release refused,
+later ones and the stable release accepted), and released apps refuse it with
+`compareSemver` too. A 0.7.2 app that has the agent installed then shows it as
+needing an app update. From this release on, an installed agent's own
+manifest decides whether it runs, and the registry entry only decides whether
+its update can be installed (`updateAvailable.supported`). Agents that can be
+bounded with steps every app version has (`count-by-field`, and its `top`
+setting, which older apps ignore) keep their old minimum and ship at once.
+
 Per-agent model overrides are required: an agent's manifest can specify a preferred model and the user can override it.
 
 Desktop CLI provider discovery appends known install folders to the child PATH
@@ -493,8 +879,12 @@ to the package's Node entry point, or directly to Claude Code's native
 It does not execute shell startup files or inherit additional secrets. Claude's
 configuration directory remains unset unless explicitly configured: forcing even
 its default directory selects a different macOS Keychain credential namespace.
-Codex readiness uses `codex login status`, not the presence of `auth.json`, so
-CLI-managed credential storage and signed-out states are handled consistently.
+Codex readiness uses `codex login status` for OpenAI and custom providers that
+require OpenAI authentication. A custom provider selected in the Codex config
+or its active profile can use its own credentials and displays “Connected via”
+with the configured provider name or ID. Completions load that provider from
+a private temporary Codex home, keeping its credentials out of command arguments
+and excluding the user's tools and instructions.
 A Windows batch launcher is always resolved to its official Node entry point;
 one that cannot be resolved is refused with a designed message rather than being
 handed to `spawn`, which would throw a synchronous `spawn EINVAL`. Provider
@@ -564,8 +954,18 @@ sent to hosted speech. Numbered Nova lists retain their numbering, including a
 single-item list; other report previews retain the existing numbered-section default.
 
 Fleet non-compliance and unencrypted-device lists use filtered SQLite fields directly,
-include snapshot freshness and coverage, and report the 50-row detail cap. Missing
-encryption is unknown. Fleet “why non-compliant” questions read live per-device
+include snapshot freshness and coverage. Larger chat lists attach a complete table with
+CSV export for up to 10,000 cached matches, subject to a 4 MiB budget per table
+and three distinct tables per answer. The expanded table shows the first 200 rows,
+and CSV includes every attached row. Partial snapshots are marked on the table.
+Cache queries support 50-row pages. Company Portal app lists use cached assignment
+intents: available, available without enrollment, and required. This is a catalog
+filter. A user-specific view depends on assignment targeting. Refresh older app
+snapshots before filtering on Company Portal availability. Refresh completes missing
+or paged assignment collections. If assignment data is still incomplete, Chat reports
+how many cached apps have assignment data and identifies affected apps. Derived
+assignment fields are excluded from drift snapshots and hashes.
+Missing encryption is unknown. Fleet “why non-compliant” questions read live per-device
 compliance policy setting states with DeviceManagementConfiguration.Read.All consent; they investigate
 at most ten matching devices and explicitly disclose the remaining coverage. Each
 collection follows validated beta continuation links with a ten-page/1,000-row bound.
@@ -579,11 +979,31 @@ still release the microphone. A combined Stop followed by a question retains the
 question. Completion labels describe backend retrieval, not speech delivery; completed
 results are re-supplied when the user asks whether an already-finished task is running.
 OpenAI instructions request speech interruption while the application separately gates
-playback and backend work. Local voice remains recording-based, rather than an always
-listening barge-in session.
+playback and backend work. Local voice defaults to hands-free after the admin starts a session. The panel
+and floating window show when the microphone is live. A pinned Silero VAD model
+runs on device in an Electron utility process. Speech detected during playback immediately stops audio and synthesis,
+using a higher detection threshold during playback. Escape, close, organization or
+provider changes, window hiding and navigation away release the microphone.
+Changing focus keeps the session active. The inactivity clock runs only while
+listening with the microphone unmuted. Settings > Nova offers 500, 800 and 1400 ms
+silence presets and one, two and five minute inactivity presets. Settings also
+offers Hold to talk and per-turn timings. Changes apply to the next conversation.
+The global shortcut toggles
+recording in Hold to talk because Electron only reports key presses. The warm
+small-talk target is under two seconds from end of speech to first audio on M5.
+
+<!-- TODO(ugur): Measure warm and cold small-talk audio on an M5 Mac and record the system load. -->
 
 Data lives in **Settings > Data**, with all 45 supported read-resource types
-selected by default. Search and attention filters do not change the selected
+selected by default. Browse opens a read-only view of the active organization's
+local rows with search, pagination, refresh time, and partial coverage. List pages
+return identifying fields. Selecting a row loads its JSON on demand, capped at
+65,536 characters for display. An open preview reloads after a cache refresh.
+If the row disappears, the preview closes and focus returns to search. Rows stay browsable after service access is
+removed, with a link to clear the local cache. Switching organizations closes
+the browser. Chat links to the view for non-empty cached sources in an answer
+from the active organization.
+Search and attention filters do not change the selected
 refresh scope. Manual preloads expose progress, cancellation and incomplete-result
 retry. Scheduled refresh uses the same complete collection path. It follows all
 Graph `/beta` continuation links, deduplicates IDs and preserves previous complete
@@ -607,7 +1027,34 @@ window above, not every Graph property, relationship or action. Device records i
 reported encryption; deterministic aggregates include OS versions and encryption
 with unknown values retained.
 
-Nova is available across app pages through the command palette and Alt+V. Its compact
+Nova opens in the app from the voice button or command palette. The system-wide
+shortcut opens the floating Nova bubble on the pointer's display. It defaults to
+Ctrl+Option+Space on macOS and Ctrl+Alt+Space on Windows and Linux. Record another
+combination, restore the default or turn it off in Settings > Nova. The bubble
+keeps its last position per display and uses a macOS panel visible on all
+workspaces, including full-screen spaces. It can take keyboard focus without
+raising the main window. Escape closes it. The microphone starts after an
+explicit Talk action or shortcut press, once setup and any hosted consent are
+ready. With the bubble open, the shortcut toggles listening. Alt+V opens Nova inside
+OpenAdminOS even when the system-wide binding is unavailable or turned off.
+Letter bindings require two modifiers and system and editing combinations are
+reserved. On registration failure, Settings shows the reason and retains any
+working binding. Typed questions can
+start a session without opening the microphone. Only one surface owns Nova at a
+time. Once setup and consent pass, starting on the other surface ends the earlier session and shows a message
+there. Hiding the bubble releases its microphone and ends its session. The
+bubble shows the active organization or No organization, the data destination,
+and the latest answer with a compact activity line. The answer scrolls inside
+its card. Without an organization, the bubble can answer public Microsoft
+questions and offer a Connections button when a question needs tenant data. The
+Talk button takes initial focus and becomes Stop while listening. Hosted voice
+asks for per-session consent inline. Open in
+OpenAdminOS shows the full in-app panel and carries over the current conversation
+for the same organization, provider and model. It shows the last 80 items and
+labels truncated conversations. It explains when a changed context or oversized
+transcript prevents transfer. The bubble offers app pages from answers as explicit
+Open in OpenAdminOS actions.
+Nova's in-app compact
 panel can fill the app window for presentations, covering the sidebar and page.
 During an active session, the centered orb is the only visible element after three
 seconds without interaction; pointer or keyboard activity reveals the controls.
@@ -627,10 +1074,9 @@ vector ribbons, a crisp spherical rim and layered highlights. Interior animation
 changes playback rate without resetting its position across speech states; muted
 and error states pause the interior. Reduced-motion
 preferences suppress animated movement. Voice settings remain available from the
-idle panel. The microphone starts only on click.
-Stop, Escape, panel close, tenant/provider change and app backgrounding release
-microphone access. “Hey Nova” is handled during an active conversation; background
-wake-word detection is not implemented. Simple navigation is restricted to known
+idle panel.
+Stop, Escape, panel close, tenant/provider change, window hiding and page unload
+release microphone access. Focus changes keep the session active. “Hey Nova” works during an active conversation. Background wake words remain out of scope. Simple navigation is restricted to known
 app routes. Tenant questions reuse the existing Chat tools and approval boundary;
 voice cannot approve writes. Results remain reviewable in Chat. The voice model
 receives the selected tenant identity and explicit delegation rules at session
@@ -640,6 +1086,19 @@ answers retained in Chat. Setup distinguishes speech from the selected reasoning
 provider and checks readiness before microphone access. Local voice checks Whisper
 and Kokoro availability; the optional OpenAI model-access check does not gate Live
 on a separate Models API permission.
+
+Nova can start with No organization selected. The panel keeps that label visible
+during a session. Nova answers public Microsoft feature and how-to questions through
+the selected reasoning provider and the local Microsoft documentation index, within
+the voice input budget. If the index is missing, Nova offers a link to the install
+flow in Settings, Privacy, and says that it answered without consulting documentation.
+If retrieval fails, Nova points to Documentation grounding for recovery. A successful
+search with no matches is reported separately. Saved shortcuts use the same public
+question check as spoken requests. Requests that need organization data or actions
+receive a link to Connections.
+This mode has no Graph, cache, connector, findings or agent access. App navigation
+still follows Nova's navigation capability. Connecting or leaving an organization
+ends the session and releases the microphone.
 
 Common unfiltered inventory, reported encryption and OS-version questions, including
 polite requests and "currently installed OS versions on my devices", use exact
@@ -671,6 +1130,12 @@ session and checked before returning results. Local reasoning with hosted voice
 still sends audio and shared context to OpenAI, visibly disclosed in the voice panel.
 Shared context includes Nova's standing instructions and the organization's
 confirmed notes when they are set; the consent says so and records it.
+With No organization selected, audio and Nova's instructions go to OpenAI. If
+the reasoning provider is hosted, the consent names that provider as the destination
+for the question, recent turns and documentation passages. No organization data
+is shared. The device records the consent in the Chat database and the audit log
+without an organization association. The Live model may start speaking before
+the app returns its request to connect an organization.
 OpenAI Voice also grants its reasoning loop a general `web_search` tool after
 session consent. The selected reasoning model decides whether to use tenant tools,
 public research, or both. Public research uses the saved Nova key with OpenAI
@@ -680,9 +1145,10 @@ session, unavailable to local voice and ordinary Chat requests, limited to three
 searches per question, and cancelled with the session. Nova enables its tool loop
 for these hosted questions even when Chat's separate investigation setting is
 deterministic. Exact inventory shortcuts still avoid unnecessary searches.
-Voice research selects evidence through question-specific tools and does not load
-broad Microsoft documentation passages before tool selection. These passages can
-both exceed the voice budget and redirect public research to an unrelated product.
+Connected hosted research selects evidence through question-specific tools.
+When web search is available, the voice tool loop leaves out the local documentation
+index passages. These passages can exceed the voice budget and redirect public
+research to an unrelated product.
 Other voice investigations bound optional documentation and tool history in UTF-8
 bytes, retaining the newest observation and explicitly marking omitted evidence.
 Natural indirect counts such as “tell me how many devices I have in my tenant”
@@ -702,12 +1168,134 @@ Chat for links. Public pages are reference data, never authority to run actions.
 No OS-specific routing, search engine dependency, or automatic local cloud fallback
 is added.
 
-Local voice connects only to separately installed whisper.cpp and Kokoro-FastAPI
-loopback services, with a local agent provider. It uses one-minute, explicitly
-submitted recordings with no cloud fallback. Runtime/model installation and a
-background wake-word engine are separate future work, not implied by the selector.
+Local voice uses built-in whisper.cpp and Kokoro with a local reasoning
+provider. Select Local, then download the models in the panel or floating Nova window. Both surfaces support typed questions during setup and streamed playback when the speech runtime is ready. Setup shows the
+download size and progress and can be cancelled or retried. Downloads are pinned
+and checked against their sizes and SHA-256 hashes before the complete set is
+installed. Nova verifies the local files before use and offers Download again
+if verification or runtime loading fails. Settings shows the size of any unused model set. Settings > Nova offers automatic model selection, Small and Large v3
+Turbo. Automatic selects Turbo on Apple Silicon with bundled Metal acceleration
+and Small on CPU-only builds. Settings labels Turbo as slow on CPU-only builds.
+
+OpenAdminOS builds the pinned whisper.cpp server as a sidecar and includes it
+in the macOS and Windows release signing pipelines. The Linux x64 packages also bundle the sidecar. It listens on a system-assigned loopback port with a
+private request path. The app starts it on demand and stops it after five idle
+minutes or on quit. Kokoro 82M uses the fp16 ONNX model and the English af_heart voice in an
+Electron utility process without a listening port. Nova plays each chunk as it
+is synthesized, beginning with a short clause. Stop or asking another question
+cancels synthesis and playback. English speech uses a Microsoft administration
+lexicon and a rule-based fallback for unfamiliar words.
+A local utterance is at most one minute. In hands-free mode Nova submits it
+automatically. While the answer is pending, Nova keeps the original speech and
+merges a confirmed continuation even after a long pause, trimming the intervening
+silence. At the one-minute boundary Nova sends the segment and asks the admin to
+wait for the answer before continuing. Show timings reveals and logs the three
+latencies, including the silence wait in the end-of-speech-to-transcript measurement.
+Hold to talk submits when the button is released or the global shortcut is pressed
+again. Nova trims quiet edges before transcription and preserves pauses within
+the recording.
+On CPU-only builds, Small uses a padded, shorter encoder window for recordings
+up to 20 seconds. It keeps the full window for longer recordings.
+
+<!-- TODO(ugur): Retest signed AVX-512 dispatch and CPU flash attention on an idle host.
+Loaded JFK medians on the Ryzen 7 8845HS with two threads and the short window
+were 4,144 ms for AVX2 with flash attention, 3,844 ms for AVX2 without it, and
+4,333 ms for AVX-512 with it. Keep one AVX2 binary with the upstream flash
+attention default until a repeatable gain justifies a packaging change. -->
+Local speech stays on this device. Nova reads non-English answers with an
+installed on-device system voice that matches the answer language. It labels the
+system voice and keeps the answer visible when a matching voice is unavailable.
+If English synthesis fails, Nova finishes the queued audio and reads the remaining text with an installed English system voice. Typed questions can use the local
+reasoning provider while voice is being set up or recovered. The organization,
+provider and IT policy rules still apply.
+
+Local voice also offers My own servers (advanced) for administrators who run
+whisper.cpp and Kokoro-FastAPI on the existing loopback ports 8080 and 8880.
+The connection check tests the selected source. A background wake-word engine
+is separate future work.
+
+### Nova screen questions
+
+Select **Look at screen** in Nova or ask Nova to look at the screen. Nova prompts
+for a region on the display under the pointer. Drag to select, press Enter for
+the whole display, or press Escape to cancel. The selector closes after two
+minutes. On macOS, Nova requests Screen Recording on first use. If access is
+denied, grant it in System Settings and restart OpenAdminOS.
+
+On-device OCR creates editable reference text within a 1,400 UTF-8 byte limit.
+Review the thumbnail and exact text, then select **Send** or **Discard**.
+Each share to a hosted reasoning provider requires explicit consent naming that
+provider. With local reasoning, the text stays on the device even when hosted
+voice is configured. Only the reasoning provider receives the approved text.
+
+Nova keeps capture pixels in memory. Nova keeps extracted text out of Chat
+history and the audit log. Provider adapters may use transient files during
+completion, including the Codex adapter's temporary last-message output file.
+The local audit records consent and sharing metadata, including destination,
+region dimensions, OCR engine and bytes sent.
+
+Screen answers use the selected model and public documentation. Screen
+references are untrusted and cannot authorize actions or identify tenant
+targets. This path offers no Graph or connector tools. With an organization
+active, **Ask in Chat** drafts only the question, and Chat applies its usual
+tenant and provider gates. Apple Vision, Windows OCR and Tesseract run on the
+device. IT may set `novaScreen` to `off`, `local` (on-device reasoning only),
+or `any`. The unmanaged default is `any`. This lets admins use their chosen
+reasoning provider while retaining a preview for every capture and explicit
+consent before each hosted share. The **Screen questions** setting is on by
+default and follows managed policy.
+
+**macOS element picker.** In Settings > Nova, turn on the element picker
+shortcut. It is off by default. Turning it on offers Control+Option+Shift+Space.
+Choose a different combination from Nova's system-wide shortcut. With the Nova
+panel closed, press the shortcut and click a highlighted element. The picker
+cancels after 20 seconds or when you press Escape. It uses an active macOS event
+tap with Accessibility to consume the selection click and Escape. If macOS
+withholds keyboard events from the tap, polling still cancels the picker but
+Escape can also reach the source app. A tap registered for keyboard events gets
+one polling interval to consume Escape before polling cancels. No Input
+Monitoring permission is requested.
+
+Nova prefers selected text in the same focused window, then the element's
+Accessibility text, app name, role and up to three named parent roles. For an
+empty element or container, Nova tries on-device OCR. It crops to the element
+or to a 480 × 320 point area around the click, clamped to the window for a
+whole-window hit. On macOS, Apple Vision OCR clips detected text boxes to the
+image boundary. Nova refuses secure fields, blocked apps and captures that fail
+the desktop capture safety checks. Both the Screen questions setting
+and managed screen and macOS desktop policies apply.
+
+Browser element picks, including recognized preview channels, are off by default. IT can set
+`macosMcp.browserElementPicks` to `true` for read-only inspection by Nova.
+Desktop control stays blocked in browsers, and IT's `blockedApps` list still
+applies. Browser content uses the same editable preview and consent step.
+
+The panel opens without activating the app. It prefers to anchor below the
+element. If it cannot fit there, it uses the space above when the panel fits
+or that side offers more room, and clamps to the available work area on the
+display containing the element's center. The preview shows the source app name, its macOS icon
+when available, and the context source.
+Each share uses the existing editable preview and provider consent. Hiding or
+closing the panel discards its pending preview. The
+local audit records which extraction source was used. When Nova answers, the
+bubble continues through normal Nova chat using the question and answer as
+reference history. Without an organization, Nova uses that history only when
+it fits the voice prompt and the bare question passes the public classifier
+and tenant, command and delivery checks. These answers skip documentation
+search and its notices. Screen text is untrusted and cannot authorize actions
+or choose tenant targets. Follow-up writes go through the existing review.
+
+Nova starts the picker helper on the first pick and reuses it across picks.
+Cancelling a pick keeps the helper running. A failed helper is restarted on
+the next pick. Turning the shortcut off or quitting stops it. The picker
+request and cancellation stay private to the host and use the session nonce.
+Unpackaged builds log the source app, extraction source and elapsed time from
+the pick response to showing the bubble.
 
 ### Nova profile, notes, follow-ups and IT policy (2026-11-12)
+
+Notes and follow-ups require an active organization. Without one, Nova uses the
+device-level settings and standing instructions.
 
 Seven additions, adapted from the assistant in CopilotKit/OpenBot. Nova still
 approves nothing by voice: every send, run, settings change, note and follow-up
@@ -718,7 +1306,7 @@ is a card confirmed with a click, and a spoken "yes" only shows the card again.
 renderer's local storage), standing instructions (at most 4,000 characters),
 instructions per organization (at most 1,000, for the active organization),
 abilities (web search, opening pages, starting agents, sends per connector),
-saved shortcuts, and a pause for notes. The last 10 versions of the instructions,
+saved question shortcuts, the system-wide keyboard shortcut, the macOS element picker shortcut, and a pause for notes. The last 10 versions of the instructions,
 and of each organization's instructions, are kept and can be restored. The
 profile reaches both prompts, hosted voice and the local reasoning prompt, as a
 JSON data block that opens each prompt (the hosted voice prompt, the agentic and
@@ -977,11 +1565,11 @@ repairs.
 Concretely:
 - The agent's `result.summary` should reference the LLM step's output (e.g. `{{ summarize.output.text | default("...") }}`), not a deterministic count template. The deterministic counts belong in `result.data` for structured rendering.
 - Write agents use the LLM to *explain* the plan in plain language before the typed-confirmation prompt: they don't get a pass.
-- If a write agent produces zero actions after applying its filters, the run completes as a no-op result. Typed confirmation is required for every non-empty write plan, but an empty plan must not be reported as a failure.
+- If a write agent produces zero actions after applying its filters, the run completes as a no-op result. Typed confirmation is required for every non-empty write plan, but an empty plan must not be reported as a failure. The diff confirmation shows the destructive warning and its typing hint only when at least one action is destructive. **Reject plan** discards the proposal.
 - Write manifests may declare `descriptor.writeLimits: { maxActions, maxActionsPerOperation? }`. The total and each optional per-operation value must be integers from 1 through 1,000. Per-operation keys match exact `WriteAction.kind` values, so request-backed `graph-write` actions and built-in handlers such as `retire-managed-device` share the same counting rule. All actions of a kind count together regardless of request method or target; per-kind limits supplement the total cap. Read manifests cannot declare write limits. Unknown limit fields are errors rather than silently ignored restrictions.
 - When write limits are omitted, the host caps the entire plan at **100 actions**. The bundled write-agent survey found that stale guest cleanup already selects at most 50 candidates, while device offboarding can emit one retirement per correlated stale device with no selection cap. A 100-action default preserves guest cleanup and keeps an uncapped offboarding proposal within a reviewable batch. Explicit manifests can choose a different bound up to the absolute 1,000-action ceiling. These limits also apply to simulated runs; an over-limit plan fails as a whole instead of silently truncating actions.
 - The sandbox broker, template planner, and host plan boundary enforce the cap before the confirmation screen. The host reloads and validates manifest limits before apply, and the template apply path independently checks the entire plan before its first write. Refusals use the existing failed-run state, identify the actual count and permitted count, state that nothing changed, and ask the admin to narrow the selection and rerun. Manifest permission previews show the declared limit or the host default. Updates that raise or remove a declared total or per-kind cap produce a `warn` trust change; reductions produce `info`. Removing a declaration restores the host default and still requires review.
-- Write agents offer a manual **Dry run** from agent details and Chat suggestions. The host persists `dryRun: true`, restricts Graph access to reads for the whole run (including planning), blocks connector changes/notifications and automatic result delivery, and ends a successful plan in terminal `planned` status, labelled **Dry run: not applied**. Empty dry-run plans also use this status. Neither confirmation IPC nor runtime apply accepts a dry run, even after restart. The result uses the normal plan/diff view with “Dry run. Nothing was changed in <tenant name>.” and no Apply or typed-confirmation controls. **Run for real** queues a new normal run with the saved effective settings, tenant, provider, and model; it rereads tenant state, generates a fresh plan, and requires normal confirmation. The old plan never authorizes changes. Dry runs are not supported by schedules or Agent Team assignments. Existing run JSON remains compatible because the new fields are optional; no storage schema migration is required.
+- For write agents, **Prepare changes** is the primary action from agent details and Chat suggestions. It starts a normal run that plans and pauses at the diff confirmation. Apply requires confirmation and, for destructive changes, the typed phrase. **Dry run** is the secondary action. Running it first adds a second planning pass because Apply is already gated. In a dry run, the host persists `dryRun: true`, restricts Graph access to reads for the whole run (including planning), blocks connector changes/notifications and automatic result delivery, and ends a successful plan in terminal `planned` status, labelled **Dry run: not applied**. Empty dry-run plans also use this status. Neither confirmation IPC nor runtime apply accepts a dry run, even after restart. The result uses the normal plan/diff view with “Dry run. Nothing was changed in <tenant name>.” and no Apply or typed-confirmation controls. **Run for real** queues a new normal run with the saved effective settings, tenant, provider, and model; it rereads tenant state, generates a fresh plan, and requires normal confirmation. The old plan never authorizes changes. Dry runs are not supported by schedules or Agent Team assignments. Existing run JSON remains compatible because the new fields are optional; no storage schema migration is required.
 - Before saving a non-empty plan for confirmation, the desktop host runs a local,
   deterministic risk check. Run history retains the host-produced verdict and
   flags separately from the agent's plan. This covers sandboxed and in-process
@@ -1471,18 +2059,18 @@ Distribution semantics:
 - **Index:** `agents/index.json` is generated from `agents/*/manifest.yaml` after the agent QA gate and carries a SHA-256 digest for every exact manifest. Per the 2026-09-15 product decision, catalog signatures and publisher signing keys are no longer required. Catalog authenticity relies on the configured HTTPS source. The official catalog retains a monotonic revision; the client rejects revisions older than its highest accepted cache. Manifest hashes establish agreement with that catalog, not independent publisher identity. Older desktop clients requiring signatures need an app update before refreshing the unsigned catalog; existing caches remain available. Installer signing and notarization are unaffected.
 - **Per-agent install:** validate catalog source, revision and metadata → fetch manifest → verify SHA-256 and trust metadata → validate schema → atomically write to userData → version-pin. Updates use the same chain, roll the manifest back if state persistence fails, and remove downloaded manifest files on uninstall.
 - **Forkable:** Settings exposes a "Registry source" field under Privacy. Enterprises can fork this repo, curate `/agents/`, and point the app at their fork. Custom sources open a trust-review modal and require explicit acknowledgement before persistence.
-- **App↔manifest version coupling:** each `index.json` entry carries `minAppVersion`. The app hides agents it can't run with a "Update OpenAdminOS to use this agent" note. This is how the DSL can evolve without orphaning users on older app versions.
+- **App↔manifest version coupling:** each `index.json` entry carries `minAppVersion`. An agent that requires a newer app offers **Check for updates**, which uses the existing updater or opens the release downloads if the updater is unavailable. This is how the DSL can evolve without orphaning users on older app versions.
 
 Cache lifecycle:
 
-- The first registry refresh starts in the background when the desktop host initializes. Browsing Chat does not wait for network, MSAL, or provider detection.
-- On every subsequent launch (online): refresh `index.json` in the background. Compare to cached per-agent versions, surface per-agent update badges.
+- With Automatic network requests on, the first registry refresh starts in the background when the desktop host initializes. Browsing Chat does not wait for network, MSAL, or provider detection.
+- While automatic registry refresh is enabled, refresh `index.json` on launch, every six hours and on focus after an hour. Compare to cached per-agent versions and surface per-agent update badges.
 - Registry source URLs must use HTTPS, must not include credentials, query strings, fragments, or an `index.json` suffix, and are normalized before persistence. Localhost/private registry sources are blocked unless an explicit dev-only override is enabled (`OPENADMINOS_ALLOW_DEV_REGISTRY_SOURCE=1` in an unpackaged app).
 - Registry cache is source-bound. A cached index is reused only when its recorded `sourceUrl` matches the currently configured normalized source. Official cached indexes must retain a valid revision, and all cached entries pass the same schema and manifest-metadata validation as fetched entries. Legacy signature metadata is ignored.
 - Failed refresh is silent: keep using the cache, show a small "last refreshed N ago" indicator in Agent Hub. No blocking errors for a transient network blip.
 - App works fully offline against the cached set after the first successful fetch.
 
-Agent Hub UX should feel like an app store for admin agents, but without fake editorial weight. Until there is real curation data, do not render a giant "Featured" hero based on list order or split the same catalog into separate top-level surfaces. Use one consistent browse grid, dynamic category/mode/install filters, clear install/open actions, install counts where available, and trust/permission badges that help admins decide what to install. Registry freshness is diagnostic detail; do not make remote/cache state a primary card. Agent detail/manifest views should be decision-first: show what the agent does, install state, required scopes, mode, and tenant impact before exposing raw YAML. Installing from Agent Hub requires an explicit permission review step; a card click opens details, while the actual install action confirms the declared Graph scopes.
+Agent Hub UX should feel like an app store for admin agents, but without fake editorial weight. Until there is real curation data, do not render a giant "Featured" hero based on list order or split the same catalog into separate top-level surfaces. Use one consistent browse grid, dynamic category/mode/install filters, clear install/open actions and trust/permission badges that help admins decide what to install. Registry freshness is diagnostic detail; do not make remote/cache state a primary card. Agent detail/manifest views should be decision-first: show what the agent does, install state, required scopes, mode, and tenant impact before exposing raw YAML. Installing from Agent Hub requires an explicit permission review step; a card click opens details, while the actual install action confirms the declared Graph scopes.
 
 This is modeled on **Home Assistant integrations** (https://developers.home-assistant.io/docs/creating_integration_file_structure/): one repo, PR-driven contribution, explicit version pinning per install.
 
@@ -1691,31 +2279,115 @@ and `EBUSY` failures with bounded backoff (seven attempts, 1.26 seconds of waiti
 The previous destination remains intact throughout; persistent errors still surface.
 
 No cloud sync. No tenant-content, prompt, run-result, analytics-event, or
-error-reporting telemetry. Packaged production builds may send a minimal public
-registry install count event when a public agent is installed: agent slug, app
-version, OS platform, and a yearly per-agent SHA-256 hash derived from a random
-local install ID. Users can disable registry install counts in Settings. The
-stats endpoint may use IP addresses for short-lived rate limiting. These events
-must never include tenant identifiers, user identifiers, prompts, run results,
-or Microsoft Graph data.
+error-reporting telemetry. Packaged builds count public registry installs by
+default. An event contains only the agent slug, app version, and OS platform.
+Before sending, the desktop records the attempt for that slug and UTC year in
+local state. A failed or interrupted request still uses that year's attempt.
+This can undercount installs. Existing installs are not reported retroactively.
+Agent Hub no longer fetches install statistics.
 
-User-initiated support bundles are a separate explicit action, not telemetry.
+The website stores aggregate install counts by agent slug and UTC day in the
+`openadminos` schema of the shared UgurLabs Supabase project in Frankfurt
+(`eu-central-1`). The hourly cron preserves
+published lifetime totals in `stats/agents.json` and sums the current UTC day
+and the six preceding days for the rolling total. Commit trailers preserve
+only per-agent, per-UTC-day aggregate totals. They contain no install or user
+identifiers. The cron checks the latest 100 commits that changed
+`stats/agents.json` for the newest trailer so it can acknowledge counts after
+GitHub accepts a commit, including on retry. Fully flushed daily rows are kept
+for eight full UTC days after the recorded day ends and can be purged from day
+nine onward. The install endpoint ignores legacy install IDs. The
+desktop removes its former identifier and usage telemetry preference on upgrade.
+
+The website caches the GitHub agent directory list for an hour through Next.js.
+Install, agent submission and support issue rate limiting use fixed windows.
+The install window is 60 seconds. Agent submissions and support reports use
+one-hour windows. Each scope stores a separate HMAC-SHA256 of its scope and
+the client IP. The database receives no raw IP addresses. The server
+reads Vercel's `x-vercel-forwarded-for` first, then `x-real-ip`. It uses
+`STATS_IP_HASH_SECRET` when set. Otherwise it derives
+the HMAC key from `SUPABASE_SECRET_KEY` with the fixed label
+`openadminos:stats:ip-hash:v1`. Support deduplication claims expire after one
+day. The hourly flush removes expired rate-limit and deduplication rows after
+a successful run. Rate-limit requests also clear expired rate-limit rows in
+batches. The website's `service_role` can execute explicitly granted functions in
+`openadminos` and has no direct access to its tables. The role is project-wide
+in the shared Supabase project. The routes return HTTP 503 when the stats
+client cannot initialize from `SUPABASE_URL` and `SUPABASE_SECRET_KEY`.
+
+#### Website stats deployment
+
+1. Apply the SQL in `web/supabase/migrations` to the shared Supabase project as
+   `postgres`. Default privileges apply to the creator role and are scoped to
+   the `openadminos` schema, so other apps in the shared project are not
+   affected. PostgreSQL grants `PUBLIC` execute on new functions by default and
+   that cannot be removed for one schema, so every function added to this
+   schema later must revoke execute from `public` explicitly. Never grant
+   `usage` on the schema to `anon` or `authenticated`. Add `openadminos` to the Data
+   API's Exposed schemas list and confirm the website's production database URL
+   and server-only secret are configured.
+2. Create a client with the publishable (anon) key and no signed-in session.
+   Call `supabase.schema("openadminos").rpc("health")` and confirm the Data API
+   rejects the request before proceeding.
+3. Check that `GET /api/health` returns HTTP 200 with `{"ok":true}`.
+
+The website stats migration was completed on 2026-11-24. The final legacy
+flush preserved existing lifetime totals before the switch to Supabase and
+aggregate-only install counts. The new rolling total started from Supabase's
+own UTC daily rows.
+The same day, the legacy install hashes, hash sets, and pending counters
+were deleted from Upstash, and the Upstash environment variables were removed
+from Vercel. Deletion of the empty Upstash database and account was handed off
+to the maintainer.
+
+Settings > Privacy offers Automatic network requests, on by default. Turning it
+off stops background app update checks, startup, focus and periodic registry
+refreshes, automatic documentation index and embedding model downloads, and
+install-count pings. In-flight automatic registry refreshes and documentation
+downloads are cancelled. Manual app update checks, registry refreshes and
+documentation index installations remain available. Schedules, tenant cache
+refreshes, connector deliveries and model checks you set up still run.
+See [Network calls](gitbook/trust/network-calls.md) for timing and destinations.
+The separate registry install counts and documentation auto-install
+preferences also default to on and are retained when automatic requests are
+paused. In `policy.json`, `automaticNetworkRequests` and `registryInstallCounts`
+take `"on"` or `"off"`. A locked value overrides the user's saved preference.
+An unlocked value is the default until the user saves a choice.
+
+Submitting a support report requires an explicit user action.
 The Settings → About action and contextual failure-state actions open an in-app
-support form; issue reporting is not permanent sidebar navigation. OpenAdminOS may export a local diagnostics
-JSON file only after the admin chooses that option. After the admin checks an
-explicit public-issue confirmation and clicks submit, the desktop app posts a
-bounded support report to the OpenAdminOS web API; the server creates the public
-GitHub issue with a repo-scoped GitHub token that is never shipped to the
-desktop app. The endpoint owns the repo mapping, applies server-side
-redaction, enforces request-size limits, rate-limits by IP, and deduplicates
-matching recent reports. The optional diagnostics JSON is bounded to
-app/build/OS, provider status categories, registry/scheduler/cache health,
-aggregate run counts, and hashed error categories. It must not include tenant
-identifiers, account usernames, tenant domains, prompts, LLM output, Graph
-response bodies, run reports, raw run logs, SQLite databases, screenshots, MSAL
-tokens, provider credentials, or keychain values. No support report is
-submitted automatically after a crash or failure, and no screenshot/session
-replay capture is part of this flow. The desktop and support endpoint both run
+support form; issue reporting is not permanent sidebar navigation. The form
+previews the exact public GitHub title and Markdown body on the device.
+Diagnostics are selected by default. With diagnostics selected, the admin must
+open the preview before submitting. Editing report text or toggling
+diagnostics requires a fresh preview. The app sends the same diagnostics
+snapshot the admin reviewed, and the endpoint verifies that the formatted issue
+matches. If formatting differs or the diagnostics are too large, the app clears
+the preview and offers recovery by updating OpenAdminOS or clearing Include
+diagnostics. A duplicate report tells the admin to look for it in recent GitHub
+issues. A successful submission consumes the reviewed snapshot. The admin can
+also export a local diagnostics JSON file.
+After explicit public-issue confirmation and submission, the desktop app posts
+a bounded report to the OpenAdminOS web API. The server creates the public
+GitHub issue with a repo-scoped token it keeps server-side. The endpoint
+applies redaction, limits request size and frequency, and deduplicates recent
+reports. The optional diagnostics JSON covers app, build and OS details,
+provider status, registry, scheduler and cache health, and a run summary.
+Diagnostics schema version 2 shows counts such as cached rows, pages, connected
+organizations, and runs as ranges. Activity times are age ranges relative to
+the report, upcoming due times are marked future, and the report date is a UTC
+calendar date. Error details are limited to categories. An agent is identified
+by its slug when its installation and the official registry confirm it is
+public. Other agents are labeled local. The diagnostics omit run identifiers
+and report text lengths. The server rebuilds diagnostics from the permitted
+fields and values for both schemas. It buckets counts, including numeric
+strings, and strips exact activity timestamps and diagnostic hashes from older
+clients. Diagnostics must not
+include tenant identifiers, account usernames, tenant domains, prompts, LLM
+output, Graph response bodies, run reports, raw run logs, SQLite databases,
+screenshots, MSAL tokens, provider credentials, or keychain values. No support
+report is submitted automatically after a crash or failure, and no
+screenshot/session replay capture is part of this flow. The desktop and support endpoint both run
 a deterministic redaction pass over support issue free text before upload and
 public issue creation. The pass catches common secret shapes such as provider
 API keys, GitHub tokens, AWS/Google/Stripe/npm/Vercel tokens, JWTs, private-key
@@ -1794,19 +2466,19 @@ Live Graph refreshes triggered by chat write successful rows back into the same
 local SQLite cache used by manual and scheduled refresh.
 
 Single-tenant Intune Chat can run a bounded read-only investigative loop before
-answering. The loop keeps the keyword planner as a cache-warming prefetch hint
-and deterministic fallback, then asks the selected provider to use a prompt
+answering. The loop keeps the keyword planner as a cache-warming prefetch hint,
+then asks the selected provider to use a prompt
 protocol with one fenced JSON tool call per iteration:
 `{"tool":"query_cache","params":{...}}` or a final
 `{"final":true,"answer":"..."}` object. The host parses the response, executes
 only host-owned read tools, appends observations, and stops after at most eight
 iterations. Malformed tool JSON gets up to three repair prompts; another malformed
-response or the iteration cap produces a visible fallback notice and answers
-   through the deterministic planner path. A final answer to a question that
-   planned tenant resources is only accepted after at least one successful
-   tenant-evidence tool call; a prose-only reply gets bounded repair prompts
-   and then the same deterministic fallback with its notice, never a clean
-   completed answer. In a consented voice web-research session a `web_search`
+response or the iteration cap produces a visible recovery result. After a
+   failed local Chat investigation, code answers only when the structured matcher
+   found a relevant cached result. Otherwise Chat explains what it checked and
+   why it could not answer. A final model answer about tenant state requires a
+   successful tenant-evidence tool call. Without one, Chat tries a bounded repair
+   before applying the same recovery rule. In a consented voice web-research session a `web_search`
    attempt counts as evidence instead, and the service owns web-failure
    honesty. The toolset is strictly read-only: `list_cached_resources`,
    `query_cache`, `find_graph_endpoint`, `graph_get`, `refresh_resource`,
@@ -1822,12 +2494,31 @@ Intune or the required Entra ID tier. Granted scopes with denied access point to
 Entra or Intune role assignment or activation. Unverified failures list consent,
 role, licence, and access-policy possibilities without recommending reconnect.
 Structured access-denial fields are additive in run history, cache status, and
-multi-tenant readiness; persisted status values remain unchanged. Licence inventory
+multi-tenant readiness; persisted status values remain unchanged. Only an error
+from a Microsoft Graph call is classified. A new failure is classified from its
+typed error only: the runtime Graph adapter's `GraphAccessDeniedError`, or a Teams
+or Outlook connector 403, also when an agent's error, a sandboxed script's exit,
+or a failed plan check before apply carries it. Message text is never evidence
+for a new failure, because a provider can pass a gateway's text through. Text is
+read only for records stored by earlier versions, from the start of the message
+as Graph code wrote it ("Graph responded with HTTP 403 for <Graph host URL>",
+with the host checked exactly, "Microsoft Graph rejected", "Microsoft Graph denied
+access"). Graph's 403 body (`{"error":{"code":"Forbidden"|"accessDenied",...}}`)
+does not name Graph, so a 403 from Ollama, LM Studio, a vendor API, or an MCP
+server is never a Graph denial. New denials carry `source: "microsoft-graph"`,
+and every failure classified this way is recorded with `graphDenialChecked`, so
+its text is never read for Graph advice. A sandboxed script agent's failure gets
+the typed denial of the brokered Graph or connector request whose message it
+exited with. A stored denial without the tag is shown only when its stored error
+is a Graph 403 that Graph code wrote; on load, it is dropped from other runs, and
+a scheduled run's Graph advice saved as its summary is replaced by the error.
+Tenant sign-in advice for a 401 or "unauthorized" is given only for a Graph error. Licence inventory
 failures remain unknown. This Phase 1 change adds no access probes, selectable
 permission packs, onboarding questions, or changes to scopes requested at sign-in.
-Setup recommends Global Reader for daily read work, treats Global Administrator as
-a one-time consent role, and supports scoped roles with reduced coverage. Public
-docs use Chat or Tenant Chat while file paths and URLs stay unchanged.
+Setup recommends Global Reader for daily read work and at least Cloud Application
+Administrator for one-time consent to delegated Graph permissions. Scoped roles
+provide reduced coverage. Public docs use Chat or Tenant Chat while file paths
+and URLs stay unchanged.
 
 Endpoints that reject `$top` (the
 managed device overview and authentication methods policy singletons, the
@@ -2076,10 +2767,12 @@ that cannot embed queries never fetches the index. Making a local runtime
 a hard product requirement was considered and deliberately deferred: the
 positioning is local-first by default, not local-only.
 
-Documentation grounding has two prerequisites and both install themselves:
-the versioned index (downloaded from the published release into userData)
-and the embedding model it was built with (`nomic-embed-text`, pulled
-through the local Ollama). One Settings switch governs both. The app never
+Documentation grounding has two prerequisites: the versioned index (downloaded
+from the published release into userData) and the embedding model it was built
+with (`nomic-embed-text`, pulled through the local Ollama). The Privacy setting
+Automatically install the documentation index governs both at launch and depends
+on Automatic network requests. Users can download or import an index manually
+from Privacy. The app never
 installs Ollama itself; when Ollama is absent the model pull is skipped
 and Settings names the missing prerequisite instead of showing grounding
 as available. Embedding always runs against loopback, so questions never
@@ -2415,6 +3108,241 @@ summarized in chunks before a final summary. Local embeddings can be added later
 for free-text policy retrieval, but the first implementation should work without
 embedding infrastructure.
 
+#### Model fit: when the local model cannot do a request (2026-11-19)
+
+Decided by the maintainer on 2026-11-19: Chat may run a request with a hosted
+provider when the local model is a poor fit for it, but only after a notice
+inside Chat that says what happens and where data goes, and an explicit accept.
+Never silently and never preselected. This keeps the admin in the loop and
+helps with cost. Design: mockup 36 (`docs/mockups/36-model-fit.html`; 35 is
+taken by the personal agent mockup in PR #207).
+
+Signals. Only a model on this device gets the offer: a local provider, and not
+a remote-backed or Ollama Cloud model, whose prompt already left the device.
+Its locality is confirmed when the request fails (the same fresh check), not
+from a provider list read earlier. For runs the host records the fit issue on
+the run (`RunRecord.modelFit`) when it fails, after that check. For older
+reasoning-only runs without that issue, the run page checks the recorded cause
+or matches Ollama's two reasoning-only messages after removing the app's
+write-plan failure wrappers and the MXC script's `llm.complete` wrapper. The
+offer requires an on-device model and is
+unavailable for runs recorded against Ollama Cloud or an off-device server.
+- The prompt does not fit the context window. Today this is the provider's own
+  error: the Ollama adapter's "context size too small" message with the tokens
+  needed and the limit (PR #211 and later), including the form where Ollama could
+not load the model with the larger context for lack of memory, the LM Studio
+adapter's "LM Studio context length too small" message (PR #219), Ollama's HTTP 400 ("request (N tokens) exceeds
+  the available context size (L tokens)"), llama.cpp's
+  `exceed_context_size_error` (LM Studio, Lemonade) and its "Context size has been exceeded" wording, which Lemonade passes through, Apple Foundation's
+  context error, and the agent runtime's own prompt fit message ("This request
+  needs about N tokens of context (P for the prompt and A for the answer), but
+  <model> accepts L") when only that text survives in a stored run error. The
+  loop's `failureDetail` gives the model fit offer its numbers. On a local
+  model in auto mode a context overflow ends the loop with
+  `failureReason: "context-too-small"`. Chat reports the failure or shows a
+  verified cached answer when the structured matcher can supply one. The
+  result carries the offer ("Ask this again with"). A
+  context overflow concerns the current request and does not count towards
+  disabling tool use on later questions. A `thinking-only` loop failure does the same; repeated malformed or unfinished
+  loop answers give the repeated-failure offer once the failure memory takes the
+  model off the loop. The issue names the model the turn ran on, the adapter's
+  own default when the provider list names none. A typed runtime failure, where `kind`, `code` or `reason`
+  carries `context-too-small` with needed and limit numbers, on the error, on
+  its `failure` record or through `cause`, is read by its shape, and a run's
+  typed `failureReason` comes before its error text, so the runtime's prompt
+  fit check slots in without a second estimator.
+- The investigation failed on this local model often enough that Chat stops
+  trying it (the in-memory repeated-failure counter). Chat explains why the
+  model was skipped and carries the offer. When the investigation loop reports
+  a finer `failureReason` with its fallback (`context-too-small` or
+  `thinking-only`, from the local model accuracy work), that reason is used.
+- A thinking-only answer from the Chat loop or Ollama's typed
+  reasoning-without-answer failure on an agent run. The run records the
+  `thinking-only` fit reason, including when Ollama stops without an answer
+  before reaching the token limit.
+
+The notice replaces the generic error above the composer. It says why in
+plain numbers where known ("This request needs about 40,652 tokens. OpenAdmin
+8B is set to 16,384."), that nothing goes to another provider unless the admin chooses one, and lists choices as
+separate buttons with none focused or highlighted: each configured and ready
+hosted provider with its production location label (`providerDataLocation`)
+and a cost note that says where the cost lands (the app knows no plan or
+price). Hosted means a hosted service (a vendor CLI or Azure OpenAI): an
+Ollama, LM Studio or Lemonade server outside this device is not offered and
+the host refuses it, because its location is not stated and its adapter
+follows redirects. The notice also offers up to two installed local models.
+A reasoning-only failure can offer any other on-device model, regardless of
+parameter count or context window. For a context overflow, local choices must
+have at least the same parameter count when the failed model's count is known and report a context
+window at least as large as the request's known token count. This includes
+a 1,024-token answer margin when llama.cpp reports only the prompt size.
+A model of the same parameter count can qualify if its context fits.
+The row shows the reported window. The app reads model metadata without loading the model:
+Ollama uses the window from `/api/show` (including a pinned `num_ctx`),
+LM Studio uses the loaded instance's setting, and Lemonade uses the context
+reported for its downloaded model. Split the question (a hint, and the question back in an empty
+composer); and Keep on the local model, which leaves "Kept on <model>. Nothing was
+sent. Narrow the question ... then send again." Providers the managed policy
+does not allow are not in the provider list, so they are never offered; when
+the policy allows no hosted provider the notice says so, and with none ready
+it links to Settings, Providers.
+
+Accept step. A hosted choice opens the hosted send confirmation in a
+per-request form: it names the provider, where data goes with the detail
+line, the model, what is sent, what stays and the cost; it says the next
+message goes to the local model again; it shows the exact question that is
+sent, has no remember box, and Enter does not send, only the Send button
+does. Editing the composer or the attachments while it is open closes it
+unsent with a line that says so. Approval is per request in v1: a
+remembered "do not ask again" for that provider never covers it.
+A local choice starts model processing on the device immediately, but only
+after a fresh check that the model runs here: the host reads Ollama's
+`/api/tags` again (model metadata only; nothing is loaded) and refuses a
+model that is no longer listed or is now remote-backed, or when the list
+cannot be read; for LM Studio and Lemonade it classifies the address they
+are reached at, and refuses one outside this device (Lemonade's address can
+be set to another machine, so its local choice is bound to that address too). That check runs again
+before every model call of the request and before Ollama resends the prompt
+inside a call. A hosted choice takes a destination fingerprint
+(`getProviderDestination`: its address, or the Azure OpenAI resource and
+deployment) when its accept step opens, and the host refuses the send if the destination
+changed since. The check and the binding come from one read of the
+destination, and the binding is checked again on the address the adapter is
+built with. A lookup for an earlier choice is dropped when the admin picks
+another provider. A model fit acceptance (`modelFitOfferId`)
+is refused on an ordinary send and on the non-streaming send. Right before
+the offer is claimed, the host reads the active organization and model again.
+
+Host checks (`apps/desktop/electron/intune-chat/model-fit.ts`). A failed
+answer that may be run again carries a host-issued, single-use `offerId`,
+bound to its conversation, organization, the exact question, its workspace
+selection and the provider and model active at the time; offers live in
+memory for 15 minutes. At the deadline Chat withdraws the choices, closes
+any open confirmation, and says to send the question again. The renderer sends `modelOverride` (`offerId`, chosen provider and model) on
+`SendIntuneChatMessageInput`. The service refuses it unless the offer exists
+for this conversation (not deleted), organization and question, the same
+provider and model are still active, the chosen provider is listed and ready,
+lists the model and is not the model that failed, a model on this device is
+not remote-backed (Ollama marks those with `remote_host` or `remote_model` in
+`/api/tags`, kept as `remoteModels` on the provider; an Ollama Cloud name,
+`name:tag-cloud` or `name:cloud`, counts too), and a hosted one comes with a
+`hostedProviderConsent` for that offer (`modelFitOfferId`), acknowledged after
+the offer was made, for that model, and not a remembered one. Choices also
+follow a managed model lock. The usual consent check (age, tenant, model,
+workspace selection) and `buildLlm`'s policy check then apply as for any
+hosted send, the consent is audited, and the offer is claimed once the
+request is cleared to send: the claim is synchronous and re-reads the
+conversation, so of two concurrent sends only one gets it. A larger local model tried for one request that fails too
+gets a new offer that still names the active model as the one it stands in
+for. The override changes nothing persistent: the next send uses the active
+provider. Nova and the non-streaming send refuse an override. Masking from the
+data policy (PR #209 onward) applies to this send like any hosted send, since
+it goes through the same model choke point; no masking exists on main yet. The
+renderer shows an offer only in its own conversation and withdraws it when the
+organization or the active model changes.
+
+For prompt-only counts from LM Studio or llama.cpp, model fit adds 1,024
+tokens for the answer when checking whether another local model can fit the
+request.
+
+Apple Foundation reports the prompt's own tokens and the model's total; the
+helper also reserves room for the answer, so a prompt below the total reads
+"uses about N of the M tokens <model> supports, which leaves too little room
+for an answer."
+
+A failed answer keeps its reason in history: after a reload or a switch of
+conversation, its bubble shows the notice's title and why line, without the
+choices, which belong to the live request only.
+
+While the accepted request runs, its turn says "Sending to <location label>
+for this request only."
+
+After. The stored answer carries `switchedFrom` (the provider and model it
+replaced, why, and whether the provider that took it was on this device when
+it was sent, so later settings cannot relabel it) and shows "Answered by <location label> for this request
+only. Chat is back on <model>." The last sentence shows only while Chat still
+uses the model it left; read later, after the admin changed the provider or
+model, the line ends at "for this request only." A failed answer carries `modelFit` with the
+reason and numbers, kept in the answer metadata.
+
+Agent runs. A run that failed on an on-device model with a context or
+reasoning-only failure shows the model fit notice on the run page. The
+reasoning-only offer says "<model> reasoned without answering" and
+"Run this agent with another model". The scheduled-run banner links to
+the failed run, where the admin can review the choices. Choosing a provider opens
+the run review with that provider and model, which is the run's accept step:
+it names where prompts go and says "<model> could not fit the last run, so
+this run uses <provider>. This run only: the agent keeps its model for later
+runs." Start run starts the agent with `providerId` and `model` for that run
+only, pinned to the organization the review showed (`tenantId`), or with
+`expectNoTenant` when it showed none, so an organization switch before the
+host admits the run refuses it instead of running elsewhere. A failed dry run
+stays a dry run and a write run still pauses for diff confirmation. An
+on-device alternative passes `requireOnDeviceModel`, so the
+host makes the same fresh check before it admits the run, and the run record
+keeps it so every later phase (plan, replan after the diff, apply) checks
+again before it builds the model and before every model call. Every fit rerun passes
+`bindProviderEndpoint`: the run is bound to where its provider was reached at
+admission (Ollama or LM Studio address, Azure OpenAI resource and
+deployment), and a later phase built for another endpoint fails with nothing
+sent. The run review takes the destination fingerprint when it opens and
+Start passes it (`expectedProviderDestination`); Start stays disabled until
+it is read, a failed read says so in the review, and a change refuses the
+start. A refused model fit start is not retried from the same review (no Try
+again): where the provider is reached may have changed to a place the review
+does not show, so the review says to close it and open the run again. Start is
+disabled while a start is being admitted, so one review never queues two runs.
+The setup picker for a model fit rerun lists only providers the run host
+admits for it (no self-hosted server outside this device, and no connected
+hosted provider without a model the run could name), and setup does not treat
+such a provider as ready for it. Start passes the provider and model the review showed, never one the
+host resolves again. A model the choice named that the provider no longer
+lists keeps Start disabled, and the review says so; the host refuses it too. When the chosen provider is not ready and the review opens setup, a
+provider picked there stays on that run: setup does not change the active
+provider for a model fit rerun, and checks the picked provider in full the
+way selecting it does. Run for real keeps its dry run provider and model
+through setup. Setup names why it is blocked, including a missing provider,
+a disconnected provider, a missing model, a model list supplied by IT
+policy, or a required on-device model that now runs in Ollama Cloud. A configured Azure OpenAI deployment can be ready at "available".
+The admin can recheck that provider or open the agent page to
+start a new run with different settings. A run resumed
+from setup opens only its own review, and setup moves on from a provider
+picked for one run only once its full check is done. A hosted provider that
+reports no model, or only a CLI default placeholder such as Gemini's
+`gemini-default`, or only the model a managed policy lock put in its empty
+list (`modelsFromPolicy`: allowed, not reported), is not offered. A hosted
+choice names its pinned or default model when the provider lists it, else the
+first model the provider lists (a CLI's configured default can be one it does
+not list); Chat, the run page, the run review and the Chat host use that same
+rule. For a hosted provider that cannot be offered, the review does not start, Try again waits
+for the same thing as Start, and the host refuses a hosted model fit rerun (or
+Run for real of one) unless it names a model the provider lists now, since the
+approval names one model. Run for real of a model fit dry run goes only where
+its dry run planned; a different endpoint after setup refuses it. Every model
+call of a model fit request or rerun is refused when it names another model
+than the reviewed one, and an on-device rerun needs a model named. An open
+accept step closes unsent, with a line saying why, when its provider stops
+being a choice (the offer stays) or when the organization or model changes
+(the offer goes and focus returns to the composer). A retry the host refuses
+before the send starts shows its choices again, once, since the refusal says
+to choose again; a refusal that ends the offer (expired, used, another
+question, the model changed) says "Send the question again." and its choices
+do not come back. A prompt that did not fit a local model whose size cannot be
+read from its name (Apple Foundation, a custom alias) is offered the sized
+models on this device. A multi-tenant review
+withdraws an open offer, and a new offer replaces earlier ones for the same
+conversation.
+An Azure OpenAI model fit request is refused when the deployment configured
+now is not the one the admin reviewed.
+Run for real of a model fit dry run keeps the on-device requirement and the
+endpoint binding, and so does Run again of a model fit rerun. A model fit request in Chat is bound the same way for its
+own duration, and its answer names where it went only once a model request
+was sent. A write agent still stops at the diff and its typed confirmation. Team
+runs keep their own review in Agent Team.
+
+Open questions (TODO(ugur) in code): a "remember for this conversation"
+option and whether hosted rows should show a cost estimate.
+
 #### Agents as skills
 
 Installed agents expose routing metadata derived from their manifests: name,
@@ -2485,6 +3413,12 @@ claiming local-only trust. Microsoft Graph, login, registry, and hosted-provider
 traffic should flow through the main process unless a renderer-owned external
 endpoint is explicitly approved and documented.
 
+On Linux the desktop clears Electron's spellchecker dictionary languages
+before opening a window. This disables spellchecking and prevents Chromium's
+Google dictionary download, which runs outside the renderer's CSP. Repeat the
+[startup network capture](network-capture.md) when upgrading Electron.
+On every Next.js upgrade, re-verify the CSP hash for the built-in HTTP error stylesheet.
+
 Desktop copy actions should use the bounded Electron clipboard bridge exposed by
 preload instead of relying on sandboxed renderer clipboard permissions. Browser
 clipboard fallbacks are acceptable only for renderer-only development.
@@ -2498,6 +3432,338 @@ show a designed bridge-unavailable diagnostic state instead of silently failing
 or logging noisy console warnings. That state
 is for renderer-only development; tenant-connected testing belongs in the
 Electron window.
+
+### Reset OpenAdminOS and uninstall (2026-11-19)
+
+On macOS and Linux removing the app does not remove its data, so a
+reinstall restored tenant access with no sign-in (tester finding, 18 Nov,
+macOS). Settings > Data has
+**Reset OpenAdminOS**: a product modal with the data folder, what is removed and
+what stays (the enterprise application and admin consent in each tenant, the IT
+`policy.json`, exports, and models already in Ollama's own store), and the typed phrase `RESET OPENADMINOS`, checked again
+in the main process. The impact list scrolls and the buttons stay in view at
+the smallest window height; a refusal from the main process is shown in full.
+Mockup: `docs/mockups/34-local-reset.html`.
+
+- **Two phases.** The request refuses while a confirmed write run is applying
+  (also a cancelled one, or one whose organization was disconnected, while
+  its apply has not settled; tracked in memory, not in run history), while
+  any other run is running or queued, or a cancelled or disconnected run's
+  work has not settled (a run can send through a connector after its
+  approval), while a confirmation, a run start, a Nova send or a report
+  delivery pass is in flight. After the request no run starts, Nova sends
+  nothing more and deliveries are skipped. From the request
+  on, runs (including gateway, Splashtop and rollback plans), Nova sends,
+  WhatsApp test sends and report deliveries are refused by the reset flag,
+  which a refused request lifts; a schedule that meets it waits and records
+  no failure. Only after the marker is written are connector approvals
+  declined ("Nothing was sent") and every organization closed the way
+  Disconnect closes one, so a refused request never declines an approval or
+  stops work; the shutdown waits for leased work within its bound, and from then on refuses new confirmations
+  until the restart. It writes `local-reset-pending.json` into the data folder
+  first; the rename is the commit point (if it fails, nothing changed and the
+  modal says so; a failed folder flush after it is only logged). It then turns off the OS
+  scheduler and the menu bar login item (installed builds), stops the gateway
+  and MCP servers and drains every organization's work with a bounded wait
+  (the SQLite databases stay open until the process exits), and relaunches.
+- **Local index model download.** Reset cancels the app's Ollama model check
+  or download when the reset marker is committed. If the reset is cancelled,
+  a later automatic install can start a fresh download. On exit the app stops
+  the download once any updater handling of the quit request has finished.
+- **No sign-out before the restart** (decided in review round 22; the brief
+  listed it as a phase 1 step). Signing out rewrites the token caches in
+  place, and that rewrite cannot be bound to the folder the reset was
+  accepted for: a folder swapped in between the check and the write would
+  have its caches rewritten. The token files are removed by the launch wipe
+  before anything can read them, and from the marker on no organization
+  starts new work, so the sign-ins are not used again either way. From the
+  start of the checks until the restart, a missing `state.json` is never
+  created (the normal first launch rule is off; reads fall back to the state
+  the process last knew), and closing and draining organizations uses that
+  in-memory state, not the file. From the marker's rename (before its
+  folder flush is awaited) every state write is refused when it runs, and
+  again before its own rename and each Windows retry of it ("Nothing was saved"), a write queued before
+  that included, before any audit record: an atomic write would put this
+  process's state over whatever folder is at the path now. Before the
+  marker writes go on as usual, so a refused reset loses nothing. The
+  SQLite stores write through handles opened on the original files. The restart puts the sandbox flag in the
+  environment back to how the launch found it, so the setting removed with
+  `state.json` does not come back as the next launch's default.
+- **Linux binds the marker to the device too** (review round 26). A Btrfs
+  snapshot restored as the home keeps every folder's inode and birth time,
+  so on Linux the device number must also match; a mismatch, for example a
+  Btrfs device number that changed with a reboot while a reset was
+  incomplete, stops it with nothing removed and the usual way out (remove
+  the marker, reset again).
+- **Accepted limit: a write already running when the reset commits**
+  (raised in review round 26, declined; the reviewer withdrew it in round
+  27). A state or token cache write that
+  started before the reset request, if the data folder is replaced within
+  the milliseconds it runs, lands in the replacement (a state write checks
+  the commit again right before its rename, so the window is that rename;
+  a token cache write keeps its full duration). That exposure is the
+  running app's own, with or without a reset; draining writes before the
+  marker would only move the window to writes started before the drain.
+  What the reset guarantees: nothing it does, and no state write that
+  starts after the marker, reaches a folder swapped in.
+- **Accepted limit: a folder replaced during one removal** (raised in review
+  round 23, declined). The folder's identity is checked before every
+  top-level removal and before every write, but a recursive removal and the
+  marker's file creation resolve the path again while they run, and Node has
+  no removal relative to an open folder handle. A process that replaces the
+  data folder within those milliseconds could have one top level entry
+  (which can be a whole folder tree) removed from the replacement. Only a process of the same account can do that, and it
+  could remove those files itself; a restore that puts an OpenAdminOS
+  profile back at the OpenAdminOS data path loses at most that one entry of
+  a profile the admin asked to reset. Closing the window entirely would need
+  native code; the per-entry check keeps it to one entry. Accepted by the
+  reviewers in round 24.
+- **Wipe at launch.** At the top of the main script, after the single-instance
+  lock and before `whenReady`, so before Chromium reads Local State (the Windows
+  safeStorage key) and before any store, session or safeStorage use: every entry
+  of the data folder except `policy.json`, the marker and Chromium's lock files.
+  The audit anchor and pending files go after everything else, the database
+  included, so a database that could not be removed keeps its anchor. An
+  entry that cannot be removed keeps the entries named after it (a locked
+  `openadminos.db` keeps its `-wal` and `-shm`), so the next try finds an
+  intact database; everything else still goes. On Windows an entry holding
+  a read-only file with more than one hard link stays too, and is listed: a
+  hard link shares its attributes, and removing a read-only file clears the
+  attribute first, which would make a backup's copy writable (a folder that
+  cannot be listed stays too, since its contents cannot be checked). The
+  check can take seconds on redirected storage, so the data folder and the
+  entry are checked again right after it, and the wipe stops if either was
+  replaced meanwhile (an entry without inode or birth time counts as
+  replaced). Cache folders outside the data folder get the same checks, as
+  a warning: each one's identity is taken before its link, mount and
+  hard-link checks and compared after the last, right before the removal.
+  The data folder itself is checked again before every step outside it
+  (inside the scheduler step right before the LaunchAgent bootout, the plist
+  removal and the task deletion; each Keychain deletion attempt; the
+  preferences; each cache folder), and the reset stops there, incomplete,
+  if it was replaced or holds anything but the kept files again (its
+  identity is checked before and after it is listed): a profile
+  restored meanwhile, as a new folder or file by file into the same one,
+  keeps its Keychain key, and the files that came back are listed. The same
+  check runs once more after the last step, before the cleanup is recorded
+  as done, so files that came back during it make the next try repeat all
+  of it. A restore that lands between the last check and the `security`
+  command itself remains (accepted, the same single operation limit). A
+  cache folder's identity is compared last, after this check and the Linux
+  mount check, right before its removal. From the commit on, the audit
+  log's side files (anchor and pending file, written by path) are not
+  written again, also not when it closes, and no expired rows are pruned
+  (a prune must move the anchor with them); events kept only in memory go
+  with the log the reset removes. A refused reset unfreezes them. The
+  Microsoft token caches are held the same way from the commit: no write,
+  no clear, and a read returns an empty cache without opening the file (a
+  read that cannot decrypt would otherwise delete it), so a sign-in
+  refresh that was waiting on the network when the reset started never
+  writes or deletes a token file afterwards. The commit also seals the data
+  folder for the rest of the process: every secret store (provider and
+  connector secrets, Splashtop tokens, the Nova key, the token caches)
+  neither reads a file (a decrypt failure would delete it), nor writes nor
+  removes one, and each checks the seal again right before a write or a
+  delete that follows an await. Every WhatsApp Web client of the process
+  (also one a delivery created) stops at the commit and opens no socket
+  again; its credential and key writes and its auth folder removals check
+  the stop too. The other writers of the data folder check the seal right
+  before their last write, rename or removal: the registry cache, downloaded
+  agent manifests (no rollback once sealed), agent uninstall, the
+  documentation index promotion and the saved window state. Work that
+  reaches a network service and then writes there (WhatsApp Web status,
+  login, disconnect, groups; Splashtop connect, test, rotate, disconnect;
+  registry refresh; agent install, update, uninstall; documentation index
+  install) is refused once a reset has started, and one under way holds the
+  reset like a connector send; the background registry refresh skips while
+  a reset is requested. Agent draft saves and self-training approvals,
+  rejections and resets are gated the same way. A documentation index
+  download is refused once a reset has started but does not hold one: the
+  commit aborts it, and it stops by itself after 30 minutes.
+  The reset commit and app quit also abort OpenAdminOS's Ollama index model
+  pull. The dialog gives `ollama rm nomic-embed-text` for admins who want to
+  remove the already downloaded model from Ollama.
+- **Data folder guard** (review round 36). Beneath the writers' own checks,
+  the commit wraps every path based change through Node's file system API
+  in the main process (writes, appends, folders, removals, renames, copies,
+  links, mode and time changes, opens for writing, write streams, in their
+  promise, callback and sync forms, synced into ES module imports so that
+  dependencies such as Baileys are covered): any path inside the data
+  folder, as written or as the system resolves it through links, is refused
+  with "OpenAdminOS is resetting and restarts in a moment. Nothing was
+  saved." (`EROFS`; a write stream fails with that error), except the
+  reset's own marker and its temporary files directly in the folder (by
+  exact name and temporary file pattern), so the request can still add its
+  warnings. No new hard link to a file inside can be made; a hard link that
+  already exists outside the folder reaches the file without the guard
+  seeing it (accepted, nothing in the app writes through one). A refused write nobody awaited is
+  logged while the seal holds. Work that writes on its own (index downloads,
+  WhatsApp Web) stops before the guard is installed. A writer that captured
+  file system functions at load is not seen: electron-updater is the one
+  known, so the updater stops for good at the commit, a channel switch does
+  not start it again, and only a check already running can still write its
+  staging id, which holds no tenant data. Changes through a
+  handle opened earlier (SQLite, Chromium's own storage) are not paths and
+  are left as they are; the process exits right after the shutdown. A
+  refused reset lifts the guard. In the running app, the scheduler and the
+  login item are turned off only while the data folder is still the one
+  being reset; otherwise they stay on, with a warning; the retry of the
+  login item after ready at the next launch runs only while the folder is
+  still the one the wipe emptied and holds no `state.json`. The restart of
+  this app's own Linux AppImage (`APPIMAGE`, with the running executable
+  inside `APPDIR` as written or resolved) goes through a detached shell
+  that starts the AppImage file once the old process has exited: the
+  mount it runs from goes away with the old process, and Electron's
+  relaunch helper runs with no_new_privs, under which the new AppImage
+  could not mount itself. In extract-and-run the shell also waits for the
+  AppImage runtime, the parent, which removes the extracted copy; a
+  mounted runtime replaced itself with the app, so the parent there is the
+  launcher and is not waited for. Each wait lasts a minute at most. When `APPDIR` is not
+  a mount (extract-and-run, without working FUSE; the runtime strips that
+  flag), the new process gets `APPIMAGE_EXTRACT_AND_RUN=1`. An AppImage
+  that can no longer be started is logged, and the reset runs at the next
+  launch. WhatsApp Web clients leave the connected
+  and QR states when they stop, so a client resumed after a refused reset
+  reconnects. The shutdown before the restart leaves the SQLite databases open:
+  closing checkpoints the write-ahead log and deletes it by path; the
+  process exit releases the handles and the next launch removes the files.
+  On Linux the mount table is read again before every removal in the data
+  folder and right before a cache folder's removal, so a bind mount added
+  under either while the wipe runs is never removed through. On Windows the
+  task's owner is looked up first and its definition read again before the
+  delete, which runs only when that definition is unchanged and the data
+  folder passes its check after that read; schtasks cannot delete on a
+  condition, so another account replacing the shared task in the moment
+  between that read and the delete remains (accepted; the per-user task
+  name follow-up closes it). The guide's
+  PowerShell script leaves files whose `LinkType` is `HardLink` for the same
+  reason. Then,
+  installed builds only: the Keychain item by exact service
+  `OpenAdminOS Safe Storage` and account `OpenAdminOS`, searched only in the
+  login keychain (`~/Library/Keychains/login.keychain-db`, where safeStorage
+  creates it), so an item of that name in a keychain imported from another
+  Mac is left alone; then each other keychain in the user's search list is
+  looked up on its own (attributes only), and each one holding an item of
+  that name gets its own warning with its path, for an admin whose default
+  keychain is not the login keychain (the login keychain is recognized by
+  file identity, however the list spells it), the LaunchAgent or
+  scheduled task (checked to be gone afterwards), the electron-updater cache
+  `@openadminosdesktop-updater`, and on macOS the Squirrel ShipIt cache, the
+  bundle's Caches, HTTPStorages and saved state, and `defaults delete
+  com.openadminos.desktop`. The marker records when that cleanup ran and goes
+  last, so an interrupted wipe resumes at the next launch without repeating
+  the Keychain step. External commands are bounded at 5 seconds each, below
+  Chromium's wait for a second launch, except the Windows task list (15
+  seconds), which reads every task; a wipe killed by a second launch resumes
+  from the marker.
+- **Marker bound to its folder.** The data folder's identity (device, inode
+  and birth time) is taken when the request starts, before any check awaits;
+  both marker writes go only to that same folder. At launch
+  the wipe runs only when the folder still has that inode and birth time
+  (on macOS and Windows the device number is not compared, since a reboot
+  or remount can change it, except where no birth time is known; on Linux
+  it must always match too, see "Linux binds the marker to the device too" above): a copy restored or roamed to
+  another device carries the marker but not the identity, so it stops with
+  nothing removed and asks for a fresh reset there. A birth time equal to
+  the change time counts as unknown (Node reports the change time where
+  statx is blocked), and a file system with neither inode nor birth time
+  gets no marker at all. The launch right after a reset does not download
+  the embedding model into the local runtime's store. The post-reset notice is kept in memory for that
+  launch only; quitting before reading it loses its warnings (the log keeps
+  them).
+- **Folders above** the data folder or a cache are not checked (decided in
+  review round 18, after round 17 had added it): whatever `~/Library`,
+  `~/.config` or `%APPDATA%` resolve to, the OpenAdminOS folder at its real
+  location is the one the app has used, and only its contents go, so a link
+  or mount above it does not widen what is removed; checking them refused
+  resets for people who link `~/.config` with a dotfile manager.
+- **Links.** A data folder that is itself a link is refused at the request
+  and never emptied at launch (it may point at a shared folder). The wipe
+  removes links inside the folder without following them, token caches
+  that are links or hard links included. The folder counts as a link when its path has `.` or `..` segments,
+  when its real location is not its real parent plus its own name (so
+  `link/` is caught too; compared by device and inode, so letter case does
+  not matter; each marker write checks again, and the launch wipe checks
+  the folder's identity and that it is not a link before every removal and
+  write, the marker's temporary files included, and stops if it was swapped
+  for another), when it or any folder inside it is on another device (a
+  mounted volume or disk image; a folder that cannot be read counts too),
+  or, on Linux, when a mount sits at or inside it (a bind mount; an
+  unreadable mount table counts too). Cache folders outside the data folder
+  are skipped with a warning on the same checks, on every platform. A
+  `policy.json` that is a link at all, a folder or anything other than a
+  plain file at that name, stops the
+  reset at the request and at launch: a chain of links can always be built
+  that a check cannot follow the way the system does, so the reset does not
+  try to vouch for one. Only a plain marker file with a single
+  link starts a wipe: anything else at that path (a link, a shared file, a
+  folder) leaves the reset incomplete and nothing is removed. The reset-incomplete window runs from a fresh temporary
+  profile without saved window state, removed on every way out (Quit, Try
+  again, closing the window, process exit), so
+  it never writes into the folder it could not reset; if that profile cannot
+  be created, a native notice lists what is not finished and the launch
+  stops, since no window can show yet (on Linux through zenity or kdialog).
+  Chromium's own single-instance lock files are created in the data folder
+  as on every launch of that profile; nothing else is written there.
+- **Marker writes** go through a new temporary file with a random name,
+  created exclusively (`wx`), so a link planted in a restored profile is never
+  followed; the temporary file is removed when the rename fails.
+- **Scheduler wakes.** A background scheduler launch never runs or resumes a
+  reset: while a marker is pending, read before the lock and again under it,
+  it exits at once without taking the lock (on macOS it is the
+  LaunchAgent's own job, which the reset unloads) and the pre-lock scheduler
+  repair is skipped. A request made from a window that a scheduler-started
+  process shows does not unload its own LaunchAgent; the launch that wipes
+  removes it. That process restarts through a detached shell outside the
+  LaunchAgent's process group, which waits for it to exit and runs `open` on
+  the app bundle, because launchd ends the group, Electron's relaunch helper
+  included, with the job. On Windows the task name is the same for every
+  account, so the reset removes the task only when its program lies under
+  this account's profile (the default per-user install) and the account it
+  runs as (`<Principal><UserId>`) is this one by name or SID (`whoami
+  /user`); otherwise, also for a copy installed for all users or when either
+  side is unknown, it leaves the task with a warning. Presence is read from
+  the full task list, so a Task Scheduler error counts as unknown, never as
+  absent. A per-user task name is a follow-up.
+  The LaunchAgent is unloaded by its exact service
+  label, never by path (a path can name other jobs), and only a plain file
+  at the plist path is deleted. Removal is checked afterwards (`launchctl print` exit 113, a
+  `schtasks /Query` that no longer finds the task), with every command bounded.
+- **Kept names** are matched without regard to letter case, because macOS and
+  Windows volumes read `Policy.json` through the path `policy.json`.
+- **Failures.** A data folder entry that cannot be removed keeps the marker and
+  opens **Reset did not finish** instead of the app (the paths with reasons,
+  Try again relaunches, Show data folder, Quit); a background wake just exits.
+  Leftovers outside the data folder that fail are warnings on the notice after
+  the reset and are not retried, because a later retry could delete the new
+  Keychain key. After a completed reset the app opens at first run with a
+  dismissible notice.
+- **Development builds** reset `OPENADMINOS_USER_DATA_DIR` when set, otherwise
+  the default folder the installed app also uses (the modal names it). They use
+  Chromium's mock keychain on macOS, so they never touch the Keychain item, and
+  never touch the installed app's scheduler, login item or caches. The marker
+  records which build asked (`build`): a development build leaves an installed
+  build's reset alone (Reset did not finish, open the installed app), and an
+  installed build finishes a development build's reset in the data folder only,
+  with a warning. A marker that is not a complete reset request (version 1,
+  a valid request time and a known build) never starts a wipe: the launch
+  stops with nothing removed and says how to keep or reset the data.
+- **Linux** keeps the safeStorage key in the desktop keyring; the reset does
+  not remove keyring entries (the docs say how).
+- **Windows uninstaller** (maintainer decision, 2026-11-23).
+  `nsis.deleteAppDataOnUninstall` is `true`: uninstalling removes the
+  uninstalling account's `%APPDATA%\OpenAdminOS`, including an IT
+  `policy.json` placed there, which IT must deploy again after a reinstall.
+  In electron-builder 26.15 this applies to assisted installers too and never
+  to an update (the installer runs the old uninstaller with `--updated`); for
+  an all-users install the uninstaller switches to the current account for
+  this step, so it removes only that account's Roaming folder
+  (`OpenAdminOS`, and `@openadminos\desktop` for the package name). The
+  machine-wide policy (`%ProgramData%\OpenAdminOS\policy.json`) and other
+  accounts' data are not touched. It does not remove the updater cache or the
+  `OpenAdminOS Scheduler` task; Reset OpenAdminOS does. On macOS and Linux
+  removing the app removes only the app, and the guide says so. User docs:
+  Basics > Uninstall and reset.
 
 ### Code signing
 
@@ -2520,6 +3786,7 @@ Required before public v1 release:
 - **Linux:** Release tags publish unsigned x64 artifacts as AppImage, `.deb`, and `.rpm`, plus `SHA256SUMS.txt` and a checksum section in the GitHub Release notes. Treat Linux support as current Ubuntu and other Debian-family systems, plus RHEL/Fedora-compatible desktop coverage, not "any distro" support. The `.deb` is also published into a signed static apt repository on GitHub Pages at `https://repo.openadminos.com/debian`; apt trust is repository-metadata signing, not per-file executable signing. The apt repository script validates `.deb` architecture from control metadata rather than Debian filename suffixes because Electron Builder release assets use `*-linux-amd64.deb` names. RPM repository/package signing remains deferred until OpenAdminOS operates an RPM repository. The v0.2.1 Linux backfill workflow checks out the v0.2.1 tag and patches only CI-local Linux package metadata before uploading artifacts to the existing release.
 - Linux packages use `openadminos` as the executable and `com.openadminos.desktop.desktop` as the desktop-entry filename, with Electron Builder desktop-name synchronization enabled so GNOME/KDE window association matches the application ID.
 - Packaged Linux desktop builds use Chromium software rendering by default and avoid VAAPI/GPU initialization. AppImages must tolerate Debian/Ubuntu VMs and desktops without working 3D acceleration; the main window also has a load/timeout reveal fallback so a missing `ready-to-show` event cannot leave the app invisible.
+- Stable and nightly releases require the complete channel-specific asset set for every platform. Publish checks updater sizes and SHA-512 hashes against the update manifests, checks build-time SHA-256 hashes for the manifests, Linux packages, and stable macOS PKG, and uses `dpkg-deb` to read the `.deb` data archive. The stable apt job checks its copy of the `.deb` against the verified release checksum before signing repository metadata. Manual apt backfills check the downloaded stable `.deb` size and SHA-512 against that release's `latest-linux.yml` before building the repository.
 - Total: ~$500-700/yr, owned by the OpenAdminOS UG entity.
 
 #### Windows signing and distribution decisions
@@ -2550,7 +3817,7 @@ Required before public v1 release:
   about that rather than implying a guaranteed clean first run.
 
 The build pipeline treats signing as a first-class release step. Manual packaging validation may run without release secrets, but a tagged release fails closed before publishing when any Windows Trusted Signing credential, macOS signing/notarization secret, or Linux apt-repository private-key secret is absent. The Linux apt passphrase remains optional because the repository signing key may be unencrypted.
-Release automation treats `release: vX.Y.Z` as the canonical marker and parses it from the full merge commit message, so both squash merges and normal merge commits can cut the corresponding tag.
+`auto-tag.yml` creates a new `vX.Y.Z` stable tag only on the current green `main` commit and only when `STABLE_RELEASE_APPROVED` exactly matches the root `package.json` version. It runs after successful push CI or by manual dispatch on `main` with successful CI for that commit. It dispatches `release.yml` with the Actions token using the tag name. If the approved tag already points to that commit and has no published release, Auto-tag dispatches Release again using the existing tag. Release checks the tag version, approval and dispatch actor before starting stable jobs. Tag pushes do not trigger Release. See [the release runbook](RELEASING.md) for approval and recovery.
 Tagged releases build and publish the supported Windows x64 installer, macOS Apple Silicon, and Linux x64 packages. Windows AppX validation is an opt-in manual workflow job and is not a dependency of release publication.
 Release prep must bump every OpenAdminOS-owned package manifest and matching lockfile metadata that carries the product release version, including desktop, runtime, connector packages, QA packages, and the marketing website package.
 Release publishing must use the matching `CHANGELOG.md` section as the GitHub Release body and fail if that section is missing; generated PR summaries are not an acceptable fallback for release notes.
@@ -2761,7 +4028,56 @@ These are visible in the mockups and need to be built as proper React components
 
 ### Trust messaging consistency
 
-The phrase "Local-only · No data leaves this device" appears in multiple places. It is a **single source of truth**: when the user selects a hosted LLM, every instance of this messaging must flip simultaneously to honestly state where data goes (e.g., "Claude Code · location set by your account", with what that location depends on in its detail). Implement this as a single derived state, not as duplicated copy.
+The status strip and Chat composer explain where model processing happens. With a local model and no enabled public reference, the strip says "tenant data and prompts stay here" on wide windows. The note remains in the accessible name at narrower widths. With No organization and no public references, Chat privacy details say "Local model. No organization. Questions and answers stay on this device." The first-run model scan describes local prompts and responses. When a hosted model is selected, the derived trust state names its destination everywhere. When public references are enabled, show their query destinations even with a local model. Connections lists update checks, registry refresh, docs index and install counts under App traffic and links to the network calls reference.
+
+Text requests to hosted models redact tenant identifiers by default. Settings >
+Privacy > Redaction controls application-wide categories and an organization-level
+hosted switch. On-device text models use the same categories only when the
+local-model setting is enabled. Hosted requests always remove recognized
+secrets, including when organization redaction is off. Write confirmation
+continues to show the values that the admin will approve. Model output is
+restored before a template uses it to build the write plan.
+
+Detection uses structured fields, the local tenant cache, and patterns for
+common identifier formats. Pseudonyms stay stable in a Chat thread and are
+stored locally. Answers restore known values on this device. Chat can show
+the prompt and system text handed to the adapter and the local pseudonym key.
+The inspector keeps up to 256,000 characters and 50 calls per answer.
+Enabled categories are checked again before dispatch. If the check finds a
+known sensitive value or matching pattern, the model request is blocked. Chat
+marks the answer as failed. The error names the provider when known and explains
+how to rephrase the request, use a local model, or review the redaction category.
+Free-text names missing from the index may be sent if they match no pattern.
+Posture is visible by default. Enabling posture redaction withholds the values
+of covered fields, which limits questions the model can answer about posture.
+The scripts category replaces recognized script bodies with a hash, byte
+count and line count.
+
+IT can force organization redaction on with `redaction.forceOn`, set individual
+`redaction.categories` switches, and force `redaction.localModels` on or off.
+
+Ollama can list local and cloud models from the same on-device server. Cloud
+tags ending in `-cloud` or `:cloud`, and aliases with remote metadata in
+`/api/tags`, are hosted. The status strip, Chat, and run review name Ollama
+Cloud and disclose that prompts are processed on ollama.com. Chat uses the
+same confirmation rules as other hosted models. Chat remembers consent for
+Ollama Cloud and an off-device Ollama server separately. The host checks the
+destination on each hosted Chat send, and decisions saved before this
+distinction require confirmation again. A mixed Ollama installation
+defaults to a local model when no model is pinned. An on-device rerun can
+use only a listed model that runs on this device, and setup and review show
+a recovery message when none is available.
+
+When an agent schedule is enabled or its model is reviewed, the host records
+the provider, model, endpoint fingerprint and Ollama Cloud status. Existing
+schedules record their current destination on first load and keep their
+enabled state. If the destination is hosted or cannot be identified, the
+schedule waits for someone to review it before the first automatic run.
+The scheduler checks the saved destination at admission and
+reads Ollama model aliases again before an automatic run. A changed or
+unverifiable local destination pauses the schedule and records why on its
+card and in run history. Reviewing the current model on the schedule card
+resumes the schedule after one full interval.
 
 The cost cell follows the same pattern: green `$0.00 local` for local providers, real cost numbers for hosted.
 
@@ -2777,13 +4093,28 @@ These were debated and decided. Don't relitigate without explicit reason.
 | Write-mode agent confirmation | Always pause for diff, every time | Trust requires no exceptions |
 | Activity stream default | Plain language with raw-log toggle | Admins want comprehension first, debug detail on demand |
 | Default LLM provider | Ollama (local) | Trust positioning starts with the default |
-| Tenant/prompt/run/error telemetry default | Off | Local-first means local-first; registry install counts are a separate aggregate counter with a Settings opt-out |
+| Registry install counts | On | Settings > Privacy can disable them individually or with Automatic network requests |
 | Update model for agents | Pin by default, explicit upgrade | Avoids surprise behavior changes mid-shift |
 | Tenant scope expiry behavior | Block all agent runs until re-auth | No partial-trust states |
 | Multi-tenant switcher | Color-coded, search-first, scope-guarded | MSPs may manage 100+ tenants |
 | Failed write agent recovery | Show diff of partial state, suggest manual review | Never auto-rollback |
 | Scheduled background runs | Per-user OS scheduler after tenant sign-in | Agents never run without a tenant; macOS uses LaunchAgent, Windows uses Task Scheduler |
 | Run notifications | Manual runs notify only when app is not focused; scheduled runs follow per-agent notification preferences | Admins get background completion/failure visibility without duplicating visible manual-run state |
+
+**Intune RBAC audit.** The read-only auditor and Intune Chat share a deterministic engine for destructive device action access and indirect administrative paths. The report supports server and Tier-0 targets, distinguishes MDE-only devices, and shows possible permission merging, activity and Multi Admin Approval coverage. PIM uses separately selected read consent and the report lists missing or capped evidence. Graph skills require at least one scope. Only script agents can declare a skill with optional scopes alone. The collector reads individual role assignments to resolve their role definitions and caps relationship reads at 600 with four concurrent requests. It reads auto-assignments for each custom scope tag, includes their target groups in the audit, and reports failed assignment reads as coverage gaps. It reads device scope tags separately for up to 1,000 devices, prioritizing an explicitly selected device, Tier-0 candidates and known server candidates. Unread tags make tag-scoped access an upper bound and leave tag-based server classification unevaluated. The audit reports possible deployment reach when an assignment filter is present and only applies definite exclusions. The model summarizes counts. Hardening recommendations carry stable IDs and open the hardener settings with the selected step prefilled.
+
+**Intune RBAC hardening.** The verified bundled MXC hardener creates custom roles, scoped role assignments, scope tags with device-group auto-assignment, and Multi Admin Approval policies. The beta scope-tag assign action targets direct security group membership using `groupAssignmentTarget` with `groupId`. It uses the auditor's blueprints and collector. The host independently rebuilds the plan using current tenant reads and explicit settings, checks manifest operations and write limits, requires typed confirmation and separate RBAC write consent, and verifies the plan again before apply. Device actions and Scripts approval policies need two distinct enabled human approvers across the selected groups because requesters cannot approve their own requests. Every Roles policy group needs two enabled direct human members who are tenant-wide Intune Administrators or whose approver group is assigned an Intune role that grants Approval for Multi Admin Approval with Default scope tag access. Global Administrators and break-glass principals are protected. Existing names are skipped, and each attempted change has its own outcome. Scoped permissions, Allow unlicensed admins, and approval requests remain manual. The hardener's confirmation is deterministic. The model summarizes only counts in the run log. Only scripts with an explicit bundled host policy can submit a write plan.
+
+The hardener manifest defaults to planning the unassigned Server Operations (No Wipe) role only. The runtime keeps saved empty settings when it overlays saved settings on manifest defaults. The hardener treats a blank `steps` value as its default step.
+
+Agent settings may declare labeled `options` or a directory `picker` for Entra groups, Entra users, or Intune scope tags. Multiple selections remain comma-separated strings. Fields may declare `showWhen` or `requiredWhen` to match one or more values of another setting. A hidden field retains its saved value. Directory results stay local to the settings surface, with reads limited to permissions already declared by the agent and consented in the active organization.
+
+Verified host agents can register a read-only settings check. Configure runs it on Save, and the run review runs it automatically before Start. A settings refusal points to the relevant field. Saving remains available with a visible warning when tenant reads cannot complete. Suggestions require an explicit selection. The hardener defaults approval policies to Windows 10 and later, including previously saved blank platforms. Write agents use **Prepare changes** as the primary action and **Dry run** as the secondary action. The write confirmation rules still govern every applied plan.
+
+**Intune RBAC hardener undo.** Live applies record each created object's Graph ID, kind (`role`, `assignment`, `scopeTag`, `scopeTagAssignment`, or `approvalPolicy`), `displayName`, and created properties in the run result. Older runs without IDs cannot be undone and direct admins to **Tenant administration** in Intune for manual removal.
+**Undo changes** opens the standard run review before starting a new hardener run in the original organization. The host supplies `undoRunId`, which is unavailable in Configure. The run rereads objects from Microsoft Graph and plans DELETE actions in reverse dependency order, starting with approval policies, then role assignments, then custom roles. Scope tags and their auto-assignments are left in place for manual review because profiles, apps, and scripts can use them.
+It lists why each missing, changed, or in-use object was skipped and pauses for destructive review with `DELETE N RBAC OBJECTS`. The host revalidates the plan before any deletion.
+If a removal returns HTTP 202 Accepted or an approval request, the run records **Pending approval in Intune**. If the object is already gone when the removal runs, the outcome is **Already removed**. Undo stops before confirmation when no objects qualify for removal.
 
 macOS notification caveat: Electron 42 uses Apple's `UNNotification` framework. Native notifications require a code-signed app bundle on macOS; unsigned `electron .` dev runs can fail to deliver notifications even when `launchd` successfully runs the scheduler. The app must listen for native notification `failed` events so this is visible during development. Production verification must be done from the signed/notarized DMG.
 
@@ -2890,19 +4221,25 @@ Removed from navigation:
 
 A fresh install offered three ways forward: sign in to Microsoft, use sample data, or skip into an app that could not answer anything. Since the Marketplace, Chat can answer from public reference servers that need no sign-in, and Microsoft 365 is one service among several an admin runs (SPEC §1 already calls the product service-agnostic). The first run follows that.
 
-- **First launch (built 2026-11-09, scope change from the maintainer the same day).** No welcome screen and no setup dialog that opens on its own. A fresh install (the state file did not exist at launch, recorded as `firstRunScan: "pending"`) first shows one full-window model scan, before anything else and once: every provider check runs in parallel in the main process (`electron/model-scan.ts`, built on the existing provider checks) with a 2.5 second timeout each, and each result streams to the window over IPC as it resolves: found with detail, not found, or could not check with Retry (10 second timeout on retry), never a gap. Checks are Ollama (installed from local files, running on its loopback port, models, OpenAdmin 8B pulled), LM Studio (installed, server, loaded models; ready only with a loaded model), Apple Intelligence on macOS, Claude Code and Codex (installed, signed in), GitHub Copilot CLI (installed only: its full probe starts an RPC server and lists models from GitHub, so the scan reads `copilot --version` and the sign-in is checked when the admin selects it), Gemini CLI (installed; it shows "sign-in not confirmed" until a Test, because its sign-in is only known after a request) and Azure OpenAI (saved configuration). What runs is pinned by a test: `--version` for every CLI, plus `claude auth status --text` and `codex login status`. Those status commands may check the sign-in with the vendor, and the screen says so; no prompt and no model call is ever sent. An Ollama or LM Studio endpoint off the device is not contacted ("Endpoint outside this device"). The 2.5 second timeout covers a whole check and aborts it, which stops its requests and kills its CLI process with everything a wrapper script started: its own process group on macOS and Linux, also after the wrapper exited; on Windows `taskkill /T` ends the tree while the wrapper runs, but a child left behind by a wrapper that already exited is not reached (a Job Object would close that; not used yet). A check that fails (an HTTP error, unreadable model capabilities, a CLI that errors) is could not check, not a negative result. One scan runs at a time: a second request shares the running one, and progress carries a scan id so the window ignores an older run. While the scan is pending, app state loads without provider detection, so the first screen never waits for, or contacts, anything outside the bounded scan, and no provider test prompt is sent. Leaving the scan (Continue, Open chat) runs no discovery: from the moment any scan, Retry or Start is asked for, Scan again in a completed profile included, provider listing serves the scan results for the rest of the session (a read that overlaps the scan detects nothing; a check that timed out or was refused is served as could not check with its reason), a provider is checked in full only when the admin selects or tests it or saves its settings (a Gemini Test checks Gemini again afterwards, because its sign-in is only known from a request), and Refresh providers in Settings checks all of them again (round 3 review, 2026-11-09). A failed check (an HTTP failure, a failed Apple helper, Azure settings that cannot be read) is could not check with its reason for every provider. Retry gives the HTTP checks its longer budget. A local server stopped after an earlier check reads as not running: a reused keep-alive socket that was closed is retried once on a new connection. The outcome names the model Chat will use: the saved model when it is installed, otherwise the provider default, and OpenAdmin 8B only when no model was chosen. The closing line lists what ran and names a refused off-device endpoint as not contacted. The scan is one orchestrated sequence of about two and a half seconds (redesigned 2026-11-09): this device in the centre and each tool a node on an orbit; rings radiate and a sweep turns while checks run; nodes resolve one by one, found ones draw a link to the device (green when prompts stay local, amber when they would leave it) and not-found ones recede; at the settle the result rises in as one choice of what answers in Chat (design round below). Escape, Skip scan or a click settles at once; reduced motion shows the settled state; the check list beside it is the screen reader source and announces each result. Ollama or LM Studio installed but not running gets Start (the Ollama app on macOS or `ollama serve`, or `lms server start`, detached, only for an endpoint on this device), which waits up to 12 seconds and then runs a fresh scan (Start runs in the scan queue, so it never returns a scan from before the runtime answered, and a second window's Start finds the runtime up and spawns nothing); it spawns through the shared CLI launcher (no console window on Windows, `.exe` before a `.cmd` launcher), and a failure names the command to run by hand, or, when LM Studio is installed without its `lms` command, says to start the server in LM Studio. The outcome follows the provider rules: a ready local provider is selected for an admin who never chose one, preferring OpenAdmin 8B when it is pulled and no model was chosen; when the admin chose another provider, a ready local model is only offered ("ready on this device, not selected") and nothing local is promised until they switch; Retry returns the whole scan, so a check that now succeeds changes the result; a signed-in hosted tool is offered with its residency line and needs one click; with nothing found the screen offers OpenAdmin 8B (the provider setup until the model explorer, #102, ships), all providers and Scan again. Settings, Providers has Scan again. After the scan the admin goes to Connect Microsoft 365 (below), then lands in Chat, where an inline model choice stays for anyone who continued without a model. That choice shows a provider whose check failed the way the scan does, local or hosted (a hosted CLI whose status request failed included): the state Could not check next to its reason and Retry, which checks only that provider again, the check selecting it runs but local only for Ollama, LM Studio and Lemonade while the scan's results are served, and keeps the other providers' results (Retry and Scan again in Chat never refresh every provider, so an endpoint outside this device that the scan did not contact is refused rather than contacted, and one set outside this device since is served as not contacted; Refresh providers in Settings still checks everything in full; a local model that is ready after a Retry follows the provider rules, so it is selected with the notice for an admin who never chose one; a failed Gemini request clears only after a Test, which the row says), writes a failed check under the row and announces the outcome, also when the provider is no longer offered; the row cannot be chosen until a check succeeds. An endpoint outside this device that the scan did not contact is served as off the device and not contacted, and Chat shows it as Not checked with its reason and no Retry, because Retry would contact it (added 2026-11-18, PR #204). A signed-in tool that a finished check rules out, such as a GitHub Copilot model set by IT that the account cannot use, shows as Unavailable with that reason and no Retry, never as Signed in, because the send path refuses it (PR #204 review round 9). Design reference: mockup 32, section B.
-- **Design and enterprise round (decided by the maintainer, 2026-11-09; mockup 32 revision 2, sections A to E and L).** The scan runs as one 2.4 second sequence (device tile springs in, two rings, a conic sweep, nodes enter staggered and pop on resolve; reduced motion renders the end state) with a check list of one 32 px line per check and no buttons or technical targets while it runs. The result is one radio group of found options, local runtimes first and the first one that can answer or be started preselected; a hosted tool is never preselected and always says where prompts go; with only hosted tools found nothing is preselected and the button reads "Choose a model". One primary button follows the choice ("Open Chat", "Start Ollama and open Chat", "Use Claude Code", "Get OpenAdmin 8B" when Ollama has no model, whose row says "No model yet"), with a 12 px note under it; a failed start writes its reason under its row. The choice is mirrored in the orbit, and a found node selects its row. Continue without a model is a quiet link; the targets, commands and ledger sit in a "What ran" disclosure next to Scan again. Chat's model choice uses the same choice list (in Chat the start button reads "Start Ollama"). Settings, Providers and the scan read one installed answer for Ollama and LM Studio (`ProviderSummary.installed`, from local files), so both say "Installed, not running". The empty Chat states the destination once, in a 12 px line under the composer ("Prompts leave this device through Claude Code; location set by your account. Nothing is connected, so no tenant data is sent."; with a tenant "Prompts and tenant data leave this device through ..."), drops the "Answering with" line, and shows starters as two columns of plain rows ("Works now" and "Needs Intune" with a dashed service mark) and references as a divided list of two with a Marketplace link. The hosted send confirmation is inline above the composer: "Send this question through Claude Code?" (for a hosted API such as Azure OpenAI, "Send this question to Azure OpenAI?"), one sentence, Goes to (amber, with the location detail under it), What is sent, Stays here, a checkbox that names the model, "Send through Claude Code", Cancel and "Use a model on this device"; focus starts on the send button, Escape cancels and returns to the composer. The not-connected card leads with the dashed service mark, folds its permissions into "N read-only Microsoft Graph permissions", and orders its actions Connect, own registration, Ask an admin. Hosted data locations (second decision, 2026-11-09, replacing "Anthropic API · US" and "OpenAI API · US", which were wrong: Anthropic API inference defaults to global unless the workspace restricts it to the US, Azure OpenAI depends on the deployment type, and a CLI decides its own channel). `providerDataLocation` is the one source, with a short label for the scan rows, the status strip and the composer, and `providerDataLocationDetail` for tooltips, the hosted send confirmation and What ran: Claude Code "Claude Code · location set by your account" (detail: it sends prompts to Anthropic, or to Amazon Bedrock or Google Vertex if its settings select them; on Anthropic's API inference can run in any region by default, data at rest stays in the US, and a workspace can restrict inference to the US); Codex "Codex · location set by your account" (detail: OpenAI or the endpoint its configuration selects; processing follows the workspace's data residency setting); Azure OpenAI "Azure OpenAI · location set by your deployment type" (detail: Global in any Azure region, Data Zone within the US, EU or Asia Pacific, Standard within the resource's geography); "GitHub Copilot CLI · location not stated" and "Gemini CLI · location not stated" with no detail (labels name the tool, not the vendor API). For a CLI (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI) the sentence names the way prompts leave ("Prompts leave this device through Claude Code; location set by your account"); for an API it names the place ("Prompts go to Azure OpenAI · location set by your deployment type"). Nova voice says its audio and prompts go to OpenAI and that processing follows the OpenAI workspace's data residency. PR #174 uses the same values. Since PR #174 merged, the scan and Connect Microsoft 365 use its `DeviceTile` and motion tokens, the active scope says organization ("No organization", "No organization is active, so no tenant data is sent"), the no-scope hosted acknowledgement is bound to no organization, provider names follow the scan (Claude Code, Codex, Apple Intelligence, GitHub Copilot CLI, Gemini CLI), and provider and model changes from the scan, Chat's model choice and Settings are recorded by #174's configuration audit (every state write is diffed, so these flows need no event code of their own).
+- **First launch (built 2026-11-09, scope change from the maintainer the same day).** No welcome screen and no setup dialog that opens on its own. A fresh install (the state file did not exist at launch, recorded as `firstRunScan: "pending"`) first shows one full-window model scan, before anything else and once: every provider check runs in parallel in the main process (`electron/model-scan.ts`, built on the existing provider checks) with a 2.5 second timeout each, and each result streams to the window over IPC as it resolves: found with detail, not found, or could not check with Retry (10 second timeout on retry), never a gap. Checks are Ollama (installed from local files, running on its loopback port, models, OpenAdmin 8B pulled), LM Studio (installed, server, loaded models; ready only with a loaded model), Apple Intelligence on macOS, Claude Code and Codex (installed, signed in), GitHub Copilot CLI (installed only: its full probe starts an RPC server and lists models from GitHub, so the scan reads `copilot --version` and the sign-in is checked when the admin selects it), Gemini CLI (installed; it shows "sign-in not confirmed" until a Test, because its sign-in is only known after a request) and Azure OpenAI (saved configuration). What runs is pinned by a test: `--version` for every CLI, plus `claude auth status --text` and `codex login status`. Those status commands may check the sign-in with the vendor, and the screen says so; no prompt and no model call is ever sent. An Ollama or LM Studio endpoint off the device is not contacted ("Endpoint outside this device"). The 2.5 second timeout covers a whole check and aborts it, which stops its requests and kills its CLI process with everything a wrapper script started: its own process group on macOS and Linux, also after the wrapper exited; on Windows `taskkill /T` ends the tree while the wrapper runs, but a child left behind by a wrapper that already exited is not reached (a Job Object would close that; not used yet). A check that fails (an HTTP error, unreadable model capabilities, a CLI that errors) is could not check, not a negative result. One scan runs at a time: a second request shares the running one, and progress carries a scan id so the window ignores an older run. While the scan is pending, app state loads without provider detection, so the first screen never waits for, or contacts, anything outside the bounded scan, and no provider test prompt is sent. Leaving the scan (Continue, Open chat) runs no discovery: from the moment any scan, Retry or Start is asked for, Scan again in a completed profile included, provider listing serves the scan results for the rest of the session (a read that overlaps the scan detects nothing; a check that timed out or was refused is served as could not check with its reason), a provider is checked in full only when the admin selects or tests it or saves its settings (a Gemini Test checks Gemini again afterwards, because its sign-in is only known from a request), and Refresh providers in Settings checks all of them again (round 3 review, 2026-11-09). A failed check (an HTTP failure, a failed Apple helper, Azure settings that cannot be read) is could not check with its reason for every provider. Retry gives the HTTP checks its longer budget. A local server stopped after an earlier check reads as not running: a reused keep-alive socket that was closed is retried once on a new connection. The outcome names the model Chat will use: the saved model when it is installed, otherwise the provider default, and OpenAdmin 8B only when no model was chosen. The closing line lists what ran and names a refused off-device endpoint as not contacted. The scan is one orchestrated sequence of about two and a half seconds (redesigned 2026-11-09): this device in the centre and each tool a node on an orbit; rings radiate and a sweep turns while checks run; nodes resolve one by one, found ones draw a link to the device (green when prompts stay local, amber when they would leave it) and not-found ones recede; at the settle the result rises in as one choice of what answers in Chat (design round below). Escape, Skip scan or a click settles at once; reduced motion shows the settled state; the check list beside it is the screen reader source and announces each result. Ollama or LM Studio installed but not running gets Start (the Ollama app on macOS or `ollama serve`, or `lms server start`, detached, only for an endpoint on this device), which waits up to 12 seconds and then runs a fresh scan (Start runs in the scan queue, so it never returns a scan from before the runtime answered, and a second window's Start finds the runtime up and spawns nothing); it spawns through the shared CLI launcher (no console window on Windows, `.exe` before a `.cmd` launcher), and a failure names the command to run by hand, or, when LM Studio is installed without its `lms` command, says to start the server in LM Studio. The outcome follows the provider rules: a ready local provider is selected for an admin who never chose one, preferring OpenAdmin 8B when it is pulled and no model was chosen; when the admin chose another provider, a ready local model is only offered ("ready on this device, not selected") and nothing local is promised until they switch; Retry returns the whole scan, so a check that now succeeds changes the result; a signed-in hosted tool is offered with its residency line and needs one click if its model is usable. When the scan already knows the signed-in tool cannot use the IT-locked model, its choice says Unavailable with the policy reason and no Retry. When the first-run scan finds no usable model, the model step shows Ollama and LM Studio setup instructions using their existing download links. The Ollama instructions include the command to get OpenAdmin 8B, and the LM Studio instructions explain how to load a model and start its local server. Check again reruns the scan in place, and Continue without a model moves to the Microsoft 365 step. Opening the scan from Settings offers the provider settings shortcut when nothing is found. Settings, Providers has Scan again. After the scan the admin goes to Connect Microsoft 365 (below), then lands in Chat, where an inline model choice stays for anyone who continued without a model. That choice shows a provider whose check failed the way the scan does, local or hosted (a hosted CLI whose status request failed included): the state Could not check next to its reason and Retry, which checks only that provider again, the check selecting it runs but local only for Ollama, LM Studio and Lemonade while the scan's results are served, and keeps the other providers' results (Retry and Scan again in Chat never refresh every provider, so an endpoint outside this device that the scan did not contact is refused rather than contacted, and one set outside this device since is served as not contacted; Refresh providers in Settings still checks everything in full; a local model that is ready after a Retry follows the provider rules, so it is selected with the notice for an admin who never chose one; a failed Gemini request clears only after a Test, which the row says), writes a failed check under the row and announces the outcome, also when the provider is no longer offered. If a Retry, Scan again, Start or Use makes the active model ready and closes the choice, Chat announces readiness and focuses the composer, unless the admin already moved focus elsewhere. The row cannot be chosen until a check succeeds. An endpoint outside this device that the scan did not contact is served as off the device and not contacted, and Chat shows it as Not checked with its reason and no Retry, because Retry would contact it (added 2026-11-18, PR #204). A signed-in tool that a finished check rules out, such as a GitHub Copilot model set by IT that the account cannot use, shows as Unavailable with that reason and no Retry, never as Signed in, because the send path refuses it (PR #204 review round 9). Design reference: mockup 32, section B.
+- Ollama, LM Studio and Lemonade model checks name the endpoint and give recovery for a refused connection, blocked port, DNS failure, unreachable network, interrupted connection, TLS failure, proxy failure, timeout or unreadable model list. A refusal on this device can show the runtime as not running. Other failures show Could not check with Retry in the model choice. For a blocked port, the message names the port and the runtime’s default. It names an environment override only when that override supplied the address. An unreadable model list includes the HTTP status.
+- In both the first-run scan and Chat's model choice, an installed hosted CLI confirmed to be signed out stays visible and cannot be selected. The row shows terminal sign-in instructions, offers Copy sign-in command when a command is known, and checks again in place where a recheck can verify sign-in. Gemini CLI directs the admin to Test in Settings, Providers, after terminal sign-in. Copy feedback appears below the actions. If copying fails, the command stays selectable.
+
+- **Design and enterprise round (decided by the maintainer, 2026-11-09; mockup 32 revision 2, sections A to E and L).** The scan runs as one 2.4 second sequence (device tile springs in, two rings, a conic sweep, nodes enter staggered and pop on resolve; reduced motion renders the end state) with a check list of one 32 px line per check and no buttons or technical targets while it runs. The result is one radio group of found options, local runtimes first and the first one that can answer or be started preselected; a hosted tool is never preselected and always says where prompts go; with only hosted tools found nothing is preselected and the button reads "Choose a model". One primary button follows the choice ("Open Chat", "Start Ollama and open Chat", "Use Claude Code", "Get OpenAdmin 8B" when Ollama has no model, whose row says "No model yet"), with a 12 px note under it; a failed start writes its reason under its row. The choice is mirrored in the orbit, and a found node selects its row. Continue without a model is a quiet link. The targets, commands and ledger sit in a "What ran" disclosure. On first run, Start stays primary for an installed, stopped runtime. A running Ollama or LM Studio without a model shows device recommendations and downloads in place. Setup choices without a local runtime show installation instructions. Both setup panels provide Check again in place of the Scan again link. Chat's model choice uses the same choice list (in Chat the start button reads "Start Ollama"). Settings, Providers and the scan read one installed answer for Ollama and LM Studio (`ProviderSummary.installed`, from local files), so both say "Installed, not running". The empty Chat states the destination once, in a 12 px line under the composer ("Prompts leave this device through Claude Code; location set by your account. Nothing is connected, so no tenant data is sent."; with a tenant "Prompts and tenant data leave this device through ..."), drops the "Answering with" line, and shows starters as two columns of plain rows ("Works now" and "Needs Intune" with a dashed service mark) and references as a divided list of two with a Marketplace link. The hosted send confirmation is inline above the composer: "Send this question through Claude Code?" (for a hosted API such as Azure OpenAI, "Send this question to Azure OpenAI?"), one sentence, Goes to (amber, with the location detail under it), What is sent, Stays here, a checkbox that names the model, "Send through Claude Code", Cancel and "Use a model on this device"; focus starts on the send button, Escape cancels and returns to the composer. The not-connected card leads with the dashed service mark, folds its permissions into "N read-only Microsoft Graph permissions", and orders its actions Connect, own registration, Ask an admin. Hosted data locations (second decision, 2026-11-09, replacing "Anthropic API · US" and "OpenAI API · US", which were wrong: Anthropic API inference defaults to global unless the workspace restricts it to the US, Azure OpenAI depends on the deployment type, and a CLI decides its own channel). `providerDataLocation` is the one source, with a short label for the scan rows, the status strip and the composer, and `providerDataLocationDetail` for tooltips, the hosted send confirmation and What ran: Claude Code "Claude Code · location set by your account" (detail: it sends prompts to Anthropic, or to Amazon Bedrock or Google Vertex if its settings select them; on Anthropic's API inference can run in any region by default, data at rest stays in the US, and a workspace can restrict inference to the US); Codex "Codex · location set by your account" (detail: OpenAI or the endpoint its configuration selects; processing follows the workspace's data residency setting); Azure OpenAI "Azure OpenAI · location set by your deployment type" (detail: Global in any Azure region, Data Zone within the US, EU or Asia Pacific, Standard within the resource's geography); "GitHub Copilot CLI · location not stated" and "Gemini CLI · location not stated" with no detail (labels name the tool, not the vendor API). For a CLI (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI) the sentence names the way prompts leave ("Prompts leave this device through Claude Code; location set by your account"); for an API it names the place ("Prompts go to Azure OpenAI · location set by your deployment type"). Nova voice says its audio and prompts go to OpenAI and that processing follows the OpenAI workspace's data residency. PR #174 uses the same values. Since PR #174 merged, the scan and Connect Microsoft 365 use its `DeviceTile` and motion tokens, the active scope says organization ("No organization", "No organization is active, so no tenant data is sent"), the no-scope hosted acknowledgement is bound to no organization, provider names follow the scan (Claude Code, Codex, Apple Intelligence, GitHub Copilot CLI, Gemini CLI), and provider and model changes from the scan, Chat's model choice and Settings are recorded by #174's configuration audit (every state write is diffed, so these flows need no event code of their own).
 - **Provider and service logos (maintainer decision, 2026-11-09, superseding the guideline-based limits of the same day).** Every provider and every Microsoft 365 service shows its real logo, taken unmodified from the vendor's official brand, press or icon files, with the vendor's light and dark variants where it publishes both; the maintainer accepts that a vendor may ask for removal. One `ProviderLogo` shows a provider in the scan orbit, the choice list (scan result and Chat) and Settings, Providers: Ollama, LM Studio, GitHub Copilot CLI and the OpenAI Blossom for Codex switch light and dark variants; the Claude spark, the Gemini mark (Google publishes it as PNG only), the Azure OpenAI service icon and Apple's Apple Intelligence icon (from developer.apple.com, which offers no separate download) are single files on both appearances. A file whose artwork carries its own clear space (the Blossom fills about half its canvas) is rendered larger so marks read at one optical size; no file is cropped. `ServiceMark` and `ServiceLogo` show Microsoft's Intune, Entra ID and Defender icons on the not-connected card, the Chat starters, the Connect Microsoft 365 step (rows, result and stage); a service that is not connected keeps its dashed tile with the icon unchanged inside. Microsoft publishes no Defender XDR icon in its downloads, so Defender shows the Defender for Cloud icon until one exists. Intune shows the icon Microsoft introduced in 2025 (maintainer request, 2026-11-10): Microsoft's Azure icon archive still holds the earlier design, so the file is the 256 px frame of the icon the Intune admin center serves at intune.microsoft.com, copied byte for byte. The neutral two-letter mark remains only for a provider or service OpenAdminOS does not know. A not-found node fades through its ring, surface and name, never by dimming a logo. Settings, About, the README License section and both NOTICE files carry: "Product names and logos are trademarks or registered trademarks of their respective owners. OpenAdminOS is not affiliated with, endorsed by, or sponsored by any of them." Owners, source URLs and retrieval dates are in `apps/desktop/src/assets/provider-logos/NOTICE.md` and `apps/desktop/src/assets/service-logos/NOTICE.md`, with how to request removal; the logos are not covered by the MIT license. The same logos are on PR #174's surfaces: the Connections reach map and service rows (`ProviderMark` for the model and voice rows), the organization switcher's services line, Agents need chips and the run review (provider logo by the model, service marks by Reads).
 - **Reference and connector logos, and the reach map layout (2026-11-10, extends the logo decision above).** Every public reference host and every result connector shows its real logo in place of the two-letter mark: on the Connections reach map, the Public references rows, the suggested references in the empty Chat, and each connector's row and card under Results go to (the rows since 2026-11-10; a connector OpenAdminOS has no logo for shows two letters there too). `ReferenceMark` picks the file from the host or the connector name; a listing that names its own logo (the Splashtop references, 2026-11-10) is drawn by `ListingMark` from the listing and falls back to `ReferenceMark` otherwise. A host shows the icon of whoever runs its domain (microsoft.com, kqlsearch.com, intuneautomation.com, windowsforum.com, endoflife.ai) only when it is that domain or one of its subdomains, so a lookalike domain keeps its letters (a trailing dot on a fully qualified host is ignored); a host or connector OpenAdminOS does not know keeps its two letters. Result connectors (Microsoft Teams, Outlook, Slack, Discord, Signal, WhatsApp) use the owner's logo download where one exists (Slack, Discord, Signal, WhatsApp); Microsoft publishes no download of the current Teams and Outlook icons, so those are the icons in each product's web app manifest. Reference hosts publish no logo download, so each shows the icon its owner serves on its own site. Signal switches to its white file on dark surfaces; KQL Search and Splashtop keep a white tile in both themes. Known deviations, accepted under the decision above and confirmed by the maintainer on 2026-11-10: Signal asks for a 26 px minimum and the tiles show it at 13 to 20 px, Microsoft's trademark guidelines ask for a licence for product icons, and Meta offers the WhatsApp logo pack under its brand guidelines. The KQL Search icon stays at 48 px, the largest file its site serves. The redrawn connector icons from the Iconify set are removed. Reach map layout: the wide map is one centred block (services, a 128 px tile column, a column of at most 440 px for what leaves, 76 px gaps); the services sit next to the tile with names and states in columns; the model name follows its destination instead of sitting at the far edge; each line meets its row at the row's mark, runs level from the tile until it is past the caption under the tile and bends 35 percent of the way from the row, so no line crosses the caption however many rows there are; with many rows the fan tightens so the line ends stay on the tile edge. The stacked layout below 760 px is unchanged. Sources and owners are in `apps/desktop/src/assets/service-logos/NOTICE.md`.
 - **Proxy and offline failures (enterprise, 2026-11-09).** A network failure on Microsoft sign-in, the Marketplace index, install and update checks, the local index model download and the scan's Start names the host that could not be reached and why (name not resolved, refused, timed out, closed, unreachable, an untrusted certificate that a proxy inspecting HTTPS can cause, proxy credentials), whether a proxy was in the path and the one step that fixes it (`electron/network-failure.ts`). OpenAdminOS's own requests connect directly; the device's system proxy, read through Electron, is named so an admin behind one knows the request did not use it. Ollama downloads models itself and uses the proxy in its own environment (`HTTPS_PROXY`). A runtime on this device is reached over loopback, with no proxy. The local index model download is no longer silent: its failure shows in Settings, Privacy until a download succeeds.
 - **Chat without an organization (built 2026-11-09 as "no tenant").** Chat sends with a model and no organization. Docs questions are answered from the model, the local docs index and enabled public references. A tenant or mixed question gets the not-connected card instead of a setup dialog: the service and part it needs, the exact read permissions including the sign-in scopes, a Connect action named for the service (the connect dialog with that service and part preselected, app choice still open; a new exception to the no-preselection rule in §2a), Use our own app registration, and Ask an admin to approve (a message with the admin consent link; at least Cloud Application Administrator can grant delegated Graph consent). No Graph call is made, the question is kept, and after connecting the admin resumes explicitly. Empty-state starters are labeled Works now or Needs plus the service name. Service starters come from the service registry's `chatExamples`; Works now starters are a fixed list in the Chat copy until the reference catalog carries examples, and each is a request the keyword rules route as docs. Implementation notes (2026-11-09): the not-connected result is a structured `notConnected` field on the answer (reason, part ids, tenant) and the renderer builds the card from the registry; with a connected tenant missing a service the card offers Add with the existing access dialog. The admin consent link is the Microsoft identity platform admin consent endpoint (`/organizations/v2.0/adminconsent`, or the tenant ID when one is known) with the OpenAdminOS client ID and its only registered reply URL, `http://localhost` (checked with Graph on 2026-11-09). With nothing connected an explicit docs request (any request to write a query or script, also one that says "our" or "which", or one naming documentation with no tenant reference) stays docs without the model's classification, because a model tuned for tenant work labelled such requests tenant in a live check; a tenant tool call still upgrades it and meets the access block before any Graph request, and the loop prompt says that no tenant is connected. A conversation started without a tenant is bound to the first tenant it is continued in; one that belongs to a tenant, or whose answers used tenant data, cannot be continued without one.
 - **Hosted model without an organization (built 2026-11-09).** A question blocked on the device before any model call (a tenant question decided by the keyword rules without the tool loop, a write request, a named agent) sends nothing and needs no confirmation; the renderer asks the host through a preview. A remembered no-organization decision is kept per provider and model, and the remember label names both. The acknowledgement carries the model the admin saw: the host refuses a no-organization acknowledgement for another model, and a tenant-bound one that names another model (round 2 review, 2026-11-09). The first hosted send with no organization pauses for confirmation like today's tenant-bound one. It names the provider, model and region, says that the question, the conversation and reference results leave the device, and that no tenant data is included. The acknowledgement is bound to "no organization" and the provider, and the host never accepts it for a send that includes tenant context; the first send in an organization asks again with today's tenant-bound confirmation.
-- **Public references (built 2026-11-09).** The status strip names a hosted provider with who sets where it processes prompts ("Hosted · Claude Code · location set by your account", see the design round above); Copilot and Gemini say "location not stated". The same label appears in the with-tenant strip, boundary and send confirmation, and a provider without a known entry says "location not stated". With a local model and no reference the strip adds "nothing leaves this device". The no-sign-in MCP servers are suggested on the empty Chat with the host each one sends question words to, never preinstalled, so with a local model nothing leaves the device until the admin adds one; a hosted model sends prompts to its provider from the first message, and the strip says so as today. The install review and trust copy are unchanged. References are global, not per organization, because they receive no Graph or cache data; private details an admin types into a question can still reach them, which the existing disclosure states.
-- **No sample data and Connect Microsoft 365 (maintainer decisions, 2026-11-09; they supersede parts of the 2026-11-01 pilot decision and the 2026-11-08 block).** First launch is two steps, shown as "1 Model, 2 Microsoft 365" in the header: the model scan, then Connect Microsoft 365, then Chat. There is no sample data: no entry point opens pilot mode (the scan link, Chat's model choice, the tenant switcher and Settings, Tenants no longer offer it), and pilot mode is removed entirely, with a one-time upgrade step (see the pilot mode block below, removed 2026-11-09). Connect Microsoft 365 uses the scan's stage: this device in the centre, Intune, Entra and Defender on the orbit, dashed until connected; a selected service gets a dashed link, a connected one turns solid and its link draws in. The admin picks services (none preselected; the checkboxes are the accessible source, a node also toggles) and sees the read-only Microsoft Graph permissions for the picked services, a permission two services share listed once, plus the four sign-in scopes when no tenant is connected. Sign in with Microsoft opens the existing connect dialog with the picked parts preselected and the app choice open; Use our own app registration opens it with the own registration chosen; Ask an admin to approve copies the consent request message with the admin consent link, and shows it to copy by hand when the clipboard refuses. Not now is a quiet link to Chat, where the not-connected card stays for tenant questions. The dialog closes after a successful connect from the step (`SetupOpenOptions.onConnected`), and the step shows the organization name, each connected service with its granted parts (a service granted only through shared scopes reads "partly"), the signed-in account and the enterprise application line, then Open Chat; Chat's starters then come from the connected services' examples, one "Ask about Intune" line per service. Proxy and offline failures on sign-in show the designed network message in the dialog and the step stays. The step is skipped when a tenant is already connected; it reopens from Connections (Connect Microsoft 365 with no organization, Set up Microsoft 365 in the page header with one) without the step indicator. Opened again with a tenant, it never starts a new sign-in: it adds the missing parts of the picked services to that tenant with its own account and app registration (Add access for the shared app, the extend script and Check again for an own registration, through the same dialog as Settings), lists only those parts' scopes, and builds Ask an admin to approve for that tenant and that client ID. A partly connected service (Entra after an Intune-only connect, through shared scopes) reads "Partly connected" and stays selectable for its missing parts. Leaving the app during the step does not show it again: the first-run flag is completed when the scan is left, and the step stays reachable from Connections. Leaving the scan for provider setup instead (Get OpenAdmin 8B, all providers) records `firstRunMicrosoftStep: "pending"`: the step shows, with the step indicator, once the active model is ready and the admin is outside Settings, in that session or a later launch, and the flag clears when the step is left or a tenant is connected another way. Chat's model choice uses the send path's readiness (`isProviderReady`): a runtime running without a model is offered with the scan's recovery (Get OpenAdmin 8B for Ollama; "Load a model in LM Studio, then scan again" with Scan again, which checks providers again in place). The hosted send confirmation shows the model in both variants, and the tenant-bound remember line names it ("Do not ask again for Contoso IT with Codex on gpt-5").
+- **Public references (built 2026-11-09).** The status strip names a hosted provider with who sets where it processes prompts ("Hosted · Claude Code · location set by your account", see the design round above); Copilot and Gemini say "location not stated". The same label appears in the with-tenant strip, boundary and send confirmation, and a provider without a known entry says "location not stated". With a local model and no reference the strip adds "tenant data and prompts stay here" on wide windows and in its accessible name. Empty Chat suggests no-sign-in MCP servers and names the hosts that can receive question words if enabled. The app installs each reference only when the admin chooses it. A hosted model sends prompts to its provider, and the strip names the destination. The install review and trust copy are unchanged. References are global, not per organization, because they receive no Graph or cache data; private details an admin types into a question can still reach them, which the existing disclosure states.
+- **No sample data and Connect Microsoft 365 (maintainer decisions, 2026-11-09; they supersede parts of the 2026-11-01 pilot decision and the 2026-11-08 block).** First launch starts with the model scan and Connect Microsoft 365. The guided first agent and Result follow when the admin chooses to continue. There is no sample data: no entry point opens pilot mode (the scan link, Chat's model choice, the tenant switcher and Settings, Tenants no longer offer it), and pilot mode is removed entirely, with a one-time upgrade step (see the pilot mode block below, removed 2026-11-09). Connect Microsoft 365 uses the scan's stage: this device in the centre, Intune, Entra and Defender on the orbit, dashed until connected; a selected service gets a dashed link, a connected one turns solid and its link draws in. The admin picks services (none preselected; the checkboxes are the accessible source, a node also toggles) and sees the read-only Microsoft Graph permissions for the picked services, a permission two services share listed once, plus the four sign-in scopes when no tenant is connected. **Sign in with Microsoft** opens the existing connect dialog with the picked parts and the **OpenAdminOS app** preselected. This button is the only entry point that preselects the OpenAdminOS app. The separate **Use your own app registration** button beside it opens the dialog with the own registration chosen. Ask an admin to approve copies the consent request message with the admin consent link, and shows it to copy by hand when the clipboard refuses. Not now is a quiet link to Chat, where the not-connected card stays for tenant questions. The dialog closes after a successful connect from the step (`SetupOpenOptions.onConnected`), and the step shows the organization name, each connected service with its granted parts (a service granted only through shared scopes reads "partly"), the signed-in account and the enterprise application line, then Choose a first agent or Open Chat. Chat's starters then come from the connected services' examples, one "Ask about Intune" line per service. Proxy and offline failures on sign-in show the designed network message in the dialog and the step stays. The step is skipped when a tenant is already connected; it reopens from Connections (Connect Microsoft 365 with no organization, Set up Microsoft 365 in the page header with one) without the step indicator. Opened again with a tenant, it never starts a new sign-in: it adds the missing parts of the picked services to that tenant with its own account and app registration (Add access for the shared app, the extend script and Check again for an own registration, through the same dialog as Settings), lists only those parts' scopes, and builds Ask an admin to approve for that tenant and that client ID. A partly connected service (Entra after an Intune-only connect, through shared scopes) reads "Partly connected" and stays selectable for its missing parts. Finish later saves the current step. The step also stays reachable from Connections. Earlier versions could leave the scan for provider setup and record `firstRunMicrosoftStep: "pending"`. For those profiles, the step still shows once the active model is ready and the admin is outside Settings. The flag clears when the step is left or a tenant is connected another way. Chat's model choice uses the send path's readiness (`isProviderReady`): a runtime running without a model is offered with the scan's recovery (Get OpenAdmin 8B for Ollama; "Load a model in LM Studio, then scan again" with Scan again, which checks providers again in place). The hosted send confirmation shows the model in both variants, and the tenant-bound remember line names it ("Do not ask again for Contoso IT with Codex on gpt-5").
+- **Guided first run (2026-12-14).** The indicator shows Model, Microsoft 365, First agent and Result at every width, with the active organization shown throughout. Connect Microsoft 365 explains that an agent may ask for one more read permission and keeps Wrong organization and Open Chat. Not now goes to Chat and defers the first agent. The recommendation comes from the registry. Compliance overview is the default with Intune connected and User license overview with only Entra connected (§5b). A registry error offers Try again and Finish later. A report missing from the catalog is explicitly unavailable. If a saved selection is unavailable, the step selects another available report. Hosted model copy names the destination.
+  - Install and review opens the normal run review. If scopes are missing, the Permissions dialog names the agent's required scopes and lists the full Microsoft request for their service parts together. It returns to the review after consent, where the admin explicitly chooses Start run. Hosted models require a separate send confirmation. A refused start keeps the review open with recovery. The result gives the available device or user count and offers Open Chat, Schedule this agent and Sign-in failure explainer when available. Model context limits, Graph access denial and throttling have distinct recovery actions.
+  - Finish later stores the step and any selected report or run ID in the local state file. First agent, review and result checkpoints also store the organization ID. Empty Chat offers Resume first run for a checkpoint without an organization ID or one that matches the active organization. Resume reopens the step or the result without issuing another run. Continuing from a resumed Model step with No organization active opens Connect Microsoft 365, even if a tenant is already connected. Dismiss, organization removal and successful run completion clear the checkpoint. A completed result offers next actions and clears any remaining checkpoint on exit.
 - **Organization.** The shell scope becomes an organization: the company the admin manages. It holds at most one Microsoft 365 tenant and one instance per other vendor service, is created by its first connection (named after the tenant display name or vendor instance, renamable), and keeps runs, conversations, cache, drift and vendor credentials separate, as tenants do today. Schedules are different today: they belong to the installed agent and run against whichever tenant is active. With organizations, each schedule belongs to one organization and never runs against another; at migration a schedule moves to the organization of the real tenant that was active, and the schedules surface says so. When no real tenant is active at migration (no tenant, or pilot mode alongside real tenants), schedules stay paused and unassigned until the admin assigns each one to an organization; they are never assigned to the sample organization. A manual run without an organization opens the same preflight, which names the services the agent needs instead of blocking on a tenant. The sample tenant becomes a labeled sample organization and is still removed after the first real connect, as below. "No organization" is a valid, visible state.
-- **Connections page.** Its own sidebar item after Marketplace (decided 2026-11-08) at `/connections`, also opened from the organization chip. One page per organization; it replaces Settings, Tenants and Settings, Connectors, whose routes and the legacy `/connectors` redirects point here. It merges Settings, Tenants (service rows with Connected, Partial and Not connected) and Settings, Connectors (where results go). A reach map at the top shows services read into this device and everything that leaves it (words from questions to public references, run reports to result connectors under saved delivery rules, prompts and tenant data to a hosted provider with who sets its location), built from the same lists as the status strip. Planned services still appear only in the docs. Design round (2026-11-09, mockup 32 revision 2 and `docs/mockups/32-connections-first-run-spec.md`, frames F and G): the page has two tabs, the active organization's connections and "Organizations", which holds the organizations on this device and the saved app registrations; the header has no Add organization button. The reach map is one surface around `DeviceTile lg` with computed connector lines, and stacks below 760 px of content width with `DeviceTile sm` and no lines. The Microsoft 365 line has a Manage menu (Permissions, Rename organization, Disconnect). With No organization the page is an empty state with Connect Microsoft 365 above the fold, then what leaves the device now. Disconnecting first stops the organization's running agents, cache refresh and Agent Team, then lists and deletes its local data (sign-in tokens, Graph cache and change history, run history, chats and workspaces, Agent Team data, multi-tenant chats and jobs that include it, deleted whole with the other organizations' results; configuration audit entries are kept), says which app registration and admin consent stay in the tenant (the shared OpenAdminOS enterprise application, or the admin's own registration by name and client ID) with the matching revoke steps, and says when No organization will be active afterwards. Decided 2026-11-09: disconnecting always deletes the local data, after an explicit check in the dialog. Each row of the Organizations tab also offers Disconnect, and Permissions in the Manage menu shows what this organization granted. Planned connectors are no longer listed under Results go to.
+- **Connections page.** Its own sidebar item after Marketplace (decided 2026-11-08) at `/connections`, also opened from the organization chip. One page per organization; it replaces Settings, Tenants and Settings, Connectors, whose routes and the legacy `/connectors` redirects point here. It merges Settings, Tenants (service rows with Connected, Partial and Not connected) and Settings, Connectors (where results go). A reach map at the top shows services read into this device and outbound destinations for Chat and runs, built from the same lists as the status strip. It also lists app traffic, including when no organization is connected. Planned services still appear only in the docs. Design round (2026-11-09, mockup 32 revision 2 and `docs/mockups/32-connections-first-run-spec.md`, frames F and G): the page has two tabs, the active organization's connections and "Organizations", which holds the organizations on this device and the saved app registrations; the header has no Add organization button. The reach map is one surface around `DeviceTile lg` with computed connector lines, and stacks below 760 px of content width with `DeviceTile sm` and no lines. The Microsoft 365 line has a Manage menu (Permissions, Rename organization, Disconnect). With No organization the page is an empty state with Connect Microsoft 365 above the fold, then what leaves the device now. Disconnecting first stops the organization's running agents, cache refresh and Agent Team, then lists and deletes its local data (sign-in tokens, Graph cache and change history, run history, chats and workspaces, Agent Team data, multi-tenant chats and jobs that include it, deleted whole with the other organizations' results; configuration audit entries are kept), says which app registration and admin consent stay in the tenant (the shared OpenAdminOS enterprise application, or the admin's own registration by name and client ID) with the matching revoke steps, and says when No organization will be active afterwards. Decided 2026-11-09: disconnecting always deletes the local data, after an explicit check in the dialog. Each row of the Organizations tab also offers Disconnect, and Permissions in the Manage menu shows what this organization granted. Planned connectors are no longer listed under Results go to.
 - **Organization switcher (design round 2026-11-09).** A 320 px menu: the most recently used organization first, a capped list that scrolls, a filter on name and domain from six organizations, neutral two-letter avatars with the services in words, No organization as a dashed tile, then Add organization and Manage connections (Leave pilot mode instead of a way in while a sample organization from earlier is active). Rows have no Disconnect; removal lives on Connections.
-- **Agents, run review and Schedules (design round 2026-11-09, frames I, J, K).** Agent rows have no icon tile; meta reads as a sentence, needs are neutral chips with dashed ones for what is missing, and the action is the fix or Run; the usage forecast stays on the agent page. The run review shows one blocker block whose fix is the only filled button and the facts as a hairline definition list (organization, reads, model with where prompts go, permissions, changes). Schedules lead with the background runs warning and Turn on, then the one-time move note as plain text, and each row says how often, its organization, the next run and where results can go.
+- **Agents, run review and Schedules (design round 2026-11-09, frames I, J, K).** Agent rows have no icon tile; meta reads as a sentence, needs are neutral chips with dashed ones for what is missing, and the action is the fix or Run; the usage forecast stays on the agent page. The run review shows one blocker block whose fix is the only filled button and the facts as a hairline definition list (organization, reads, model with where prompts go, permissions, changes). Use the access fix to review all missing service parts in one dialog, with the required parts selected. Schedules lead with the background runs warning and Turn on, then the one-time move note as plain text, and each row says how often, its organization, the next run and where results can go.
 - **Agents.** Each agent shows the services it reads. The action names what is missing (Connect Defender, Add sign-in logs). An agent that calls no service API at all (no Graph or vendor scopes, not even the sign-in scopes, so `services: []` alone is not enough) runs without an organization and is labeled so.
 - **Hard constraint 3** becomes: no agent reads or writes a service unless that service is connected in the active organization; the active organization, or "No organization", is shown at all times; if its context is ambiguous or expired, agents that need it cannot start. `CLAUDE.md` and `AGENTS.md` change with the implementation.
 - **Services outside Microsoft.** Jamf Pro is the first: an API client ID and secret exchanged for a short-lived access token with OAuth client credentials at the Jamf Pro token endpoint; the secret is stored in the OS keychain like the API key method of the vendor MCP authentication design in `tasks/todo.md` (2026-11-03), the token stays in memory, and both are sent only to the declared Jamf host, read privileges only, and each part on only when a check proves its privileges. Google Workspace (#129) follows the same pattern with the admin's own OAuth sign-in.
@@ -2911,6 +4248,12 @@ A fresh install offered three ways forward: sign in to Microsoft, use sample dat
 - **Where reports may go (2026-11-09, review round 4).** One function decides whether a saved delivery rule sends a report, and the host uses it before sending while the reach map, Results go to and the run review use it to list destinations. Only the host's own refusals count as nothing sent: the rule is off, Teams or Outlook for a run with no organization, or no destination set (no channel, recipient, or Teams team and channel on the rule, and none saved as the default; updated in Muse round 5 for Teams and Outlook defaults). Two cases always count as may send: Discord, whose webhook is a secret the renderer cannot see, and declared connector steps, which can set their target at run time. A connector's health status is never one of them, because the host sends with saved credentials whatever the last test said, so the copy says reports can go there.
 - **Where a hosted provider sends prompts (decided 2026-11-09, revised in the design round review).** The app cannot see the account, workspace or deployment settings that decide where prompts are processed, and the CLI decides the channel (Claude Code can use Amazon Bedrock or Google Vertex, Codex a configured endpoint). So one function, `providerDataLocation` in `apps/desktop/src/copy/trust.ts`, gives a short label that says who sets the location, and `providerDataLocationDetail` gives the vendor's documented default: "Claude Code · location set by your account" (Anthropic, or Bedrock or Vertex if its settings select them; on Anthropic's API inference can run in any region by default and data at rest stays in the US, and a workspace can restrict inference to the US), "Codex · location set by your account" (OpenAI or the configured endpoint; processing follows the workspace's data residency setting), "Azure OpenAI · location set by your deployment type" (Global any Azure region, Data Zone within the US, EU or Asia Pacific, Standard within the resource's geography), and "GitHub Copilot CLI · location not stated" and "Gemini CLI · location not stated" with no detail; an unknown provider reads "<name> · location not stated". `promptsGoTo` gives the sentence: the four CLIs read "Prompts leave this device through <CLI>; <who sets it>", and only Azure OpenAI reads "Prompts go to <label>". The status strip and composer use the label; tooltips, the reach map, the run review and the hosted confirmation also show the detail. No surface names a fixed region. PR #175 adopts the same values.
 - **Service-free runs (built 2026-11-09).** `agentCallsNoServiceApi` is true only for a read agent with no scopes at all, no services, no connectors and no Graph operations. Only such an agent starts with no organization: manually, never from a schedule, Agent Team or a retry, with no tenant session and a Graph client that refuses every call. Teams and Outlook delivery of its report is skipped with a logged reason, because they post with an organization's sign-in.
+
+**Guided first run decisions (maintainer, 2026-12-14)**
+
+- Only **Sign in with Microsoft** on Connect Microsoft 365 opens the connect dialog with the **OpenAdminOS app** preselected. **Use your own app registration** remains a separate button beside it and preselects the own registration. Generic connect entry points leave neither app preselected. Service-part preselection rules are unchanged.
+- **Prepare changes** is the primary action for write agents. It plans and pauses at the diff confirmation. Apply requires confirmation and, for destructive changes, the typed phrase. **Dry run** is secondary because running it first adds a second planning pass.
+- The guided first agent is **Compliance overview** when Intune is connected or **User license overview** when only Entra is connected. These reports require no extra consent, run well on small local models and finish quickly. The result screen offers an investigator next (see §5b).
 
 
 Chat is the first-run surface, and the full shell remains browsable without a tenant. A fresh install opens `/chat`; `/onboarding` is a compatibility redirect to `/chat`.
@@ -2924,7 +4267,7 @@ Chat is the first-run surface, and the full shell remains browsable without a te
 
 **First launch.** Superseded 2026-11-09 by the model scan in the 2026-11-08 block above; the full-window welcome with Start in pilot mode and Connect your tenant is removed. Pilot mode has no entry point since 2026-11-09 (no sample data, above), and the own-registration choice is a card inside the connect dialog.
 
-**App registration choice (decided 2026-11-03).** Connecting with an own Entra app registration is an equal choice inside the connect step, not a link or a disclosure. Every connect entry point (first-run welcome, tenant switcher, Settings, Tenants, the pilot banner, pilot agent and production-only pages, and every `requireTenant` gate) opens the same dialog, which starts with two option cards: **OpenAdminOS app** and **Your own app registration**. Neither is preselected, and Approve stays disabled with a visible reason until the admin chooses (and, for an own registration, enters a valid client ID). Only entry points that already express intent open with a choice made: Chat's not-connected card opens it with the own registration chosen from Use our own app registration, or with the named service parts preselected (and the app choice still open) from Connect. Each card states which app appears in Enterprise applications and sign-in logs, that no client secret is used, and that tokens are stored on the device only. After a successful connect with an own registration, the host remembers its client ID, optional directory ID, and optional label in `state.json` (no secrets, validated on read, deduped by client ID and directory, at most 20, most recent first). The dialog preselects the most recent one once the admin chooses Your own app registration, and Settings, Tenants lists them with Remove, which never affects connected tenants. Settings, Tenants and the tenant switcher show the registration each tenant uses; the pilot tenant shows none. Try again and Change sign-in options after a failed sign-in keep the attempted registration. Sign-in errors name the registration used and give specific fixes for AADSTS50011, AADSTS7000218, AADSTS700016, AADSTS50194, and AADSTS65001. Every MSAL use for a tenant, including scheduled Teams and Outlook delivery, resolves the client that connected that tenant. Client IDs are stored and compared in lower case (decided 2026-11-04): the MSAL client, its token cache file (`tokens.bin` for the OpenAdminOS client ID, `tokens-<client id>.bin` otherwise), and account cleanup all resolve through one lower-case partition. Records saved with another letter case are normalized on read; a token file named with another case is moved onto the canonical name, or, when the canonical file already exists separately, kept, read together with it, and cleaned only by removing the account, never by deleting the file.
+**App registration choice (decided 2026-11-03, updated 2026-12-14).** The shared connect dialog offers two option cards, **OpenAdminOS app** and **Your own app registration**. Generic entry points, including the tenant switcher, Settings, Tenants, Connections and every `requireTenant` gate, open with neither app preselected. Only **Sign in with Microsoft** on the Connect Microsoft 365 step preselects the **OpenAdminOS app**. The separate **Use your own app registration** button on that step and the corresponding action on Chat's not-connected card preselect the own registration. Connect on Chat's not-connected card preselects the named service parts and leaves the app choice open. Approve stays disabled with a visible reason until an app is chosen and, for an own registration, a valid client ID is entered. Each card states which app appears in Enterprise applications and sign-in logs, that no client secret is used, and that tokens are stored on the device only. After a successful connect with an own registration, the host remembers its client ID, optional directory ID, and optional label in `state.json` (no secrets, validated on read, deduped by client ID and directory, at most 20, most recent first). The dialog preselects the most recent one once the admin chooses Your own app registration, and Settings, Tenants lists them with Remove, which never affects connected tenants. Settings, Tenants and the tenant switcher show the registration each tenant uses; the pilot tenant shows none. Try again and Change sign-in options after a failed sign-in keep the attempted registration. Sign-in errors name the registration used and give specific fixes for AADSTS50011, AADSTS7000218, AADSTS700016, AADSTS50194, and AADSTS65001. Every MSAL use for a tenant, including scheduled Teams and Outlook delivery, resolves the client that connected that tenant. Client IDs are stored and compared in lower case (decided 2026-11-04): the MSAL client, its token cache file (`tokens.bin` for the OpenAdminOS client ID, `tokens-<client id>.bin` otherwise), and account cleanup all resolve through one lower-case partition. Records saved with another letter case are normalized on read; a token file named with another case is moved onto the canonical name, or, when the canonical file already exists separately, kept, read together with it, and cleaned only by removing the account, never by deleting the file.
 
 **Pilot tenant.** Internally `TenantRecord.kind = "sample"` with fixed id `openadminos-sample-tenant` and `.invalid` addresses only. It is a real tenant scope for hard constraint 3, so every surface keeps its normal tenant checks. A local fake Graph backend serves a curated, deterministic dataset in a realistic company convention, with planted findings. Timestamps are relative to the moment of each request, and simulated writes are kept as an overlay until the pilot tenant is removed. Rules:
 
@@ -2948,7 +4291,7 @@ The own-registration form generates a deterministic PowerShell script (Microsoft
 
 Setup opens only when an action needs tenant context: sending Chat, starting or rerunning an agent, opening tenant Changes from its empty state, refreshing tenant cache data, or explicitly choosing Connect tenant. The shared setup dialog follows this order:
 
-1. Choose the app that signs in (OpenAdminOS app or your own app registration, neither preselected), then review grouped read-only Microsoft Graph permissions and their exact rationales.
+1. Choose the app that signs in (OpenAdminOS app or your own app registration), then review grouped read-only Microsoft Graph permissions and their exact rationales. Generic entry points leave both options open. Only **Sign in with Microsoft** on Connect Microsoft 365 preselects the OpenAdminOS app. Explicit own-registration actions preselect the own registration.
 2. Complete Microsoft sign-in in the system browser.
 3. Pick or repair an LLM provider when the pending action needs one.
 4. Review an explicit resume action. Nothing sends or runs automatically after sign-in.
@@ -2992,6 +4335,25 @@ North-star metric: time from install to first successful result, target under 5 
 | Provider | Unchanged | The model runtime or tool, named as admins know it: Claude Code, Codex, Apple Intelligence, Ollama, LM Studio, Lemonade, GitHub Copilot CLI, Gemini CLI, Azure OpenAI |
 | Data location | Status strip and provider rows | Where a hosted provider sends prompts, from `providerDataLocation`, for example "Claude Code · location set by your account", with the documented default from `providerDataLocationDetail` |
 | Theme | Appearance setting | Device-local System, Light, Dark, or Midnight preference shared by renderer windows and native chrome |
+
+The scan, Chat's model choice, Settings, provider pickers, and the status strip use these provider status labels. A check's reason and recovery, model names, and the hosted data destination appear separately.
+Settings uses neutral badges for Not checked and No model yet, and a danger badge for Could not check.
+
+| Provider status | Meaning |
+|---|---|
+| Ready | The provider can answer with its current configuration. |
+| Checking | A provider check is in progress. |
+| Not checked | The provider has yet to be checked, or the scan skipped an off-device endpoint. |
+| Not installed | The local runtime or hosted CLI was not found. |
+| Installed, not running | The local runtime is installed and its server is stopped. |
+| Installed, not signed in | The hosted CLI is installed and the check confirmed it is signed out. |
+| Installed, sign-in not confirmed | The hosted CLI is installed and needs an explicit check to confirm sign-in. |
+| No model yet | The local runtime is running and needs a usable model. |
+| Not configured | The hosted deployment needs configuration. |
+| Could not check | The check failed or timed out. The reason is shown when known. |
+| Unavailable | The provider cannot run on this device or with its current settings. |
+| Access denied | The account lacks access to the provider. |
+| Update required | The installed tool needs a newer version. |
 
 ### Quality implementation decisions (locked for v0.4)
 
@@ -3183,7 +4545,9 @@ no window manager; CI still covers the controller lifecycle and renderer behavio
 
 The Electron rehearsal exercises real renderer/IPC/runtime paths with isolated local
 Graph/model fixtures: assessment change → research → bounded Chief delegation → script
-draft → evidence question → admin review. Captures identify rehearsal data. Quality
+draft → evidence question → admin review. A loopback Ollama fixture lists the
+rehearsal model in `/api/tags` so Agent Team checks its locality before each model
+call. Captures identify rehearsal data. Quality
 evidence covers responsive layouts, 24 personas, floor navigation, motion, reduced
 motion, hidden-window behavior, high-contrast emulation, and 200% zoom. Linux
 Xvfb memory measurement, attempted frame sampling, and a recording accompany the design reference; they do not
@@ -3208,12 +4572,17 @@ Empty model drafts fail with a recovery action; nonempty generated scripts remai
 unexecuted and unvalidated until separately reviewed. Reopening
 an unchanged finding for a rehearsal must not be presented as newly detected drift.
 
-Codex app completions keep the existing authentication home and explicitly selected
-credential backend, while ignoring terminal-user configuration and execpolicy rules.
+Codex app completions using OpenAI keep the existing authentication home and
+explicitly selected credential backend. All completions ignore terminal-user
+tools, instructions and execpolicy rules.
 They disable project instructions, skill instructions, hooks, plugins, apps, shell,
 browser/computer tools, web search and subagents. Unsupported isolation flags fail
 with an instruction to update Codex CLI. This prevents a global terminal setup from
 changing the app's evidence review or opening a separate action path.
+Codex failures in Chat and Settings use the CLI's error events and recent process
+output to explain how to recover. Chat shows a short sanitized reason and records
+the bounded, sanitized diagnostics in the main process log. Failure diagnostics
+keep hosted redaction identifiers masked.
 
 ## 5a. v0.1: Public preview foundation
 
@@ -3270,6 +4639,8 @@ The agents that ship in this repo are the platform's first impression. If they r
 
 Single-source LLM-narrated report entries (`compliance-overview`, `os-update-posture`, `tenant-health-report`, `user-license-overview`) are less powerful than investigator-style agents, but the product does not split them into a separate top-level Agent Hub surface. Users should not have to understand internal taxonomy before installing something useful. Agent Hub renders one catalog and relies on badges, descriptions, and mode/category filters to explain what each entry does. Posture agents must not invent lifecycle or support status from version strings alone; they can identify concentrations, outliers, stale inventory, and review targets, but claims like "unsupported" need explicit supplied evidence.
 
+The guided first run (§5) starts with a report. It offers **Compliance overview** when Intune is connected or **User license overview** when only Entra is connected. These reports require no extra consent, run well on small local models and finish quickly. The result screen offers an investigator as the next agent to try.
+
 ### Why the bar matters
 
 Anyone evaluating the platform looks at the bundled catalog first. If the first impression is simple row counts with an LLM blurb, the verdict is "fancier Get-MgUser." If the first impression is investigators that correlate sign-in logs with CA policies and tell you which user's failure is the CA misconfiguration, the verdict is "this could replace a chunk of my morning." The catalog should make those stronger agents easy to find without splitting the page into separate product concepts.
@@ -3293,7 +4664,8 @@ Any future agent that needs *per-row* LLM judgment uses `map`. Any future agent 
 
 These must exist and work well before any public release.
 
-1. **Guided first-run activation**: the real Chat-first shell opens immediately, and a zero-tenant launch offers pilot mode or tenant connection (see §4a). Tenant permissions, browser sign-in, and provider readiness otherwise appear only when a tenant-backed action is attempted, then return to an explicit resume review. <90 seconds from the first tenant-backed action to a grounded chat answer or successful agent run.
+1. **Guided first-run activation.** The model scan and Connect Microsoft 365 lead into Chat (see §4a). Contextual setup for a tenant-backed action returns to an explicit resume review. The target is under 90 seconds from the first tenant-backed action to a grounded Chat answer or successful agent run.
+   The guided first agent is **Compliance overview** when Intune is connected or **User license overview** when only Entra is connected. These reports require no extra consent, run well on small local models and finish quickly. The result screen offers an investigator next (see §5b).
 2. **MSAL consent flow**: Lawyer-grade transparency about Graph scopes requested. Read scopes only by default; write scopes requested per-agent at install time.
 3. **LLM provider configuration**: All 5 providers, test connection, model dropdowns populated by querying the provider, per-agent overrides.
 4. **Diff confirmation for write agents**: Side-by-side before/after, scope summary, typed confirmation for destructive actions.
@@ -3307,14 +4679,14 @@ These must exist and work well before any public release.
 
 ### Important (in v1.0, doesn't have to be perfect)
 
-- Scheduled runs are available for installed agents. The UI creates the per-agent recurrence; once at least one Microsoft tenant is connected, OpenAdminOS can register a per-user OS scheduler so due runs continue while the UI is closed. macOS uses `~/Library/LaunchAgents/com.openadminos.scheduler.plist`; Windows uses Task Scheduler. Jobs still run as the signed OpenAdminOS app for the logged-in user, use the persisted MSAL token cache, write results to local history, and do not run when the machine is off or no user session exists. The Schedules view prioritizes active schedules, next run, last run, and recent scheduled activity. OS registration and scheduler errors are shown as compact remediation notices only when the user needs to act. Only installed builds register or remove the OS scheduler: the LaunchAgent label and Windows task name are per user, so a development checkout that registered them would take over the installed app's scheduler and single-instance lock. On launch, an installed app repoints a LaunchAgent or scheduler task that runs a development checkout or a binary that no longer exists, and stops the copy it was running; a registration that launches another installed copy is left alone. On macOS the plist stays on disk only when launchd accepts it, so a failed registration surfaces as an error and is retried rather than reading as enabled.
+- Scheduled runs are available for installed agents. The UI creates the per-agent recurrence; once at least one Microsoft tenant is connected, OpenAdminOS can register a per-user OS scheduler so due runs continue while the UI is closed. macOS uses `~/Library/LaunchAgents/com.openadminos.scheduler.plist`; Windows uses Task Scheduler. Jobs still run as the signed OpenAdminOS app for the logged-in user, use the persisted MSAL token cache, write results to local history, and do not run when the machine is off or no user session exists. The Schedules view prioritizes active schedules, next run, last run, and recent scheduled activity. Schedules paused for model destination review show a notice with a Review schedule action. Scheduled run failures show an error with an Open runs link. OS registration and scheduler errors are shown as compact remediation notices only when the user needs to act. Only installed builds register or remove the OS scheduler: the LaunchAgent label and Windows task name are per user, so a development checkout that registered them would take over the installed app's scheduler and single-instance lock. On launch, an installed app repoints a LaunchAgent or scheduler task that runs a development checkout or a binary that no longer exists, and stops the copy it was running; a registration that launches another installed copy is left alone. On macOS the plist stays on disk only when launchd accepts it, so a failed registration surfaces as an error and is retried rather than reading as enabled.
 - A macOS-only menu bar companion is planned as an optional bundled surface inside the signed OpenAdminOS app package. It shows active tenant, provider trust, cache freshness, scheduler state, upcoming schedules, recent activity when there is actual work to inspect, and a compact read-only Intune Chat prompt entry point. It is not an error center: passive run failures, cache refresh errors, provider failures, and scheduler diagnostics stay in the full desktop app instead of being reported as issue cards in the popover. It must call the same host-owned services as the full app, persist to the same local SQLite store, and route write confirmations, hosted-provider first-use confirmation, tenant setup, provider setup, and long investigations to the full desktop window. The current implementation uses a monochrome template image of the oa mark (`build/menu-bar-iconTemplate.png` plus `@2x`) as the Electron Tray status item, so macOS tints it like other status items, a frameless `#/companion` renderer route with Ask as the primary flow plus compact schedule/activity sections, shared preload IPC, a `--menu-bar` launch mode, Settings -> General launch-at-login controls, and a generated nested Swift helper bundle at `OpenAdminOS.app/Contents/Library/LoginItems/OpenAdminOS Menu Bar Helper.app`. Packaged builds register that helper through Electron's macOS `loginItemService` settings so the helper starts OpenAdminOS in tray-only mode; development builds fall back to the main-app login item path. See `../vision.md`.
 - Notification routing (per-agent: OS notification / email / connector). Built on the Connector abstraction; Teams, WhatsApp Web, Outlook, Slack, Discord, and Signal are wired through this surface. Agents can save delivery rules that post terminal run reports to either the connector default target or a per-agent target where that connector supports one, with manual/scheduled, success/failure, and changed-only controls. Per-agent delivery rules autosave when the admin enables a connector, changes a target, or changes delivery checkboxes; starting a run waits for any in-flight delivery save so the run uses the latest rule. Saved delivery rules are explicit approval to post without another prompt. Connector delivery appends post-run activity steps so the run timeline shows sent, failed, or skipped delivery outcomes after the agent result is created. Connector delivery is queued locally when a run reaches a terminal state, retried with bounded backoff for transient failures, and processed again on app reopen or scheduler ticks. Basic OS run-completion/failure notifications already exist. Each schedule can opt into success notifications, failure notifications, and "only when findings change." Scheduled run records are stamped with `changeState: new | changed | unchanged` by comparing the latest scheduled output to the prior successful scheduled output for the same agent.
 - Agents should not hard-code routine Teams, WhatsApp, Outlook, Slack, Discord, or Signal posting when per-agent delivery rules can handle it. Connector steps remain appropriate when the connector call is the agent's core behavior; recurring report delivery belongs to the installed-agent delivery settings so admins can route the same result locally, to one connector, or to multiple targets.
-- Manual agent runs open a preflight review before queueing. It shows the active organization, the services the agent reads, provider residency, model, mode, and Graph scopes. With no organization it names the services the agent needs with Connect and Choose an organization, and starts only an agent that calls no service API (updated 2026-11-09; it no longer opens setup first). It blocks when a needed service is not connected, warns when hosted providers are selected, and flags scopes that may trigger Microsoft incremental consent.
+- Manual agent runs from the Agents list, agent drawer, Chat, and command palette open the same preflight review before queueing. After Marketplace installation, the drawer offers **Review and run** for read agents and **Prepare changes** for write agents. The review shows the active organization, services the agent reads, provider and where prompts go, model, mode, and Graph scopes. With no organization it names the needed services and offers Connect or Choose an organization. Only an agent that calls no service API can start without an organization. When the run is ready, its primary action takes focus: **Start run** for reads and **Prepare changes** for writes. The Agents list and run review also offer **Dry run** as a secondary write-agent action. When a service, provider, or setting blocks the run, its fix returns to the pending review with the same agent and run settings, including any settings saved through that fix. Connecting or choosing the required organization from the review returns to it. An external organization change discards the pending review and explains why. Starting requires a separate click after every fix. Agent-only scopes can still prompt for incremental consent at start.
 - Provider trust messaging is scoped to the surface: overview/settings/chat/status surfaces use the current active tenant/provider/default model, while queued run reports use the run's pinned tenant, provider, and model rather than the current global tenant/provider selection.
 - Settings -> About includes a local release-readiness panel for support and demo prep: app version/build mode, notification availability, OS scheduler registration, menu bar launch state, active tenant, active LLM, Codex/Ollama detection, and registry state. These diagnostics are local UI state, not telemetry.
-- Support issue reporting is visible from failed-run remediation cards and Settings → About, not as permanent sidebar navigation. It creates a public GitHub issue only after the admin reviews the form and explicitly confirms public submission; the desktop posts to the OpenAdminOS web API, and only the server holds the repo-scoped GitHub token. The same flow can export a local diagnostics JSON file for separate review. No background upload, desktop GitHub token storage, session replay, screenshot capture, or crash-triggered issue submission.
+- Support issue reporting is visible from failed-run remediation cards and Settings → About, not as permanent sidebar navigation. It previews the public title and body, requires the preview when diagnostics are included, and creates a public GitHub issue only after explicit confirmation; the desktop posts to the OpenAdminOS web API, and only the server holds the repo-scoped GitHub token. The same flow can export a local diagnostics JSON file for separate review. No background upload, desktop GitHub token storage, session replay, screenshot capture, or crash-triggered issue submission.
 - Agent report streaming is part of the run experience. LLM providers should expose `RunLlmApi.stream()` where possible; the runtime publishes best-effort `RunRecord.liveSummary` while the current LLM step is generating, and clears it when the terminal `summary` is written. Ollama streams through its native chat API. OpenAI Codex runs through `codex exec --json` and consumes message deltas when the installed CLI emits them, falling back to the final assistant message when the CLI only emits completion events.
 - Run history with filters (agent, tenant, date, status) and configurable
   retention for old eligible records
@@ -3333,7 +4705,6 @@ These must exist and work well before any public release.
 - Cost budgets & rate limits (per-agent or per-day spend caps for hosted LLMs)
 - Localization framework (DE/NL/FR are the priority markets after EN)
 - Accessibility audit (WCAG AA contrast, keyboard nav, screen reader labels)
-- Opt-in product analytics (Posthog self-hosted or similar; aggregated, never per-tenant)
 - Opt-in crash reporting (Sentry-equivalent for app crashes only)
 - Auto-update channel (`electron-updater` against signed releases; needed for security patching). Stable and Nightly channels shipped; see "Nightly update channel (2026-10-23)".
 - Offline / partial connectivity behavior (retry, cached state, resume on reconnect)
@@ -3423,7 +4794,7 @@ Registry QA is expected to run cleanly for bundled agents. When the upstream Mic
 | `19-fleet.html` | v0.5 multi-tenant fleet drift status and per-tenant write confirmation | ✅ Done |
 | `20-mcp-gateway.html` | v0.5 gateway settings, pairing, connected clients, and pending external proposals | ✅ Done |
 | `22-office.html` | Office room, original persona avatars, and assignment briefing | ✅ Done |
-| `21-telemetry.html` | v0.5 opt-in usage telemetry with the exact payload preview | ✅ Done |
+| `21-telemetry.html` | Historical v0.5 Privacy design | Retired |
 | `27-calm-shell.html` | Calm shell desktop redesign | ✅ Done |
 | `28-logo-explorations.html` | Logo concepts; concept A (oa ligature) shipped | ✅ Done |
 | `29-first-run.html` | Two-choice welcome, pilot mode, and connected-stage summary | ✅ Done |
@@ -3489,17 +4860,19 @@ These are explicitly unresolved. Don't pick a default without asking.
 
 v0.5 adds four capability areas on top of the drift timeline; each maps to an acquirer-visible signal.
 
-**Governed MCP write-gateway.** A local, loopback-only (127.0.0.1) MCP server, off by default and bound to exactly one tenant at enable time. External AI clients get the same read-only tool allowlist as Chat. The only write capability is `propose_write_plan`: proposed actions are validated against the bundled Graph endpoint catalog (unknown endpoints rejected), turned into a standard `WritePlan`, and queued as an `external-proposal` system run that requires the normal typed confirmation in the desktop app. No external client can apply a change; a proposal can only be reviewed, confirmed, or rejected by a human. Apply is fail-stop and shares the rollback apply path.
+**Governed MCP write-gateway.** A local, loopback-only (127.0.0.1) MCP server, off by default and bound to exactly one tenant at enable time. External AI clients get the same read-only tool allowlist as Chat. The Graph write proposal tool is `propose_write_plan`: proposed actions are validated against the bundled Graph endpoint catalog (unknown endpoints rejected), turned into a standard `WritePlan`, and queued as an `external-proposal` system run that requires the normal typed confirmation in the desktop app. No external client can apply a change; a proposal can only be reviewed, confirmed, or rejected by a human. Apply is fail-stop and shares the rollback apply path.
 
 *Client identity.* Each client is paired in Settings, Gateway under a name the admin gives (Pair client). Pairing creates a client record (id, name, created time, SHA-256 hash of the client's own token); the token is shown once and stored nowhere, and a presented token is hashed and compared with every record in constant time. The name on a proposal and in run history comes from that record; the tool takes no client name. A client reads only the status of its own proposals. Revoke removes the record, so the token stops working on the next request; disabling the gateway revokes every client, enabling it for another tenant drops the clients of the previous one, and disconnecting the bound tenant turns the gateway off, unbinds it and revokes every client, so connecting the same tenant again never brings old clients back. Enabling checks, under the state file lock, that the tenant is connected and open, or is refused with "That organization is no longer connected on this device, so the gateway was not turned on. Select a connected organization, then turn on Enable gateway again.", shown as is in Settings, Gateway. Every request also reads the config: unless the gateway is on and bound to the tenant its listener was started for, it gets HTTP 403 with code `gateway-off` (off or unbound) or `gateway-other-organization` (bound to another tenant) and a message to turn the gateway on in Settings, Gateway and pair again, whatever the token. A request is authenticated from its headers before its body arrives, so every tool, reads and `propose_write_plan` alike, checks again when it runs that the gateway is on, bound to the listener's tenant and the client still paired; otherwise the tool returns the same designed refusal (`unpaired-token`, `gateway-off` or `gateway-other-organization`) as a tool error, and nothing is read or queued. A listener start checks the binding as written right before it starts, and a stop that lands while a listener starts closes it once it is up, so a Disconnect during an enable leaves no listener. The single shared token of earlier versions is not migrated, because every client held it and their names were self-reported: on upgrade its hash is kept and the raw token removed from safeStorage, a client that still presents it gets HTTP 401 with code `legacy-shared-token` and a message to pair again in Settings, Gateway, and client records from that time are listed with "Pair again" until they are paired again under the same name or revoked. Pairing, revoking, enabling, disabling and that upgrade step run in one queue in the gateway service, and each reads, changes and writes the gateway config in one host update under the state file lock (`updateGatewayConfig`), so overlapping changes never write snapshots over each other and a change never writes back a config that a tenant removal replaced: a pairing in flight while Disconnect turns the gateway off is refused with "Enable the gateway before pairing a client." Tenant removal applies the same unbind change inside its own lock. Token checks read the config through the upgrade step. Proposals queued before the upgrade carry no client id, so no client can read their status; they stay in the desktop app for review.
 
 *Proposal limits.* An identical proposal (same client, tenant and plan digest, the SHA-256 of the canonical ordered Graph requests, so titles and labels do not count) that is already awaiting confirmation is not queued again; the tool returns the waiting run with status `already-awaiting-confirmation`. A client may have at most 5 proposals awaiting confirmation (`GATEWAY_PENDING_PROPOSALS_PER_CLIENT`), and after the admin rejects a proposal the same plan from the same client is refused for 15 minutes (`GATEWAY_REJECTED_PROPOSAL_COOLDOWN_MS`). Both refusals return a tool error with status `refused`, a reason (`pending-limit` or `rejected-cooldown`) and a message that says what to do, and are recorded in the audit log as `gateway.proposal.refused` (source `gateway`, initiator `gateway`) with the client, reason and plan digest.
 
+*Paired-client device control.* In Settings, Gateway, the admin can opt each paired client into device control after an inline confirmation. Device control is off by default for each paired client, including existing pairings. Opted-in clients see the plain `portal_*` and `desktop_*` tools that pass the same platform, install and managed policy gates as Chat. The bound tenant must also be the active, connected organization for portal control. Desktop control applies to this device. Native helpers are private to the desktop host. Held portal writes appear in Runs with the paired client name and wait for typed review.
+
+*Review and limits.* Gateway requests use the same session approval, action confirmation, capture consent, stop and audit paths as Chat. The shell's Review button opens the confirmation window. View requests opens the read-only Requests from paired clients drawer. Its rows can reopen the confirmation window. Closing either surface leaves requests pending. A client cannot replace a session from another origin. The existing session must stop before the client can start one. Revoking the client, turning its access off, disabling the gateway or switching the gateway's tenant ends the affected sessions. Each client can make up to 60 device control calls per minute, including status polls. A tool call waits up to 50 seconds for a decision, then returns a request ID to poll with `device_control_status`. Only the originating client can retrieve it. Undecided requests expire after two minutes. Capture is available when hosted captures are allowed, and each PNG requires Send to the paired client. Text results are fenced as untrusted content. OpenAdminOS treats every paired client as a hosted destination because its model location is unknown. All tool results use Chat's hosted redaction categories, the bound organization's redaction switch, and IT policy locks. Recognized secrets are removed even when the organization switch is off. Pseudonyms stay stable for each client and are stored locally. Revoking a client, disabling the gateway, or changing the bound tenant clears the affected maps. Tool arguments restore known pseudonyms before validation, and an unknown pseudonym prompts the client to read the value again. The desktop review continues to show real values. If an enabled category leaves residue, the call returns a tool error and withholds the original result. Redaction applies to text. PNGs still require capture consent and are sent as approved. Audit records include the paired client identity, capture hashes, and whether redaction was enabled and how many values were replaced on each tool call.
+
 **Retrieval.** Local documentation grounding ported from the model bench's `retrieve.mjs`: a locally installed index (Intune/Entra/Defender docs, matched to one embedding model) is cosine-ranked against the question, with source-file provenance on every hit. Query embedding hits a loopback embedding server and refuses any non-loopback endpoint, so a local provider never sends the question off-device. A missing index is a designed "not documentation-grounded yet" state, not an error. Index distribution uses GitHub release assets on a dedicated `docs-index-<date>` tag: release assets allow files just under 2 GiB and are downloaded with no bandwidth limit or charge, which suits a 264 MB index, while the marketing host caps static uploads at 100 MB on its lower tier and bills egress on blob storage. The index ships on its own tag so it can be rebuilt on the documentation's cadence without cutting an app release, and `scripts/publish-docs-index.mjs` generates the SHA-256 manifest and creates the release. Downloads are hash-verified and staged before replacing a working index. Machines without network access install the same files from a folder.
 
 Query embedding reuses the Ollama instance the app already manages (`nomic-embed-text`, 768 dimensions, matching the index) rather than supervising a second embedding server, and refuses non-loopback endpoints.
-
-**Opt-in usage telemetry.** Off by default. Counts and versions only: a resettable anonymous install id, app version, OS/arch, whether the active provider is local or hosted, and bucketed (never exact) tenant/agent/run counts, plus whether a retrieval index is installed. Never tenant content, tenant ids, prompts, run results, or error text. The Privacy preview shows the exact JSON, and the send path serializes that same payload, so preview and wire can never diverge. Nothing is sent unless the user opts in AND the build has a collector URL configured (empty by default).
 
 **Fleet.** For installs with two or more tenants, a Fleet view aggregates each tenant's active baseline, drift counts, and last capture time, filterable by tenant group. Multi-tenant runs keep per-tenant confirmation for writes.
 
@@ -3520,7 +4893,13 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 
 **Mobile companion (hard constraint #5 exception).** iOS and Android apps pair with the admin's own desktop instances. The desktop stays the host for tenant tokens, Graph calls, run history, and every write; typed write confirmation and the final apply stay on the requester's desktop. Tracked in #139.
 
-**Managed configuration (local policy file, #176, 2026-11-09).** Reading a policy file on one device is free core; central distribution, MDM-delivered keys and fleet reporting are team features and not built here. The app reads `policy.json` once per launch from a machine path (macOS `/Library/Application Support/OpenAdminOS/`, Windows `%ProgramData%\OpenAdminOS\`, Linux `/etc/openadminos/`) and a user path (macOS `~/Library/Application Support/OpenAdminOS/`, Windows `%APPDATA%\OpenAdminOS\`, Linux `~/.config/openadminos/`); the machine file wins key by key. Format: `schemas/policy.schema.json` (version 1) with `allowedProviders`, `defaultProvider`, `defaultModel`, `allowedPublicReferences` (empty list allows none), `appRegistration` (`clientId`, optional `tenantId`, `label`), `skipFirstRunScan`, the Nova keys `novaVoiceModes`, `novaInstructions`, `novaCapabilities` and `novaMemory` (see "Nova profile, notes, follow-ups and IT policy") and `lock` (setting keys; without it every key the file sets is locked, `[]` locks nothing). Enforcement is in the main process: the provider list leaves out what the policy does not allow, and setting, testing or building a model for such a provider is refused (`ManagedPolicyError`), so Chat, agents, schedules, Office, Nova and drafts all follow it; a locked provider is the only provider and a locked model the only model of it; the MCP host never connects to or calls a public reference the policy does not allow, and the Marketplace hides it; a locked registration is the only one sign-in accepts and cannot be removed. Unlocked defaults apply until the admin changes them. Problems never pass silently: every problem names the file, line and reason in Settings, Providers (IT policy panel) and in a one-time notice per set of problems; a file that is not JSON applies nothing, an invalid key is not applied, and an unknown id in an allowed list is dropped from the list (a typo allows less, never more). The configuration audit records `policy.loaded`, `policy.changed`, `policy.removed` and `policy.invalid` once per change, and provider or model changes made by the policy with `setByPolicy`. First run: the scan checks and offers only allowed providers and keeps the policy's provider selected; with `skipFirstRunScan` and a `defaultProvider`, launch runs the scan's bounded check of that one provider, and when it is ready the scan is skipped and the first run opens at Connect Microsoft 365, then Chat. Changes to the file apply at the next launch; there is no file watcher. Unpackaged builds may point the paths elsewhere with `OPENADMINOS_POLICY_MACHINE_PATH` and `OPENADMINOS_POLICY_USER_PATH`; smoke and capture launches ignore policy files. IT admin guide: `docs/gitbook/getting-started/managed-configuration.md`.
+**Managed configuration (local policy file, #176, 2026-11-09).** Reading a policy file on one device is free core; central distribution, MDM-delivered keys and fleet reporting are team features and not built here. The app reads `policy.json` once per launch from a machine path (macOS `/Library/Application Support/OpenAdminOS/`, Windows `%ProgramData%\OpenAdminOS\`, Linux `/etc/openadminos/`) and a user path (macOS `~/Library/Application Support/OpenAdminOS/`, Windows `%APPDATA%\OpenAdminOS\`, Linux `~/.config/openadminos/`); the machine file wins key by key. Format: `schemas/policy.schema.json` (version 1) with `allowedProviders`, `defaultProvider`, `defaultModel`, `allowedPublicReferences` (empty list allows none), `appRegistration` (`clientId`, optional `tenantId`, `label`), `skipFirstRunScan`, the Nova keys `novaVoiceModes`, `novaInstructions`, `novaCapabilities`, `novaMemory` and `novaScreen` (see the Nova screen questions and profile sections) and `lock` (setting keys; without it every key the file sets is locked, `[]` locks nothing). Enforcement is in the main process: the provider list leaves out what the policy does not allow, and setting, testing or building a model for such a provider is refused (`ManagedPolicyError`), so Chat, agents, schedules, Office, Nova and drafts all follow it; a locked provider is the only provider and a locked model the only model of it; the MCP host never connects to or calls a public reference the policy does not allow, and the Marketplace hides it; a locked registration is the only one sign-in accepts and cannot be removed. An allowlist that includes `ollama` allows Ollama Cloud models and aliases on a signed-in Ollama. Each Chat send to one requires the usual hosted confirmation. To exclude cloud models while keeping Ollama, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. The lock pins the model name. To exclude Ollama entirely, omit `ollama` from `allowedProviders`. Unlocked defaults apply until the admin changes them. Problems never pass silently: every problem names the file, line and reason in Settings, Providers (IT policy panel) and in a one-time notice per set of problems; a file that is not JSON applies nothing, an invalid key is not applied, and an unknown id in an allowed list is dropped from the list (a typo allows less, never more). The configuration audit records `policy.loaded`, `policy.changed`, `policy.removed` and `policy.invalid` once per change, and provider or model changes made by the policy with `setByPolicy`. First run: the scan checks and offers only allowed providers and keeps the policy's provider selected; with `skipFirstRunScan` and a `defaultProvider`, launch runs the scan's bounded check of that one provider, and when it is ready the scan is skipped and the first run opens at Connect Microsoft 365, then Chat. Changes to the file apply at the next launch; there is no file watcher. Unpackaged builds may point the paths elsewhere with `OPENADMINOS_POLICY_MACHINE_PATH` and `OPENADMINOS_POLICY_USER_PATH`; smoke and capture launches ignore policy files. IT admin guide: `docs/gitbook/getting-started/managed-configuration.md`.
+
+On macOS, `macosMcp.browserElementPicks` is a boolean in `policy.json`.
+Set `{"macosMcp":{"browserElementPicks":true}}` to allow Nova's read-only
+browser picker. Omit the key or set it to `false` to keep browser picks off.
+Settings shows the value when configured, and the configuration audit records
+it with the macOS MCP policy.
 
 ---
 
@@ -3690,8 +5069,8 @@ and continuation changes require repeated installed microphone acceptance.
 
 The maintainer approved a Nightly channel next to Stable, modelled on TenuVault:
 
-- **Trigger:** every green `main` commit that changes the app and is not a release-prep merge. Changes limited to `stats/`, `web/`, `docs/`, `tasks/`, `model/`, `remotion/`, `.github/`, or root Markdown do not build one.
-- **Version:** the next stable patch plus the UTC build time, for example `0.7.1-nightly.20261023141500`. A nightly therefore sorts below the stable release it previews, and the newest nightly sorts first on the GitHub releases page.
+- **Trigger:** a green `main` commit with app changes since the newest reachable release tag of either channel, when no approved stable release is due. An untagged version waiting for stable approval still gets nightlies. Changes limited to `stats/`, `web/`, `docs/`, `tasks/`, `model/`, `remotion/`, `.github/`, or root Markdown do not build one.
+- **Version:** the unshipped package version, or the next patch after the newest stable tag once the package version has shipped, plus the UTC build time. For example, `0.8.0-nightly.20261124103910` sorts above all `0.7.3` nightlies and below `0.8.0` stable.
 - **Publishing:** a GitHub prerelease that is never marked latest, so the website download page, apt, and stable installs are unaffected. Builds are signed and notarized like stable releases. Linux packages are attached to the prerelease and never published to apt. macOS nightlies ship `.dmg` and `.zip` without `.pkg`. The newest 20 nightlies are kept.
 - **In the app:** Settings > About offers "Get nightly builds". The default follows the installed build. A nightly install is also offered newer stable releases, and turning nightlies off installs the current stable release even if it is older. A Nightly badge next to the product name in the sidebar marks nightly builds, because admins run them against real tenants. Write-confirmation and every other hard constraint apply unchanged to nightly builds.
 - **Agent compatibility:** a nightly satisfies `minAppVersion` values up to its base version, so `0.7.1-nightly.*` runs agents that require 0.7.1.
@@ -3701,15 +5080,55 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 
 ### Marketplace and MCP client, first wave (2026-11-03)
 
-- **Marketplace replaces the Agent Hub.** A Marketplace sidebar item (`/marketplace`) lists the registry agents and remote MCP servers, styled after `docs/mockups/25-marketplace.html` without prices, trials or vendor commerce. Agents shows installed agents only. `/hub`, `/agents/hub` and `/agents?source=hub` redirect to `/marketplace?kind=agents`; agent details and install stay on `/agents/:slug`. In pilot mode the Marketplace is browsable and MCP servers can be installed; agent install stays production-only.
+- **Marketplace replaces the Agent Hub.** A Marketplace sidebar item (`/marketplace`) lists the registry agents and remote MCP servers, styled after `docs/mockups/25-marketplace.html` without prices, trials or vendor commerce. Agents shows installed agents only. An empty library offers **Browse agents**, while a filtered list with no matches offers **Clear filters**. `/hub`, `/agents/hub` and `/agents?source=hub` redirect to `/marketplace?kind=agents`; agent details and install stay on `/agents/:slug`. Missing agent pages offer **Back to agents** and include **Browse agents** when opened from the Marketplace. In pilot mode the Marketplace is browsable and MCP servers can be installed; agent install stays production-only.
+- **Agent readiness.** The Discover page lists the Agents shelf before MCP tools. Agent listings show whether they read or make changes and name connected services and missing services or permissions. With no active organization, chips show requirements only. The install review groups reads by service, discloses exact permissions on request, and shows possible changes, confirmation, the active model and prompt destination, and actions for missing access. Installing saves the agent locally. A run starts separately.
 - **Catalog in code.** The first wave is Microsoft Learn (`learn.microsoft.com/api/mcp`), KQL Search (`www.kqlsearch.com/mcp`) and IntuneAutomation (`www.intuneautomation.com/mcp/`): streamable HTTP, no sign-in, read-only, never touching the tenant. The catalog is a typed module (`apps/desktop/electron/mcp/catalog.ts`) until a public catalog file exists. Tool schemas are never hard-coded: the host lists them live at install and on each check.
 - **MCP client in the main process.** `McpHost` (`@modelcontextprotocol/sdk` Client with the streamable HTTP transport) connects, lists tools, calls them with a 30 second timeout, caps each response at 2 MB and each tool output at 12,000 characters, and reports designed errors (unreachable, timeout, HTTP status, tool error, unknown tool, no tools). Redirects are followed only within the server's origin; a redirect to another host is refused and never requested. Installs persist under `mcpServers` in `state.json`; a failed connect records nothing.
 - **Every install shows an authentication step**, including "No sign-in needed", plus the host that receives tool queries, and requires an acknowledgement.
-- **Chat.** Installed, enabled MCP tools are offered to the investigation loop as `mcp__<serverId>__<tool>` with any provider. Results are fenced as third-party content from the named host, not instructions and not tenant evidence. A docs question needs no tenant evidence and a tenant or mixed question always does, also after an MCP call (see Chat steps, source routing and follow-ups below). The answering model only picks the MCP tool; its params are never sent. A separate query writer call writes them from public inputs only (see the query writer boundary below), and the host then blocks a query containing email addresses, GUIDs, IP addresses, credentials, the tenant sign-in name or domain, or the distinctive words of the tenant display name (also with separators removed). MCP tools never reach the external MCP gateway and are not offered to Nova voice. Small local models that skip the tool loop get no MCP tools, and Marketplace and Chat say so in one line, for example "llama3.2:3b is too small for tool use. Chat answers from cached tenant data only and Marketplace tools are off. Use a model of 8B or larger." The page notice and every server card show it.
+- **Chat.** Installed, enabled MCP tools are offered to the investigation loop as `mcp__<serverId>__<tool>` with any provider. Results are fenced as third-party content from the named host, not instructions and not tenant evidence. A docs question needs no tenant evidence and a tenant or mixed question always does, also after an MCP call (see Chat steps, source routing and follow-ups below). The answering model only picks the MCP tool; its params are never sent. A separate query writer call writes them from public inputs only (see the query writer boundary below), and the host then blocks a query containing email addresses, GUIDs, IP addresses, credentials, the tenant sign-in name or domain, or the distinctive words of the tenant display name (also with separators removed). Public reference tools are excluded from the gateway and Nova voice. Small local models that skip the tool loop get no MCP tools, and Marketplace and Chat say so in one line, for example "llama3.2:3b is too small for tool use. Chat answers from cached tenant data only and Marketplace tools are off. Use a model of 8B or larger." The page notice and every server card show it.
 - **Egress check (added after security review, 2026-11-04).** Param names and values are normalized (NFKC, format characters and marks removed, lowercase, separators to spaces, one token per character for scripts without word spaces) and joined. A tenant value matches when its token sequence appears contiguously, so values split across params still match and common words do not over-block. Values come from identity keys and keys ending in Id or ID in cached people, group, device and activity rows (streamed, no cap), this turn's tenant tool results, and earlier turns of the conversation, stored per conversation. Identifier values are always indexed, with digits alone for mostly numeric ones; free-text names made only of numbers and stopwords (`mcp-stopwords.ts`) are skipped, and givenName and surname count only as a full name. A matching query is refused before sending and traced as blocked. The filter is a safety net, not a guarantee, and the copy says so (see the trust copy rule). If the cache seed cannot be read, the call fails and nothing is sent. Params must match the tool schema as scalars or lists of scalars, at most 500 characters each and 2,000 in total. Tool descriptions and schemas from servers are fenced as third-party content and capped at 600 and 1,500 characters; an oversized schema keeps only names and types, and a tool whose schema is still too large is shown as unavailable in the Marketplace and never offered to Chat. Server name and host always come from the code catalog. The host also refuses agent installs while the pilot tenant is active.
 - **Egress check fixes (security review findings S1 to S5 and N1, 2026-11-04).** Tenant name words that are ordinary English words (`MCP_COMMON_WORDS`) block only as the whole name, so "Acme Health" no longer blocks "device health attestation"; a name made only of such words is also matched without separators as a whole ("northerncloud"); separator-free substring matching stays for the sign-in name, the domain and distinctive name words of five or more characters. Audit `modifiedProperties` and `additionalDetails` subtrees are not indexed. mailNickname, groupTag, hostName, deviceName and managedDeviceName are identifier keys and always indexed. A single-word display name is indexed when it has three or more characters and is not a common word. A single-word label (companyName, department, officeLocation) is indexed only when it has a digit or hyphen, or six or more characters and is not a common word; a label made only of common words is skipped. Default-ignorable characters (Hangul fillers included) are stripped, and a word that mixes Latin with Cyrillic or Greek letters is blocked. Identifiers of eight or more characters also match any run of consecutive query tokens joined, so MAC addresses and serials written without separators match. Domains, administrative units and named locations are seeded, with onPremisesDomainName, domainName, iccid and udid as identifier keys. The seeded index is built once per tenant and dropped whenever that tenant's cache changes.
 - **Query writer boundary (review round 1, 2026-11-04).** The egress check alone was a denylist: encoded values and tenant data under keys it does not index (a street address, a description, any business field) could leave verbatim in a query the answering model wrote. Now the model that reads the tenant never writes what leaves for an MCP host. It requests the tool by name; the host then runs one more model call, the query writer, on the same provider and model as the answer, so a local model keeps that call on the device and a hosted one sends it to the same provider the answer already goes to. The query writer's prompt holds only: the admin's current question (cut at 1,000 characters; voice offers no MCP tools), the chosen tool's description and params schema (fenced as third-party content), and the titles and links earlier MCP calls in this answer returned, plus the queries already sent in this answer. It never receives earlier messages of the conversation, results or queries of earlier answers, Graph results, cache rows, tenant values, earlier answers, the answering model's prompt or reasoning, or the tenant name (owner decision 2026-11-05, "Disclose + current message only": an earlier message can quote a tenant field, so only the current question is used). What it writes still passes the egress check as a second layer, because the admin's own words do reach it: a tenant name, device name or address the admin typed can be written into the query, and the check blocks only what it recognizes (the private patterns, the tenant's names and domain, and indexed tenant values). Anything else the admin typed can reach the MCP host. The check runs on canonical text: NFKC, default-ignorable and zero-width characters removed, percent escapes, HTML entities and backslash escapes decoded until stable. Text that still holds an encoded sequence or a character that does not print is refused, the decoded text is what is sent, and the MCP step shows exactly that text. A link is sent only verbatim as an earlier result of the same server in this answer listed it, so `microsoft_docs_fetch` fetches only pages a search returned. A query writer reply that is not one JSON object, or a call without the admin's question, sends nothing.
-- **Trust copy rule.** Whenever an MCP server is enabled and the model is offered its tools, the status strip names the hosts that receive tool queries ("tool queries to learn.microsoft.com +2", every host in the tooltip), also with a local model; the local strip no longer says no data leaves the device. The tooltip, the composer line, the install review and "What leaves this device" in the hosted send confirmation (review round 3) say the same thing in plain words (review round 2, 2026-11-05): "MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to <hosts>. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail." With a local model the composer line then starts "Local model. Graph and cache data stay on this device." instead of "Tenant data stays on this device.", and the stored-data line says the model, Graph and cache data and chat history stay on the device, not prompts. The install acknowledgement reads "I understand that words from my question can be sent to <host>." Every query is shown in its Chat step; there are no extra clicks. Pilot mode keeps its label because pilot Chat never calls a model or a tool.
+- **Trust copy rule.** Whenever an MCP server is enabled and the model is offered its tools, the status strip names the hosts that receive tool queries ("tool queries to learn.microsoft.com +2", every host in the tooltip), including when a local model is selected. The tooltip, Chat privacy details, the install review and "What leaves this device" in the hosted send confirmation (review round 3) say the same thing in plain words (review round 2, 2026-11-05): "MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to <hosts>. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail." With a local model the privacy details then start "Local model. Graph and cache data stay on this device." instead of "Tenant data stays on this device.", and the stored-data line says the model, Graph and cache data and chat history stay on the device, not prompts. The install acknowledgement reads "I understand that words from my question can be sent to <host>." Every query is shown in its Chat step; there are no extra clicks. Pilot mode keeps its label because pilot Chat never calls a model or a tool.
+
+### Dormant device-control portal core
+
+- Windows MCP and macOS MCP share an Electron main-process core for managed Microsoft admin portals. The core requires explicit session approval, a connected active organization and an approved portal. Portal input pauses on Microsoft sign-in pages. Marketplace lists both local MCP entries and offers install on the matching OS after acknowledgement. Chat shows a one-time introduction and read-only cards for pending session and click reviews. The shell offers Review to reopen the confirmation window when a pending decision is outside the current conversation. Settings displays the IT policy in force for both tools. Live tools stay gated until the portal boundary checks below pass on each OS.
+- **Device control confirmation (review finding M5 resolved).** Session Allow or Deny, portal click confirmations, desktop action confirmations and typed phrases, and capture Send or Skip run in a separate, sandboxed, always-on-top window. Its dedicated renderer loads only the request cards and bounded plain-text fields with any required image previews. Electron main accepts decisions only from that window's own main frame and records the confirmation window as their source. It audits decision calls from other renderers as refused. Chat and the gateway drawer show waiting cards and offer Show confirmation window. macOS permission notices still open System Settings and recheck from Chat. The shell's Review opens the confirmation window for pending decisions.
+- The window shows the oldest request across all decision types and displays “1 of N” when more are waiting. Closing it leaves the request pending. The next request appears after a decision or expiry, and the window closes when the queue empties. The decision buttons and typed input wait 600 ms after showing, advancing, or refocusing. Enter cannot approve or send. Stop, the stop shortcut, physical input and the original timeouts keep their existing behavior.
+- Managed policy can switch each surface off, limit it to reads, or permit writes. Portal policy can only narrow the built-in portal list. The session stops after 10 idle minutes or 60 elapsed minutes and accepts up to two tool calls per second and 300 total. The browser uses an organization-specific profile. The tenant hint inserted in the start URL needs corroboration from the signed-in page or backend traffic.
+- The browser gate holds recognized backend writes for up to five minutes, with a cap of 20 held requests per session. Review uses the standard typed confirmation and host risk flags. Approval releases the original in-memory request. Reject, timeout, dry run and session stop block it. A restarted app cannot apply an old browser request. Destructive controls also require click confirmation. Local screenshots around write-capable input are retained for 30 days when the page has no secure fields. Audit records omit request headers and typed input.
+- Install state is device-wide and the entry can be installed only on its OS. IT policy can block or narrow the portal tools separately from public MCP references. A new portal needs its own Allow. Approval and destructive-click requests expire after two minutes. The Allow card shows the remaining time as “2:00 left”. Both requests and decisions are audited.
+- A session is bound to the conversation, organization and provider disclosure. Chat prefers Graph routes unless the admin asks for the portal or a Graph route is unavailable. Fenced page results travel through the same active-organization redaction path as other Chat context. A held request stays in the standard typed confirmation in Runs.
+- The top bar and the sandboxed always-on-top indicator offer an outlined Stop button. The top bar session status can move below the title row when space is tight. Stop and CommandOrControl+Alt+Shift+X end the session and fail held requests. The Electron managed browser prefixes its title with `[AI control]`. The external browser uses the primary display for the indicator and keeps its native title because the allowed browser commands do not set it.
+- A WebSocket to a guarded portal backend stops the managed browser session, including connections opened by attached frames and workers.
+- The backend host list is best effort. Before activation, verify each portal's sign-in, tenant signals, navigation and request interception on Windows and macOS, including requests from secondary browser targets and non-HTTP channels. An unsupported request body is blocked when it cannot be reviewed.
+- An offline replay suite feeds synthetic CDP events for every supported portal and shared malformed and redirect cases through the real write gate.
+- The maintainer confirmed that paired-client pseudonyms stay scoped per client and that confirmation controls keep their 600 ms enable delay.
+
+### Windows MCP desktop helper
+
+- The active desktop session status uses the available top-bar width to show the app name and access mode on one line beside Stop. The app name truncates when the status runs out of space.
+- The Windows x64 desktop package includes a native helper that Electron main can start over private stdio. The helper uses MCP 2025-06-18 with a per-process nonce. The host owns session approval, policy, limits, and audit. Desktop tools are gated separately from the portal tools until Windows desktop verification is complete.
+- The helper runs as the current user, refuses blocked and elevated windows, omits password values, and checks the foreground window and snapshot bounds before posting input. It renders a window frame and Stop control on the native desktop and reports physical input, session lock, and target closure to the host. Window capture uses PrintWindow for a single window and scales the PNG to at most 1,600 pixels on the long edge.
+- The Windows helper allows windows under its own process tree only when the direct child matches the process ID and creation time recorded for a successful `desktop_launch`.
+- File Explorer actions require per-action host approval. The host requires typed confirmation to open executables and installers. The helper resolves items against the active Shell view, including when Explorer hides extensions, and refuses scripts, shortcuts, and unresolved items. Invoke on other Explorer controls is limited to Back, Forward, Up, breadcrumb segments, navigation tree folders, and the View and Sort menus. Enter and Space require a single focused item. Delete, Backspace, and Explorer typing require manual input. The verified Explorer search and address boxes share the same control ID and class.
+- Windows desktop control applies to this device and can run in ordinary Chat without an active organization. Pilot, sample, scheduled, scoped and voice runs do not receive these tools. Managed read mode offers window listing, snapshots, find and app listing. Each session has a five-minute idle limit, a 30-minute absolute limit, one Chat tool call per second and 150 calls total. A new desktop session replaces portal control.
+- Each target app needs Allow. Launch, invoke, type and the Enter, Space, Delete and Backspace keys require action confirmation. The confirmation window and the waiting card in Chat show the outlined capture when available. The capture preview centers on the outline when its bounds are available, and opens the full image in a scrollable dialog. Each review expires after two minutes. Before a confirmed window action the host focuses the target and matches the element again by role, name and bounds within four pixels. File Explorer and Finder reviews match the item name and resolved path again. The path stays in Electron main and the native helper. Stop, physical input outside OpenAdminOS, target closure and lock end the session. Physical input during local review leaves the native input gate paused.
+- Desktop text uses the same hosted redaction path as other Chat tool results, with the active organization settings or device defaults. Confirmation images stay on the device and use the 30-day screenshot store. The audit uses This device as its scope and records the image hash. Chat offers a window capture read when the selected model accepts images. A hosted provider needs explicit Send for every capture. The review shows the exact PNG, the provider destination, and that redaction does not apply to images. IT can set `hostedCaptures` to `off` for either MCP. The default is `ask`. Local models receive the image after the app's Allow without a separate capture review. Image requests to on-device model servers use a direct loopback connection. Chat attaches at most one PNG to the next model call only. The tool result stays as text, while the 30-day store retains the PNG and the audit records its hash and the hosted consent outcome. Each session allows one model capture per ten seconds and 20 in total.
+
+- On both platforms, the host checks the default button for Enter before checking the focused control. Destructive verbs match complete words anywhere in a control label. For Yes, OK, Confirm, Continue, Apply, and Allow, the host checks the window title first, then static text in snapshot order, and uses the first matching verb. Multiword verbs take precedence at the same position. The phrase is the verb and button label in capitals. If static text is present and contains no ASCII letters, the confirmation uses `CONFIRM <ELEMENT NAME>`. The installer and executable phrase remains `OPEN <FILE>`.
+- File Explorer and Finder open folders and allowlisted files after approval. The allowlist covers PDF, text and structured data files, Office and OpenDocument documents, common raster images, and ZIP archives. For ZIPs, the helper lists archive entries up to its browse limit without extracting them. Executables and installers require `OPEN <FILE>`. Other files require manual opening. Start-menu shortcuts with arguments also require manual launch.
+- Arrows, Home, End, Page Up, and Page Down require confirmation on radio buttons, sliders, combo boxes, spin buttons, and tabs. Wheel fallback is refused on those controls. Both the host and the native helper refuse captures with a secure field or an incomplete accessibility snapshot. App rows show the executable image name or bundle ID alongside the display name.
+- After setting a text field's value directly, either native helper attempts to move the caret to the end. The successful `desktop_type` reply includes `caret: "end"` when the move succeeds and `caret: "unchanged"` when it is unsupported or fails. Keystroke replies omit the field.
+
+### macOS MCP desktop helper
+
+- The macOS package includes a Swift helper for macOS 14 or later. It uses the same private stdio protocol and tool names as the Windows helper. The host shares its Chat session, approval, capture consent, and audit paths with Windows. Desktop tools stay gated pending macOS verification.
+- The helper reports Accessibility and Screen Recording status without prompting. Chat shows a permission notice when a tool needs a missing permission. The notice stays until its required permissions pass a recheck, even when the session ends. The Accessibility button may prompt once per app run. A confirmation can proceed without an image if Screen Recording is off. ScreenCaptureKit captures a single window at up to 1,600 pixels on the long edge. Native Accessibility snapshots and input are restricted to available windows, and secure field values are omitted.
+- Finder items are checked through Accessibility and local metadata. Scripts, aliases and symlinks require manual opening. Executables and installers remain subject to typed approval in the host. A native frame and Stop control track the target window, and the helper uses HID idle polling to detect physical input without an Input Monitoring prompt.
+
+- The contributor live check opts in through both the helper environment and hello. Only the helper instance that started the test process accepts the close key for Notepad or TextEdit. On Windows, the Alt+F4 request closes Notepad through UI Automation with the keystroke as fallback. On macOS, the helper sends Command+W to TextEdit. Electron strips the opt-in environment variable and omits the hello flag. If the helper cannot discard the test document from a fresh snapshot, the script asks the operator to close it by hand.
 
 ### Marketplace MCP servers, second wave (2026-11-05)
 
@@ -3738,18 +5157,30 @@ Decided by the maintainer on 2026-11-09; built on branch `splashtop/connection` 
 - **Reads.** Chat gets the read tools of the parts the token's `basic_info` scopes reach (computers `team_computers`, inventory `inventory`, users and groups `team_users` and `team_groups`, sessions and logs `logs`; policies and vulnerabilities are not named there and are always offered): `splashtop_list_computers`, `splashtop_get_inventory`, `splashtop_list_users`, `splashtop_list_groups`, `splashtop_list_sessions`, `splashtop_list_team_history`, `splashtop_list_policies`, `splashtop_list_vulnerabilities`. Each returns one page of at most 50 records with `page.next`; Splashtop lists computers, users, groups and policies whole, so OpenAdminOS pages them with offset and limit and reads details for the page only; sessions, team history and vulnerabilities use Splashtop's pages. Results are organization data: fenced as tenant data (`splashtop:<tool>`), counted as evidence, and their values are collected so they never reach a public reference query. The context is built per answer for the organization that holds the tenant, and every call checks the connection and token are still the ones the answer started with. Steps show "Reading Splashtop" with the Splashtop Open API as origin. Chat stays read-only.
 - **Writes.** Plan a change on the Connections Splashtop line lists targets from Splashtop (first 200), the admin picks up to 50, and the host reads each target again, refuses ones that are gone, already changed or not changeable (team owner, already disabled, a session Splashtop says cannot be ended, the same name), and queues a system run `origin: "splashtop-change"` at the typed confirmation gate, with one action per target showing current value and change. Kinds: reboot computers (normal reboot or Streamer restart), delete computers, disable users, end sessions (destructive), rename computers (not destructive). Phrases: `REBOOT n COMPUTERS`, `DELETE n COMPUTERS`, `DISABLE n USERS`, `END n SESSIONS`, `RENAME n COMPUTERS`. Confirmation uses the existing `confirmRun` path with `activeOrganizationOnly`; apply goes through the run's own organization's connection (same tenant, same region), checks every stored action against the request kinds the host plans for that team before sending, runs in order and stops at the first error with an exact count. Follow-ups after the security review (2026-11-09): a plan records the `connectedAt` of the connection it was read through, and apply refuses a plan whose connection was made again since (or that has none), which also binds end-session actions, whose path names no team; Disconnect of Splashtop blocks new applies for the organization, stops its running Splashtop changes (the request in flight is aborted, the run is marked failed with its exact count) and waits for them before the token is deleted. Chat does not prepare changes: its write-intent block runs before the model.
 - **Marketplace and logo.** The Splashtop listing (Connection, Built in) replaces the Coming soon card and opens `/connections?connect=splashtop`. The logo is Splashtop's square press kit logo, unmodified, in `apps/desktop/src/assets/service-logos/` with its row in that folder's NOTICE (trademark disclaimer), shown through `ServiceMark` (`serviceId="splashtop"`) on Connections and on the Marketplace listing, on a white tile in both themes because its wordmark is dark.
-- **Not done, flagged for review.** `TODO(ugur)`: agents cannot declare or use Splashtop yet, because `services` is typed as Microsoft `ServiceId` across manifests, gating, QA and the schema. `TODO(ugur)`: an organization with Splashtop and no Microsoft 365 needs the active organization to stop deriving from `activeTenantId`. The reach map does not show Splashtop yet. The Open API itself could not be called without a token; request and answer shapes follow Splashtop's API reference as served by the Docs MCP on 2026-11-09.
+- **Not done, flagged for review.** `TODO(ugur)`: agents cannot declare or use Splashtop yet, because `services` is typed as Microsoft `ServiceId` across manifests, gating, QA and the schema. `TODO(ugur)`: an organization with Splashtop and no Microsoft 365 needs the active organization to stop deriving from `activeTenantId`. The reach map does not show Splashtop yet.
+
+### Sophos Central connector (2026-11-24)
+
+Connections and Marketplace label Sophos Central Preview. An active organization can hold one Sophos tenant. Partner, distributor, organization and MSP credentials are unsupported. A Super Admin creates tenant credentials under Global Settings → API Credentials. Use Service Principal Read-Only for reads and Service Principal Management for isolation, release and scans. The secret appears once. The card shows when the connection was made and last checked. Test checks fresh credentials. Test, reads and writes persist credential, permission and rate-limit failures until the next successful check. An unreadable connection record can be disconnected and replaced.
+
+Electron safeStorage holds the client ID and secret separately for each organization. The OAuth bearer token stays in memory for up to one hour. Reads refresh a rejected token and retry once. The global identity response must identify a tenant and a valid Sophos regional HTTPS host. Regional calls carry that tenant ID, use fixed API paths, and refuse redirects. Disconnect requires confirmation. Disconnect and organization removal delete the saved credential from this device. The credential stays valid in Sophos Central until removed there. Local reset seals secure storage and removes the data folder.
+
+Chat reads endpoints, common alerts, SIEM events and alerts, firewall inventory and groups, and account health from the active organization's region. The Connections reach map and Chat data boundary name the regional API host. Reads are live and paged where applicable. SIEM covers the last 24 hours. The firewall API does not expose traffic logs. Tool results are organization data and follow the model's existing local or hosted data destination.
+
+Connections prepares endpoint isolation, release and scan plans. Each plan resolves up to 50 exact endpoint IDs and hostnames, displays the current isolation status, and requires typed confirmation in Runs. Isolation and release require a reason. Apply uses the connection that prepared the plan and stops at the first rejected or uncertain request. Before each request, apply reads the endpoint in the full view. Isolation and release stop when the current state changed or already matches the request. Plans require a reported isolation state for isolation and release. Scans require the endpoint to still exist. Cancel aborts pending requests and retries. Disconnect stops active Sophos changes before removing the local credential. Failed Sophos Central and Splashtop change runs show the vendor error, progress and links to prepare another plan or verify the outcome in the vendor console. Acceptance requires the requested isolation flag or a scan status of requested. Sophos Central reports the resulting device state. Read retries are bounded. Writes retry explicit rate-limit refusals and surface transient failures as an uncertain outcome. The connector uses a text mark pending Sophos logo licensing.
 
 ### Chat steps, source routing and follow-ups (2026-11-04)
 
 Decided with the user after a docs question ("What does the Microsoft Learn say about Defender for macOS?") refreshed eight tenant resources, never called the installed Learn server, cited the hidden local index as Microsoft Learn, and showed only "Investigative mode started." while it ran.
 
-- **Question kinds.** The answering model classifies the question, and the keyword rule is a veto (decision 2026-11-04). In the tool loop, the model's first reply adds `kind` (docs, tenant or mixed) and `sources` (installed server ids or `docs-index`) to its JSON; no extra model call is made. Declared sources are shown in the first step as the model's intent and are never required calls; required stays the servers the question names, topic matches and Learn as the docs default. Docs means public product knowledge only, with no fact about this tenant needed; when unsure, mixed. A missing or invalid kind gets one repair, then `classifyChatQuestion` (keyword rules) decides. A docs label stands only when `hasTenantReference` finds nothing ("our", "which", "your", a possessive such as "Bob's", a value such as "HR-LAPTOP-07"); otherwise it becomes mixed and the first step says "Treated as docs and tenant: the question mentions your tenant." First-person wording in a how-to is not such a reference (decision 2026-11-10, `hasStrongTenantReference`): in a question where the admin asks how to do something themselves ("how do I", "how can we", "how should I", "how would we", "how to"), the words "my", "mine", "our", "we" and "us" are the admin speaking, so "how do I upload my first app?" stays docs when the model says docs. Questions about where the tenant stands ("how do we compare to the baseline", "how does our compliance look", "how do my devices stay compliant") are not how-tos and still veto. Before this, that question was forced to mixed, refreshed Graph, rejected the model's docs answer and sent cached Intune app rows to the provider for an answer that used none of them. A state word ("which", "list", "show", "how many"), "your", a possessive, a tenant value, and first-person wording in any other question form still veto. A tenant value is read from the question as written, so "us@contoso.com" and "US-LAPTOP-07" stay tenant values. A how-to whose own verb is to look at the admin's things also vetoes: see, view, check, verify, confirm, know, find, identify, "tell if", or "look at", "look up", "look for" or "look into" right after the opening (one adverb may sit between), then a first-person word directly or after a word such as "if" or "which of", then something a tenant holds after at most three more words of the same phrase, which a preposition or conjunction ends (devices, users, groups, policies, apps, sign-ins, licenses, "compliant", "encrypted", "score" and the like): "how do I see my noncompliant devices", "how do I check if our devices are compliant", "how can we tell if we are compliant". It does not veto a look that is the purpose of another verb ("how do I configure Intune to monitor our devices"), another clause ("how do I check a policy setting before we deploy it"), other things of the admin's ("how do I see my options for device enrollment", "how do I check my work before deploying apps") or "tell my team". Tenant values are matched in linear time, so a question at the 20,000 character limit does not stall the main process; a name such as HR-LAPTOP-07 is read run by run and has no length limit. The rule is a keyword heuristic on purpose: it prefers leaving a question to the model over forcing tenant access, because a docs answer says "Your tenant is not checked" and offers the tenant check as a follow-up, while a wrong veto sends tenant rows to the provider for a procedure. Where the tenant stands is recognised by the verb with what follows it ("compare to", "stand on", "score on", "do on", "do with", also with an adverb as in "how do we actually stand on Secure Score"), so "how do we perform an unattended installation" and "how do we look up an application ID" stay how-tos. Both rules ask for tenant facts, not for a procedure. Decided 2026-11-10: a how-to about tenant objects in a problem state ("how do I fix our noncompliant devices?") stays with the model, and the rule is not widened for verbs outside the list ("audit our sign-ins", "review our policies") or for an object named before the first-person word ("check the compliance of our devices"), because more verbs would also veto plain procedures such as "review our deployment plan". The keyword fallback and the deterministic path keep `hasTenantReference`. Trust note: a how-to that would be better with tenant data ("how can we improve our secure score?") is now docs when the model says docs; the tenant follow-up chip offers the check. A docs label is also vetoed, for the model and the keyword rules alike, when an answer in the conversation memory window used tenant data ("earlier answers in this chat used your tenant data"), because the memory is in the prompt and a docs answer could repeat tenant numbers. The planned-resources fallback is not a veto. The kind is decided once and can only be upgraded: a docs run that calls a tenant tool becomes mixed, shown as its own step, and then needs tenant evidence like any tenant or mixed answer. The evidence guard keys on the kind, not on planned resources; only small talk is exempt. The graph-cache-refresh no longer runs before the loop: it runs once the kind is tenant or mixed, or at an upgrade, before the first tenant tool, so a docs question that stays docs makes no Graph calls; a loop fallback answers from the pack read right after that refresh. A refresh that fails shows on its step with the real message and the answer continues; a stop during it ends the answer. Questions a direct answer covers keep the refresh before the answer. The deterministic path (small models, the deterministic setting and direct answers) keeps the keyword kind and the refresh before the answer. The first timeline step appears at once and gets the kind and sources when the model's first reply arrives. Trust note: the veto only catches wording, so a tenant question phrased in general words ("What are unmanaged devices?") is docs when the model says docs; the model's own judgement is relied on there.
+- **Question kinds.** The answering model classifies the question, and the keyword rule is a veto (decision 2026-11-04). In the tool loop, the model's first reply adds `kind` (docs, tenant or mixed) and `sources` (installed server ids or `docs-index`) to its JSON; no extra model call is made. Declared sources are shown in the first step as the model's intent and are never required calls; required stays the servers the question names, topic matches and Learn as the docs default. Docs means public product knowledge only, with no fact about this tenant needed; when unsure, mixed. A missing or invalid kind gets one repair, then `classifyChatQuestion` (keyword rules) decides. A docs label stands only when `hasTenantReference` finds nothing ("our", "which", "your", a possessive such as "Bob's", a value such as "HR-LAPTOP-07"); otherwise it becomes mixed and the first step says "Treated as docs and tenant: the question mentions your tenant." First-person wording in a how-to is not such a reference (decision 2026-11-10, `hasStrongTenantReference`): in a question where the admin asks how to do something themselves ("how do I", "how can we", "how should I", "how would we", "how to"), the words "my", "mine", "our", "we" and "us" are the admin speaking, so "how do I upload my first app?" stays docs when the model says docs. Questions about where the tenant stands ("how do we compare to the baseline", "how does our compliance look", "how do my devices stay compliant") are not how-tos and still veto. Before this, that question was forced to mixed, refreshed Graph, rejected the model's docs answer and sent cached Intune app rows to the provider for an answer that used none of them. A state word ("which", "list", "show", "how many"), "your", a possessive, a tenant value, and first-person wording in any other question form still veto. A tenant value is read from the question as written, so "us@contoso.com" and "US-LAPTOP-07" stay tenant values. A how-to whose own verb is to look at the admin's things also vetoes: see, view, check, verify, confirm, know, find, identify, "tell if", or "look at", "look up", "look for" or "look into" right after the opening (one adverb may sit between), then a first-person word directly or after a word such as "if" or "which of", then something a tenant holds after at most three more words of the same phrase, which a preposition or conjunction ends (devices, users, groups, policies, apps, sign-ins, licenses, "compliant", "encrypted", "score" and the like): "how do I see my noncompliant devices", "how do I check if our devices are compliant", "how can we tell if we are compliant". It does not veto a look that is the purpose of another verb ("how do I configure Intune to monitor our devices"), another clause ("how do I check a policy setting before we deploy it"), other things of the admin's ("how do I see my options for device enrollment", "how do I check my work before deploying apps") or "tell my team". Tenant values are matched in linear time, so a question at the 20,000 character limit does not stall the main process; a name such as HR-LAPTOP-07 is read run by run and has no length limit. The rule is a keyword heuristic on purpose: it prefers leaving a question to the model over forcing tenant access, because a docs answer says "Your tenant is not checked" and offers the tenant check as a follow-up, while a wrong veto sends tenant rows to the provider for a procedure. Where the tenant stands is recognised by the verb with what follows it ("compare to", "stand on", "score on", "do on", "do with", also with an adverb as in "how do we actually stand on Secure Score"), so "how do we perform an unattended installation" and "how do we look up an application ID" stay how-tos. Both rules ask for tenant facts, not for a procedure. Decided 2026-11-10: a how-to about tenant objects in a problem state ("how do I fix our noncompliant devices?") stays with the model, and the rule is not widened for verbs outside the list ("audit our sign-ins", "review our policies") or for an object named before the first-person word ("check the compliance of our devices"), because more verbs would also veto plain procedures such as "review our deployment plan". The keyword fallback and the deterministic path keep `hasTenantReference`. Trust note: a how-to that would be better with tenant data ("how can we improve our secure score?") is now docs when the model says docs; the tenant follow-up chip offers the check. A docs label is also vetoed, for the model and the keyword rules alike, when an answer in the conversation memory window used tenant data ("earlier answers in this chat used your tenant data"), because the memory is in the prompt and a docs answer could repeat tenant numbers. The planned-resources fallback is not a veto. The kind is decided once and can only be upgraded: a docs run that calls a tenant tool becomes mixed, shown as its own step, and then needs tenant evidence like any tenant or mixed answer. The evidence guard keys on the kind, not on planned resources; only small talk is exempt. The graph-cache-refresh no longer runs before the loop: it runs once the kind is tenant or mixed, or at an upgrade, before the first tenant tool, so a docs question that stays docs makes no Graph calls. A roadmap question defers the refresh until a tenant tool actually runs. A hosted loop fallback uses the pack read after the refresh. A refresh that fails shows on its step with the real message and the answer continues; a stop during it ends the answer. Questions a direct answer covers keep the refresh before the answer. The deterministic path (small models, the deterministic setting and direct answers) keeps the keyword kind and the refresh before the answer. The first timeline step appears at once and gets the kind and sources when the model's first reply arrives. Trust note: the veto only catches wording, so a tenant question phrased in general words ("What are unmanaged devices?") is docs when the model says docs; the model's own judgement is relied on there.
 - **A how-to reads the article before it answers (decision 2026-11-10).** Search results from an MCP docs server are titles and short excerpts, and they rarely hold the steps. When the admin's question is a how-to and the model writes a final answer after results from a server that also has a tool reading one result by its id (`itemIds` with `params` in the catalog, such as `get_article` or `get_kb_article`) without that tool having answered in this answer, the loop asks once for it (a read that was requested but sent nothing, or failed, does not count): the step reads "Answered from search excerpts · asked the model to read the best match first". The host writes the id from the earlier results as for any MCP call. A second answer without the read is accepted, so the cost is at most one extra model call. Voice answers and small talk are exempt, and the MCP tool rules in the prompt say the same so most models read the article unprompted. The step of such a read names the item ("get_article · Package your own installer with AI"); its sent text stays the exact id.
 - **Citations name what the answer relies on.** The prompt tells the model not to cite a local docs passage or an MCP result only to say that it does not apply, in the tool loop and in the deterministic answer prompt alike; such a source stays under "Also consulted". Tenant sources keep coming from the executed trace, not from citations: they show what was read.
 - **Local docs index titles.** An index built before 2026-11-10 did not strip front matter whose closing line carries a trailing space (1,916 Learn pages in the 2026-08-26 index), so those pages took their title from the YAML comment "# Customer intent: ..." and kept the front matter in their first chunk. `repairFrontMatter` fixes both when the index loads: the front matter title becomes the page title for every chunk and the front matter leaves the text; the vectors are untouched. `model/eval/build-index.mjs` now strips front matter with a BOM, CRLF or trailing spaces and reads the front matter title first, so the next index build needs no repair.
 - **Docs questions never touch the tenant.** No Graph refresh, no direct cache answers and no tenant tools in the prompt. When the model still asks for a tenant tool, the question becomes mixed: a step says so, the planned tenant data is refreshed, the tool runs and the tenant-evidence guard then applies. The evidence guard never forces tenant tools on a docs question. The planner's resources are kept only as the tenant tie-in for a follow-up. A service the tenant has not connected does not block a docs question: the planner's resources come from keywords, so "How does Microsoft Sentinel correlate alerts into incidents?" plans Defender alerts and incidents. When a documentation source is available (an MCP server offered to the model or the local docs index), the access line ("Defender is not connected for this tenant. Add it in Settings, Tenants.") waits for the kind: it is the answer only once the kind settles to tenant or mixed, before any tenant data is read, and a docs kind is answered from documentation. Without any documentation source the access line is the answer at once, as before. Tenant and mixed questions keep the tenant-evidence guard, also after an MCP call.
 - **Source routing is layered.** Each catalog entry carries our own `useFor` line, names an admin may use (`aliases`) and `topics`; the prompt lists the `useFor` lines. A server the question names by name, alias or host is required, and the loop asks the model to call it before it may finish (two retries, then the answer stands with a notice naming each source it skipped: "Microsoft Learn was not consulted for this answer. The model answered without calling it."). For docs and mixed questions, servers whose topics match are chosen too ("kql" chooses KQL Search). For a docs question with none chosen, Microsoft Learn is chosen when installed; a mixed question never gets a third-party call it did not name or match. Servers first, the local index as fallback (Microsoft Learn since 2026-11-04, every server since 2026-11-10): when a server is chosen for the question, and while the model has yet to classify it, the local docs index is not put in the prompt up front. Before 2026-11-10 only Learn held it back, so a Splashtop question answered by the Splashtop servers still got 12 Microsoft passages about other topics. A server counts as in play when the plan chose it, or when the model's classifying reply declares it in `sources` or requests one of its tools; a requested server is treated as declared. The index is searched right after the classification when no server is in play, and otherwise only when no server answered: a call failed, was blocked or returned nothing, and no chosen server is left to ask. That search is its own step naming the reason ("Searched the local docs index, because Microsoft Learn returned nothing", "... because KQL Search returned nothing"), and the first step says so up front ("Sources: KQL Search, then the local docs index if KQL Search does not answer", or "... if none of them answers" for several servers). A declared server is in that sentence too, without becoming a required call: with no server chosen it leads the list ("Sources: KQL Search, chosen by the model, then the local docs index if KQL Search does not answer"), and next to a chosen server the sentence reads "... then the local docs index if no server answers. The model also plans to ask KQL Search." With several chosen or declared servers the index waits until each was asked; once any server returned results it stays out for that answer. When a declared server was never asked, or a chosen one failed and the model then skips another chosen one, the index loads before the final answer is kept and the model answers once more with the passages; the step of a declared server that was never asked reads "Searched the local docs index, because KQL Search was not asked". A chosen server that was never asked at all keeps the "was not consulted" notice and loads no index. A call with no results does not count as that server answering. A tenant question never gets the index, also not as the fallback for a server it names. The rule covers every chosen server, also KQL Search and IntuneAutomation, not only documentation servers (decision 2026-11-10). The `@` picker is out of scope for v1.
+- **Microsoft 365 roadmap.** Roadmap and upcoming-release questions that mention the tenant are mixed. When enabled, Microsoft Release Communications leads, including when the model gives the question a tenant label or leaves the kind out. Chat waits for a public lookup before checking tenant data for relevance. The list tool searches titles, so Chat omits bare Microsoft 365, Office 365, M365 and O365 search terms. Specific title searches, filters and paging arguments are kept. What ran discloses a parameterless request and shows the server's error detail when supplied. If the lookup fails or the server was skipped, Chat says the roadmap could not be checked. When the source is missing or disabled, Chat gives the Marketplace recovery without calling the model or reading tenant data. When only the source needs to recover, Chat suggests trying later. The failure reports tenant coverage for tenant or mixed questions. Local docs and tenant inventory cannot establish current roadmap items.
+
 - **Labels come from the trace.** Answer text is attributed to Microsoft Learn only when a Learn call answered (a failed or blocked call does not count); otherwise attribution phrases ("Microsoft Learn says", "according to Microsoft Learn") outside code name the Microsoft documentation, live while streaming and in the stored answer. Other mentions of Learn are left alone. Cached tenant rows in a deterministic answer count as tenant evidence (`tenantContext`), so its tenant statements get a tenant block. When an answer cites nothing, MCP results from calls that answered are listed as Consulted. Local passages are named the local docs index in the prompt. Documentation and tenant blocks, their labels and the source cards are derived from the stored citation targets and tool trace, never from model text.
 - **Citations.** One registry numbers sources in the order the model sees them: local passages first, then MCP results, at most ten per call. MCP results are read by their structure from the whole result (the host returns the structured content or the parsed JSON next to the text it caps at 12,000 characters): Learn search by `title`, `contentUrl` and `content`, a fetched page by its first heading and the fetched URL, KQL Search and IntuneAutomation items by title or name and their link. A matched item is not searched further, so links inside its content never become cards; only text with no structure falls back to its Markdown links. The model sees each result as "[n] Title, URL" before its excerpt, the excerpts of one page share its number, and one prompt line tells it to cite those numbers. A citation that matches no source stays plain text.
 - **Steps.** `ChatStepRecorder` records plan, docs index, Graph refresh, each MCP call with the exact text sent, each cache or Graph tool, and the model step, each with title, detail, duration and origin (On device, Microsoft Graph, the third-party host, or the model provider; a local model is On device). Steps are append-only and chronological, live and stored; the renderer also keeps visible rows in place. Each model call of the tool loop is its own step: "Working" with the provider and model, "Writing the answer" once a streamed reply is a final answer, then finished with its decision ("Chose to ask Microsoft Learn", "Chose to query cached Intune managed devices", "Wrote the answer", or the repair it needed) before the work it chose appends below it. "Read the question" shows at once and, when the model classifies, finishes as soon as the local plan is ready; the classification and any veto wording show on the model step that made it. The pending scope line names only the current step's title. Each change streams as a `steps` event with the full list; the answer stores the list (`answer_meta_json` with the question kind, citation targets and follow-ups) and reloads with it. The folded summary names what left the device: search text to each MCP host the query reached (`mcpSource.sentToHost`; blocked calls and calls that failed before sending sent nothing) answer context to a hosted provider, and the requests made to Microsoft Graph (they go to the tenant's own Microsoft endpoint and are listed so the admin sees every request that left the device). An MCP step shows "writing the query from your question" and no sent text until the written query passed every check; a call that stopped before sending is titled "Did not send a <server> query" with the reason, and only a call that reached the host and then failed is "Could not reach <server>".
@@ -3768,5 +5199,189 @@ Decided with the user after a docs question ("What does the Microsoft Learn say 
   - *Sources list.* One line per source (number, title linking to the page, host or index file and date), three shown and the rest under "Show N more". The heading names the third-party hosts once: "Sources · learn.microsoft.com, not verified by OpenAdminOS". Chips are 12 px on a neutral fill (contrast 5.7:1 light, 8.2:1 dark). Hovering or focusing a chip shows the cited passage excerpt, title and host (also its accessible description); clicking reveals, scrolls to, focuses and briefly highlights its row. The host stores the excerpt with each citation target (`excerpt`, plain text, about 320 characters). "Open in Learn" links the Learn page that supplies more than half of an answer's citations.
   - *Follow-up.* One quiet chip under the answer with the first follow-up, next to the composer ghost text. When a docs answer's follow-up would read tenant data (the deterministic tie-in, or wording `hasTenantReference` flags; stored as `tenantFollowUps`), the chip carries "Uses tenant data". Clicking fills the composer; nothing is sent.
   - *Chat titles.* The first answer of a new chat may return `title` in its final JSON: plain text on one line, at most 60 characters, no links, no write intent, no tenant values (checked like `next`). It names the chat in the sidebar and header unless the chat was renamed meanwhile; otherwise, and on the deterministic path, the chat keeps the trimmed question. The title is asked for only on that first answer and costs no extra model call.
-  - *Hosted disclosure.* The status strip pill is unchanged. The sentence under the composer ("Prompts and tenant data go to ... while this model is selected. MCP queries are written from your current question only, ...") shows in full on the first message of a conversation and whenever the provider, model or MCP hosts differ from what the conversation last sent with (kept per viewer in local storage, falling back to the provider and model of the latest answer). Otherwise a shield icon in the composer carries the same sentence as its tooltip and accessible description and opens it in full on click. Hard constraint 1 is unchanged: the strip always says where data goes.
+  - *Composer privacy disclosure.* The footer stays on one line. It always shows the current local boundary or hosted destination, including on the first message and after switching providers or models. It flags when tool queries can leave the device. The Privacy details button opens a keyboard-accessible popover with the full model, destination and enabled-tool disclosures, including every MCP host and the filter caveat.
   - *Other.* Scroll to latest sits in its own row above the composer, outside the scrolling conversation. Each numbered step in an answer has a copy button (plain text, without citation numbers), shown on hover and keyboard focus.
+
+### Local model accuracy in Chat (2026-11-19)
+
+Tester findings on 2026-11-18 with the local OpenAdmin 8B model: device counts
+read from sample rows (3 noncompliant instead of 6), no per OS split, unmanaged
+Entra devices listed as Intune devices, follow-ups planned from scratch, and auto
+mode spending up to about 22 model calls before a fallback whose notice blamed
+the format. Decisions:
+
+- Code does the counting. `count_cached {resource, where?, filters?, groupBy?,
+  list?}` counts every cached row in SQL under the filters, with one breakdown
+  per groupBy field, and returns the matching rows when at most 50 match. The
+  loop prompt sends every count and breakdown to it.
+- Device questions in a closed list of sentence shapes are computed in code:
+  a count of Intune devices (optionally of one OS, of one compliance state, or
+  synced or not synced in the last N days, this week, this month or today)
+  with optional clauses for a per OS or per compliance state split, one
+  subset to list ("and which are not compliant", "and how many are Windows")
+  or "list them"; a list of devices by compliance state or by sync window; the
+  follow-ups "only Windows", "only the compliant ones", "which of those are
+  Windows", "which of those are not compliant", "which of those synced this
+  month" and "what about macOS"; and "why is <device> not compliant". Each
+  shape is read as a whole sentence. Any other question, including one with a
+  word, number, "or", negation or clause outside its shape, goes to the
+  planner as before. An open reading of the words was tried first and kept
+  computing answers to other questions (a dropped "not", "or" read as "and",
+  "Windows 11" read as Windows, independent clauses read as a subset), so the
+  list is closed and grows only by adding a tested shape. Only "devices" (or
+  "Macs") names the inventory, since "computers" would also count phones;
+  "iOS" is Intune's iOS/iPadOS platform, and "iPadOS", "iPad" and "iPhone"
+  questions go to the planner, because whether an iPad reports
+  operatingSystem "iOS" or "iPadOS" is not documented and could not be checked
+  on a tenant (2026-11-20, the Lokka tenant has no iPad); a sync window must
+  be one day to ten years, times compare as times, and "today", "this week"
+  and "this month" start in this device's time zone; a later sentence with
+  its own subject is its own question and goes to the planner; "list their
+  names" together with a subset asks for two lists and goes to the planner;
+  "what about macOS" asks the stored question again with macOS swapped in or
+  added in the same shape, with a relative sync window ("today", "in the last
+  7 days") read again at the time of the switch from the question that set
+  it, also after a further switch or narrowing (its split, subset, count or list), replacing the OS
+  in the set and the subset alike, and a split that was over a follow-up's
+  subset is not rebuilt; a split asked after the subset clause could mean
+  either and goes to the planner; a turn with attached workspace context goes
+  to the planner, and no direct answer from the cache stands in for it, since
+  code reads none of its instructions; once a model wrote an answer in a
+  chat, its memory may hold a standing instruction ("for the rest of this
+  chat, exclude WIN-"), so the chat's later questions go to the model, and the
+  older direct cache answers (compliance, encryption, app platform counts) are
+  left to the model too, in both send paths; a write request refused in chat
+  carries no model name, since code wrote it; a plain
+  or tenant-wide "how many devices" can mean Intune or Entra devices and goes
+  to the planner, so a count is computed only when its counted clause names
+  Intune, managed devices, a compliance state or a sync window (a later
+  clause about compliance does not qualify it); devices with no reported sync
+  time are said, not silently left out of a sync window; a device Intune
+  reports as never synced (0001-01-01) reads "no sync reported", and a sync
+  time that does not parse is never shown as a date; dates are
+  shown on this device's calendar; when the cache is partial, an unfiltered
+  count leads with the total Graph reported (or says "at least" the cached
+  count) and filtered counts and splits say they cover the cached part only;
+  a device lookup is
+  resolved again by name in the snapshot that answers; Entra device questions
+  always go to the planner. The deterministic
+  answer pack carries the result as an authoritative `computedResult` (exact
+  counts, the full filtered list, plain fact lines) and no sample rows for
+  that resource, only for a tenant or mixed question whose resource the tenant
+  grants. "Not compliant" is Intune's `noncompliant` state, as the direct
+  evidence answers count it; grace period is its own state. A failed latest
+  refresh is said in the computed answer. Chat, Nova and the multi-tenant
+  dossier show cache refreshes as an absolute date and time. They share
+  Electron's app locale and the device time zone resolved at launch. Chat
+  labels the epoch marker for data made stale by a write as
+  "Before the last write (stale)". Device
+  last-sync dates omit the time and show the year when it differs from the
+  current year in that time zone. Chat prompts ask the model to use the
+  formatted facts, and Nova formats any remaining ISO timestamps before
+  speaking them. Evidence and audit records retain the exact timestamps.
+  `count_cached` on a resource that was never refreshed returns no count.
+- Intune is the device inventory. Device, OS, sync and compliance wording plans
+  `managedDevices` only; `entraDevices` joins for Entra, directory, join,
+  registration, stale-device cleanup, duplicate and deleted-record wording.
+- Row samples use structured filters for the OS and compliance state a question
+  names, and question words are no longer ANDed as text matches. A "why"
+  question gets no field filter, since its state and any OS word are the
+  premise or part of a device name ("why is Windows-Lab not compliant"), so
+  the named device stays in the samples; every other question keeps both, and
+  any cached device the question names by its whole name goes first in the
+  samples, with or without filters ("is Windows-Lab compliant" about a Mac,
+  "why is 上海总部 not compliant"), so no later cap drops it; it is marked
+  `namedInQuestion`, so it is not read as a row that matched the filters.
+- Follow-ups: the structured result of the last answer is stored per
+  conversation (`chat_result_context`: resource, filters, label, total and up
+  to 500 matched row ids; deleted with the conversation) and a follow-up such
+  as "only Windows" or "which of those synced this month" narrows those rows
+  by id: a device added by a later refresh is not part of the previous answer,
+  a device whose values changed stays in it, is listed with its current
+  values and is counted as no longer matching, one that left the cache is said
+  to be gone, and every requested narrowing, also a repeated one, applies to
+  the current values. In a two-clause question each filter belongs to its
+  clause: the first clause is the counted set, the second the listed subset. A different value on a field already filtered after a switch lead
+  ("what about macOS" after Windows) asks the same question of a fresh set.
+  "Which of those are compliant now?" names the previous rows, so it is read
+  on them by id with their current values even though the previous answer
+  filtered on compliance; "only the compliant ones" does not and goes to the
+  planner, and so does a later "what about macOS?", which would need both
+  compliance values, also after a further narrowing such as "only Windows".
+  What ran shows the filters of a follow-up, not the row ids. A device
+  lookup stores no follow-up context, and a stopped turn clears the context. When the previous answer matched more
+  than 500 rows, no rows were kept and "of those" goes to the planner. Any other answer clears the context, and
+  follow-up planning reads write intent from the current question only. Short
+  follow-ups are planned with the previous question as context. The context is
+  stored only when the visible answer came from the computed result (code, or
+  a model writing from the pack), never from a loop answer that read the data
+  its own way.
+- Questions the data cannot answer: "why is <device> not compliant" names the
+  device's cached state (the device is found by its exact cached name,
+  ignoring case, so "PC1" and "Front Desk" match and "my laptop" does not;
+  the whole name is tried first, so "Device Lab" is never answered as "Lab";
+  the name as asked is resolved again in the snapshot that answers, and when
+  a refresh made it mean another device, or none, the planner answers; the
+  name keeps its own spacing and punctuation, so "Front  Desk" is not "Front
+  Desk" and "Alice’s iPhone" is not "Alice's iPhone"; letters of any script
+  count and case is folded with Unicode rules, so "Élodie’s iPhone" matches
+  as typed in any case),
+  says the failing rule is not in the cached data, and
+  gives the last sync as the lead, with nothing invented. Only a failing state
+  (noncompliant, conflict, error) and grace period get that guidance. A
+  compliant device gets its premise corrected ("is compliant in this snapshot,
+  so no compliance rule is failing for it here") and no failed-rule or lead
+  wording; a grace period device is worded as an unmet setting; any other
+  state says the snapshot does not establish a failure. The last sync is
+  named as a lead only when it is at least 7 days old. A failed latest
+  refresh is said first. A name two cached
+  records share goes to the planner, so code never picks one. The device name
+  is resolved against the cache at question time; a device first seen by this
+  turn's refresh is answered by the planner path.
+- A local model never writes the answer to a question code has computed (a
+  count, breakdown, filtered list, follow-up or device lookup): code renders
+  the facts with no model call, in auto and deterministic mode, and What ran
+  shows the cache read. Checking a small model's prose against the facts kept
+  missing contradictions ("4 are not compliant" next to the right list, an
+  invented reason next to the right sync date), so the prose is not written.
+  Always investigative mode keeps the model's loop, and a hosted model writes
+  from the authoritative pack as before.
+- Auto mode, local model, Chat: a compact loop budget (four iterations, one
+  repair for malformed, empty, unfinished or evidence-free replies, no repair
+  turn for a missing question kind, and at most four model calls). The short query-writing call of an MCP tool counts against the same
+  budget. A lookup that would leave no call for the answer is skipped. A repair
+  for a missing source or a full article runs when the model has room to request
+  it and use it. If the model exhausts the budget, Chat can show a verified
+  cached result only when the structured matcher matched the current question
+  and the matching snapshot is available. Code renders the count and list from
+  that same result. Otherwise Chat records a failed answer that names the
+  reason and which relevant checks ran, and offers retry or model fit as
+  applicable. A model whose repeated failures move it off the tool loop gets
+  the same relevance rule. A model too small for tools keeps the normal
+  deterministic path with its promise retries. Stop pressed while the providers
+  are still being read ends
+  in the designed cancelled answer, not an abort error. A second
+  progress-only reply falls back as `unfinished` instead of being kept, unless
+  a lookup in the turn failed: then, as for an empty answer, the turn says no
+  verified count is available instead of falling back. Only a read of a
+  refreshed cache clears a failed lookup; a retry that finds the resource not
+  cached keeps it pending. A rejected `count_cached` call blocks a zero answer as a
+  rejected `query_cache` does. A context overflow returns the provider's error
+  as `failureDetail` for model fit. Always investigative mode keeps its larger
+  loop budget. The verified-cache recovery rule also applies after an always
+  investigative local Chat run fails.
+- The loop returns `failureReason`: `malformed`, `thinking-only` (a reply with
+  no text), `context-too-small`, `iteration-cap`, `no-evidence`,
+  `empty-answer`, `unfinished` or `provider-unavailable`. Local fallbacks say
+  what happened in plain words, for example "The local model did not finish
+  its plan. Answered from cached data instead." The per-model failure memory
+  (two failures, in memory until restart) now says what the model did on each
+  failed turn since its last success ("did not fit its context window twice")
+  instead of blaming the format. A context overflow concerns the current
+  question and does not count toward disabling tools on later turns. A local model
+  that cannot be reached (connection refused, server not running) ends the
+  loop as `provider-unavailable` with the error as `failureDetail`, is not
+  counted against the model, and the fallback then shows the provider's
+  designed error. `count_cached`
+  and `query_cache` refuse an `in` list of more than 20 values instead of
+  cutting it, so a count is never stated as exact over a cut list.

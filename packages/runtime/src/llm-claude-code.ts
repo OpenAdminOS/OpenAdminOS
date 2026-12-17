@@ -126,6 +126,7 @@ export function createClaudeCodeLlm(
     streamsIncrementally: true,
     // Completions read the same stream as `stream`, so the silence timer
     // sees every token instead of one JSON result at the end.
+    acceptsImages: async () => true,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(opts)) {
@@ -151,6 +152,7 @@ export function createClaudeCodeLlm(
           model: opts.model ?? defaultModel,
           system: opts.system,
           prompt: opts.prompt,
+          images: opts.images,
           limits,
           signal: opts.signal,
         });
@@ -340,9 +342,11 @@ async function* runClaudeCodeStream(input: {
   model?: string;
   system?: string;
   prompt: string;
+  images?: LlmOptions["images"];
   limits: CliWatchdogLimits;
   signal?: AbortSignal;
 }): AsyncIterable<LlmStreamChunk> {
+  const images = input.images?.length ? input.images : undefined;
   const spawned = cliSpawn(
     input.binaryPath,
     [
@@ -354,15 +358,14 @@ async function* runClaudeCodeStream(input: {
       ...claudeCodeSafetyArgs(),
       ...(input.model ? ["--model", input.model] : []),
       ...(input.system ? ["--append-system-prompt", input.system] : []),
-      "--",
-      input.prompt,
+      ...(images ? ["--input-format", "stream-json"] : ["--", input.prompt]),
     ],
     {
       cwd: input.cwd,
       env: createClaudeCodeProcessEnv({
         overrides: claudeCodeEnvOverrides(input.homePath),
       }),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [images ? "pipe" : "ignore", "pipe", "pipe"],
     },
   );
   if (spawned.error) {
@@ -400,6 +403,24 @@ async function* runClaudeCodeStream(input: {
   });
 
   try {
+    if (images) {
+      child.stdin.on("error", () => { /* The process exit reports failed input. */ });
+      child.stdin.end(JSON.stringify({
+        type: "user",
+        session_id: "",
+        parent_tool_use_id: null,
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: input.prompt },
+            ...images.map(image => ({
+              type: "image",
+              source: { type: "base64", media_type: image.mimeType, data: image.base64 },
+            })),
+          ],
+        },
+      }) + "\n");
+    }
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
       stderr += String(chunk);

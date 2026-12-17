@@ -64,6 +64,7 @@ function parseManifest(manifestPath) {
     slug: descriptor.id ?? "",
     name: descriptor.name ?? "",
     description: descriptor.description ?? "",
+    ...(descriptor.changes ? { changes: descriptor.changes } : {}),
     version: descriptor.version ?? "1.0.0",
     mode: descriptor.mode ?? "read",
     category: descriptor.category ?? "devices",

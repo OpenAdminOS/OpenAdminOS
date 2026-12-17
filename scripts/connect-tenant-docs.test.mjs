@@ -10,8 +10,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 
 // Load the service registry source, so this test needs no build step.
-async function registry() {
-  return tsImport("../packages/agent-sdk/src/services.ts", import.meta.url);
+let registryPromise;
+function registry() {
+  return (registryPromise ??= tsImport("../packages/agent-sdk/src/services.ts", import.meta.url));
 }
 
 function ownRegistrationDoc() {
@@ -47,11 +48,14 @@ test("own app registration docs list each service's parts, scopes and permission
   }
 });
 
-test("own app registration docs cover exactly the default read scopes", async () => {
+test("own app registration docs cover exactly the default read scopes outside optional parts", async () => {
   const { AVAILABLE_SERVICES, DEFAULT_GRAPH_READ_SCOPE_NAMES } = await registry();
   const doc = ownRegistrationDoc();
   const documented = new Set(
-    AVAILABLE_SERVICES.flatMap((service) => documentedRows(doc, service.title).map((row) => row.name)),
+    AVAILABLE_SERVICES.flatMap((service) => {
+      const optionalTitles = new Set(service.parts.filter(part => part.optional).map(part => part.title));
+      return documentedRows(doc, service.title).filter(row => !optionalTitles.has(row.part)).map(row => row.name);
+    }),
   );
   assert.deepEqual([...documented].sort(), [...DEFAULT_GRAPH_READ_SCOPE_NAMES].sort());
 });

@@ -12,9 +12,17 @@ An IT team rolling OpenAdminOS out to many admins can set those choices once, in
 - allow only some public references, or none,
 - pre-seed your own Entra app registration for Microsoft 365 sign-in,
 - skip the first-run model scan when the policy's provider is ready,
+- control automatic network requests and registry install counts,
 - lock any of these settings so they cannot be changed in the app.
 
 Reading a policy file on one device is part of the free app. OpenAdminOS reads the file at launch and enforces it in the app's main process, not only in what the window shows: a provider or public reference the policy does not allow is refused for Chat, agents, schedules and provider tests even if something asks for it directly.
+
+## Automatic network requests
+
+- `automaticNetworkRequests` accepts `"on"` or `"off"`. It controls background update checks, automatic registry refreshes, automatic docs index and embedding model downloads, and registry install counts. With `"off"`, you can still check for updates on supported builds, refresh the registry, or install the docs index manually.
+- `registryInstallCounts` accepts `"on"` or `"off"`. It controls aggregate public registry install counts. Counts pause whenever `automaticNetworkRequests` is `"off"`.
+
+See [Network calls](../trust/network-calls.md) for timing, destinations, and the controls in Settings > Privacy.
 
 ## Where the File Goes
 
@@ -50,7 +58,7 @@ Changes to either file apply at the next launch of OpenAdminOS.
 }
 ```
 
-With this file, only Ollama and LM Studio are offered anywhere in the app, Ollama with `llama3.1:8b` is set and cannot be changed, Chat can use Microsoft Learn and KQL Search but no other public reference, and Microsoft 365 sign-in uses only the Contoso registration.
+With this file, the provider lock limits the app to Ollama, and the model lock limits it to `llama3.1:8b`. Chat can use Microsoft Learn and KQL Search, and Microsoft 365 sign-in uses only the Contoso registration.
 
 The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://github.com/OpenAdminOS/OpenAdminOS/blob/main/schemas/policy.schema.json). Editors such as VS Code validate and complete the file when it names the schema in `$schema`.
 
@@ -65,10 +73,13 @@ The JSON Schema is in the repository at [`schemas/policy.schema.json`](https://g
 | `allowedPublicReferences` | List of public reference ids | Only these public references are shown in the Marketplace and used by Chat. An empty list `[]` allows none. Any other one is refused before anything is sent. |
 | `appRegistration` | Object with `clientId`, optional `tenantId` and `label` | Your own Entra app registration, added to the saved registrations. `tenantId` is the Directory (tenant) ID or a verified domain, required for a single-tenant app. See [Own app registration](own-app-registration.md) for how to create it. |
 | `skipFirstRunScan` | `true` or `false` | With `true` and a `defaultProvider`, a fresh install checks only that provider at launch. When it is ready, the first-run model scan is skipped and the first run opens at Connect Microsoft 365, then Chat with the policy's model. When it is not ready, the scan runs as usual. |
+| `automaticNetworkRequests` | `"on"` or `"off"` | Controls background app update checks, automatic agent registry refreshes, automatic documentation index and embedding model downloads, and install-count pings. Manual update checks, registry refreshes and documentation index installation remain available. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run. |
+| `registryInstallCounts` | `"on"` or `"off"` | Controls the aggregate public registry install count. Counts are paused whenever automatic network requests are off. |
 | `novaVoiceModes` | List of `"local"` and `"openai"` | The voice modes Nova may use. With `["local"]`, OpenAI voice is refused in the main process and Nova offers only Local voice. An empty list `[]` turns Nova voice off. Without the key, both modes are allowed. |
 | `novaInstructions` | Text, at most 4000 characters | Standing instructions for Nova. Locked, they replace the admin's own, including instructions for one organization, which are kept and not used; unlocked, they apply until the admin writes their own. Nova's fixed safety rules always apply after them and cannot be changed by them. |
 | `novaCapabilities` | Object with `webSearch`, `connectorSends`, `startAgents`, `navigation` | What Nova may do. `false` turns an ability off whether or not the key is locked. `true` is a default the admin can change, unless the key is locked. `connectorSends` also takes a list of connector ids, the only connectors Nova may prepare messages for. An ability named twice is reported, and the more restrictive value is used. Sends and agent runs always wait for a click. |
 | `novaMemory` | `"off"` | Turns Nova's notes off. Nova adds none, and saved notes stay on the device but never reach a prompt. |
+| `macosMcp.browserElementPicks` | `true` or `false` | Allows Nova's read-only macOS element picker in browsers, including recognized preview channels. Off by default. `macosMcp.blockedApps` still applies, desktop control in browsers stays blocked, and picked text still goes through preview and consent. Set it in `policy.json` as `{"macosMcp":{"browserElementPicks":true}}`. |
 | `lock` | List of setting keys | The settings the admin cannot change in the app. Without `lock`, every setting the file sets is locked. With `"lock": []`, the file only sets defaults. |
 | `$schema` | Link | Optional. For editors. |
 
@@ -84,7 +95,27 @@ Public reference ids: `microsoft-learn`, `kql-search`, `intuneautomation`, `rele
 - **Unlocked provider or model.** Applies until the admin picks another one, then the admin's choice stays. A new unlocked default in a changed policy replaces only the policy's earlier default, never the admin's own choice.
 - **Unlocked app registration.** Added to the saved registrations once. If the admin removes it, it stays removed until the policy names a different registration.
 
-`allowedProviders`, `allowedPublicReferences`, `novaVoiceModes`, `novaMemory` and every `false` in `novaCapabilities` are always enforced, locked or not. The first-run scan checks only allowed providers, and with a `defaultProvider` it never selects another one for you.
+`allowedProviders`, `allowedPublicReferences`, `novaVoiceModes`, `novaMemory` and every `false` in `novaCapabilities` are always enforced, locked or not. The first-run scan checks only allowed providers, and with a `defaultProvider` it keeps that provider selected.
+
+Including `ollama` in `allowedProviders` also allows Ollama Cloud models and aliases listed by a signed-in Ollama. Each Chat send to one requires the usual hosted confirmation. When no model is pinned, OpenAdminOS prefers an installed local model.
+
+To keep Ollama and exclude its cloud models, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. Include `defaultModel` in `lock` if you set that list. The lock pins the model name, so keep that name backed by a local model. To exclude Ollama entirely, leave `ollama` out of `allowedProviders`.
+
+### Privacy
+
+Set `"automaticNetworkRequests": "off"` to turn off the requests listed above.
+Set `"registryInstallCounts": "off"` to stop install counts on their own.
+Both settings default to on. A locked value overrides the user's saved choice
+and Settings > Privacy marks it as **Set by your IT department**. An unlocked
+value applies until the user saves a choice.
+
+```json
+{
+  "automaticNetworkRequests": "off",
+  "registryInstallCounts": "off",
+  "lock": ["automaticNetworkRequests", "registryInstallCounts"]
+}
+```
 
 ### Nova
 
@@ -190,3 +221,37 @@ Write the file to `/etc/openadminos/policy.json` with your configuration managem
 ## Check a Deployment
 
 Open OpenAdminOS on a target device, then Settings, **Providers**. The **IT policy** panel lists the files it read (**Read** or **Not present**), each setting with **Locked** or **Default, can be changed** and the file it came from, and any problem with its line.
+
+
+### Redaction for model requests
+
+Use the `redaction` object to control which values leave the device in hosted
+text requests. A managed switch replaces the matching choice under Settings >
+Privacy > Redaction. Omitted switches remain editable.
+
+```json
+{
+  "version": 1,
+  "redaction": {
+    "forceOn": true,
+    "localModels": false,
+    "categories": {
+      "users": true,
+      "scripts": true,
+      "posture": false
+    }
+  }
+}
+```
+
+`forceOn: true` locks the organization switch on. `localModels` and each
+category accept `true` or `false`. Each provided redaction switch is enforced
+even if the top-level `lock` list omits `redaction`. The machine file takes
+precedence over the user file for the whole redaction object.
+
+The categories are `users`, `devices`, `groups`, `apps`, `policies`,
+`scripts`, `certificates`, `organization`, `network`, `hardwareIds`,
+`objectIds`, and `posture`. All default to on except `posture`. The app
+always removes recognized secrets from hosted text requests. Names typed
+in free text may be sent if they are missing from the cache and match no
+pattern.

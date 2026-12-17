@@ -87,7 +87,7 @@ describe("probeLemonadeLlm", () => {
     }, async () => {
       const probe = await probeLemonadeLlm();
       assert.equal(probe.status, "not-running");
-      assert.equal(probe.detail, "Lemonade isn't running. Start Lemonade Server, then try again.");
+      assert.equal(probe.detail, "The connection to Lemonade on http://127.0.0.1:13305/v1 was refused. Start Lemonade Server, then try again.");
     });
   });
 
@@ -99,22 +99,77 @@ describe("probeLemonadeLlm", () => {
     });
   });
 
-  it("keeps the plain HTTP message for other statuses", async () => {
+  it("names the endpoint and HTTP status for other errors", async () => {
     await withFetch(async () => new Response("", { status: 500 }), async () => {
       const probe = await probeLemonadeLlm();
       assert.equal(probe.status, "error");
-      assert.equal(probe.detail, "Lemonade responded with HTTP 500.");
+      assert.equal(probe.detail, "Lemonade on http://127.0.0.1:13305/v1 responded with HTTP 500. Check the server address and configuration, then try again.");
     });
   });
 });
 
 describe("createLemonadeLlm", () => {
+  it("caches vision labels by model and rechecks the catalog before sending images", async () => {
+    let vision = true;
+    let reads = 0;
+    const requests: string[] = [];
+    const imageFetch: typeof fetch = async (url, init) => {
+      assert.equal(init?.redirect, "error");
+      if (String(url).endsWith("/models")) {
+        reads++;
+        return jsonResponse({ data: [
+          { id: "vision-model", labels: vision ? ["chat", "vision"] : ["chat"] },
+          { id: "text-model", labels: ["chat"] },
+          { id: "cloud-model", labels: ["chat", "vision"], recipe: "cloud" },
+          { id: "remote-model", labels: ["chat", "vision"], downloaded: false },
+          { id: "image-generator", labels: ["image"] },
+          { id: "missing-labels" },
+        ] });
+      }
+      requests.push(String(init?.body));
+      return JSON.parse(String(init?.body)).stream
+        ? new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+        : jsonResponse({ choices: [{ message: { content: "OK" } }] });
+    };
+    await withFetch(async () => assert.fail("Image requests use the direct transport."), async () => {
+      const llm = createLemonadeLlm({ defaultModel: "vision-model", imageFetch });
+      assert.equal(await llm.acceptsImages?.(), true);
+      for (const model of ["text-model", "cloud-model", "remote-model", "image-generator", "missing-labels", "unknown"]) {
+        assert.equal(await llm.acceptsImages?.(model), false);
+      }
+      assert.equal(reads, 1);
+      const input = {
+        system: "Use supplied evidence.",
+        prompt: "Describe the image.",
+        images: [{ mimeType: "image/png", base64: "c2FtcGxl" }] as const,
+      };
+      assert.equal((await llm.complete(input)).text, "OK");
+      for await (const _chunk of llm.stream(input)) {}
+      assert.deepEqual(requests.map(body => JSON.parse(body)), [false, true].map(stream => ({
+        model: "vision-model", stream, messages: [
+          { role: "system", content: input.system },
+          { role: "user", content: [
+            { type: "text", text: input.prompt },
+            { type: "image_url", image_url: { url: "data:image/png;base64,c2FtcGxl" } },
+          ] },
+        ],
+      })));
+      vision = false;
+      await assert.rejects(llm.complete(input), /does not advertise image input/);
+      assert.equal(await llm.acceptsImages?.(), false);
+      assert.equal(requests.length, 2);
+      assert.equal(reads, 4);
+    });
+  });
+
   it("posts chat completions and names errors after Lemonade", async () => {
+    const bodies: string[] = [];
     let capturedUrl = "";
     let capturedBody: Record<string, unknown> | undefined;
     await withFetch(async (input, init) => {
       if (String(input).endsWith("/models")) return listed("Qwen3-0.6B-GGUF");
       capturedUrl = String(input);
+      bodies.push(String(init?.body));
       capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       return jsonResponse({
         model: "Qwen3-0.6B-GGUF",
@@ -122,10 +177,15 @@ describe("createLemonadeLlm", () => {
         usage: { prompt_tokens: 26, completion_tokens: 6, total_tokens: 32 },
       });
     }, async () => {
-      const completion = await createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" }).complete({
+      const llm = createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" });
+      const options = {
         system: "Answer in one word.",
         prompt: "Capital of France?",
-      });
+      };
+      const completion = await llm.complete(options);
+      await llm.complete({ ...options, images: [] });
+      assert.equal(await llm.acceptsImages?.(), false);
+      assert.equal(bodies[0], bodies[1]);
       assert.equal(capturedUrl, "http://127.0.0.1:13305/v1/chat/completions");
       assert.equal(capturedBody?.model, "Qwen3-0.6B-GGUF");
       assert.equal(completion.text, "France");
@@ -173,6 +233,55 @@ describe("createLemonadeLlm", () => {
       assert.equal(chunks.at(-1)?.done, true);
       assert.ok(chunks.every((chunk) => chunk.model === "Qwen3-0.6B-GGUF"));
       assert.deepEqual(chunks.at(-1)?.tokenUsage, { promptTokens: 4, completionTokens: 2, totalTokens: 6 });
+    });
+  });
+
+  it("reports a string context error even after a partial streamed answer", async () => {
+    await withFetch(async (input) => {
+      if (String(input).endsWith("/models")) return listed("Qwen3-0.6B-GGUF");
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
+          controller.enqueue(encoder.encode('data: {"error":"Context size has been exceeded."}\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }, async () => {
+      await assert.rejects(async () => {
+        for await (const _chunk of createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" }).stream({ prompt: "Say hi" })) { /* drain */ }
+      }, /Context size has been exceeded/);
+    });
+  });
+
+  it("keeps the context error type and counts from successful HTTP responses", async () => {
+    const payload = { error: { type: "exceed_context_size_error", message: "Request too large.", n_prompt_tokens: 9000, n_ctx: 4096 } };
+    for (const mode of ["complete", "stream-json", "stream-event"]) {
+      await withFetch(async (input) => {
+        if (String(input).endsWith("/models")) return listed("Qwen3-0.6B-GGUF");
+        return mode === "stream-event"
+          ? new Response(`data: ${JSON.stringify(payload)}\n\n`, { headers: { "content-type": "text/event-stream" } })
+          : jsonResponse(payload);
+      }, async () => {
+        const llm = createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" });
+        await assert.rejects(async () => {
+          if (mode === "complete") await llm.complete({ prompt: "x" });
+          else for await (const _chunk of llm.stream({ prompt: "x" })) { /* drain */ }
+        }, /exceed_context_size_error.*"n_prompt_tokens":9000.*"n_ctx":4096/);
+      });
+    }
+  });
+
+  it("does not read an LM Studio context wording from Lemonade as an LM Studio error", async () => {
+    await withFetch(async (input) => {
+      if (String(input).endsWith("/models")) return listed("Qwen3-0.6B-GGUF");
+      return new Response(JSON.stringify({ error: { message: "Context size has been exceeded." } }), { status: 400 });
+    }, async () => {
+      await assert.rejects(
+        createLemonadeLlm({ defaultModel: "Qwen3-0.6B-GGUF" }).complete({ prompt: "x" }),
+        /^Error: Lemonade responded with HTTP 400: /,
+      );
     });
   });
 });

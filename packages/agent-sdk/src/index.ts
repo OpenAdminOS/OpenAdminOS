@@ -1,10 +1,17 @@
+import type { LocalModelRuntime } from "./model-catalog.js";
+import type { LocalModelSnapshot } from "./local-model-management.js";
+import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
+export * from "./device-control.js";
+import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
 import type { ManagedPolicyStatus } from "./managed-policy.js";
 
 export * from "./services.js";
 export * from "./organizations.js";
 export * from "./managed-policy.js";
+export * from "./redaction.js";
 export * from "./splashtop.js";
+export * from "./sophos.js";
 
 export type ProviderId =
   | "ollama"
@@ -27,6 +34,8 @@ export interface ProviderSummary {
   isLocal: boolean;
   status: ProviderStatus;
   detail?: string;
+  /** Ollama can answer, but a capability check for another model was refused. */
+  capabilityWarning?: string;
   /**
    * The check itself failed (an HTTP error, an unreachable or refused
    * endpoint, a CLI that errored), as opposed to completing with a
@@ -49,6 +58,19 @@ export interface ProviderSummary {
   modelLabels?: Record<string, string>;
   /** Models the provider offers that this account cannot use. Shown greyed out with the reason; never in `models`. */
   unavailableModels?: UnavailableModel[];
+  /**
+   * Ollama: listed models whose prompts the server sends to another host
+   * (`remote_host` or `remote_model` in /api/tags), such as Ollama Cloud
+   * models and remote-backed aliases. Model fit never offers them as a
+   * model on this device.
+   */
+  remoteModels?: string[];
+  /**
+   * The provider reported no models and its one model comes from the managed
+   * policy (the CLI picks its model, so the policy model is passed to it).
+   * Model fit does not treat it as a model the provider reported.
+   */
+  modelsFromPolicy?: true;
   cli?: {
     binaryPath?: string;
     version?: string;
@@ -68,7 +90,7 @@ export function providerModelLabel(provider: Pick<ProviderSummary, "modelLabels"
 }
 
 /** One provider check in the first-launch scan, as it resolves. */
-export type ModelScanProbeState = "checking" | "found" | "not-found" | "could-not-check";
+export type ModelScanProbeState = "checking" | "found" | "not-found" | "could-not-check" | "unavailable";
 
 export interface ModelScanProbe {
   providerId: ProviderId;
@@ -83,6 +105,8 @@ export interface ModelScanProbe {
   summary: string;
   /** Further plain lines: models, versions, what to do next. */
   facts: string[];
+  /** A partial check failure on an otherwise ready provider. */
+  warning?: string;
   /** It can answer now: running with a model, or signed in. */
   ready: boolean;
   models: string[];
@@ -153,8 +177,10 @@ export type AgentMode = "read" | "write";
 
 export * from "./write-limits.js";
 export * from "./graph-access.js";
+export * from "./context-fit.js";
 import type { WriteLimits } from "./write-limits.js";
 import type { GraphAccessDenial } from "./graph-access.js";
+import type { RunFailureReason } from "./context-fit.js";
 import type {
   ConnectSplashtopInput,
   PrepareSplashtopChangeInput,
@@ -166,6 +192,15 @@ import type {
   SplashtopConnectionSummary,
   SplashtopRegion,
 } from "./splashtop.js";
+import type {
+  ConnectSophosInput,
+  PrepareSophosChangeInput,
+  SophosChangeKind,
+  SophosConnectionRecord,
+  SophosConnectionSummary,
+  SophosReadTool,
+  SophosTarget,
+} from "./sophos.js";
 
 export type AgentCategory =
   | "devices"
@@ -214,6 +249,7 @@ export interface GraphOperation {
   path: string;
   select?: string[];
   notes?: string;
+  optionalScopes?: string[];
 }
 
 export interface AgentContract {
@@ -388,6 +424,7 @@ export interface AgentCommunitySubmissionState {
 }
 
 export interface AgentUpdateInfo {
+  changes?: string;
   /** Semver string from `agents/index.json` at the registry root. */
   version: string;
   /** Raw GitHub URL of the new manifest.yaml. */
@@ -396,6 +433,8 @@ export interface AgentUpdateInfo {
   manifestSha256: string;
   /** Minimum OpenAdminOS version required by the registry entry. */
   minAppVersion?: string;
+  /** Whether this app version meets `minAppVersion`, computed by the host. */
+  supported?: boolean;
 }
 
 export interface AgentCompatibility {
@@ -533,6 +572,15 @@ export interface OfficeState {
   messages?: OfficeMessage[];
 }
 
+export interface ScheduleModelDestination {
+  providerId: ProviderId;
+  model?: string | undefined;
+  ollamaCloud?: boolean | undefined;
+  endpointFingerprint?: string | undefined;
+}
+
+export type AgentScheduleInput = AgentSchedule & { reviewModelDestination?: boolean };
+
 export interface AgentSchedule {
   enabled: boolean;
   intervalSeconds: number;
@@ -541,6 +589,10 @@ export interface AgentSchedule {
   notifyOnChangeOnly?: boolean;
   /** When the scheduler last fired this agent. Updated by the host. */
   lastScheduledRunAt?: string;
+  /** Host-owned model settings reviewed for this schedule. */
+  modelDestination?: ScheduleModelDestination;
+  /** A destination change pauses automatic sends until this schedule is reviewed. */
+  lastSkipReason?: string;
   /**
    * The organization this schedule runs in. A schedule never runs while
    * another organization is active. Absent means unassigned: the schedule
@@ -666,6 +718,7 @@ export interface WhatsAppWebGroupRef {
 }
 
 export interface RegistryAgentSummary extends AgentContract {
+  changes?: string;
   registryId: string;
   registryPath?: string;
   installs?: number;
@@ -693,6 +746,7 @@ export type RunStatus =
   | "cancelled";
 
 export interface StartRunOptions {
+  undoRunId?: string;
   /** Plan a write agent without permitting any apply or external mutation. */
   dryRun?: boolean;
   /** Start fresh from a completed dry run using its host-owned input snapshot. */
@@ -709,6 +763,28 @@ export interface StartRunOptions {
    * connected tenant.
    */
   tenantId?: string;
+  /**
+   * The admin reviewed this run with no organization active: refuse it if
+   * one became active before admission, instead of running there. Not
+   * combined with `tenantId`.
+   */
+  expectNoTenant?: boolean;
+  /**
+   * A model fit rerun on a model on this device: the host checks again that
+   * the model runs here before admitting the run, and refuses it otherwise.
+   */
+  requireOnDeviceModel?: boolean;
+  /**
+   * A model fit rerun: the run is bound to where its provider is reached at
+   * admission (Ollama or LM Studio address, Azure OpenAI resource and
+   * deployment), so a settings change while its diff is open cannot send a
+   * later phase elsewhere.
+   */
+  bindProviderEndpoint?: boolean;
+  /** `getProviderDestination` as the run review saw it; with `bindProviderEndpoint`, a changed destination refuses the start. */
+  expectedProviderDestination?: string;
+  /** The reviewed Ollama model destination. Refuse admission if it changes. */
+  expectedOllamaCloud?: boolean;
   /**
    * Pin the run to a specific LLM provider id, overriding the globally
    * active provider for this run only. The provider must be known and
@@ -869,6 +945,7 @@ export interface OrganizationConnections {
   microsoft365?: { tenantId: string };
   /** The Splashtop Open API connection. The token is never part of state. */
   splashtop?: SplashtopConnectionRecord;
+  sophos?: SophosConnectionRecord;
   /**
    * Connections of services this version does not know, kept as they were
    * so a connection made by a newer version survives a downgrade.
@@ -977,6 +1054,7 @@ export interface RunLogRecord {
 }
 
 export interface RunRecord {
+  undoOfRunId?: string;
   dryRun?: boolean;
   /** Input settings saved at queue time for a fresh run after a dry run. */
   inputSettings?: Record<string, unknown>;
@@ -995,7 +1073,8 @@ export interface RunRecord {
    * deterministically from drift; "external-proposal" plans arrive
    * through the MCP gateway and can never self-apply.
    */
-  origin?: "baseline-rollback" | "external-proposal" | "splashtop-change";
+  origin?: "baseline-rollback" | "external-proposal" | "splashtop-change" | "sophos-change" | "device-control";
+  deviceControl?: { sessionId: string; mcpId: "windows" | "macos"; portal: string; clientId?: string; clientName?: string };
   rollback?: {
     baselineId: string;
     requiredScopes: string[];
@@ -1014,6 +1093,7 @@ export interface RunRecord {
    * applies through the Splashtop connection of this organization only,
    * after the same typed confirmation gate.
    */
+  sophos?: { organizationId: string; connectionId: string; host: string; kind: SophosChangeKind; comment?: string };
   splashtop?: {
     organizationId: string;
     kind: SplashtopChangeKind;
@@ -1032,6 +1112,10 @@ export interface RunRecord {
   confirmedAt?: string;
   rejectedAt?: string;
   providerId?: ProviderId;
+  /** Ollama Cloud or on-device Ollama, recorded at admission to preserve the model destination. */
+  ollamaCloud?: boolean;
+  /** A reviewed Ollama server outside this device, separate from Ollama Cloud. */
+  ollamaOffDevice?: true;
   model?: string;
   trigger?: "manual" | "schedule";
   /**
@@ -1049,8 +1133,35 @@ export interface RunRecord {
   summary?: string;
   result?: unknown;
   error?: string;
+  errorField?: string;
   steps: RunStepRecord[];
   accessDenial?: GraphAccessDenial;
+  /** Model fit rerun on a model on this device: every phase checks again that it runs here before building the model. */
+  requireOnDeviceModel?: true;
+  /**
+   * The run failed because the model on this device could not do it, as the
+   * host classified the failure and confirmed, when it failed, that the model
+   * ran on this device. Older reasoning-only failures may also show an offer
+   * based on the recorded cause or Ollama error message.
+   */
+  modelFit?: ModelFitIssue;
+  /** Model fit rerun: where the provider was reached at admission; every phase is built only for it. */
+  providerEndpointBinding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" };
+  /** Machine readable reason for a failed run, such as `context-too-small`. */
+  failureReason?: RunFailureReason;
+  /**
+   * True on a failure classified from its typed error, with or without a
+   * Graph denial. Its message is then never read for Graph advice; only
+   * records without it, stored by earlier versions, are read from their text.
+   */
+  graphDenialChecked?: boolean;
+  /**
+   * A failure classified from its typed error and kept through the app's
+   * wrappers (a failed check of the reviewed plan, a sandboxed script's
+   * exit), so the failure panel does not read it from the message.
+   * "reasoning-without-answer": the model reasoned and wrote no answer.
+   */
+  failureCause?: "reasoning-without-answer";
   logs: RunLogRecord[];
   plan?: WritePlan;
   /** Host-produced assessment, retained with the reviewed plan in run history. */
@@ -1070,7 +1181,7 @@ export interface RunRecord {
  * Who started a run: a person in the app, a schedule, an Agent Team
  * assignment, a write-gateway client, or a baseline rollback.
  */
-export type RunInitiator = "person" | "schedule" | "office" | "gateway" | "rollback";
+export type RunInitiator = "person" | "schedule" | "office" | "gateway" | "rollback" | "device-control";
 
 /**
  * The initiator of a run. A record written before runs carried one is
@@ -1084,6 +1195,7 @@ export function runInitiator(
   if (run.initiator) return run.initiator;
   if (run.office) return "office";
   if (run.origin === "external-proposal") return "gateway";
+  if (run.origin === "device-control") return "device-control";
   if (run.origin === "baseline-rollback") return "rollback";
   return run.trigger === "schedule" ? "schedule" : "person";
 }
@@ -1269,7 +1381,14 @@ export interface TenantCleanupSummary {
   error?: string;
 }
 
+export type FirstRunCheckpoint =
+  | { step: "model" | "microsoft" }
+  | { step: "agent"; organizationId: string; agentId?: string }
+  | { step: "review"; organizationId: string; agentId: string }
+  | { step: "result"; organizationId: string; agentId: string; runId: string };
+
 export interface AppState {
+  redaction?: RedactionSettings;
   appVersion: string;
   activeProviderId: ProviderId;
   /**
@@ -1314,9 +1433,10 @@ export interface AppState {
   registryRefreshError: string | null;
   /** Registry source URL in use (may differ from default if overridden in Settings). */
   registrySource: string;
-  /** Whether packaged builds report aggregate public registry install counts. */
+  /** Whether optional automatic app network requests are enabled. */
+  automaticNetworkRequestsEnabled: boolean;
+  /** Registry install count preference. Reporting also requires automatic network requests. */
   registryInstallCountsEnabled: boolean;
-  usageTelemetryEnabled?: boolean;
   schedulerStatus?: SchedulerStatus;
   office?: OfficeState;
   /**
@@ -1336,21 +1456,26 @@ export interface AppState {
    * and the admin leaves Settings, or on a later launch.
    */
   firstRunMicrosoftStepPending?: boolean;
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** Pilot mode's sample data was removed at this launch; shown once in a one-line notice. */
   sampleDataRemoved?: boolean;
   /** The MCP catalog with local install state. */
   mcpServers?: McpServerSummary[];
   /** Whether Chat offers tools, including MCP tools, to the selected model. */
   chatToolUse?: ChatToolUseStatus;
+  deviceControlToolsOffered?: boolean;
   /** The IT policy file in force, when a policy file exists on this device. */
   managedPolicy?: ManagedPolicyStatus;
   /** Nova's settings with defaults and the IT policy applied. */
   novaProfile?: EffectiveNovaProfile;
+  novaRegisteredShortcut?: string | null;
+  novaElementPickerRegisteredShortcut?: string | null;
   /** Nova follow-ups waiting to run, on this device. */
   novaFollowUpsPending?: number;
   /** Why Nova's notes and follow-ups are unavailable on this device, when openadminos.db cannot be opened. */
   novaRecordsUnavailable?: string;
   /** Splashtop connections of the organizations on this device. Never holds a token. */
+  sophosConnections?: SophosConnectionSummary[];
   splashtopConnections?: SplashtopConnectionSummary[];
 }
 
@@ -1371,6 +1496,26 @@ export interface IntuneChatConversation {
   scopeKind?: "single-tenant" | "multi-tenant";
   tenantScope?: TenantScope;
   multiTenantJobId?: string;
+}
+
+export interface GraphCachePageRequest {
+  tenantId: string;
+  resource: GraphCacheResourceKind;
+  offset: number;
+  limit: number;
+  search?: string;
+}
+
+export type GraphCacheDetailRequest = Pick<GraphCachePageRequest, "tenantId" | "resource"> & { id: string };
+
+export type GraphCacheDetail =
+  | { status: "ready"; json: string; truncated: boolean }
+  | { status: "unreadable" | "missing" };
+
+export interface GraphCachePage {
+  offset: number;
+  total: number;
+  rows: Array<{ id: string; name: string | null; user: string | null }>;
 }
 
 export interface IntuneChatSource {
@@ -1402,7 +1547,19 @@ export interface IntuneChatAgentSuggestion {
   scopes: string[];
 }
 
+export interface ChatDataTable {
+  partial?: boolean;
+  resource: GraphCacheResourceKind;
+  filters: string;
+  totalCount: number;
+  columns: string[];
+  rows: string[][];
+  refreshedAt: string;
+}
+
 export interface IntuneChatMessage {
+  redaction?: RedactionDisclosure;
+  dataTables?: ChatDataTable[];
   id: string;
   conversationId: string;
   role: IntuneChatMessageRole;
@@ -1446,6 +1603,68 @@ export interface IntuneChatMessage {
    * not-connected card from the service registry.
    */
   notConnected?: IntuneChatNotConnected;
+  /**
+   * The local model could not do this request (SPEC.md, Model fit). Chat
+   * offers the configured alternatives; nothing is sent elsewhere until the
+   * admin chooses one and accepts.
+   */
+  modelFit?: ModelFitIssue;
+  /**
+   * This answer came from a provider the admin chose for this request only,
+   * after the local model could not do it. Names the model it replaced.
+   */
+  switchedFrom?: {
+    providerId: ProviderId;
+    model?: string;
+    reason: ModelFitReason;
+    /** Whether the provider that took the request was on this device when it was sent; the answer is labelled from this, not from later settings. */
+    toOnDevice?: boolean;
+  };
+}
+
+/**
+ * Why the local model is a poor fit for a request: the prompt does not fit
+ * its context window, the investigation failed on it repeatedly, or it spent
+ * its whole answer budget on reasoning.
+ */
+export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only";
+
+export interface ModelFitIssue {
+  reason: ModelFitReason;
+  /** The local provider and model that could not do the request. */
+  providerId: ProviderId;
+  model?: string;
+  /** Tokens the request needed, when the provider or the fit check said. */
+  neededTokens?: number;
+  /** Tokens the model could take, when known. */
+  limitTokens?: number;
+  /** The limit is the most the model supports, not the size it was loaded with. */
+  limitIsModelMax?: true;
+  /** The limit is the size the server tried and could not load, usually for lack of memory. */
+  limitIsMemory?: true;
+  /**
+   * Host-issued and single use: the one request this issue may be run again
+   * for, bound to its conversation, organization, question and the active
+   * model. Absent when the request cannot be offered again (Nova, a run).
+   */
+  offerId?: string;
+  /** Host deadline in Unix milliseconds, present only on a live offer. */
+  offerExpiresAt?: number;
+}
+
+/**
+ * One request answered by another provider or model than the active one,
+ * after the local model could not do it. Never persisted as a setting: the
+ * next send uses the active provider again. A hosted provider also needs a
+ * fresh `hostedProviderConsent` for it that is not a remembered one.
+ */
+export interface ChatModelOverride {
+  /** The host's offer from the failed answer (`ModelFitIssue.offerId`); used once. */
+  offerId: string;
+  providerId: ProviderId;
+  model?: string;
+  /** `getProviderDestination` as the accept step saw it; the host refuses a hosted send to another destination. */
+  destination?: string;
 }
 
 /**
@@ -1477,6 +1696,7 @@ export type IntuneChatStepOrigin = "device" | "graph" | "third-party" | "model";
 
 /** One row of the Chat step timeline, streamed live and stored with the answer. */
 export interface IntuneChatStep {
+  awaitingRunIds?: string[];
   id: string;
   kind: "plan" | "docs-index" | "mcp" | "graph-refresh" | "tool" | "answer";
   title: string;
@@ -1510,11 +1730,14 @@ export interface IntuneChatDocumentationSource {
 export type IntuneChatInvestigationToolName =
   | "list_cached_resources"
   | "query_cache"
+  | "count_cached"
   | "find_graph_endpoint"
   | "graph_get"
   | "refresh_resource"
   | "query_drift"
+  | "resolve_intune_access"
   | "web_search"
+  | SophosReadTool
   | SplashtopChatToolName
   | McpChatToolName;
 
@@ -1536,21 +1759,17 @@ export interface McpServerToolSummary {
 }
 
 /**
- * A catalog MCP server with its local install state. Tool queries the
- * model writes go to `host`; tenant data is never sent there by design.
+ * A catalog MCP server with its install state. Public reference queries
+ * go to the server's host. Local entries describe their portal boundary.
  */
-export interface McpServerSummary {
+interface McpServerSummaryBase {
   id: string;
   name: string;
   publisher: string;
-  url: string;
-  host: string;
   description: string;
   pitch: string;
   /** Our own line on what Chat uses this server for, also given to the model. */
   useFor: string;
-  auth: McpServerAuth;
-  readOnly: true;
   /** Built into OpenAdminOS: it calls the public API at `host` from this device, with no MCP server in between. */
   builtIn?: true;
   installed: boolean;
@@ -1579,6 +1798,27 @@ export interface McpServerSummary {
   logo?: "splashtop";
 }
 
+export type McpServerSummary = McpServerSummaryBase & (
+  | { kind?: "remote"; url: string; host: string; readOnly: true; auth: McpServerAuth }
+  | {
+      kind: "local";
+      url?: never;
+      host?: never;
+      readOnly: false;
+      auth: "portal-sign-in";
+      platform: "win32" | "darwin";
+      availableOnThisDevice: boolean;
+      blockedByIt: boolean;
+      portalUnavailableReason?: string;
+      desktopUnavailableReason?: string;
+      desktopMode?: "off" | "read" | "write";
+      surfaces: { portal: "available"; desktop: "available" | "not in this build" };
+      portals: { id: string; name: string }[];
+      confirmationRules: string[];
+      dataDestination: string;
+    }
+);
+
 /**
  * Whether Chat runs its tool loop for the selected model. MCP tools are
  * offered only when it does.
@@ -1589,6 +1829,7 @@ export interface ChatToolUseStatus {
 }
 
 export interface IntuneChatToolTraceEntry {
+  awaitingRunIds?: string[];
   id: string;
   tool: IntuneChatInvestigationToolName;
   params: unknown;
@@ -1699,6 +1940,11 @@ export const GRAPH_CACHE_RESOURCE_KINDS = [
   "groupPolicyConfigurations",
   "assignmentFilters",
   "roleScopeTags",
+  "intuneRoleDefinitions",
+  "intuneRoleAssignments",
+  "operationApprovalPolicies",
+  "rbacPimEligible",
+  "rbacPimActive",
   "managedDeviceOverview",
   "managedDeviceEncryptionStates",
   "troubleshootingEvents",
@@ -2074,21 +2320,6 @@ export interface DriftBundleCompareResult {
   omittedResources?: DriftOmittedResource[];
 }
 
-// ─── Opt-in usage telemetry (v0.5) ───────────────────────────────────────
-
-export interface UsageTelemetryPayload {
-  schema: "openadminos-usage-1";
-  installId: string;
-  appVersion: string;
-  os: string;
-  arch: string;
-  providerClass: "local" | "hosted";
-  tenants: string;
-  agents: string;
-  runs: string;
-  retrievalIndex: boolean;
-}
-
 // ─── Documentation retrieval (v0.5) ──────────────────────────────────────
 
 export interface RetrievalStatus {
@@ -2109,7 +2340,7 @@ export interface RetrievalStatus {
    * The index alone cannot ground answers without it.
    */
   embeddingModelInstalled?: boolean;
-  /** Why the last background download of the embedding model failed, with the fix. */
+  /** Why the model check or latest background download failed, with the recovery. */
   embeddingModelError?: string;
 }
 
@@ -2129,6 +2360,7 @@ export interface GatewayPublicStatus {
  * pairing; the app keeps only its SHA-256 hash.
  */
 export interface GatewayClientSummary {
+  deviceControl: boolean;
   id: string;
   /** Given or accepted by the admin at pairing. */
   name: string;
@@ -2238,6 +2470,7 @@ export interface NovaActivity {
 export interface NovaConversationTurn {
   role: "user" | "assistant";
   text: string;
+  source?: "screen";
 }
 
 /**
@@ -2261,7 +2494,56 @@ export interface NovaAnswerLink {
   route: string;
 }
 
+export const NOVA_SCREEN_TEXT_BYTES = 1400;
+export const NOVA_SCREEN_QUESTION_BYTES = 600;
+
+export type NovaScreenRequest =
+  | { action: "capture" }
+  | { action: "discard"; id: string }
+  | { action: "settings" }
+  | { action: "send"; id: string; question: string; text: string; consent: boolean };
+
+export type NovaScreenContextSource = "selection" | "accessibility" | "ocr";
+
+export interface NovaScreenElementContext {
+  contextSource: NovaScreenContextSource;
+  appName: string;
+  appIcon?: string;
+}
+
+export type NovaScreenResponse =
+  | { status: "cancelled" | "permission" }
+  | { status: "answered"; text: string }
+  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean; element?: NovaScreenElementContext };
+export interface NovaLocalVoicePreferences {
+  interaction: "hands-free" | "hold-to-talk";
+  silenceMs: number;
+  idleSeconds: number;
+  showTimings: boolean;
+}
+
+export interface NovaSpeechStatus {
+  preferences?: NovaLocalVoicePreferences;
+  source: "builtin" | "servers";
+  model: "auto" | "small" | "turbo";
+  selectedModel: "small" | "turbo";
+  gpuAccelerated: boolean;
+  repairNeeded?: boolean;
+  unusedBytes?: number;
+  available: boolean;
+  ready: boolean;
+  totalBytes: number;
+  receivedBytes?: number;
+  error?: string;
+}
+
 export type NovaRequest =
+  | { action: "speech-status" }
+  | { action: "speech-preferences"; preferences: NovaLocalVoicePreferences }
+  | { action: "vad"; sessionId: string; frames: Float32Array[] }
+  | { action: "speech-install" }
+  | { action: "speech-cancel" }
+  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"] }
   | { action: "check"; mode: "openai" | "local"; connectivity?: boolean }
   | { action: "status" }
   | { action: "stop" }
@@ -2271,15 +2553,18 @@ export type NovaRequest =
   | {
       action: "start";
       mode: "openai" | "local";
-      tenantId: string;
+      tenantId?: string | undefined;
       consent: boolean;
       name?: string;
       sdp?: string;
     }
   | { action: "answer"; sessionId: string; text: string; history?: NovaConversationTurn[] }
-  | { action: "speak"; sessionId: string; text: string }
+  | { action: "speak"; sessionId: string; text: string; languageHint?: string }
   | { action: "transcribe"; sessionId: string; audio: number[] };
 export interface NovaResponse {
+  screenQuestion?: string;
+  speech?: NovaSpeechStatus;
+  speechProbabilities?: number[];
   /** Full local result for visual review; never sent to the speech model automatically. */
   displayText?: string;
   pendingAction?: NovaActionPreview;
@@ -2293,6 +2578,7 @@ export interface NovaResponse {
   sdp?: string;
   text?: string;
   audio?: number[];
+  speechLanguage?: string;
   conversationId?: string;
   /** Something the admin should know about this session, for example that notes could not be read. */
   notice?: string;
@@ -2300,7 +2586,7 @@ export interface NovaResponse {
 
 export type NovaVoiceMode = "local" | "openai";
 /** Nova abilities the admin can turn off. Connector sends are set per connector. */
-export type NovaCapabilityName = "webSearch" | "startAgents" | "navigation";
+export type NovaCapabilityName = "webSearch" | "startAgents" | "navigation" | "screenQuestions";
 /** How a profile change was made; "disconnect" when Disconnect removed an organization's instructions. */
 export type NovaProfileChangeVia = "settings" | "nova-proposal" | "revert" | "migration" | "disconnect";
 
@@ -2325,6 +2611,8 @@ export interface NovaInstructionRevision {
 
 /** Nova's settings on this device, kept in main-process state. Absent fields use the defaults. */
 export interface NovaProfile {
+  globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   /** Standing instructions, reference data for Nova that cannot override its fixed rules. */
@@ -2345,6 +2633,8 @@ export interface NovaProfile {
 
 /** The profile with defaults and the IT policy applied, as Nova and Settings use it. */
 export interface EffectiveNovaProfile {
+  globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   /** Undefined when the IT policy allows no voice mode. */
   voiceMode?: NovaVoiceMode;
   allowedVoiceModes: NovaVoiceMode[];
@@ -2383,6 +2673,8 @@ export interface NovaProfileView {
 }
 
 export interface NovaProfilePatch {
+  globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   instructions?: string;
@@ -2524,6 +2816,38 @@ export interface SetGraphCacheRefreshScheduleInput {
   intervalMinutes?: number;
 }
 
+/** What the Reset OpenAdminOS dialog shows before anything is removed. */
+export interface LocalResetInfo {
+  /** The data folder the reset empties. */
+  dataFolder: string;
+  /** Installed builds also remove the Keychain item, caches and the scheduler; development builds do not. */
+  packaged: boolean;
+  platform: "macos" | "windows" | "linux";
+  /** An IT policy file sits in the data folder and stays. */
+  policyFilePresent: boolean;
+}
+
+/** One item a reset could not remove, with the reason in plain words. */
+export interface LocalResetProblem {
+  item: string;
+  reason: string;
+}
+
+/**
+ * The outcome of the wipe at launch. `incomplete` means some of the data
+ * folder is still there: the app does not open until the reset finishes.
+ */
+export interface LocalResetReport {
+  status: "completed" | "incomplete";
+  requestedAt?: string;
+  finishedAt: string;
+  dataFolder: string;
+  /** Data folder entries that are still there. */
+  failed: LocalResetProblem[];
+  /** Items outside the data folder that could not be removed. Reported once and not retried. */
+  warnings: LocalResetProblem[];
+}
+
 export interface LocalDataSummary {
   sqliteBytes: number;
   chatConversationCount: number;
@@ -2550,27 +2874,37 @@ export interface LocalDataSummary {
  * model. The host refuses a no-tenant acknowledgement for any send that
  * includes tenant context.
  */
+export type HostedOllamaDestination = "ollama-cloud" | "ollama-endpoint";
+
 export type HostedProviderChatConsent =
   | {
       tenantId: string;
       noTenant?: undefined;
       providerId: ProviderId;
+      /** Whether Ollama sends through its configured server or uses ollama.com. */
+      ollamaDestination?: HostedOllamaDestination;
       /** The model the admin confirmed. When present, the host refuses a send that would use another model. */
       model?: string;
       acknowledgedAt: string;
       remember?: boolean;
       workspaceContext?: HostedProviderWorkspaceContextConsent;
+      /** The model fit offer this acknowledgement accepts; an override needs it (ChatModelOverride). */
+      modelFitOfferId?: string;
     }
   | {
       tenantId?: undefined;
       /** The question, the conversation and reference results leave the device; no tenant data does. */
       noTenant: true;
       providerId: ProviderId;
+      /** Whether Ollama sends through its configured server or uses ollama.com. */
+      ollamaDestination?: HostedOllamaDestination;
       /** A no-tenant decision is remembered per provider and model, so the host always checks the model. */
       model?: string;
       acknowledgedAt: string;
       remember?: boolean;
       workspaceContext?: undefined;
+      /** The model fit offer this acknowledgement accepts; an override needs it (ChatModelOverride). */
+      modelFitOfferId?: string;
     };
 
 export type TenantScope =
@@ -2938,6 +3272,14 @@ export interface SendIntuneChatMessageInput {
    * active conversation tenant before adding it to the model prompt.
    */
   workspaceContext?: WorkspacePromptContextInput;
+  /**
+   * Run this one request with another configured provider or a larger local
+   * model, after the local model could not do it. The host checks that the
+   * active provider is the local one named, that the chosen provider is
+   * listed and ready, and, for a hosted one, that the admin accepted it for
+   * this request.
+   */
+  modelOverride?: ChatModelOverride;
 }
 
 export interface SendIntuneChatMessageResult {
@@ -3167,6 +3509,7 @@ export interface CompanionSnapshot {
     id: ProviderId;
     label: string;
     isLocal: boolean;
+    ollamaDestination?: HostedOllamaDestination;
     trustLabel: string;
     model?: string;
     status: ProviderStatus;
@@ -3293,11 +3636,23 @@ export interface SupportBundleExportResult {
   filePath?: string;
 }
 
-export interface SupportIssueSubmissionInput extends SupportBundleInput {
-  /** Explicit acknowledgement that this creates a public GitHub issue. */
-  confirmPublic: true;
+export interface SupportIssuePreviewInput extends SupportBundleInput {
   /** Include the sanitized diagnostics summary in the public issue body. */
   includeDiagnostics: boolean;
+}
+
+export interface SupportIssuePreview {
+  // TODO(ugur): Is previewId the right name for the reviewed report token in the desktop bridge?
+  previewId: string;
+  title: string;
+  body: string;
+}
+
+export interface SupportIssueSubmissionInput extends SupportIssuePreviewInput {
+  /** Explicit acknowledgement that this creates a public GitHub issue. */
+  confirmPublic: true;
+  /** Required when including diagnostics. Identifies the reviewed report. */
+  previewId?: string;
 }
 
 export interface SupportIssueSubmissionResult {
@@ -3312,6 +3667,8 @@ export interface OpenAdminOSApi {
    * shortcut hints, etc.). Resolved at preload time; never changes.
    */
   platform: HostPlatform;
+  /** Formatting preferences shared with the main process at launch. */
+  chatDateTimeLocale?: { locale?: string; timeZone?: string };
   getCompanionSnapshot(): Promise<CompanionSnapshot>;
   getCompanionLaunchSettings(): Promise<CompanionLaunchSettings>;
   getAppState(): Promise<AppState>;
@@ -3323,6 +3680,8 @@ export interface OpenAdminOSApi {
    * attachment to a GitHub issue. This never uploads anything.
    */
   exportSupportBundle(input: SupportBundleInput): Promise<SupportBundleExportResult>;
+  /** Prepare the public issue title and body on this device without uploading. */
+  previewSupportIssue(input: SupportIssuePreviewInput): Promise<SupportIssuePreview>;
   /**
    * Create a public GitHub support issue through the OpenAdminOS web
    * endpoint. GitHub credentials stay server-side.
@@ -3347,6 +3706,7 @@ export interface OpenAdminOSApi {
     url: string,
     options?: { confirmExternalSource?: boolean },
   ): Promise<{ error: string | null; fromCache: boolean; cachedAt: string | null }>;
+  setAutomaticNetworkRequestsEnabled(enabled: boolean): Promise<AppState>;
   setRegistryInstallCountsEnabled(enabled: boolean): Promise<AppState>;
   listInstalledAgents(): Promise<AgentSummary[]>;
   listAgents(): Promise<AgentSummary[]>;
@@ -3378,6 +3738,7 @@ export interface OpenAdminOSApi {
   completeFirstRunScan?(options?: { microsoftStepPending?: boolean }): Promise<AppState>;
   /** Records that the deferred Connect Microsoft 365 step was shown and left. */
   completeFirstRunMicrosoftStep?(): Promise<AppState>;
+  saveFirstRunCheckpoint?(checkpoint: FirstRunCheckpoint | null): Promise<AppState>;
   /** Records that the notice about removed sample data was shown. */
   dismissSampleDataRemovedNotice?(): Promise<AppState>;
   /**
@@ -3410,6 +3771,18 @@ export interface OpenAdminOSApi {
    * blocked on the device needs no hosted confirmation.
    */
   previewIntuneChatSend?(input: { content: string }): Promise<{ reachesModel: boolean }>;
+  /**
+   * An opaque fingerprint of where a provider is reached now (its address,
+   * or the Azure OpenAI resource and deployment). A model fit review takes it
+   * when it opens; the host refuses the send or run if it changed since.
+   */
+  getProviderDestination?(providerId: ProviderId): Promise<string>;
+  /** Reads metadata for a local model without loading it or sending a prompt. */
+  getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
+  onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
+  getModelFitContextWindow?(providerId: ProviderId, model: string): Promise<number | undefined>;
   streamIntuneChatMessage(
     input: SendIntuneChatMessageInput,
     onEvent: (event: IntuneChatStreamEvent) => void,
@@ -3439,12 +3812,19 @@ export interface OpenAdminOSApi {
   ): Promise<QueueMultiTenantAgentBatchResult>;
   listMultiTenantAgentBatches(): Promise<MultiTenantAgentBatch[]>;
   getMultiTenantAgentBatch(id: string): Promise<MultiTenantAgentBatch | undefined>;
-  nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void): Promise<NovaResponse>;
+  nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
+  novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
+  novaWindow(
+    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
+    payload?: string,
+  ): Promise<string | undefined>;
   novaProfile(request: NovaProfileRequest): Promise<NovaProfileView>;
   novaRecords(request: NovaRecordsRequest): Promise<NovaRecordsView>;
   startGraphCachePreload(options?: RefreshGraphCacheOptions): Promise<void>;
   cancelGraphCachePreload(tenantId: string): Promise<void>;
   refreshGraphCache(options?: RefreshGraphCacheOptions): Promise<GraphCacheRefreshResult>;
+  readGraphCacheRow(input: GraphCacheDetailRequest): Promise<GraphCacheDetail>;
+  browseGraphCache(input: GraphCachePageRequest): Promise<GraphCachePage>;
   getGraphCacheStatus(tenantId?: string): Promise<GraphCacheStatus>;
   getDriftTimeline?(input: DriftTimelineInput): Promise<DriftTimelineResult>;
   getDriftEntryDetail?(input: DriftEntryDetailInput): Promise<DriftEntryDetail>;
@@ -3477,14 +3857,33 @@ export interface OpenAdminOSApi {
   pairGatewayClient?(input: {
     name: string;
   }): Promise<{ status: GatewayPublicStatus; client: GatewayClientSummary; token: string }>;
+  setGatewayClientDeviceControl?(clientId: string, enabled: boolean): Promise<GatewayPublicStatus>;
   revokeGatewayClient?(clientId: string): Promise<GatewayPublicStatus>;
   /** Connect to a catalog MCP server, list its tools and record the install. */
-  installMcpServer?(serverId: string): Promise<McpServerSummary[]>;
+  installMcpServer?(serverId: string, acknowledged?: boolean): Promise<McpServerSummary[]>;
+  showDeviceControlConfirmation?(): Promise<void>;
+  listDeviceControlApprovals?(): Promise<DeviceControlApproval[]>;
+  listDeviceControlClickConfirmations?(): Promise<DeviceControlClickConfirmation[]>;
+  listDeviceControlPermissionNotices?(): Promise<DeviceControlPermissionNotice[]>;
+  openDeviceControlPermissionSettings?(permission: DeviceControlPermission): Promise<void>;
+  recheckDeviceControlPermissions?(id: string): Promise<void>;
+  listDeviceControlCaptureConsents?(): Promise<DeviceControlCaptureConsent[]>;
+  listDeviceControlActionConfirmations?(): Promise<DeviceControlActionConfirmation[]>;
+  listDeviceControlSessions?(): Promise<ActiveDeviceControlSession[]>;
+  stopDeviceControlSession?(id: string): Promise<void>;
+  getDeviceControlIntroSeen?(): Promise<boolean>;
+  setDeviceControlIntroSeen?(): Promise<void>;
+  onDeviceControlStateChanged?(listener: () => void): () => void;
   uninstallMcpServer?(serverId: string): Promise<McpServerSummary[]>;
   setMcpServerEnabled?(serverId: string, enabled: boolean): Promise<McpServerSummary[]>;
   /** Reconnect to an installed server and refresh its tool list. */
   checkMcpServer?(serverId: string): Promise<McpServerSummary[]>;
   /** Checks the token with `users/basic_info` and saves the connection only when it works. */
+  listSophosTargets?(organizationId: string, search: string): Promise<SophosTarget[]>;
+  prepareSophosChange?(input: PrepareSophosChangeInput): Promise<RunRecord>;
+  connectSophos?(input: ConnectSophosInput): Promise<SophosConnectionSummary>;
+  testSophos?(organizationId: string): Promise<SophosConnectionSummary>;
+  disconnectSophos?(organizationId: string): Promise<void>;
   connectSplashtop?(input: ConnectSplashtopInput): Promise<SplashtopConnectionSummary>;
   /** Calls `users/basic_info` with the stored token and records what it may reach. */
   testSplashtop?(organizationId: string): Promise<SplashtopConnectionSummary>;
@@ -3504,13 +3903,6 @@ export interface OpenAdminOSApi {
     source?: "download";
     baseUrl?: string;
   }): Promise<RetrievalStatus>;
-  getUsageTelemetryPreview?(): Promise<{
-    enabled: boolean;
-    endpointConfigured: boolean;
-    payload: UsageTelemetryPayload;
-  }>;
-  setUsageTelemetryEnabled?(enabled: boolean): Promise<AppState>;
-  sendUsageTelemetryTest?(): Promise<{ sent: boolean }>;
   exportDriftBaseline?(
     input: ExportDriftBaselineInput,
   ): Promise<ExportDriftBaselineResult>;
@@ -3527,6 +3919,25 @@ export interface OpenAdminOSApi {
   getLocalDataSummary(tenantId?: string): Promise<LocalDataSummary>;
   clearIntuneChatHistory(): Promise<LocalDataSummary>;
   clearGraphCache(tenantId?: string): Promise<LocalDataSummary>;
+  /** Reset OpenAdminOS: what the dialog shows. */
+  getLocalResetInfo?(): Promise<LocalResetInfo>;
+  /**
+   * Reset OpenAdminOS: checks the typed phrase, closes every organization to
+   * new work, turns off background work and restarts the app, which empties
+   * the data folder, token caches included, before anything else runs. The
+   * sign-ins stay in the token caches until that launch. Rejects, with
+   * nothing removed, when the reset cannot start.
+   */
+  resetOpenAdminOS?(confirmation: string): Promise<void>;
+  /** The outcome of a reset that ran at this launch, until it is dismissed. */
+  getLocalResetReport?(): Promise<LocalResetReport | null>;
+  dismissLocalResetReport?(): Promise<void>;
+  /** Reset did not finish: restart and try the remaining items again. */
+  retryLocalReset?(): Promise<void>;
+  /** Reset did not finish: open the data folder in Finder or Explorer. */
+  showLocalResetDataFolder?(): Promise<void>;
+  /** Reset did not finish: quit without opening the app. */
+  quitAfterIncompleteReset?(): Promise<void>;
   getRunHistoryRetentionSettings(): Promise<RunHistoryRetentionSettings>;
   setRunHistoryRetentionSettings(
     input: SetRunHistoryRetentionSettingsInput,
@@ -3542,6 +3953,7 @@ export interface OpenAdminOSApi {
   getChatInvestigationSettings(): Promise<ChatInvestigationSettings>;
   setChatInvestigationMode(mode: ChatInvestigationMode): Promise<ChatInvestigationSettings>;
   getSelfTrainingSettings(): Promise<SelfTrainingSettings>;
+  setRedaction(input: RedactionSettingChange): Promise<RedactionSettings>;
   setSelfTrainingEnabled(enabled: boolean): Promise<SelfTrainingSettings>;
   listSelfTrainingSuggestions(status?: SelfTrainingSuggestionStatus): Promise<SelfTrainingSuggestion[]>;
   approveSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion>;
@@ -3666,7 +4078,7 @@ export interface OpenAdminOSApi {
    * state.
    */
   onAppStateChanged?(
-    listener: (info: { reason: string; runId?: string }) => void,
+    listener: (info: { reason: string; runId?: string; novaElementPreview?: Extract<NovaScreenResponse, { status: "preview" }> }) => void,
   ): () => void;
   /**
    * Resolves the pending confirmation identified by `requestId` with
@@ -3808,6 +4220,10 @@ export interface OpenAdminOSApi {
    * manifest schema (type-coerced where it's a safe widening; rejected
    * with a thrown error otherwise). Unknown setting ids are dropped.
    */
+  searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup>;
+  grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState>;
+  precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null>;
+  suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions>;
   updateAgentSettings(
     slug: string,
     values: Record<string, unknown>,
@@ -3818,7 +4234,7 @@ export interface OpenAdminOSApi {
    * scheduler fires the agent every `intervalSeconds`; with OS scheduler
    * enabled, OpenAdminOS can run due schedules while the UI is closed.
   */
-  updateAgentSchedule(slug: string, schedule: AgentSchedule | null): Promise<AppState>;
+  updateAgentSchedule(slug: string, schedule: AgentScheduleInput | null): Promise<AppState>;
   /**
    * Persist per-agent Microsoft Teams delivery. Pass null to remove
    * the route. Delivery posts terminal run reports through the Teams
@@ -4107,6 +4523,7 @@ export interface AgentDraft {
  * for the "View raw" affordance.
  */
 export interface AgentManifestPreview {
+  settingsPrecheck?: boolean;
   kind: "agent-template";
   registryPath?: string;
   isUserAuthored?: boolean;
@@ -4141,6 +4558,8 @@ export interface GraphStep {
     /** Optional extra HTTP headers (e.g. `ConsistencyLevel: eventual`). */
     headers?: Record<string, string>;
     scopes: string[];
+    /** For script reads only. Uses previously granted consent. */
+    optionalScopes?: string[];
   };
 }
 
@@ -4342,6 +4761,54 @@ export interface TemplateTrigger {
   intervalSeconds?: number;
 }
 
+export const DIRECTORY_PICKER_SCOPES = {
+  "entra-group": "GroupMember.Read.All",
+  "entra-user": "User.Read.All",
+  "intune-scope-tag": "DeviceManagementRBAC.Read.All",
+} as const;
+
+export type DirectoryPickerKind = keyof typeof DIRECTORY_PICKER_SCOPES;
+export interface DirectoryChoice {
+  id: string;
+  label: string;
+  detail?: string;
+}
+export type DirectoryLookup =
+  | { status: "ok"; items: DirectoryChoice[] }
+  | { status: "no-tenant" | "consent" | "error"; message: string };
+
+export type AgentSettingsPrecheck =
+  | { ok: true; summary: string; actionsCount: number; skipped: string[]; approvers?: number }
+  | { ok: false; error: { field?: string; message: string } };
+export type AgentSettingsSuggestions = Record<string, DirectoryChoice[]>;
+export function agentSettingError(error: unknown): { field?: string; message: string } {
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/^(?:Error invoking remote method '[^']+': )?(?:Error: )?updateAgentSettings(?:\([^)]+\))?: /, "");
+  const field = error instanceof Error && "field" in error && typeof error.field === "string" ? error.field : undefined;
+  return { message, ...(field ? { field } : {}) };
+}
+export interface SettingCondition {
+  setting: string;
+  includes: string | string[];
+}
+
+export function settingValues(value: unknown): string[] {
+  return typeof value === "string" ? value.split(",").map(entry => entry.trim()).filter(Boolean) : [];
+}
+
+export function matchesSetting(condition: SettingCondition, values: Record<string, unknown>): boolean {
+  const choices = settingValues(values[condition.setting]);
+  const accepted = Array.isArray(condition.includes) ? condition.includes : [condition.includes];
+  return accepted.some(value => choices.includes(value));
+}
+
+export function effectiveAgentSettings(declared: TemplateSetting[], overrides?: Record<string, unknown>) {
+  return Object.fromEntries(declared.flatMap(({ id, default: fallback }) => {
+    const value = Object.hasOwn(overrides ?? {}, id) ? overrides?.[id] ?? fallback : fallback;
+    return value === undefined ? [] : [[id, value]];
+  }));
+}
+
 export interface TemplateSetting {
   id: string;
   label: string;
@@ -4350,6 +4817,20 @@ export interface TemplateSetting {
   description?: string;
   hint?: string;
   required?: boolean;
+  options?: { value: string; label: string; description?: string }[];
+  picker?: DirectoryPickerKind;
+  multiple?: boolean;
+  showWhen?: SettingCondition;
+  requiredWhen?: SettingCondition;
+}
+
+export function settingSelectionError(setting: TemplateSetting, value: unknown): string | undefined {
+  const choices = settingValues(value);
+  if (!setting.options && !setting.picker) return;
+  if (!setting.multiple && choices.length > 1) return "Choose one value.";
+  if (setting.options && choices.some(choice => !setting.options?.some(option => option.value === choice))) {
+    return "Choose one of the listed options.";
+  }
 }
 
 export interface TemplateResult {
@@ -4369,6 +4850,7 @@ export interface AgentTemplate {
      * can show an upgrade prompt instead of attempting unsupported DSL.
      */
     minAppVersion?: string;
+    changes?: string;
     author: AgentAuthor;
     category: AgentCategory;
     /**
@@ -4442,6 +4924,8 @@ export interface RunGraphApi {
 }
 
 export interface GraphRequestInput {
+  /** Host-selected, previously consented scopes for an optional read. */
+  optionalScopes?: string[];
   method: "GET" | WriteHttpMethod;
   path: string;
   /** Map of `$select`, `$filter`, `$top`, etc. Encoded into the URL. */
@@ -4462,7 +4946,15 @@ export interface GraphRequestInput {
   signal?: AbortSignal;
 }
 
+export interface LlmImage {
+  mimeType: "image/png";
+  base64: string;
+}
+
 export interface LlmOptions {
+  images?: readonly LlmImage[];
+  /** Keep response pseudonyms for queries bound for a public reference. */
+  preserveRedactionTokens?: boolean;
   prompt: string;
   system?: string;
   model?: string;
@@ -4473,6 +4965,17 @@ export interface LlmOptions {
    * stops. Providers should abort network/process work promptly when set.
    */
   signal?: AbortSignal;
+  /**
+   * Set by agent runs, which check the size before sending: a provider that
+   * learns a context limit the request exceeds (for example a Modelfile pin
+   * the run's own lookup missed) refuses with a ContextTooSmallError instead
+   * of sending. Chat leaves it unset, so a provider may raise its context.
+   */
+  enforceContextWindow?: boolean;
+  /** Host check of the destination immediately before each Ollama prompt request. */
+  beforeOllamaSend?: () => Promise<void>;
+  /** Host check before an Ollama adapter resends a request internally. */
+  beforeOllamaResend?: () => Promise<void>;
 }
 
 export interface LlmTokenUsage {
@@ -4521,6 +5024,18 @@ export interface RunLlmApi {
    */
   complete(options: LlmOptions): Promise<LlmCompletion>;
   stream(options: LlmOptions): AsyncIterable<LlmStreamChunk>;
+  /**
+   * The context window in tokens that a request to `model` gets, when the
+   * provider can report it. `undefined` means unknown, and callers then send
+   * the request without a size check. Hosted providers leave this out.
+   */
+  contextWindow?(model?: string): Promise<number | undefined>;
+  acceptsImages?(model?: string): Promise<boolean>;
+  /**
+   * Text this adapter appends to every system prompt, after a blank line
+   * (for example approved self-training instructions). Size checks count it.
+   */
+  readonly systemSuffix?: string;
 }
 
 export type SandboxBrokerRequest =
@@ -4685,6 +5200,7 @@ export interface WritePlan {
   summary: string;
   confirmationPhrase: string;
   actions: WriteAction[];
+  skipped?: Array<{ id: string; label: string; reason: string }>;
 }
 
 export interface WritePlanRiskFlag {
@@ -4712,6 +5228,8 @@ export interface ReadAgentModule extends AgentDefinition {
 }
 
 export interface WriteAgentModule extends AgentDefinition {
+  precheckSettings?(graph: RunGraphApi, settings: Record<string, unknown>): Promise<AgentSettingsPrecheck>;
+  suggestSettings?(graph: RunGraphApi, settings: Record<string, unknown>, related: Record<string, unknown>): Promise<AgentSettingsSuggestions>;
   mode: "write";
   plan(ctx: RunContext): Promise<WritePlan>;
   apply(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult>;
@@ -4812,6 +5330,56 @@ export const providerCatalog: readonly ProviderSummary[] = [
   },
 ];
 
+export const OLLAMA_CLOUD_NAME = "Ollama Cloud";
+export const OLLAMA_CLOUD_LOCATION = "Ollama Cloud · prompts processed on ollama.com";
+
+/** A cloud tag can be present even if the server omitted remote metadata. */
+export function isOllamaCloudModel(model: string | undefined): boolean {
+  return Boolean(model && /[:-]cloud$/i.test(model.trim()));
+}
+
+export function isRemoteBackedModel(provider: Pick<ProviderSummary, "id" | "remoteModels">, model: string | undefined): boolean {
+  return Boolean(model && (provider.remoteModels?.includes(model) || (provider.id === "ollama" && isOllamaCloudModel(model))));
+}
+
+export function hostedOllamaDestination(
+  provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels"> | undefined,
+  model?: string,
+): HostedOllamaDestination | undefined {
+  if (provider?.id !== "ollama") return undefined;
+  if (isRemoteBackedModel(provider, model)) return "ollama-cloud";
+  return provider.isLocal ? undefined : "ollama-endpoint";
+}
+
+export function isOnDeviceModel(provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels">, model: string | undefined): boolean {
+  return provider.isLocal && !isRemoteBackedModel(provider, model);
+}
+
+/** The trust identity of a selected model. The original summary describes the server. */
+export function providerForModel(provider: ProviderSummary, model?: string): ProviderSummary;
+export function providerForModel(provider: ProviderSummary | undefined, model?: string): ProviderSummary | undefined;
+export function providerForModel(provider: ProviderSummary | undefined, model?: string): ProviderSummary | undefined {
+  if (provider?.id === "ollama" && isRemoteBackedModel(provider, model)) {
+    return { ...provider, name: OLLAMA_CLOUD_NAME, isLocal: false };
+  }
+  return provider;
+}
+
+export function activeModelProvider(
+  provider: ProviderSummary,
+  activeModelByProviderId?: Partial<Record<ProviderId, string>>,
+): ProviderSummary;
+export function activeModelProvider(
+  provider: ProviderSummary | undefined,
+  activeModelByProviderId?: Partial<Record<ProviderId, string>>,
+): ProviderSummary | undefined;
+export function activeModelProvider(
+  provider: ProviderSummary | undefined,
+  activeModelByProviderId?: Partial<Record<ProviderId, string>>,
+): ProviderSummary | undefined {
+  return providerForModel(provider, resolveProviderDefaultModel(provider, activeModelByProviderId).model);
+}
+
 export interface DeriveTrustStateInput {
   provider: ProviderSummary | undefined;
   activeTenant?: TenantRecord | undefined;
@@ -4866,7 +5434,7 @@ export function deriveTrustState(
     providerOrInput !== undefined &&
     typeof providerOrInput === "object" &&
     "provider" in (providerOrInput as object);
-  const provider = isInputObject
+  const endpoint = isInputObject
     ? (providerOrInput as DeriveTrustStateInput).provider
     : (providerOrInput as ProviderSummary | undefined);
   const activeTenant = isInputObject
@@ -4875,6 +5443,7 @@ export function deriveTrustState(
   const model = isInputObject
     ? (providerOrInput as DeriveTrustStateInput).model
     : undefined;
+  const provider = providerForModel(endpoint, model);
 
   const tenantSegment = activeTenant
     ? `tenant ${activeTenant.displayName}`
@@ -4905,7 +5474,9 @@ export function deriveTrustState(
     return base;
   }
 
-  const detail = activeTenant
+  const detail = provider.id === "ollama" && provider.name === OLLAMA_CLOUD_NAME
+    ? `${activeTenant ? "Prompts and tenant data are" : "Prompts are"} sent to ollama.com for processing by Ollama Cloud.`
+    : activeTenant
     ? `Tenant data is read from Microsoft Graph. Prompts are sent to ${provider.name}${modelDetail}.`
     : `Prompts are sent to ${provider.name}${modelDetail}.`;
   const base: TrustState = {
@@ -5009,9 +5580,11 @@ export interface ConnectorInstance<TCapabilities> {
   /**
    * Cheap, side-effect-free reachability probe. Called at preflight; a
    * `healthy: false` result fails the run with the supplied message
-   * surfaced as a designed remediation tile.
+   * surfaced as a designed remediation tile. `error` is the probe's own
+   * error, kept as the cause of a preflight failure so a typed Graph denial
+   * reaches the run record.
    */
-  healthCheck(): Promise<{ healthy: boolean; message?: string }>;
+  healthCheck(): Promise<{ healthy: boolean; message?: string; error?: unknown }>;
   /** Called once at run finish, success or failure. */
   dispose(): Promise<void>;
 }
@@ -5318,3 +5891,8 @@ export interface ConnectorSummary {
   lastTestedAt?: string;
   lastTestMessage?: string;
 }
+
+export * from "./hardware-profile.js";
+export * from "./model-catalog.js";
+export * from "./model-bandwidth.js";
+export * from "./local-model-management.js";

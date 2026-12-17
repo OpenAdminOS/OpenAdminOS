@@ -552,6 +552,10 @@ function sanitizeSandboxEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     "LOCALAPPDATA",
     "ELECTRON_RUN_AS_NODE",
     "OPENADMINOS_BROKER_DIR",
+    // Where the script's process records the error it ended with.
+    "OPENADMINOS_EXIT_RECORD",
+    // The agent's resolved settings.
+    "OPENADMINOS_AGENT_SETTINGS",
   ];
   const clean: NodeJS.ProcessEnv = {};
   for (const key of allowedKeys) {

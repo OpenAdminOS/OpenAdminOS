@@ -120,18 +120,42 @@ describe("createClaudeCodeLlm", () => {
         'Explain "A & B" | compare (C) < D > E %PATH% ! ^ and backslash\\';
       const system = 'Use "quotes" & preserve boundaries.';
       await llm.complete({ prompt, system });
-      for await (const _chunk of llm.stream({ prompt, system })) {
+      for await (const _chunk of llm.stream({ prompt, system, images: [] })) {
         /* consume */
       }
       const calls = (await fixture.readArguments()).filter((args) =>
         args.includes("-p"),
       );
       assert.equal(calls.length, 2);
+      assert.deepEqual(calls[0], calls[1]);
       for (const args of calls) {
         assert.equal(args.at(-1), prompt);
         assert.equal(args[args.indexOf("--append-system-prompt") + 1], system);
         assert.equal(args[args.indexOf("--tools") + 1], "");
       }
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("sends an image as a stream-json user content block", fakeCli, async () => {
+    const fixture = await createFakeClaudeCodeBinary();
+    try {
+      const llm = createClaudeCodeLlm({ binaryPath: fixture.binaryPath, homePath: fixture.homePath });
+      assert.equal(await llm.acceptsImages?.(), true);
+      const result = await llm.complete({
+        prompt: "Describe the capture", images: [{ mimeType: "image/png", base64: "c2FtcGxl" }],
+      });
+      const args = (await fixture.readArguments()).at(-1) ?? [];
+      assert.deepEqual(args.slice(-2), ["--input-format", "stream-json"]);
+      assert.equal(args.includes("Describe the capture"), false);
+      assert.deepEqual(JSON.parse(result.text), {
+        type: "user", session_id: "", parent_tool_use_id: null,
+        message: { role: "user", content: [
+          { type: "text", text: "Describe the capture" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "c2FtcGxl" } },
+        ] },
+      });
     } finally {
       await fixture.cleanup();
     }
@@ -344,6 +368,9 @@ if (args[0] === "--version") {
   console.log("2.1.201 (Claude Code)");
 } else if (args[0] === "auth" && args[1] === "status") {
   console.log("Login method: test");
+} else if (args.includes("--input-format")) {
+  const input = require("node:fs").readFileSync(0, "utf8").trim();
+  console.log(JSON.stringify({type: "result", subtype: "success", result: input}));
 } else {
   if (args.includes("stream-json")) {
     for (const text of ["Hel", "Hello"]) {
