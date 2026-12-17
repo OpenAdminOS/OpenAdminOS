@@ -241,7 +241,7 @@ test("host validates consent, tenant, workflow changes, and unsafe input", async
     f.context.providerConfigKey = "new destination";
     await assert.rejects(
       f.service.start(p.id),
-      /provider or assigned workflows changed/,
+      /provider or assigned agents changed/,
     );
     await assert.rejects(
       f.service.save({ ...f.input, confirmHosted: true, tenantId: "missing" }),
@@ -456,7 +456,7 @@ test("changed evidence hands off once, carries previous/current sources, and sur
       .state()
       .findings!.find((f) => f.personaId === target.id)!;
     assert.ok(finding);
-    assert.match(finding.coverage, /source workflow/);
+    assert.match(finding.coverage, /source agent/);
   } finally {
     await f.close();
   }

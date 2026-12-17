@@ -362,7 +362,7 @@ describe("shell chrome", () => {
       { path: "*", route: "/chat", bridge: makeMockBridge() },
     );
 
-    expect(screen.getByTestId("boundary-kind")).toHaveTextContent("local:Local · Ollama");
+    await waitFor(() => expect(screen.getByTestId("boundary-kind")).toHaveTextContent("local:Local · Ollama"));
     await user.click(screen.getByRole("button", { name: "Start hosted voice" }));
     expect(screen.getByTestId("boundary-kind")).toHaveTextContent(
       "hosted:Voice · OpenAI",
