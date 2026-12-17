@@ -52,6 +52,7 @@ interface MachineHost {
   sharingAllowed(): boolean;
   now?(): number;
   port?: number;
+  socketTimeoutMs?: number;
   resolveBindHost?(host: string): Promise<string>;
   // Reserved for a future RPC server started and owned by this app.
   rpcPort?(): number | undefined;
@@ -78,6 +79,10 @@ async function resolveLocalBindHost(host: string): Promise<string> {
 
 function canonicalIp(ip: string): string {
   return isIP(ip) === 6 && !ip.includes("%") ? new URL(`http://[${ip}]`).hostname : ip;
+}
+
+function endWithFrame(socket: TLSSocket, frame: string): void {
+  socket.end(frame, () => socket.destroy());
 }
 
 export class MachinesService {
@@ -412,6 +417,7 @@ export class MachinesService {
   }
 
   private accept(socket: TLSSocket): void {
+    socket.setTimeout(this.host.socketTimeoutMs ?? SOCKET_TIMEOUT_MS, () => socket.destroy());
     socket.on("error", () => socket.destroy());
     if (!this.listener || !this.config.share || !this.host.sharingAllowed()) {
       socket.destroy();
@@ -432,7 +438,7 @@ export class MachinesService {
       this.trackAccepted(socket, peer.id);
       void this.servePeer(socket, peer).catch(() => socket.destroy());
     } else if (socket.alpnProtocol === MACHINE_ALPN && revoked) {
-      socket.end(JSON.stringify({ type: "revoked", id: revoked.id }) + "\n");
+      endWithFrame(socket, JSON.stringify({ type: "revoked", id: revoked.id }) + "\n");
     } else if (socket.alpnProtocol === PAIRING_ALPN) {
       this.trackAccepted(socket);
       void this.pairWorker(socket, fingerprint).catch(() => socket.destroy());
@@ -456,24 +462,24 @@ export class MachinesService {
     const now = this.now();
     const token = this.token;
     if (!token || token.expires <= now) {
-      socket.end('{"type":"token-expired"}\n');
+      endWithFrame(socket, '{"type":"token-expired"}\n');
       return;
     }
     this.attempts = this.attempts.filter(at => now - at < 60_000);
     if (this.attempts.length >= 5) {
-      socket.end('{"type":"pairing-busy"}\n');
+      endWithFrame(socket, '{"type":"pairing-busy"}\n');
       return;
     }
     this.attempts.push(now);
     const frame = await readFrame(socket);
     if (frame.type !== "pair" || typeof frame.secret !== "string" || !validMachineSecret(frame.secret) ||
         !timingSafeEqual(token.secret, Buffer.from(frame.secret, "base64url"))) {
-      socket.end('{"type":"secret-refused"}\n');
+      endWithFrame(socket, '{"type":"secret-refused"}\n');
       return;
     }
     const hello = parseHello(frame.hello);
     if (token.inFlight) {
-      socket.end('{"type":"token-expired"}\n');
+      endWithFrame(socket, '{"type":"token-expired"}\n');
       return;
     }
     token.inFlight = true;
@@ -483,7 +489,7 @@ export class MachinesService {
         if (this.token !== token || token.expires <= this.now() || socket.destroyed ||
             !this.host.sharingAllowed() || this.config.peers.length >= MAX_RECORDS || this.addingFingerprint === fingerprint ||
             this.config.peers.some(peer => peer.role === "coordinator" || peer.certificateFingerprint === fingerprint)) {
-          socket.end('{"type":"token-expired"}\n');
+          endWithFrame(socket, '{"type":"token-expired"}\n');
           return;
         }
         // Coordinators do not listen. Port zero records that there is no dial-back endpoint.
@@ -498,7 +504,7 @@ export class MachinesService {
           revoked: this.config.revoked.filter(entry => entry.certificateFingerprint !== fingerprint),
         });
         this.token = undefined;
-        socket.end(JSON.stringify({ type: "paired", id: record.id, hello: local }) + "\n");
+        endWithFrame(socket, JSON.stringify({ type: "paired", id: record.id, hello: local }) + "\n");
       });
     } finally {
       token.inFlight = false;
@@ -524,7 +530,7 @@ export class MachinesService {
     if (frame.type === "revoke") {
       // Keep a revocation marker so a lost acknowledgement is recoverable.
       await this.exclusive(() => this.forget(peer, true, socket));
-      socket.end(JSON.stringify({ type: "revoked", id: peer.id }) + "\n");
+      endWithFrame(socket, JSON.stringify({ type: "revoked", id: peer.id }) + "\n");
       return;
     }
     if (frame.type === "tunnel") {
@@ -546,6 +552,7 @@ export class MachinesService {
       this.markOffline(peer.id);
     });
     this.markOnline(peer, remote);
+    socket.setTimeout(0);
     writeFrame(socket, { type: "hello", hello: local });
     let lastPing = 0;
     let nextProbe = performance.now() + MACHINE_PING_INTERVAL_MS;
@@ -644,7 +651,7 @@ export class MachinesService {
   private async serveTunnel(remote: TLSSocket, target: unknown): Promise<void> {
     const port = isModelServer(target) ? MODEL_TARGETS[target].port : target === "rpc" ? this.host.rpcPort?.() : undefined;
     if (!port) {
-      remote.end('{"type":"target-refused"}\n');
+      endWithFrame(remote, '{"type":"target-refused"}\n');
       return;
     }
     const local = createConnection({ host: LOOPBACK, port, allowHalfOpen: true });
@@ -654,13 +661,14 @@ export class MachinesService {
       await once(local, "connect", { signal: AbortSignal.timeout(SOCKET_TIMEOUT_MS) });
     } catch {
       local.destroy();
-      remote.end('{"type":"target-unavailable"}\n');
+      endWithFrame(remote, '{"type":"target-unavailable"}\n');
       return;
     }
     if (remote.destroyed) {
       local.destroy();
       return;
     }
+    remote.setTimeout(0);
     writeFrame(remote, { type: "tunnel-ready" });
     pipeTunnel(local, remote);
   }
