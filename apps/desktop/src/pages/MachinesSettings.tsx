@@ -98,9 +98,9 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
     setTokenExpired(expired);
   }, []);
 
-  function updateStatus(status: Snapshot["status"]) {
+  function updateStatus(status: Awaited<ReturnType<Bridge["removeMachine"]>>) {
     revision.current += 1;
-    setSnapshot(current => current && { ...current, status });
+    setSnapshot(current => current && { ...current, status: { ...current.status, ...status } });
   }
 
   const refresh = useCallback(async () => {

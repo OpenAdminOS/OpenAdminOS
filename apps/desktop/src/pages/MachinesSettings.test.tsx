@@ -2,13 +2,13 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AppState, MachineRecord, MachinesBridge, OpenAdminOSApi } from "@openadminos/agent-sdk";
+import type { AppState, MachinePoolStatus, MachineRecord, MachinesBridge, OpenAdminOSApi } from "@openadminos/agent-sdk";
 import { createMockAppState, makeMockBridge, renderRoute } from "../test/test-utils";
 import Settings from "./Settings";
 
 const GIB = 1024 ** 3;
 const hardware = { totalMemoryBytes: 16 * GIB, unifiedMemory: true, gpus: [] };
-const idle = { state: "stopped", preview: true, machineIds: [], machineNames: [], warnings: [] } as const;
+const idle: MachinePoolStatus = { state: "stopped", preview: true, machineIds: [], machineNames: [], warnings: [] };
 const worker: MachineRecord = {
   id: "00000000-0000-4000-8000-000000000001", name: "studio-pc", host: "192.0.2.11",
   port: 8093, certificateFingerprint: "0".repeat(64), role: "worker", status: "online",
@@ -23,7 +23,7 @@ const off = {
 };
 const sharing = { ...off, sharing: true, host: "192.0.2.10", port: 8093 };
 const coordinator: MachineRecord = { ...worker, name: "control-pc", role: "coordinator", port: 0 };
-const running = { ...idle, state: "running", model: gguf.name, machineIds: [worker.id], machineNames: [worker.name] } as const;
+const running: MachinePoolStatus = { ...idle, state: "running", model: gguf.name, machineIds: [worker.id], machineNames: [worker.name] };
 
 function pairingToken(lifetimeMs = 600_000) {
   return {
@@ -286,7 +286,7 @@ describe("Machines in Settings", () => {
   it("stops a running pool and asks for a file before restarting", async () => {
     const getMachinePoolStatus = vi.fn().mockResolvedValue(running);
     const stopMachinePool = vi.fn(async () => {
-      const stopped = { ...running, state: "stopped" } as const;
+      const stopped: MachinePoolStatus = { ...running, state: "stopped" };
       getMachinePoolStatus.mockResolvedValue(stopped);
       return stopped;
     });
