@@ -1,4 +1,4 @@
-import { pairingQrDataUrl } from "@openadminos/connector-whatsapp-web";
+import { pairingQrDataUrl } from "../pairing-qr.js";
 import {
   machineFailureCopy, type MachinePoolModel, type MachinePoolStatus, type MachineRecord, type MachinesBridge,
 } from "@openadminos/agent-sdk";

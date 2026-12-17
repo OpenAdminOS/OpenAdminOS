@@ -24,7 +24,6 @@ import {
 } from "./runtime.js";
 
 export * from "./capabilities.js";
-export { pairingQrDataUrl } from "./pairing-qr.js";
 export {
   WHATSAPP_WEB_CONNECTOR_ID,
   whatsappWebDescriptor,

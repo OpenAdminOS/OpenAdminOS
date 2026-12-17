@@ -24,7 +24,7 @@ import { readModelFitContextWindow } from "./model-fit-context.js";
 import { LLAMA_BUILD } from "./machines/llama-release.js";
 import { inspectMachineGguf } from "./machines/gguf.js";
 import { createMachinesCapture } from "./machines/capture.js";
-import { pairingQrDataUrl } from "@openadminos/connector-whatsapp-web";
+import { pairingQrDataUrl } from "./pairing-qr.js";
 import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
 import { supportedChatLocale, type ChatDateTimeLocale } from "../src/shared/chat-date-time.js";

@@ -10,7 +10,7 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from "baileys";
 import pino from "pino";
-import { pairingQrDataUrl } from "./pairing-qr.js";
+import QRCode from "qrcode";
 
 import type {
   SendWhatsAppWebMessageArgs,
@@ -486,7 +486,12 @@ export class WhatsAppWebClient {
     if (update.qr) {
       const qrVersion = this.qrVersion + 1;
       this.qrVersion = qrVersion;
-      const qrDataUrl = await pairingQrDataUrl(update.qr, 1);
+      const qrDataUrl = await QRCode.toDataURL(update.qr, {
+        errorCorrectionLevel: "M",
+        margin: 1,
+        width: 280,
+        color: { dark: "#0f172a", light: "#ffffff" },
+      });
       if (this.qrVersion !== qrVersion) {
         return;
       }
