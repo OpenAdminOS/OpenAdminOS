@@ -24,7 +24,7 @@ On Linux, add `-p:EnableWindowsTargeting=true` to both commands. For an interact
 
 ## Live check
 
-Use an unlocked Windows test machine. Close all Notepad windows and turn off session restore for the test. Open a non-elevated Command Prompt in Windows Console Host and leave it open. The script checks that its window cannot be read. Leave Notepad closed so the helper can launch a new blank document.
+Use an unlocked Windows test machine. Close all Notepad windows and turn off session restore for the test. Open a non-elevated Command Prompt or Windows Terminal window and leave it open. The script checks that its window cannot be read. Leave Notepad closed so the helper can launch a new blank document.
 
 Build the helper locally using the prerequisites above. From an interactive terminal at the repository root, run:
 
@@ -33,7 +33,7 @@ npm run build:windows-mcp-helper -w @openadminos/desktop
 node scripts/live-check-desktop-helper.mjs apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
 ```
 
-Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 60 seconds to respond to each prompt and 60 seconds for the expected event.
+Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 120 seconds to respond to each prompt and 120 seconds for the expected event. It closes the launching helper before the first armed manual check so fresh helper sessions can see cold-started Notepad.
 
 | Prompt | Expected result |
 | --- | --- |

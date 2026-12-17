@@ -1,17 +1,107 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { release } from "node:os";
-import { resolve } from "node:path";
+import { resolve, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { createInterface as createPrompt } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { HelperRefusal, markdownReport, PROTOCOL_VERSION, runLiveCheck, within } from "./live-check-desktop-helper-steps.mjs";
 
 const EVENT_METHOD = "notifications/oaos/event";
 const privateMethod = (name) => `oaos/${name}`;
 const notification = (name) => `notifications/${privateMethod(name)}`;
+const execFileAsync = promisify(execFile);
+const CONSOLE_TITLE = "OpenAdminOS Live Check";
+const FOCUS_WINDOWS_CONSOLE = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class LiveCheckConsole {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Message {
+        public IntPtr Hwnd;
+        public uint Id;
+        public UIntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public int X, Y;
+        public uint Private;
+    }
+
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    private static extern bool PeekMessage(out Message message, IntPtr hwnd, uint min, uint max, uint flags);
+
+    public static void EnsureMessageQueue() {
+        Message message;
+        PeekMessage(out message, IntPtr.Zero, 0, 0, 0);
+    }
+
+    [DllImport("kernel32")] public static extern bool FreeConsole();
+    [DllImport("kernel32")] public static extern bool AttachConsole(uint pid);
+    [DllImport("kernel32")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr pid);
+    [DllImport("user32")] public static extern bool AttachThreadInput(uint thread, uint other, bool attach);
+    [DllImport("user32")] public static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+}
+'@
+
+$zero = [IntPtr]::Zero
+$hwnd = $zero
+[void][LiveCheckConsole]::FreeConsole()
+if ([LiveCheckConsole]::AttachConsole([uint32]$env:OAOS_LIVE_CHECK_PID)) {
+    $hwnd = [LiveCheckConsole]::GetConsoleWindow()
+    [void][LiveCheckConsole]::FreeConsole()
+}
+if ($hwnd -eq $zero -or -not [LiveCheckConsole]::IsWindowVisible($hwnd)) {
+    $terminals = Get-Process -Name WindowsTerminal -ErrorAction SilentlyContinue | Where-Object {
+        $_.MainWindowHandle -ne $zero -and [LiveCheckConsole]::IsWindowVisible($_.MainWindowHandle)
+    }
+    $terminal = $terminals | Where-Object { $_.MainWindowTitle -like "*$env:OAOS_LIVE_CHECK_TITLE*" } | Select-Object -First 1
+    if (-not $terminal) { return }
+    $hwnd = $terminal.MainWindowHandle
+}
+
+if ([LiveCheckConsole]::IsIconic($hwnd)) { [void][LiveCheckConsole]::ShowWindow($hwnd, 9) }
+$current = [LiveCheckConsole]::GetCurrentThreadId()
+$foreground = [LiveCheckConsole]::GetWindowThreadProcessId([LiveCheckConsole]::GetForegroundWindow(), $zero)
+[LiveCheckConsole]::EnsureMessageQueue()
+$attached = $foreground -ne 0 -and $current -ne $foreground -and [LiveCheckConsole]::AttachThreadInput($current, $foreground, $true)
+try {
+    [void][LiveCheckConsole]::BringWindowToTop($hwnd)
+    if (-not [LiveCheckConsole]::SetForegroundWindow($hwnd)) {
+        # HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        [void][LiveCheckConsole]::SetWindowPos($hwnd, $zero, 0, 0, 0, 0, 0x13)
+    }
+} finally {
+    if ($attached) { [void][LiveCheckConsole]::AttachThreadInput($current, $foreground, $false) }
+}
+`;
+
+async function focusWindowsConsole(pid, title, signal) {
+  try {
+    const powershell = win32.resolve(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    await execFileAsync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+      Buffer.from(FOCUS_WINDOWS_CONSOLE, "utf16le").toString("base64"),
+    ], {
+      timeout: 5000, windowsHide: true, signal,
+      env: { ...process.env, OAOS_LIVE_CHECK_PID: String(pid), OAOS_LIVE_CHECK_TITLE: title },
+    });
+  } catch {
+    // The operator can bring the prompt forward if Windows refuses.
+  }
+}
 
 export function openHelper(binary, spawnHelper = spawn) {
   const child = spawnHelper(binary, [], {
@@ -138,6 +228,7 @@ export function openHelper(binary, spawnHelper = spawn) {
         await within(2000, () => exited);
       } catch {
         child.kill("SIGKILL");
+        await within(1000, () => exited).catch(() => {});
       }
       lines.close();
     },
@@ -174,8 +265,27 @@ async function main() {
       platform, osVersion: osVersion(platform), openHelper: () => openHelper(resolve(binary)),
       announce: (message) => console.log(message),
       ask: async (signal) => {
-        const answer = await terminal.question("> ", { signal });
-        return answer.trim().toLowerCase() === "s" ? "skip" : "ready";
+        const windows = platform === "windows";
+        const focusController = new AbortController();
+        const abortFocus = () => focusController.abort();
+        try {
+          if (windows) {
+            signal.addEventListener("abort", abortFocus, { once: true });
+            if (signal.aborted) abortFocus();
+            else {
+              process.stdout.write(`\x1b]0;ACTION REQUIRED - ${CONSOLE_TITLE} - Press Enter here\x07\x07\n=== ACTION REQUIRED ===\n`);
+              void focusWindowsConsole(process.pid, CONSOLE_TITLE, focusController.signal);
+            }
+          }
+          const answer = await terminal.question("Press Enter to arm (or type s then Enter to skip) > ", { signal });
+          return answer.trim().toLowerCase() === "s" ? "skip" : "ready";
+        } finally {
+          focusController.abort();
+          if (windows) {
+            signal.removeEventListener("abort", abortFocus);
+            process.stdout.write(`\x1b]0;${CONSOLE_TITLE}\x07`);
+          }
+        }
       },
     });
     const base = `live-check-${platform}-${new Date().toISOString().replaceAll(":", "-")}`;
