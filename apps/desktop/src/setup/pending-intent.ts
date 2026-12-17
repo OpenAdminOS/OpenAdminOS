@@ -185,6 +185,7 @@ function isProviderId(value: unknown): value is ProviderId {
     value === "apple-foundation" ||
     value === "lm-studio" ||
     value === "lemonade" ||
+    value === "machines" ||
     value === "anthropic" ||
     value === "openai" ||
     value === "copilot" ||

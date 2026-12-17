@@ -4,6 +4,20 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
+
+- Added a dev screenshot of the trust strip for the Your machines pool.
+- Added Machines under Settings → Local models for pairing, checking link health and capacity, and starting or stopping a Preview GGUF pool.
+- Name paired inference destinations in Chat, Nova and device control approvals.
+
+- Disclose paired inference destinations, keep the llama-server key out of command-line arguments, and respect Automatic network requests for pooled inference downloads.
+
+- Added Your machines as a local provider for routed models and Preview GGUF pools over encrypted links to paired machines.
+- Release idle and completed pairing connections so sharing stays available.
+
+- Preserve saved IPv6 zone IDs for paired machines, warn about invalid pairing records, and prune expired revocations and their certificate pins.
+- Added the desktop foundation for pairing machines for local inference over pinned TLS, with loopback model tunnels, link health and a policy to block sharing.
+- Added the design and decisions for using paired machines for local inference: route to a model on another machine, or split one model across machines with llama.cpp RPC (`docs/design/multi-machine-inference.md`).
 - Chat now offers another model for the same question when the local model answers without checking tenant data, returns an invalid tool request, or does not finish a lookup.
 - Applied the macOS browser policy to verified preview builds, blocking desktop control and requiring the existing opt-in for read-only picks.
 - Use agent instead of workflow on the Agent Team screens.

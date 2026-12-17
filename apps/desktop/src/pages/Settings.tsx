@@ -35,6 +35,7 @@ import {
   DEFAULT_RUN_HISTORY_RETENTION_KEEP_DAYS,
   DEFAULT_RUN_HISTORY_RETENTION_KEEP_LAST_RUNS,
   providerModelLabel,
+  machineTrustLabel,
   resolveProviderDefaultModel,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   type AuditLogExportFormat,
@@ -105,6 +106,7 @@ import {
 import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
+import { MachinesSettings } from "./MachinesSettings";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
@@ -131,6 +133,7 @@ interface DriftRetentionDraft {
 function settingsSectionIcon(section: SettingsSectionId) {
   switch (section) {
     case "providers": return <IconCloud size={14} />;
+    case "local-models": return <IconHardDrive size={14} />;
     case "data": return <IconHardDrive size={14} />;
     case "chat": return <IconChat size={14} />;
     case "nova": return <IconMicrophone size={14} />;
@@ -499,6 +502,9 @@ export default function Settings() {
                 onProviderConfigSaved={refresh}
               />
             </SettingsPageSection>
+            <SettingsPageSection id="local-models" visible={visibleSectionIds.has("local-models")} query={settingsQuery}>
+              <MachinesSettings policy={state.managedPolicy} />
+            </SettingsPageSection>
             <SettingsPageSection id="data" visible={visibleSectionIds.has("data")} query={settingsQuery}>
               <DataSettingsSection />
             </SettingsPageSection>
@@ -720,7 +726,8 @@ function ProviderRow({
   );
   // A hosted provider names where its prompts go, like every other surface.
   const modelProvider = providerForModel(provider, effectiveModel);
-  const kind = modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
+  const kind = modelProvider.id === "machines" ? machineTrustLabel(modelProvider)
+    : modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
   const status = testing ? "checking" : providerDisplayStatus(provider);
 
   const handleTest = async () => {
@@ -785,7 +792,7 @@ function ProviderRow({
         <div className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-raised)]/30 px-5 py-4">
           <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{modelProvider.name === OLLAMA_CLOUD_NAME ? `${promptsGoTo(modelProvider)}.` : provider.description}</p>
           {/* The check's own recovery: how to start an installed runtime, or why the check failed. */}
-          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && provider.installed) || provider.status === "error" || (provider.status === "connected" && provider.detail.startsWith("Connected via "))) ? (
+          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && (provider.installed || provider.id === "machines")) || provider.status === "error" || (provider.status === "connected" && provider.detail.startsWith("Connected via "))) ? (
             <p className="mt-2 max-w-[720px] text-sm leading-5 text-[var(--color-text)]">{provider.detail}</p>
           ) : null}
           {provider.cli && implemented ? (
@@ -4091,7 +4098,7 @@ function PrivacySection({
         />
         <SettingRow
           id="automatic-network-requests"
-          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
+          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
           control={
             <PrivacySwitch
               name="Automatic network requests"

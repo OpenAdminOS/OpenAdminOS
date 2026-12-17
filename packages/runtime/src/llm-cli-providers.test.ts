@@ -26,7 +26,9 @@ if (args.includes('--version')) { console.log(${JSON.stringify(provider === "cop
 if (${JSON.stringify(provider)} === 'gemini') {
   const settings = JSON.parse(fs.readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, 'utf8'));
   const system = fs.readFileSync(process.env.GEMINI_SYSTEM_MD, 'utf8');
-  const policy = fs.readFileSync(args[args.indexOf('--admin-policy')+1], 'utf8');
+  const policyIndex = args.indexOf('--admin-policy') + 1;
+  args[policyIndex] = fs.realpathSync(args[policyIndex]);
+  const policy = fs.readFileSync(args[policyIndex], 'utf8');
   let prompt=''; process.stdin.on('data',d=>prompt+=d);
   process.stdin.on('end',()=>{
     fs.writeFileSync(capture, JSON.stringify({args,settings,system,policy,pid:process.pid,cwd:process.cwd(),prompt}));
@@ -224,6 +226,7 @@ for (const provider of ["copilot", "gemini"] as const) {
         const request = ({ pid, cwd, args, ...fields }: typeof capture) => ({
           ...fields, args: args.map((arg: string) => arg.replace(cwd, "<working directory>")),
         });
+        assert.notEqual(second.cwd, capture.cwd);
         assert.deepEqual(request(second), request(capture));
         assert.equal(capture.prompt, options.prompt);
       }

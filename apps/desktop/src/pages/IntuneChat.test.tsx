@@ -1679,7 +1679,7 @@ describe("IntuneChat conversation routes", () => {
     await waitFor(() => {
       expect(bridge.getIntuneChatMessages).toHaveBeenCalledWith("conversation-route-1");
     });
-    expect(screen.getByPlaceholderText("Ask a follow-up, or type / to run an agent")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Ask a follow-up, or type / to run an agent")).toBeInTheDocument();
   });
 
   it("hides the legacy trailing agent sentence in stored answers", async () => {

@@ -1,7 +1,7 @@
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
-import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, machineTrustLabel, providerForModel } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -86,7 +86,7 @@ import {
 } from "../shared/openAdminOS";
 import { csvCell } from "../shared/csv";
 import { copyTextToClipboard } from "../shared/clipboard";
-import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
+import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, pairedInferenceCopy, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
 import { FirstRunChatActions, ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
 import { isProviderReady } from "../shared/provider-detection";
 import {
@@ -400,9 +400,9 @@ function IntuneChatContent() {
       : provider?.isLocal
         ? {
             kind: "local" as const,
-            label: `Local · ${provider.name}`,
+            label: provider.id === "machines" ? machineTrustLabel(provider) : `Local · ${provider.name}`,
             ...(activeModel ? { model: activeModel } : {}),
-            tooltip: "Tenant data stays on this device.",
+            tooltip: provider.id === "machines" ? pairedInferenceCopy(provider) : "Tenant data stays on this device.",
             isVoiceHosted: false as const,
           }
         : {
@@ -2838,12 +2838,14 @@ function ComposerPrivacy({ boundary, provider, hasOrganization }: {
   const panelId = useId();
   const { toolHostsNote, ...modelBoundary } = boundary;
   const hosted = modelBoundary.kind === "hosted";
-  const summary = hosted
+  const paired = provider?.id === "machines";
+  const summary = hosted || paired
     ? modelBoundary.label
     : toolHostsNote ? "Local model · Tool queries can leave this device" : "Local model · Processing stays on this device";
   const modelDetail = hosted
     ? hostedComposerSentence(modelBoundary, provider, hasOrganization)
-    : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
+    : paired ? pairedInferenceCopy(provider)
+      : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
   const locationDetail = hosted && provider ? providerDataLocationDetail(provider) : undefined;
   const detailsLabel = hosted && toolHostsNote ? "Tool & privacy details" : "Privacy details";
 
@@ -2992,17 +2994,21 @@ function ComposerModelPopover({
             {MANAGED_POLICY_SET_BY}
           </div>
         ) : null}
-        {([true, false] as const).map((local, groupIndex) => {
+        {(["On this device", "Paired machines", "Hosted"] as const).map((location, groupIndex) => {
+          const belongs = (provider: ProviderSummary, model: string) => {
+            if (provider.id === "machines") return location === "Paired machines";
+            return location === (isOnDeviceModel(provider, model) ? "On this device" : "Hosted");
+          };
           const group = availableProviders.map((provider) => ({
             ...provider,
-            models: provider.models.filter((model) => isOnDeviceModel(provider, model) === local),
-            unavailableModels: provider.unavailableModels?.filter(({ id }) => isOnDeviceModel(provider, id) === local),
+            models: provider.models.filter((model) => belongs(provider, model)),
+            unavailableModels: provider.unavailableModels?.filter(({ id }) => belongs(provider, id)),
           })).filter((provider) => provider.models.length > 0 || (provider.unavailableModels?.length ?? 0) > 0);
           if (group.length === 0) return null;
           return (
-            <div key={local ? "local" : "hosted"} className={groupIndex > 0 ? "mt-1 border-t border-[var(--color-border-soft)] pt-1" : ""}>
+            <div key={location} className={groupIndex > 0 ? "mt-1 border-t border-[var(--color-border-soft)] pt-1" : ""}>
               <div className="px-2 pb-1 pt-1 text-xs text-[var(--color-text-muted)]">
-                {local ? "On this device" : "Hosted"}
+                {location}
               </div>
               {group.flatMap((provider) => [
                 ...provider.models.map((model) => {
@@ -3011,7 +3017,8 @@ function ComposerModelPopover({
                   const modelProvider = providerForModel(provider, model);
                   const subtitle = modelProvider.name === OLLAMA_CLOUD_NAME
                     ? providerDataLocation(modelProvider)
-                    : note ? `${provider.name} · ${note}` : provider.name;
+                    : modelProvider.id === "machines" ? machineTrustLabel(modelProvider)
+                      : note ? `${provider.name} · ${note}` : provider.name;
                   return (
                     <button
                       key={`${provider.id}:${model}`}
@@ -3024,7 +3031,7 @@ function ComposerModelPopover({
                       }}
                       className="flex w-full items-start gap-2.5 rounded-[9px] px-2.5 py-2 text-left hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus)]"
                     >
-                      <span className="mt-[5px] shrink-0">{local ? <IconLock size={13} /> : <IconCloud size={13} />}</span>
+                      <span className="mt-[5px] shrink-0">{location !== "Hosted" ? <IconLock size={13} /> : <IconCloud size={13} />}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-base text-[var(--color-text)]">{providerModelLabel(provider, model)}</span>
                         <span className="block text-sm text-[var(--color-text-muted)]">{subtitle}</span>
@@ -3045,7 +3052,7 @@ function ComposerModelPopover({
                     onClick={(event) => event.preventDefault()}
                     className="flex w-full cursor-not-allowed items-start gap-2.5 rounded-[9px] px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus)]"
                   >
-                    <span className="mt-[5px] shrink-0 opacity-50">{local ? <IconLock size={13} /> : <IconCloud size={13} />}</span>
+                    <span className="mt-[5px] shrink-0 opacity-50">{location !== "Hosted" ? <IconLock size={13} /> : <IconCloud size={13} />}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-base text-[var(--color-text-muted)]">{providerModelLabel(provider, unavailable.id)}</span>
                       <span className="block text-sm text-[var(--color-text-muted)]">{unavailable.reason}</span>
@@ -5458,13 +5465,15 @@ function scrollLatestUserNearTop(
  */
 export function hostedComposerSentence(
   boundary: DataBoundary,
-  provider: Pick<ProviderSummary, "id" | "name" | "isLocal"> | undefined,
+  provider: Pick<ProviderSummary, "id" | "name" | "isLocal" | "remoteMachines" | "machinePoolSelected"> | undefined,
   hasOrganization: boolean,
 ): string {
   const toolNote = boundary.kind !== "none" && boundary.toolHostsNote ? ` ${boundary.toolHostsNote}` : "";
   if (boundary.kind === "hosted" && boundary.isVoiceHosted) {
-    const chat = provider && !provider.isLocal ? ` ${promptsGoTo(provider, hasOrganization)} while this model is selected.` : "";
-    return `${novaVoiceSentence(hasOrganization, provider?.isLocal ? provider.name : undefined)}${chat}${toolNote}`;
+    const paired = provider?.id === "machines";
+    const chat = paired ? ` ${pairedInferenceCopy(provider)}`
+      : provider && !provider.isLocal ? ` ${promptsGoTo(provider, hasOrganization)} while this model is selected.` : "";
+    return `${novaVoiceSentence(hasOrganization, provider?.isLocal && !paired ? provider.name : undefined)}${chat}${toolNote}`;
   }
   return hasOrganization
     ? `${provider ? promptsGoTo(provider, true) : "Prompts and tenant data go to the selected provider"} while this model is selected.${toolNote}`

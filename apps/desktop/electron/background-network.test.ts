@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import { LLAMA_BUILD, LlamaRelease } from "./machines/llama-release.js";
 import { DEFAULT_REGISTRY_SOURCE, readCachedRegistry } from "./registry-client.js";
 import { INDEX_MANIFEST_URL } from "./retrieval/install.js";
 import { AppStateStore, type AppStateStoreOptions } from "./state.js";
@@ -43,6 +44,26 @@ function policy(values: ManagedPolicyStatus["values"], locked = true): ManagedPo
     issues: [],
   };
 }
+
+test("pooled inference downloads honor preference and managed policy before fetching", { skip: !LLAMA_BUILD }, async t => {
+  const { dir, store } = await fixture(t, { automaticNetworkRequestsEnabled: false });
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  const app = store();
+  const release = new LlamaRelease(dir, () => app.getAutomaticNetworkRequestsEnabled());
+  const managed = store({ managedPolicy: policy({ automaticNetworkRequests: "off" }) });
+  const managedRelease = new LlamaRelease(dir, () => managed.getAutomaticNetworkRequestsEnabled());
+  t.after(() => { release.stop(); managedRelease.stop(); });
+
+  await assert.rejects(release.binaries(), /Automatic network requests is off.*Settings, Privacy/);
+  assert.equal(fetch.mock.callCount(), 0);
+
+  await app.setAutomaticNetworkRequestsEnabled(true);
+  await assert.rejects(managedRelease.binaries(), /Automatic network requests is off/);
+  assert.equal(fetch.mock.callCount(), 0);
+
+  await assert.rejects(release.binaries(), /Check access to GitHub Releases/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
 
 function milestone() {
   let reach!: () => void;

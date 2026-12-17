@@ -5,6 +5,7 @@ const IMPLEMENTED_PROVIDER_IDS: ReadonlySet<ProviderId> = new Set([
   "apple-foundation",
   "lm-studio",
   "lemonade",
+  "machines",
   "anthropic",
   "openai",
   "azure-openai",

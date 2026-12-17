@@ -8,7 +8,7 @@
 
 **OpenAdminOS** is an open-source desktop platform for IT administrators to run AI agents against the services they manage. The first is Microsoft 365, starting with Intune, Entra and Defender. Agents are TypeScript modules contributed by the community, run locally on the admin's machine, and operate against the tenant via Microsoft Graph.
 
-The product is local-first. Local models process tenant data and prompts on the device. The UI names the destination when a hosted model processes them and discloses configured public references and result destinations. The desktop app also makes limited requests for updates, the agent registry, the docs index, and install counts.
+The product is local-first. Local models process tenant data and prompts on the device, or on other machines the admin paired with it (see Paired machines for local inference). The UI names the destination when a hosted model processes them and discloses configured public references and result destinations. The desktop app also makes limited requests for updates, the agent registry, the docs index, and install counts.
 
 ### Distribution surface
 
@@ -3416,6 +3416,38 @@ Future agent LLM steps receive approved self-training entries from
 Resetting learned behavior for an agent marks accepted suggestions as reset,
 rewrites that agent's `self-training.yaml`, and preserves the SQLite decision
 history.
+
+### Paired machines for local inference (decided 2026-12-10)
+
+Design: `docs/design/multi-machine-inference.md`. Admins pair their own machines with one OpenAdminOS instance, then either use a whole model on a paired machine (routing) or split one model across machines with llama.cpp RPC (split). Routing and split ship together. Decisions (Ugur, 2026-12-10):
+
+- **D1 Scope**: routing and split ship together, as one stack of draft PRs.
+- **D2 Split backend**: llama.cpp RPC (`ggml-rpc-server` plus `llama-server --rpc`). exo has no Windows support, and vLLM with Ray is Linux and CUDA only.
+- **D3 Binaries**: the app downloads one pinned official llama.cpp release per platform and verifies its SHA-256 against a hash committed in this repo. Every node runs the same build, and a version mismatch refuses to start.
+- **D4 Network**: LAN and Tailscale (direct path). A split is gated by measured round-trip time.
+- **D5 Minimum link**: a split needs wired 1 GbE or better and a round trip under 5 ms. Wi-Fi gets a warning, not a block. Routing has no minimum.
+- **D6 Placement**: Settings, Local models, Machines.
+- **D7 Worker**: the same desktop app with Share this machine on. No headless worker yet.
+- **D8 Pairing**: a long single-use token (text or QR) that carries the worker's address, its certificate fingerprint and a 128-bit secret, valid for 10 minutes. The coordinator pins the fingerprint before it sends anything. mDNS discovery comes later and still ends in a token exchange.
+- **D9 Sharing**: off by default and always the machine owner's opt-in. The `allowMachineSharing` managed-policy key can block sharing.
+- **D10 Trust**: paired machines and the pool keep `isLocal: true`. The copy names the machines, e.g. "Local · Pooled across 3 of your machines · Encrypted link". Hard constraint 1 is reworded as below.
+- **D11 Preview**: the split ships labelled Preview, because upstream calls llama.cpp RPC a proof of concept.
+
+Rules: no unauthenticated port. llama.cpp and the workers' model servers bind only to loopback, and the one network listener is TLS 1.3 with mutual authentication against pinned fingerprints. A paired coordinator can only run llama.cpp RPC compute on a worker and call the worker's own local model server, and it cannot run commands or reach other ports. Workers hold no tenant tokens and run no agents.
+
+**Hard constraint 1** becomes: tenant data and LLM prompts never leave the user's machine when a local provider is selected, except to other machines the admin paired with this instance for local inference, over an encrypted, mutually authenticated link. In that case the status strip names those machines. No tenant-content, prompt, run-result, analytics-event, or error-reporting telemetry. When a hosted provider is selected, the UI must honestly state where data goes. The team-service exception in §8b is unchanged. `CLAUDE.md` and `AGENTS.md` change with the implementation.
+
+Link binds the worker to a selected local interface on TCP 8093. Pairing uses bracketed IPv6 addresses and a separate TLS application protocol. Normal worker handshakes trust only exact enrolled coordinator certificates. Both peers check the fingerprints before accepting control or tunnel frames. The worker bounds idle connections before heartbeat or tunnel handoff and closes terminal replies once flushed. Link reserves 2 GiB per machine for the OS and counts discrete GPU memory separately from RAM. It measures round trips on the control channel and checks model readiness with loopback model-list requests. Removal cuts access immediately on the removing machine. The other machine can receive the authenticated revocation for up to 30 days when the link is available again. A worker that removes its coordinator must be reachable with sharing on to deliver that notice. Expired notices and their certificate pins are pruned from the pairing store. Saved peer addresses can include a 1–64 character IPv6 zone using ASCII letters, digits, periods, underscores and hyphens. Invalid saved peer records produce a local warning with recovery instructions.
+
+Inference pins llama.cpp b13146 for Windows x64 Vulkan, macOS arm64 Metal and Linux x64 Vulkan. It verifies the official archive before extracting it into app data on demand. Your machines is explicitly selected. Routed model IDs use the pair UUID and runtime as the prefix, so renames and duplicate machine names cannot change the destination. The app displays machine names separately. The Preview pool uses the GGUF filename as its display label and waits for the server to report ready. Linux reports Wi-Fi when the worker can identify the physical interface. For unknown interfaces the pool shows the wired-network recommendation and applies the same under-5-ms gate.
+
+Office, run history, run review, the schedule forecast, device control approvals, and Nova voice and screen previews disclose paired inference. Screen question audits record the paired provider as `machines`. Chat groups paired models separately from on-device and hosted models. On-device recovery excludes paired providers. A named routed destination receives prompts over the encrypted link. A pool sends derived activations to its paired workers.
+
+The loopback llama-server receives its per-launch key in the child environment. The coordinator and every worker check their own Automatic network requests setting, including managed policy, before fetching the pinned release. A verified cached archive can still be used with the setting off. If a download is required, the pool reports which machine needs the setting enabled in Settings, Privacy.
+
+The Machines page appears in a dedicated Local models section beside Providers. The network address picker lists non-loopback addresses, IPv4 first. The Preview pool picks one local GGUF file through the system dialog. The capacity bar compares usable memory with reported memory for this device and selected online workers. Before starting, the page compares the file size with usable capacity and displays an estimated layer split. When the layer count is unavailable in the file header, it shows estimated percentages. llama.cpp determines the actual allocation at load. Model catalog fit remains a follow-up to the local model explorer.
+
+Machine settings clear the pairing token when it expires, the worker pairs with a coordinator, or sharing turns off or is blocked. After the page reopens with a stopped pool, choose the GGUF file again before starting it.
 
 ### Desktop renderer security
 

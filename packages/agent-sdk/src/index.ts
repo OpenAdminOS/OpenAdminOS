@@ -4,11 +4,13 @@ import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceCont
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
+import type { MachinesBridge } from "./machines.js";
 import type { ManagedPolicyStatus } from "./managed-policy.js";
 
 export * from "./services.js";
 export * from "./organizations.js";
 export * from "./managed-policy.js";
+export * from "./machines.js";
 export * from "./redaction.js";
 export * from "./splashtop.js";
 export * from "./sophos.js";
@@ -18,6 +20,7 @@ export type ProviderId =
   | "apple-foundation"
   | "lm-studio"
   | "lemonade"
+  | "machines"
   | "anthropic"
   | "openai"
   | "azure-openai"
@@ -65,6 +68,10 @@ export interface ProviderSummary {
    * model on this device.
    */
   remoteModels?: string[];
+  /** Paired machines that process prompts or derived activations under the local trust boundary. */
+  remoteMachines?: string[];
+  remoteMachinesByModel?: Record<string, string[]>;
+  machinePoolSelected?: boolean;
   /**
    * The provider reported no models and its one model comes from the managed
    * policy (the CLI picks its model, so the policy model is passed to it).
@@ -93,6 +100,7 @@ export function providerModelLabel(provider: Pick<ProviderSummary, "modelLabels"
 export type ModelScanProbeState = "checking" | "found" | "not-found" | "could-not-check" | "unavailable";
 
 export interface ModelScanProbe {
+  modelLabels?: Record<string, string>;
   providerId: ProviderId;
   /** What the admin knows it as: Ollama, LM Studio, Claude Code, Codex. */
   name: string;
@@ -3661,7 +3669,7 @@ export interface SupportIssueSubmissionResult {
   issueNumber: number;
 }
 
-export interface OpenAdminOSApi {
+export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   /**
    * The host operating system, normalized to a small union for
    * renderer-side conditional UI (install instructions, keyboard
@@ -5282,6 +5290,14 @@ export const providerCatalog: readonly ProviderSummary[] = [
     models: [],
   },
   {
+    id: "machines",
+    name: "Your machines",
+    description: "Use models on machines you paired. Prompts leave this device only for those machines, over an encrypted link.",
+    isLocal: true,
+    status: "not-installed",
+    models: [],
+  },
+  {
     id: "anthropic",
     name: "Claude Code",
     description:
@@ -5353,7 +5369,7 @@ export function hostedOllamaDestination(
 }
 
 export function isOnDeviceModel(provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels">, model: string | undefined): boolean {
-  return provider.isLocal && !isRemoteBackedModel(provider, model);
+  return provider.id !== "machines" && provider.isLocal && !isRemoteBackedModel(provider, model);
 }
 
 /** The trust identity of a selected model. The original summary describes the server. */
@@ -5363,7 +5379,25 @@ export function providerForModel(provider: ProviderSummary | undefined, model?: 
   if (provider?.id === "ollama" && isRemoteBackedModel(provider, model)) {
     return { ...provider, name: OLLAMA_CLOUD_NAME, isLocal: false };
   }
+  if (provider?.id === "machines" && model && provider.remoteMachinesByModel) {
+    return { ...provider, remoteMachines: provider.remoteMachinesByModel[model] ?? [], machinePoolSelected: model.startsWith("pool/") };
+  }
   return provider;
+}
+
+export function machineTrustLabel(provider: Pick<ProviderSummary, "remoteMachines" | "machinePoolSelected">): string {
+  const machines = provider.remoteMachines ?? [];
+  if (!machines.length) return "Local · Your paired machines";
+  if (provider.machinePoolSelected) return `Local · Pooled across ${machines.length + 1} of your machines · Encrypted link`;
+  return `Local · Runs on ${machines.join(", ")} · Encrypted link`;
+}
+
+export function machineTrustDetail(provider: Pick<ProviderSummary, "remoteMachines" | "machinePoolSelected">): string {
+  const machines = provider.remoteMachines ?? [];
+  if (!machines.length) return "Choose an available model on a paired machine.";
+  return provider.machinePoolSelected
+    ? `This device and ${machines.join(", ")} process the prompt. Derived activations travel to those paired machines over an encrypted link.`
+    : `Prompts leave this device for ${machines.join(", ")} over an encrypted link.`;
 }
 
 export function activeModelProvider(
@@ -5394,7 +5428,9 @@ export function resolveProviderDefaultModel(
   if (!provider) return { source: "unavailable" };
   const reportedModels = provider.models ?? [];
   const userPinned = activeModelByProviderId?.[provider.id];
-  if (userPinned && reportedModels.includes(userPinned)) {
+  // A paired-machine model also identifies the destination. Losing it
+  // must not redirect a prompt to a different machine.
+  if (userPinned && (provider.id === "machines" || reportedModels.includes(userPinned))) {
     return { model: userPinned, source: "user-default" };
   }
   const providerDefault = provider.defaultModel ?? reportedModels[0];
@@ -5414,7 +5450,7 @@ export function resolveRunModel(input: {
   const explicitModel = input.explicitModel?.trim();
   if (
     explicitModel &&
-    (reportedModels.length === 0 || reportedModels.includes(explicitModel))
+    (input.provider?.id === "machines" || reportedModels.length === 0 || reportedModels.includes(explicitModel))
   ) {
     return { model: explicitModel, source: "explicit" };
   }
@@ -5462,6 +5498,14 @@ export function deriveTrustState(
     return base;
   }
 
+  if (provider.id === "machines") {
+    return {
+      label: machineTrustLabel(provider),
+      detail: machineTrustDetail(provider),
+      isLocal: true,
+      ...(activeTenant ? { tenantDisplayName: activeTenant.displayName } : {}),
+    };
+  }
   if (provider.isLocal) {
     const detail = activeTenant
       ? `Tenant data stays on this device. Prompts use ${provider.name}${modelDetail} locally.`
