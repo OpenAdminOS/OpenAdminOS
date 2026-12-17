@@ -77,7 +77,7 @@ interface Props {
   providers: ProviderSummary[];
   policy: ManagedPolicyStatus | undefined;
   activeProviderId: ProviderId;
-  onSetProvider: (runtime: LocalModelRuntime) => Promise<void>;
+  onSetProvider?: (runtime: LocalModelRuntime) => Promise<void>;
   onSetModel: (runtime: LocalModelRuntime, model: string) => Promise<void>;
   onRefresh: () => Promise<void>;
 }
@@ -218,7 +218,7 @@ function RuntimeRecommendations({ provider, policy, activeProviderId, onSetProvi
                     <Button size="sm" variant="ghost" onClick={() => void start(ref, "measure")}>Measure speed</Button>
                     <Button size="sm" variant="secondary" disabled={Boolean(disabledReason)} aria-describedby={disabledReason ? reasonId : undefined}
                       onClick={() => void run(async () => {
-                        if (activeProviderId !== runtime) await onSetProvider(runtime);
+                        if (activeProviderId !== runtime) await onSetProvider?.(runtime);
                         await onSetModel(runtime, tag.name);
                       })}>Use in Chat</Button>
                   </>
