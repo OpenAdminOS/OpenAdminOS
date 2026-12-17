@@ -11,6 +11,7 @@ function fakeCheck(overrides = {}) {
   const platform = overrides.platform ?? "windows";
   const image = platform === "macos" ? "com.apple.TextEdit" : "notepad.exe";
   const blocked = overrides.blockedImage ?? (platform === "macos" ? "com.apple.Terminal" : "cmd.exe");
+  const discardLabel = overrides.discardLabel ?? (platform === "macos" ? "Delete" : "Don't save");
   const calls = [];
   const prompts = [];
   const lifecycle = [];
@@ -19,7 +20,7 @@ function fakeCheck(overrides = {}) {
   let time = 0;
   let document;
   let confirmingDiscard = false;
-  let windowsPollsAfterClose;
+  let pollsBeforeClose;
   let launchingSession;
   let elementId = 0;
   const png = Buffer.alloc(60);
@@ -72,7 +73,7 @@ function fakeCheck(overrides = {}) {
             case "desktop_list_apps":
               return { apps: [{ image, appId: image, name: privateText }] };
             case "desktop_list_windows": {
-              if (windowsPollsAfterClose !== undefined && ++windowsPollsAfterClose > overrides.closeAfterPolls) {
+              if (pollsBeforeClose !== undefined && pollsBeforeClose-- === 0) {
                 document = undefined;
               }
               const windows = [{ id: blockedId, processImage: blocked, available: false, elevated: false, title: privateText }];
@@ -91,7 +92,7 @@ function fakeCheck(overrides = {}) {
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
-                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Don't Save" : "Don't save",
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: discardLabel,
                   states: { enabled: true }, secure: false }] };
               }
               const elements = [];
@@ -123,14 +124,14 @@ function fakeCheck(overrides = {}) {
                 assert.equal(session, launchingSession);
                 assert.equal(args.key, platform === "macos" ? "Command+W" : "Alt+F4");
                 if (overrides.closeAfterPolls === undefined) confirmingDiscard = true;
-                else windowsPollsAfterClose = 0;
+                else pollsBeforeClose = overrides.closeAfterPolls;
               }
               else throw new HelperRefusal("invalid-arguments");
               break;
             case "desktop_invoke":
               assert.equal(confirmingDiscard, true);
               assert.deepEqual(args, { windowId, elementId });
-              document = undefined;
+              pollsBeforeClose = 1;
               break;
             case "desktop_capture":
               return { mimeType: "image/png", width: 120, height: 80, png: pngText };
@@ -260,15 +261,21 @@ test("cleanup still closes the window when clearing the editor fails", async () 
   assert.ok(clear >= 0 && close > clear);
 });
 
-for (const [platform, key] of [["windows", "Alt+F4"], ["macos", "Command+W"]]) {
-  test(`cleanup uses the launching helper and invokes discard from a fresh ${platform} snapshot`, async () => {
-    const fake = fakeCheck({ platform, acceptClose: true, ask: async () => "skip" });
+for (const [platform, key, discardLabel] of [
+  ["windows", "Alt+F4", "Don't save"],
+  ["macos", "Command+W", "Don't Save"],
+  ["macos", "Command+W", "Don’t Save"],
+  ["macos", "Command+W", "Delete"],
+]) {
+  test(`cleanup uses the launching helper and invokes "${discardLabel}" from a fresh ${platform} snapshot`, async () => {
+    const fake = fakeCheck({ platform, discardLabel, acceptClose: true, ask: async () => "skip" });
     const report = await fake.run();
     assert.equal(report.steps.at(-1)?.status, "pass");
     const close = fake.calls.findIndex(([name, args]) => name === "desktop_key" && args.key === key);
     const freshSnapshot = fake.calls.findIndex(([name], index) => index > close && name === "desktop_snapshot");
     const discard = fake.calls.findIndex(([name], index) => index > freshSnapshot && name === "desktop_invoke");
     assert.ok(close >= 0 && freshSnapshot > close && discard > freshSnapshot);
+    assert.deepEqual(fake.calls.slice(discard + 1).map(([name]) => name), Array(2).fill("desktop_list_windows"));
     assert.deepEqual(fake.helpers(), [1, 1]);
   });
 }

@@ -41,6 +41,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
+
 - Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
 
 - Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.
@@ -95,6 +97,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Let Nova answer follow-ups based on an earlier screen answer without requiring a connected organization, and keep the latest answer readable when a speech warning is present.
 - Show the source app’s macOS icon in Nova’s element preview.
 - Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
+- Fixed macOS 27 desktop control failures caused by system overlays, small window bounds changes, and focused save sheets.
+- The macOS desktop live check accepts both “Don't Save” and “Delete” when discarding a TextEdit test document.
+- macOS desktop control uses the app's Accessibility window list, when it can read it, to filter out menu-bar backing windows and sheets from the window list.
 - Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.

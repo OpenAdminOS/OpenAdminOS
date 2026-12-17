@@ -1,0 +1,67 @@
+name: IndexNow
+
+on:
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: Space-separated URLs on https://www.openadminos.com
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  submit:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' &&
+      github.event.deployment.environment == 'Production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout deployed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.deployment.sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Submit URLs after the public key is reachable
+        shell: bash
+        env:
+          DEPLOYED_SHA: ${{ github.event.deployment.sha }}
+          MANUAL_URLS: ${{ inputs.urls }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            read -r -a args <<< "${MANUAL_URLS//$'\n'/ }"
+          else
+            args=(--changed "$DEPLOYED_SHA^1" "$DEPLOYED_SHA")
+          fi
+
+          payload=$(node web/scripts/indexnow.mjs --dry-run "${args[@]}")
+          if [[ "$payload" == "No blog changes to submit." ]]; then
+            echo "$payload"
+            exit 0
+          fi
+
+          key_url=$(jq -er '.keyLocation' <<< "$payload")
+          key=$(jq -er '.key' <<< "$payload")
+          served_key=$(curl --fail --silent --show-error --retry 4 --retry-all-errors \
+            --retry-delay 5 --max-time 10 "$key_url")
+          if [[ "$served_key" != "$key" ]]; then
+            echo "Production served an unexpected IndexNow key."
+            exit 1
+          fi
+
+          node web/scripts/indexnow.mjs "${args[@]}"

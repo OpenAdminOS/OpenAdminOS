@@ -5,6 +5,45 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testTopWindowIgnoresNonNormalLayerOverlays() {
+        let point = CGPoint(x: 50, y: 50)
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        func row(_ id: Int, layer: Int?, pid: Int, bounds: CGRect) -> JSON {
+            var row: JSON = [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+                             kCGWindowBounds as String: bounds.dictionaryRepresentation]
+            row[kCGWindowLayer as String] = layer
+            return row
+        }
+
+        let target = row(1, layer: 0, pid: 10, bounds: CGRect(x: 20, y: 20, width: 200, height: 200))
+        let overlays = [row(2, layer: 23, pid: 11, bounds: screen), row(3, layer: 20, pid: 12, bounds: screen),
+                        row(4, layer: 0, pid: 42, bounds: screen), row(5, layer: nil, pid: 13, bounds: screen),
+                        row(6, layer: -1, pid: 13, bounds: screen),
+                        row(7, layer: 0, pid: 14, bounds: CGRect(x: 100, y: 100, width: 200, height: 200))]
+        XCTAssertEqual(Windows.topWindowID(in: overlays + [target], at: point, ignoringPID: 42), 1)
+        let covering = row(8, layer: 0, pid: 14, bounds: screen)
+        XCTAssertEqual(Windows.topWindowID(in: overlays + [covering, target], at: point, ignoringPID: 42), 8)
+    }
+
+    func testWindowListingMatchesAccessibilityGeometryAndTitle() {
+        let frame = CGRect(x: 213, y: 77, width: 603, height: 505)
+        let nearbyFrame = CGRect(x: 215, y: 76, width: 602, height: 507)
+        let strip = CGRect(x: 0, y: 0, width: 1920, height: 30)
+        let axWindows: [(bounds: CGRect, title: String?)] = [(frame, "Untitled")]
+
+        XCTAssertTrue(AX.sameGeometry(frame, CGRect(x: 212, y: 76, width: 605, height: 507)))
+        XCTAssertFalse(AX.sameGeometry(frame, CGRect(x: 210, y: 76, width: 605, height: 507)))
+        XCTAssertFalse(Windows.isAppWindow(bounds: strip, title: "", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: strip, title: "", axWindows: nil))
+        XCTAssertFalse(Windows.isAppWindow(bounds: CGRect(x: 0, y: 0, width: 720, height: 64),
+                                           title: "Save Panel Accessory View", axWindows: axWindows))
+        XCTAssertFalse(Windows.isAppWindow(bounds: CGRect(x: 320, y: 170, width: 390, height: 318),
+                                           title: "Save", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: nearbyFrame, title: "Untitled", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: frame, title: "", axWindows: axWindows))
+        XCTAssertFalse(Windows.isAppWindow(bounds: frame, title: "Open", axWindows: axWindows))
+    }
+
     func testTextEndRangeUsesUTF16Offsets() {
         for (text, length) in [("abc", 3), ("😀", 2), ("", 0)] {
             let range = textEndRange(text)

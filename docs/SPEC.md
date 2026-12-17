@@ -373,6 +373,13 @@ working directories, and the Vercel postbuild mirror must expose traced
 `web/content` Markdown files, `web/public` images, and missing website
 `node_modules` packages at repository-root paths.
 
+The IndexNow key lives in `web/public/<key>.txt` and is served at the
+canonical site's root. After a successful Vercel Production deployment, the
+IndexNow workflow compares the deployed commit with its first parent and
+submits the URLs of added, edited, or renamed published posts and the
+`/blog` index once the public key is reachable. Maintainers can also dispatch
+the workflow with a list of canonical URLs.
+
 The Vercel project is configured with `web/` as its Root Directory. As of the
 June 2026 Vercel Git Integration behavior, successful Next.js builds for
 subdirectory projects can fail during finalization while looking for
@@ -5144,6 +5151,7 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 - The macOS package includes a Swift helper for macOS 14 or later. It uses the same private stdio protocol and tool names as the Windows helper. The host shares its Chat session, approval, capture consent, and audit paths with Windows. Desktop tools stay gated pending macOS verification.
 - The helper reports Accessibility and Screen Recording status without prompting. Chat shows a permission notice when a tool needs a missing permission. The notice stays until its required permissions pass a recheck, even when the session ends. The Accessibility button may prompt once per app run. A confirmation can proceed without an image if Screen Recording is off. ScreenCaptureKit captures a single window at up to 1,600 pixels on the long edge. Native Accessibility snapshots and input are restricted to available windows, and secure field values are omitted.
 - Finder items are checked through Accessibility and local metadata. Scripts, aliases and symlinks require manual opening. Executables and installers remain subject to typed approval in the host. A native frame and Stop control track the target window, and the helper uses HID idle polling to detect physical input without an Input Monitoring prompt.
+- The window list filters regular apps’ layer-zero Quartz windows against each app’s Accessibility window list when it can read that list. Unmatched windows are omitted, including windows on other Spaces that the app leaves out of its Accessibility list. If the Accessibility list cannot be read, the helper falls back to Quartz. Listed windows that are blocked, hidden or off-screen have masked titles and are unavailable. Accessibility snapshots and input also reject minimized windows.
 
 - The contributor live check opts in through both the helper environment and hello. Only the helper instance that started the test process accepts the close key for Notepad or TextEdit. On Windows, the Alt+F4 request closes Notepad through UI Automation with the keystroke as fallback. On macOS, the helper sends Command+W to TextEdit. Electron strips the opt-in environment variable and omits the hello flag. If the helper cannot discard the test document from a fresh snapshot, the script asks the operator to close it by hand.
 - On Windows, the live check stops the launching helper before opening the first manual session so that cold-started Notepad is available to the fresh helper. If the target-closed check did not pass and the launcher has stopped, cleanup is reported as skipped with the reason `launching-helper-closed`, and the operator is asked to close the test document by hand. On macOS, the launching helper stays open through the manual checks so it can close TextEdit during cleanup.
