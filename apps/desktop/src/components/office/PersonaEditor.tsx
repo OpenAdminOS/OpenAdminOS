@@ -175,7 +175,7 @@ export function PersonaEditor({
           : "Choose an available provider and model",
     },
     {
-      label: "Agent workflows",
+      label: "Agents",
       ready: form.agentSlugs.length > 0 && missingWorkflows.length === 0,
       detail: missingWorkflows.length
         ? `${missingWorkflows.length} missing`
@@ -241,7 +241,7 @@ export function PersonaEditor({
         <ModalHeader
           onClose={onClose}
           title={persona ? `Edit ${persona.name}` : "Add a teammate"}
-          subtitle="An AI teammate runs the agent workflows you assign, in your chosen tenant."
+          subtitle="An AI teammate runs the agents you assign, in your chosen tenant."
         />
         {!persona && (
           <ol className="team-setup-progress" aria-label="Setup progress">
@@ -296,7 +296,7 @@ export function PersonaEditor({
                             <strong>{role.name}</strong>
                             <span>{role.description}</span>
                             <small>
-                              Workflows:{" "}
+                              Agents:{" "}
                               {role.slugs
                                 .map(
                                   (slug) =>
@@ -331,8 +331,7 @@ export function PersonaEditor({
                           <PersonaAvatar avatar="robot" color="sage" />
                           <strong>Custom role</strong>
                           <span>
-                            Choose your own responsibility and installed agent
-                            workflows.
+                            Choose your own responsibility and installed agents.
                           </span>
                           <small>You define the work order.</small>
                         </button>
@@ -394,7 +393,7 @@ export function PersonaEditor({
                       onChange={(e) => change("responsibility", e.target.value)}
                     />
                     <small>
-                      A description for your team. The workflows below define
+                      A description for your team. The agents below define
                       what actually runs.
                     </small>
                   </label>
@@ -486,14 +485,14 @@ export function PersonaEditor({
                       <span>{form.agentSlugs.length}/8</span>
                     </h3>
                     <p>
-                      Select workflows in execution order. Agent settings and
+                      Select agents in execution order. Agent settings and
                       delivery rules apply.
                     </p>
                     {missingWorkflows.length > 0 && (
                       <div role="status">
                         <p className="office-error">
-                          Install the missing workflows below or remove them
-                          from this assignment before saving.
+                          Install the missing agents below or remove them from
+                          this assignment before saving.
                         </p>
                         {missingWorkflows.map((slug) => {
                           const agent = registryAgents.find(
@@ -523,7 +522,7 @@ export function PersonaEditor({
                               ) : (
                                 <p>
                                   Unavailable in the current catalog. Refresh
-                                  available workflows below to retry.
+                                  available agents below to retry.
                                 </p>
                               )}
                             </div>
@@ -532,7 +531,7 @@ export function PersonaEditor({
                       </div>
                     )}
                     <details>
-                      <summary>Browse available workflows</summary>
+                      <summary>Browse available agents</summary>
                       {registryAgents
                         .filter(
                           (a) =>
@@ -553,8 +552,7 @@ export function PersonaEditor({
                         ))}
                       {registryAgents.length === 0 && (
                         <p>
-                          No catalog available. Refresh available workflows to
-                          retry.
+                          No catalog available. Refresh available agents to retry.
                         </p>
                       )}
                     </details>
@@ -565,13 +563,13 @@ export function PersonaEditor({
                       onClick={() => void refreshWorkflows()}
                     >
                       {refreshingCatalog
-                        ? "Refreshing workflows…"
-                        : "Refresh available workflows"}
+                        ? "Refreshing agents…"
+                        : "Refresh available agents"}
                     </Button>
                     {(catalogError || state.registryRefreshError) && (
                       <p role="alert" className="office-error">
                         {catalogError || state.registryRefreshError} Refresh
-                        available workflows to retry.
+                        available agents to retry.
                       </p>
                     )}
                     {state.installedAgents.map((a) => (

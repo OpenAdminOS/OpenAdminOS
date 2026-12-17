@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Use agent instead of workflow on the Agent Team screens.
+
 - Keep confirmation phrase instructions visible for every write plan and surface the required access action on blocked write-agent rows.
 
 - Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.

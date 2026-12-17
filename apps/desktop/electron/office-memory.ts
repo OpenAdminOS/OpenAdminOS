@@ -161,7 +161,7 @@ export class OfficeMemory {
       coverage:
         p.assessment && metric === undefined
           ? "Assessment metric is missing. Coverage is incomplete; no clean result inferred."
-          : "Coverage is limited to the source workflow. Open its evidence for collection details.",
+          : "Coverage is limited to the source agent. Open its evidence for collection details.",
     };
     this.put("finding", finding);
   }
