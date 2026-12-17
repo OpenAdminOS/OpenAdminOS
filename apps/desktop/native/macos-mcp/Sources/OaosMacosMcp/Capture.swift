@@ -23,8 +23,20 @@ enum Capture {
         return CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 
+    static func requestedRect(_ value: Any?) -> CGRect? {
+        guard let rect = value as? JSON, rect.count == 4,
+              let x = finiteNumber(rect["x"]), let y = finiteNumber(rect["y"]),
+              let width = finiteNumber(rect["width"]), width > 0,
+              let height = finiteNumber(rect["height"]), height > 0 else { return nil }
+        return validRect(CGRect(x: x, y: y, width: width, height: height))
+    }
+
     @MainActor
-    static func read(_ target: DesktopWindow, element: CGRect?, revalidate: () throws -> Void) async throws -> JSON {
+    static func read(_ target: DesktopWindow, element: CGRect?, crop: CGRect? = nil, revalidate: () throws -> Void) async throws -> JSON {
+        let area = crop.map { $0.intersection(target.bounds) } ?? target.bounds
+        guard validRect(area) != nil else {
+            throw Refusal("capture-outside-window", "Choose a capture rectangle that overlaps the selected window.")
+        }
         let filtered: SCContentFilter
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -54,8 +66,21 @@ enum Capture {
         }
         try revalidate()
         guard captured.width <= 1600, captured.height <= 1600 else { throw Refusal.capture }
-        let rect = element.flatMap { outline($0, in: target.bounds, width: captured.width, height: captured.height) }
-        let image = try rect.map { try draw($0, on: captured) } ?? captured
+        guard let pixelArea = outline(area, in: target.bounds, width: captured.width, height: captured.height) else {
+            throw Refusal.capture
+        }
+        let cropped: CGImage
+        if crop != nil {
+            guard let image = captured.cropping(to: pixelArea) else { throw Refusal.capture }
+            cropped = image
+        } else {
+            cropped = captured
+        }
+        let rect = element.flatMap {
+            outline($0.intersection(area), in: target.bounds, width: captured.width, height: captured.height)?
+                .offsetBy(dx: -pixelArea.minX, dy: -pixelArea.minY)
+        }
+        let image = try rect.map { try draw($0, on: cropped) } ?? cropped
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
             throw Refusal.capture

@@ -52,8 +52,8 @@ describe("an agent with an invalid manifest", () => {
     const rowOf = (name: string) => within(list).getByText(name).closest(".calm-list-row") as HTMLElement;
     const brokenRow = rowOf("Wrong services");
     expect(within(brokenRow).getByText(`Unavailable. The manifest is invalid. ${REASON}`)).toBeInTheDocument();
-    expect(within(brokenRow).getByRole("button", { name: "Run" })).toBeDisabled();
-    expect(within(rowOf("Inactive devices")).getByRole("button", { name: "Run" })).toBeEnabled();
+    expect(within(brokenRow).getByRole("button", { name: /^Run / })).toBeDisabled();
+    expect(within(rowOf("Inactive devices")).getByRole("button", { name: "Run Inactive devices" })).toBeEnabled();
   });
 
   it("shows the invalid manifest in the Marketplace agent catalog with Edit manifest", async () => {
@@ -83,7 +83,7 @@ describe("an agent with an invalid manifest", () => {
     expect(within(notice).getByText(REASON)).toBeInTheDocument();
     expect(within(notice).getByText(invalidEntry.manifestPath)).toBeInTheDocument();
     expect(within(notice).getByRole("button", { name: "Edit manifest" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run agent" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Start run|Connect |Add |Choose an organization/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Choose provider or model for this run" })).toBeDisabled();
     await user.click(within(notice).getByRole("button", { name: "Uninstall" }));
     expect(await screen.findByRole("dialog", { name: /Uninstall agent/ })).toBeInTheDocument();

@@ -79,7 +79,7 @@ describe("RunResult write confirmation", () => {
     if (activeTenantId === run.tenantId) {
       const review = within(await screen.findByRole("dialog", { name: "Review run" }));
       expect(review.getByText("Contoso IT")).toBeInTheDocument();
-      await user.click(review.getByRole("button", { name: "Start run" }));
+      await user.click(review.getByRole("button", { name: "Prepare changes" }));
       await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
         undoRunId: run.id, tenantId: run.tenantId,
       })));
@@ -132,7 +132,7 @@ describe("RunResult write confirmation", () => {
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     const acknowledgement = await screen.findByRole("checkbox", { name: "I have reviewed the flagged actions" });
     const apply = screen.getByRole("button", { name: "Apply 2 changes" });
-    const phrase = screen.getByPlaceholderText("Type here to enable Apply");
+    const phrase = screen.getByRole("textbox", { name: "Type confirmation phrase" });
     expect(screen.getByRole("region", { name: "Write plan risk flags" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: `Risk flags for ${run.plan!.actions[0]!.label}` })).getByText("Danger: Destructive managed device action")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: `Risk flags for ${run.plan!.actions[1]!.label}` })).not.toBeInTheDocument();
@@ -156,7 +156,7 @@ describe("RunResult write confirmation", () => {
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     expect(await screen.findByText("Unusual plan size")).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), "OFFBOARD 2 DEVICES");
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "OFFBOARD 2 DEVICES");
     expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeEnabled();
   });
 
@@ -167,7 +167,7 @@ describe("RunResult write confirmation", () => {
     const bridge = makeMockBridge({ getAppState: vi.fn(async () => appState) }, appState);
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     await user.click(await screen.findByRole("checkbox", { name: "I have reviewed the flagged actions" }));
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), "OFFBOARD 2 DEVICES");
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "OFFBOARD 2 DEVICES");
     appState = structuredClone(appState);
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(screen.getByRole("checkbox")).toBeChecked();
@@ -175,7 +175,7 @@ describe("RunResult write confirmation", () => {
     appState = { ...appState, runs: [{ ...run, plan: { ...run.plan!, summary: "A changed proposal needs a fresh review." } }] };
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(screen.getByRole("checkbox")).not.toBeChecked();
-    expect(screen.getByPlaceholderText("Type here to enable Apply")).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Type confirmation phrase" })).toHaveValue("");
     expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeDisabled();
   });
 
@@ -189,7 +189,7 @@ describe("RunResult write confirmation", () => {
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
     expect(await screen.findByRole("alert")).toHaveTextContent(/Risk check could not run:.*Review every action manually/);
     expect(screen.queryByText(/No flags from the current rules/)).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), "OFFBOARD 2 DEVICES");
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "OFFBOARD 2 DEVICES");
     await user.click(screen.getByRole("button", { name: "Apply 2 changes" }));
     await waitFor(() => expect(bridge.confirmRun).toHaveBeenCalledWith(run.id, "OFFBOARD 2 DEVICES"));
   });
@@ -235,7 +235,7 @@ describe("RunResult write confirmation", () => {
     ).toBeInTheDocument();
 
     const applyButton = screen.getByRole("button", { name: "Apply 2 changes" });
-    const phraseInput = screen.getByPlaceholderText("Type here to enable Apply");
+    const phraseInput = screen.getByRole("textbox", { name: "Type confirmation phrase" });
 
     expect(applyButton).toBeDisabled();
 
@@ -275,12 +275,46 @@ describe("RunResult write confirmation", () => {
     });
 
     await screen.findByText("Type the phrase below to confirm");
+    expect(screen.getByRole("textbox", { name: "Type confirmation phrase" }))
+      .toHaveAccessibleDescription(run.plan!.confirmationPhrase);
 
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Reject plan" }));
 
     await waitFor(() => {
       expect(bridge.rejectRun).toHaveBeenCalledWith(run.id);
     });
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+  });
+
+  it.each(["default", "destructive"] as const)("shows the warning and hint only for a destructive plan (%s)", async severity => {
+    const user = userEvent.setup();
+    const fixture = createAwaitingConfirmationRun();
+    const run = { ...fixture, plan: { ...fixture.plan!, actions: [
+      { id: "action-first", kind: "graph-write", label: "Update a setting", severity: "default" as const },
+      { id: "action-second", kind: "graph-write", label: "Change a device assignment", severity },
+    ] } };
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const apply = await screen.findByRole("button", { name: "Apply 2 changes" });
+    expect(screen.getByRole("heading", { name: "Type the phrase below to confirm" })).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "Type confirmation phrase" });
+    expect(input).toHaveAttribute("placeholder", "Type here to enable Apply");
+    const warning = screen.queryByText(/Every destructive operation requires a typed phrase/);
+    const hint = screen.queryByText(/OpenAdminOS will not proceed until the exact phrase is typed/);
+    const destructiveCount = screen.queryByText(/· \d+ destructive/);
+    if (severity === "destructive") {
+      expect(warning).toBeVisible();
+      expect(hint).toBeVisible();
+      expect(destructiveCount).toHaveTextContent("1 destructive");
+    } else {
+      expect(warning).toBeNull();
+      expect(hint).toBeNull();
+      expect(destructiveCount).toBeNull();
+    }
+    expect(apply).toBeDisabled();
+    await user.type(input, run.plan.confirmationPhrase);
+    expect(apply).toBeEnabled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
 
   it("keeps paused confirmation focused by hiding empty telemetry and detail tabs", async () => {
@@ -827,7 +861,7 @@ describe("applying a plan from another organization (review round 3)", () => {
       renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
       const alert = (await screen.findAllByRole("alert")).find((element) => element.textContent?.includes("This plan was prepared in Contoso IT"))!;
       expect(alert).toHaveTextContent("Contoso IT is not the active organization, so the plan cannot be applied now. The plan is kept unchanged.");
-      await user.type(screen.getByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+      await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
       expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
       expect(bridge.confirmRun).not.toHaveBeenCalled();
       await user.click(within(alert).getByRole("button", { name: "Switch to Contoso IT" }));
@@ -847,7 +881,7 @@ describe("applying a plan from another organization (review round 3)", () => {
       createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })], runs: [run] }),
     );
     renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
-    await user.type(await screen.findByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+    await user.type(await screen.findByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
     await user.click(screen.getByRole("button", { name: /^Apply / }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.queryByText(/Error invoking remote method/)).not.toBeInTheDocument();
@@ -934,7 +968,7 @@ describe("a plan stored with an empty tenant (Muse round 5)", () => {
     const alert = (await screen.findAllByRole("alert")).find((element) => element.textContent?.includes(RERUN_COPY.planNoOrganizationTitle))!;
     expect(alert).toHaveTextContent(RERUN_COPY.planNoOrganizationBody);
     expect(screen.queryByText(/This plan was prepared in/)).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
     expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
     expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
@@ -954,7 +988,7 @@ describe("a plan prepared with no organization (Muse round 4)", () => {
     expect(alert).toHaveTextContent(RERUN_COPY.planNoOrganizationBody);
     expect(screen.queryByText(/Apply will be simulated/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This plan was prepared in/)).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText("Type here to enable Apply"), run.plan!.confirmationPhrase);
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
     expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
     expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
@@ -1026,7 +1060,7 @@ describe("Run with another provider after a model fit failure (mockup 36, sectio
     // A write agent still stops at the diff.
     expect(within(dialog).getByText("Pauses for a diff and typed confirmation before anything is applied.")).toBeInTheDocument();
     expect(bridge.startRun).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole("button", { name: "Start run" }));
+    await user.click(within(dialog).getByRole("button", { name: "Prepare changes" }));
     // Pinned to the organization the review showed, so a switch before admission cannot move it.
     await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({ providerId: "openai", model: "gpt-5", tenantId: "tenant-1", bindProviderEndpoint: true, expectedProviderDestination: "dest-openai" })));
   });
@@ -1082,7 +1116,7 @@ describe("Run with another provider after a model fit failure (mockup 36, sectio
     expect(within(review).getByText(/llama3\.1 reasoned without answering on the last run, so this run uses Codex/)).toBeInTheDocument();
     expect(within(review).getByText(/leave this device through Codex; location set by your account/)).toBeInTheDocument();
     expect(bridge.startRun).not.toHaveBeenCalled();
-    await user.click(within(review).getByRole("button", { name: "Start run" }));
+    await user.click(within(review).getByRole("button", { name: "Prepare changes" }));
     expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
       providerId: "openai", model: "gpt-5", tenantId: "tenant-1", bindProviderEndpoint: true, expectedProviderDestination: "dest-openai",
     }));
@@ -1171,7 +1205,7 @@ describe("Run with another provider after a model fit failure (mockup 36, sectio
     const dialog = await screen.findByRole("dialog", { name: "Review run" });
     expect(within(dialog).getByText("alias is unavailable for an on-device rerun. Choose a model that runs on this device.")).toBeInTheDocument();
     expect(within(dialog).queryByText(/Prompts stay on this device/)).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Start run" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Prepare changes" })).toBeDisabled();
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,5 @@
 import { machineTrustDetail } from "@openadminos/agent-sdk";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { promptsGoTo } from "../copy";
 import { useMemo, useState } from "react";
 import { Avatar } from "../components/Avatar";
@@ -17,7 +18,7 @@ import {
   IconShield,
   IconWarning,
 } from "../components/icons";
-import { POLICY_COPY, SETUP_COPY, pendingIntentCopy, resumeIntentLabel } from "../copy";
+import { NOT_CONNECTED_COPY, POLICY_COPY, SETUP_COPY, pendingIntentCopy, resumeIntentLabel } from "../copy";
 import { PROVIDER_TOOL_NAMES } from "../copy/providers";
 import { SetByItBadge } from "../components/ManagedPolicy";
 import { copyTextToClipboard } from "../shared/clipboard";
@@ -38,6 +39,7 @@ import {
   partLabel,
   servicePartById,
   serviceStatus,
+  servicesOfParts,
 } from "../shared/openAdminOS";
 import { tenantRegistrationSummary } from "../shared/app-registration";
 import { isProviderImplemented } from "../shared/providers";
@@ -50,6 +52,8 @@ import {
   type ScopeGroup,
 } from "./scope-groups";
 import { TenantCleanupNotice } from "../components/TenantCleanupNotice";
+import { useToast } from "../components/Toast";
+import { adminApprovalMessage } from "./admin-approval";
 import {
   DEFAULT_REGISTRATION_DISPLAY_NAME,
   generateRegistrationSetup,
@@ -100,6 +104,9 @@ export function TenantSetupDialog({
   registrationLocked = false,
   editOptions,
   presetPartIds,
+  initialApp,
+  summarizePickedServices = false,
+  attemptOptions,
   onClose,
   onConnect,
   onKeepWaiting,
@@ -126,8 +133,11 @@ export function TenantSetupDialog({
   registrationLocked?: boolean;
   /** Options of the attempt the admin returned to edit after an error. */
   editOptions?: ConnectTenantOptions;
-  /** Service parts an entry point named; preselected, the app choice stays open. */
+  /** Service parts an entry point named. */
   presetPartIds?: readonly string[];
+  initialApp?: SignInChoice;
+  summarizePickedServices?: boolean;
+  attemptOptions?: ConnectTenantOptions;
   onClose: () => void;
   onConnect: (options?: ConnectTenantOptions) => void;
   onKeepWaiting: () => void;
@@ -164,9 +174,10 @@ export function TenantSetupDialog({
           registrationLocked={registrationLocked}
           onCancel={onClose}
           onConnect={onConnect}
-          {...(stage === "own-registration" ? { initialChoice: "own" as const } : {})}
+          {...(stage === "own-registration" ? { initialChoice: "own" as const } : initialApp ? { initialChoice: initialApp } : {})}
           {...(editOptions ? { initialOptions: editOptions } : {})}
           {...(presetPartIds ? { presetPartIds } : {})}
+          summarizePickedServices={summarizePickedServices && Boolean(presetPartIds?.length) && !editOptions && !scopesError}
         />
       )}
       {stage === "waiting" && <WaitingStep onCancel={onClose} />}
@@ -180,6 +191,7 @@ export function TenantSetupDialog({
       {stage === "error" && (
         <ErrorStep
           error={error}
+          {...(attemptOptions ? { attemptOptions } : {})}
           onTryAgain={onTryAgain}
           onCancel={onClose}
           {...(onEditSignIn ? { onEditSignIn } : {})}
@@ -240,6 +252,7 @@ function PermissionsStep({
   initialChoice,
   initialOptions,
   presetPartIds,
+  summarizePickedServices,
 }: {
   intent: PendingIntent | null;
   agentName?: string;
@@ -259,10 +272,11 @@ function PermissionsStep({
    * this is the one exception to "no service is preselected" (SPEC.md 4a).
    */
   presetPartIds?: readonly string[];
+  summarizePickedServices: boolean;
 }) {
   const groups = useMemo(() => groupRequestedScopes(scopes ?? []), [scopes]);
   const initialRegistration = initialOptions?.appRegistration;
-  // Neither app is preselected: the admin chooses before Approve enables.
+  // Generic entry points leave the app choice open.
   const [choice, setChoice] = useState<SignInChoice | null>(
     registrationLocked
       ? "own"
@@ -317,6 +331,23 @@ function PermissionsStep({
   const selectedPartList = SERVICE_PARTS.filter((part) => selectedPartIds.has(part.id)).map(
     (part) => part.id,
   );
+  const [servicesExpanded, setServicesExpanded] = useState(false);
+  const showPicker = !summarizePickedServices || servicesExpanded;
+  const summaryServices = servicesOfParts(selectedPartList).map((service) => service.title).join(", ");
+  const loadingScopes = scopes === null && !scopesError;
+  const summaryCount = loadingScopes
+    ? "Loading requested permissions…"
+    : `${selectedScopeCount} read-only permission${selectedScopeCount === 1 ? "" : "s"}`;
+  const servicesSummary = summarizePickedServices ? (
+    <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-[var(--color-text-soft)]">
+      <span role={loadingScopes ? "status" : undefined}>
+        {summaryServices ? `${summaryServices} · ${summaryCount}` : "No services selected"}
+      </span>
+      <button type="button" className="rounded-sm underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]" aria-expanded={servicesExpanded} onClick={() => setServicesExpanded(!servicesExpanded)}>
+        {servicesExpanded ? "Hide service picker" : "Change"}
+      </button>
+    </div>
+  ) : null;
   const savedChoice =
     choice === "own" && savedSelection !== NEW_REGISTRATION
       ? savedRegistrations.find((entry) => savedRegistrationKey(entry) === savedSelection)
@@ -473,6 +504,8 @@ function PermissionsStep({
           </div>
         </fieldset>
 
+        {choice !== "own" && servicesSummary}
+
         {choice === "own" && (
           <div className="mt-4 space-y-3 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3 ring-1 ring-[var(--color-border-soft)]">
             {savedRegistrations.length > 0 && (
@@ -587,7 +620,8 @@ function PermissionsStep({
                   <p className="mt-1 text-xs leading-5 text-[var(--color-text-muted)]">
                     The script creates a tenant-owned public client registration for the selected services. Review it before sending it to your Entra administrator.
                   </p>
-                  <fieldset className="mt-3">
+                  {servicesSummary}
+                  <fieldset hidden={!showPicker} className="mt-3">
                     <legend className="text-xs font-medium text-[var(--color-text-muted)]">
                       {SETUP_COPY.scriptServicesLegend}
                     </legend>
@@ -709,7 +743,7 @@ function PermissionsStep({
           <p className="mt-6 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3 text-sm leading-5 text-[var(--color-text-soft)] ring-1 ring-[var(--color-border-soft)]">
             {SETUP_COPY.ownRegistrationServicesNote}
           </p>
-        ) : (
+        ) : showPicker ? (
           <div className="mt-6">
             <div className="flex items-end justify-between gap-4">
               <div>
@@ -728,7 +762,7 @@ function PermissionsStep({
             </div>
 
             <div className="mt-3 space-y-2">
-              {scopes === null && !scopesError && (
+              {loadingScopes && !summarizePickedServices && (
                 <div role="status" className="rounded-xl bg-[var(--color-bg-raised)] px-4 py-5 text-sm text-[var(--color-text-muted)] ring-1 ring-[var(--color-border-soft)]">
                   Loading requested permissions…
                 </div>
@@ -752,7 +786,7 @@ function PermissionsStep({
               ))}
             </div>
           </div>
-        )}
+        ) : null}
 
         <div className="mt-5 space-y-2 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3 text-xs leading-5 text-[var(--color-text-muted)] ring-1 ring-[var(--color-border-soft)]">
           <p>{SETUP_COPY.readOnlyNote}</p>
@@ -1045,25 +1079,63 @@ function TimeoutStep({
 
 function ErrorStep({
   error,
+  attemptOptions,
   onTryAgain,
   onCancel,
   onEditSignIn,
 }: {
   error: string | null;
+  attemptOptions?: ConnectTenantOptions;
   onTryAgain: () => void;
   onCancel: () => void;
   onEditSignIn?: () => void;
 }) {
+  const toast = useToast();
+  const [copyFailed, setCopyFailed] = useState<string | null>(null);
+  const needsConsent = /AADSTS(?:65001|90094)\b|Admin consent (?:has not been granted|is required) for/i.test(error ?? "");
+  const askAdmin = async () => {
+    const message = adminApprovalMessage(
+      { reason: "no-tenant", partIds: attemptOptions?.partIds ?? [] },
+      undefined,
+      attemptOptions?.appRegistration,
+    );
+    setCopyFailed(null);
+    try {
+      await copyTextToClipboard(message);
+      toast.success(NOT_CONNECTED_COPY.askAdminCopied);
+    } catch {
+      setCopyFailed(message);
+    }
+  };
   return (
     <>
-      <div className="flex min-h-[280px] flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-10 text-center">
         <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--color-danger-soft)] text-[var(--color-danger)]">
           <IconWarning size={20} />
         </span>
-        <h3 className="mt-5 text-md font-semibold text-[var(--color-text)]">Microsoft sign-in did not complete</h3>
+        <h3 className="mt-5 text-md font-semibold text-[var(--color-text)]">
+          {needsConsent ? "Admin approval needed" : "Microsoft sign-in did not complete"}
+        </h3>
         <p role="alert" className="mt-2 max-w-[480px] break-words text-base leading-6 text-[var(--color-text-soft)]">
           {error ?? "Review the browser sign-in, then try again."}
         </p>
+        {needsConsent ? (
+          <div className="mt-4 w-full max-w-[480px]">
+            <Button variant="secondary" onClick={() => void askAdmin()}>Ask an admin</Button>
+            {copyFailed ? (
+              <div role="alert" className="mt-3 text-left text-sm text-[var(--color-warning)]">
+                <p>{NOT_CONNECTED_COPY.askAdminFailed}</p>
+                <textarea
+                  readOnly
+                  aria-label="Message for an admin"
+                  value={copyFailed}
+                  rows={5}
+                  className="mt-2 w-full rounded-md bg-[var(--color-bg-raised)] p-2 font-mono text-xs text-[var(--color-text)] ring-1 ring-[var(--color-border-soft)]"
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {/* Connecting an organization whose disconnect is still cleaning up: retry it here. */}
         <TenantCleanupNotice className="mt-5 w-full max-w-[520px] text-left" />
       </div>
@@ -1163,6 +1235,8 @@ function ProviderStep({
         <div className="mt-5 grid gap-2 sm:grid-cols-2">
           {available.filter((provider) => !detectedIds.has(provider.id)).map((provider) => {
             const active = provider.id === activeProviderId;
+            const status = providerDisplayStatus(provider);
+            const tone = status === "ready" ? "success" : status === "could-not-check" ? "danger" : "neutral";
             return (
               <button
                 key={provider.id}
@@ -1181,9 +1255,12 @@ function ProviderStep({
                 <span className="min-w-0 flex-1">
                   <span className="block text-base font-medium text-[var(--color-text)]">{provider.name}</span>
                   <span className="mt-1 flex items-center gap-1 text-xs text-[var(--color-text-muted)]">
-                    <StatusDot tone={provider.status === "connected" ? "success" : provider.status === "error" ? "danger" : "neutral"} />
-                    {provider.status === "connected" ? "Connected" : provider.status === "error" ? "Needs attention" : "Needs setup"}
+                    <StatusDot tone={tone} />
+                    {PROVIDER_STATUS_LABELS[status]}
                   </span>
+                  {!provider.isLocal && (
+                    <span className="mt-1 block text-xs text-[var(--color-warning)]">{promptsGoTo(provider)}</span>
+                  )}
                 </span>
                 {active && <IconCheck size={14} className="mt-1 shrink-0 text-[var(--color-accent)]" />}
               </button>

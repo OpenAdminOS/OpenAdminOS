@@ -155,6 +155,14 @@ export function ManagedPolicyPanel({ policy }: { policy: ManagedPolicyStatus }) 
           : POLICY_COPY.deviceControlMode[value];
         return [{ key, label: `${label} ${POLICY_COPY.deviceControlSetting[setting]}`, text }];
       });
+      const browserPicks = devicePolicy.browserElementPicks;
+      if (key === "macosMcp" && browserPicks !== undefined) {
+        surfaces.push({
+          key,
+          label: `${label} ${POLICY_COPY.deviceControlSetting.browserElementPicks}`,
+          text: browserPicks ? POLICY_COPY.browserElementPicksOn : POLICY_COPY.deviceControlMode.off,
+        });
+      }
       return [...surfaces, captures];
     }
     return policy.values[key] === undefined ? [] : [{ key, label, text: valueText(policy, key, referenceName) }];

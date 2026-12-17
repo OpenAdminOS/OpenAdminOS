@@ -92,6 +92,7 @@ export {
   recordOllamaModelList,
   refreshOllamaModelFamily,
   resolveOllamaEndpoint,
+  ollamaModelName,
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
 export { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
@@ -1585,3 +1586,6 @@ export * from "./canonical-egress.js";
 export * from "./redaction-stopwords.js";
 export * from "./machines.js";
 export * from "./llm-machines.js";
+export * from "./ollama-model-management.js";
+
+export * from "./lm-studio-model-management.js";
