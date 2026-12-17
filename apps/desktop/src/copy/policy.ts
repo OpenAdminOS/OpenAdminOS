@@ -43,7 +43,8 @@ export const POLICY_COPY = {
       windowsMcp: "Windows MCP",
       macosMcp: "macOS MCP",
     })[key],
-  deviceControlSetting: { portal: "portal", desktop: "desktop", portals: "portals", blockedApps: "blocked apps", hostedCaptures: "hosted captures" },
+  deviceControlSetting: { portal: "portal", desktop: "desktop", portals: "portals", blockedApps: "blocked apps", browserElementPicks: "browser element picks", hostedCaptures: "hosted captures" },
+  browserElementPicksOn: "On",
   hostedCaptures: { ask: "Ask each time", off: "Off" },
   deviceControlMode: { off: "Off", read: "Read", write: "Write" },
   deviceControlPortal: (id: string) => ({

@@ -93,6 +93,8 @@ export interface ManagedDeviceControlPolicy {
   portal?: ManagedDeviceControlMode;
   desktop?: ManagedDeviceControlMode;
   blockedApps?: string[];
+  /** macOS only. Allows read-only browser inspection by the Nova element picker. */
+  browserElementPicks?: boolean;
   hostedCaptures?: "ask" | "off";
   portals?: string[];
 }

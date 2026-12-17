@@ -147,6 +147,30 @@ describe("policy parsing", () => {
     ]);
   });
 
+  it("uses only an explicit macOS browser element picks opt-in", async () => {
+    for (const [macosMcp, enabled, invalid] of [
+      [{ desktop: "read" }, false, false],
+      [{ browserElementPicks: false }, false, false],
+      [{ browserElementPicks: true }, true, false],
+      [{ browserElementPicks: "true" }, false, true],
+    ] as const) {
+      const policy = await load({ [MACHINE]: JSON.stringify({ macosMcp }) });
+      assert.equal(policy?.values.macosMcp?.browserElementPicks ?? false, enabled);
+      assert.equal(policy?.issues.length, invalid ? 1 : 0);
+      if (invalid) {
+        assert.equal(policy?.issues[0]?.key, "macosMcp");
+        assert.match(policy?.issues[0]?.message ?? "", /browserElementPicks.*must be true or false/);
+      }
+    }
+    const windows = await load({ [MACHINE]: '{"windowsMcp":{"browserElementPicks":true}}' });
+    assert.equal(windows?.values.windowsMcp?.browserElementPicks, undefined);
+    assert.equal(windows?.issues[0]?.key, "windowsMcp");
+    assert.equal(
+      windows?.issues[0]?.message,
+      '"windowsMcp" does not read "browserElementPicks". Use portal, desktop, blockedApps, hostedCaptures or portals.',
+    );
+  });
+
   it("reports invalid privacy values and merges valid locks by file precedence", async () => {
     const policy = await load({
       [MACHINE]: '{"automaticNetworkRequests":"off","registryInstallCounts":false}',

@@ -11,6 +11,7 @@ final class WireProtocol {
     private var parentWatch: DispatchSourceProcess?
     private var initialized = false
     private var ready = false
+    private var activePick: Task<Void, Never>?
 
     func run(_ lines: AsyncStream<Data>) async {
         for await line in lines {
@@ -69,6 +70,9 @@ final class WireProtocol {
             switch method {
             case "notifications/oaos/stop": exit(0)
             case "notifications/initialized": ready = initialized
+            case "notifications/oaos/pick-cancel":
+                guard ready, (try? hello.requireNonce(params["_meta"] as? JSON ?? [:])) != nil else { return }
+                activePick?.cancel()
             case "notifications/oaos/overlay", "notifications/oaos/overlay-clear":
                 guard ready else { return }
                 do {
@@ -101,6 +105,9 @@ final class WireProtocol {
                 throw Refusal("not-initialized", "Initialize the helper before requesting its tools.")
             }
             let meta = params["_meta"] as? JSON ?? [:]
+            guard activePick == nil else {
+                throw Refusal("picker-busy", "Finish element selection or press Escape before starting another request.")
+            }
             switch method {
             case "tools/list": result = Catalog.list
             case "oaos/permissions":
@@ -111,6 +118,22 @@ final class WireProtocol {
                 guard let pending = boolean(params["pending"]) else { throw Refusal.invalid }
                 desktop.reviewPending(pending)
                 result = ["ok": true]
+            case "oaos/pick":
+                try hello.requireNonce(meta)
+                let timeout = try Picker.timeout(params)
+                // Leave the wire reader free to receive a cancellation while the picker is active.
+                activePick = Task {
+                    defer { activePick = nil }
+                    do {
+                        let picked = try await desktop.pick(timeoutMs: timeout)
+                        send(["id": id, "result": picked])
+                    } catch let refusal as Refusal {
+                        sendError(id, -32000, refusal)
+                    } catch {
+                        sendError(id, -32000, .unavailable)
+                    }
+                }
+                return
             case "tools/call":
                 try hello.requireNonce(meta)
                 let (name, args) = try Catalog.validate(params["name"] as? String, params["arguments"], liveCheck: hello.liveCheck)

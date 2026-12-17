@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { DesktopMcpHelperClient } from "./helper-client.js";
-import { DESKTOP_TOOLS } from "./protocol.js";
+import { DESKTOP_TOOLS, MACOS_INSPECTION_TOOLS } from "./protocol.js";
 
 const fakeHelper = String.raw`
 import assert from "node:assert/strict";
@@ -15,6 +15,8 @@ let phase = 0;
 let nonce;
 let reviewed = false;
 let snapshotCount = 0;
+let pickCount = 0;
+let pendingPick;
 let scenario = {};
 const lines = createInterface({ input: process.stdin });
 const send = (value) => console.log(JSON.stringify({ jsonrpc: "2.0", ...value }));
@@ -28,6 +30,7 @@ lines.on("line", (line) => {
   if (phase++ === 0) {
     assert.equal(request.oaos, "hello");
     assert.equal(Object.hasOwn(request, "liveCheck"), false);
+    assert.deepEqual(request.allowBrowserPicks, process.argv[4] === "allow-browser-picks" ? true : undefined);
     assert.equal(Object.keys(process.env).some((key) => key.toUpperCase() === "OAOS_LIVE_CHECK"), false);
     assert.deepEqual(request.blockedApps, [macos ? "com.example.Blocked" : "sample.exe"]);
     assert.equal(request.parentPid, process.ppid);
@@ -51,6 +54,26 @@ lines.on("line", (line) => {
     case "notifications/oaos/overlay":
     case "notifications/oaos/overlay-clear":
       if (mode === "session") process.send({ method: request.method, args: request.params });
+      break;
+    case "oaos/pick":
+      assert.equal(mode, "picker");
+      assert.equal(request.params._meta.oaosNonce, nonce);
+      if (++pickCount === 1) {
+        pendingPick = request.id;
+        break;
+      }
+      send({ id: request.id, result: { element: {
+        windowId: "5", role: "AXButton", appName: "Sample Notes", secure: false,
+        bounds: { left: -20, right: 20, top: 0, bottom: 40 },
+        windowBounds: { left: -220, right: 220, top: -50, bottom: 100 },
+        clickPoint: { x: -0.5, y: 12.5 }, parents: [{ role: "AXWindow", name: "Notes" }],
+      } } });
+      break;
+    case "notifications/oaos/pick-cancel":
+      assert.equal(request.params._meta.oaosNonce, nonce);
+      assert.ok(pendingPick);
+      send({ id: pendingPick, result: { cancelled: true } });
+      pendingPick = undefined;
       break;
     case "oaos/permissions":
       assert.equal(macos, true);
@@ -132,24 +155,32 @@ lines.on("close", () => process.exit(phase >= 4 ? 0 : 2));
 
 export const fakeDesktopOptions = { isPackaged: false, appPath: "/sample/app", blockedApps: ["sample.exe"] };
 
-export async function startFakeDesktopHelper(mode: string, packaged = false, platform: "win32" | "darwin" = "win32") {
+export async function startFakeDesktopHelper(
+  mode: string, packaged = false, platform: "win32" | "darwin" = "win32",
+  browserPicks?: { picker: boolean; value?: boolean },
+) {
   let child!: ChildProcessWithoutNullStreams;
   const macos = platform === "darwin";
   const binary = macos ? "macos-mcp/oaos-macos-mcp" : "windows-mcp/oaos-windows-mcp.exe";
-  const helper = await DesktopMcpHelperClient.start({
-    ...fakeDesktopOptions, isPackaged: packaged, blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps,
-  }, {
+  const options = { ...fakeDesktopOptions, isPackaged: packaged,
+    blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps };
+  const environment = {
     platform, resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
-    spawn: (path, env) => {
+    spawn: (path: string, env: NodeJS.ProcessEnv) => {
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));
-      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(DESKTOP_TOOLS), mode, platform];
+      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(mode === "picker" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS), mode, platform];
+      if (browserPicks?.picker && browserPicks.value === true) args.push("allow-browser-picks");
       child = mode === "session"
         ? spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
         : spawn(process.execPath, args, { env });
       return child;
     },
-  });
+  };
+  const policy = { blockedApps: options.blockedApps, browserElementPicks: browserPicks?.value };
+  const helper = await (browserPicks?.picker
+    ? DesktopMcpHelperClient.startPicker(options, policy, environment)
+    : DesktopMcpHelperClient.start({ ...options, ...policy }, environment));
   return { helper, child };
 }
