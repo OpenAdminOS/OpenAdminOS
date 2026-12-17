@@ -21,18 +21,35 @@ final class Overlay: NSObject {
         window.isReleasedWhenClosed = false
     }
 
+    private func highlightWindow() -> NSWindow {
+        if let frame { return frame }
+        let frame = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        configure(frame, ignoresMouse: true)
+        let border = NSView()
+        border.wantsLayer = true
+        border.layer?.borderWidth = 3
+        border.layer?.borderColor = NSColor(srgbRed: 34 / 255, green: 136 / 255, blue: 1, alpha: 1).cgColor
+        frame.contentView = border
+        self.frame = frame
+        return frame
+    }
+
+    private func updateHighlight(_ frame: NSWindow, around bounds: CGRect, primary: NSScreen) -> CGRect {
+        let rect = CGRect(x: bounds.minX, y: primary.frame.maxY - bounds.maxY, width: bounds.width, height: bounds.height)
+        if frame.frame != rect { frame.setFrame(rect, display: true) }
+        if !frame.isVisible { frame.orderFrontRegardless() }
+        return rect
+    }
+
+    func showHighlight(around bounds: CGRect) {
+        guard let primary = NSScreen.screens.first else { return }
+        _ = updateHighlight(highlightWindow(), around: bounds, primary: primary)
+    }
+
     func show(around bounds: CGRect, stop: @escaping () -> Void) {
         self.stop = stop
-        if frame == nil {
-            let frame = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
-            configure(frame, ignoresMouse: true)
-            let border = NSView()
-            border.wantsLayer = true
-            border.layer?.borderWidth = 3
-            border.layer?.borderColor = NSColor(srgbRed: 34 / 255, green: 136 / 255, blue: 1, alpha: 1).cgColor
-            frame.contentView = border
-            self.frame = frame
-
+        _ = highlightWindow()
+        if pill == nil {
             let pill = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
             configure(pill, ignoresMouse: false)
             pill.hidesOnDeactivate = false
@@ -48,7 +65,7 @@ final class Overlay: NSObject {
 
     func move(around bounds: CGRect) {
         guard let frame, let pill, let primary = NSScreen.screens.first else { return }
-        let rect = CGRect(x: bounds.minX, y: primary.frame.maxY - bounds.maxY, width: bounds.width, height: bounds.height)
+        let rect = updateHighlight(frame, around: bounds, primary: primary)
         let screen = NSScreen.screens.max { left, right in
             area(rect.intersection(left.frame)) < area(rect.intersection(right.frame))
         } ?? primary
@@ -58,12 +75,8 @@ final class Overlay: NSObject {
         let x = min(max(rect.maxX - width - 8, visible.minX), visible.maxX - width)
         let y = min(max(rect.maxY + 4, visible.minY), visible.maxY - height)
         let pillRect = CGRect(x: x, y: y, width: width, height: height)
-        if frame.frame != rect { frame.setFrame(rect, display: true) }
         if pill.frame != pillRect { pill.setFrame(pillRect, display: true) }
-        if frame.isVisible == false {
-            frame.orderFrontRegardless()
-            pill.orderFrontRegardless()
-        }
+        if !pill.isVisible { pill.orderFrontRegardless() }
     }
 
     private func area(_ rect: CGRect) -> CGFloat { rect.isNull ? 0 : rect.width * rect.height }

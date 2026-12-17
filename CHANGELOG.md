@@ -4,6 +4,35 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Chat now offers another model for the same question when the local model answers without checking tenant data, returns an invalid tool request, or does not finish a lookup.
+- Applied the macOS browser policy to verified preview builds, blocking desktop control and requiring the existing opt-in for read-only picks.
+- Use agent instead of workflow on the Agent Team screens.
+
+- Keep confirmation phrase instructions visible for every write plan and surface the required access action on blocked write-agent rows.
+
+- Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.
+
+- Continue from a resumed model setup to Microsoft 365 when no organization is active.
+
+- Scope first-run checkpoints to their organization, recover unavailable report selections, and clear saved progress when leaving a completed result.
+
+- Guide the first agent run with registry recommendations, permission review, a resumable checkpoint, and a result with next actions.
+
+- Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
+
+- Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.
+
+- Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
+
+- Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.
+
+- Guide local model setup in onboarding and share provider status labels across the desktop app.
+- Show agents first in Marketplace, with service readiness on listings and access, changes, and model destination in the install review.
+- Named agent actions for screen readers, made setup progress and typed confirmation instructions accessible, and added recovery actions for empty libraries, missing agents, and app version requirements.
+- Simplified Microsoft 365 setup with a service summary, clearer consent guidance, and recovery for connecting the wrong organization.
+- Fixed Microsoft 365 setup recovery and focus, permission loading and count labels, and app selection when reopening setup.
+- Show sign-in instructions and accessible copy controls for signed-out hosted CLI providers in the first-run scan and Chat model choice, with recovery steps that match each provider.
+- Documented the guided first-run decisions for Microsoft sign-in, write-agent actions, and the first report.
 - Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
 - Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.
@@ -11,6 +40,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
 
 ### Added
+
+- Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
+
+- Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.
 
 - Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.
 
@@ -56,6 +89,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed macOS screen text previews when OCR text boxes cross a crop edge.
+- Let Nova answer follow-ups based on an earlier screen answer without requiring a connected organization, and keep the latest answer readable when a speech warning is present.
+- Show the source app’s macOS icon in Nova’s element preview.
 - Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
 - Fixed macOS 27 desktop control failures caused by system overlays, small window bounds changes, and focused save sheets.
 - macOS desktop control lists a window only when the app's accessibility tree exposes it, so menu-bar backing windows and sheets no longer appear as extra app windows.

@@ -103,7 +103,7 @@
         "navigation": { "type": "boolean", "description": "Opening app pages on request." }
       }
     },
-    "windowsMcp": { "$ref": "#/$defs/deviceControl" },
+    "windowsMcp": { "$ref": "#/$defs/deviceControl", "propertyNames": { "not": { "const": "browserElementPicks" } } },
     "macosMcp": { "$ref": "#/$defs/deviceControl" },
     "novaScreen": { "enum": ["off", "local", "any"], "description": "Controls screen questions and their reasoning destination." },
     "novaMemory": {
@@ -142,6 +142,7 @@
       "properties": {
         "portal": { "enum": ["off", "read", "write"], "default": "write" },
         "desktop": { "enum": ["off", "read", "write"], "default": "write" },
+        "browserElementPicks": { "type": "boolean", "default": false, "description": "On macOS, allows read-only browser inspection by the Nova element picker." },
         "blockedApps": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
         "hostedCaptures": { "enum": ["ask", "off"], "default": "ask" },
         "portals": {

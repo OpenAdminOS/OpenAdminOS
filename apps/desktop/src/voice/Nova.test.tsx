@@ -691,6 +691,41 @@ it("offers macOS microphone privacy settings when the floating window is denied 
   expect(bridge.novaWindow).toHaveBeenCalledWith("microphone-settings");
 });
 
+it("continues an element preview in the bubble using its question and answer", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const novaScreen = vi.fn(async () => ({ status: "answered" as const, text: "The service is ready." }));
+  const nova = vi.fn<NonNullable<typeof window.openAdminOS>["nova"]>(async request => {
+    if (request.action === "start") return { sessionId: "typed-local" };
+    if (request.action === "answer") return { text: "It starts automatically." };
+    if (request.action === "speak") throw new Error("Set up local voice to hear this answer.");
+    return {};
+  });
+  const bridge = makeMockBridge({ nova, novaScreen });
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  await screen.findByText(/Contoso IT/);
+  act(() => vi.mocked(bridge.onAppStateChanged!).mock.calls.forEach(([listener]) => listener({
+    reason: "nova-element-preview",
+    novaElementPreview: { status: "preview", id: "pick", text: "Sample raw screen text", thumbnail: "",
+      destination: "Screen text stays on this device", element: { appName: "Notes", contextSource: "selection" } },
+  })));
+  const user = userEvent.setup();
+  expect(await screen.findByText("From selection")).toBeVisible();
+  expect(screen.getByText("Notes")).toBeVisible();
+  await user.type(screen.getByLabelText("Question"), "What is this?");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(novaScreen).toHaveBeenCalledWith({ action: "send", id: "pick", question: "What is this?", text: "Sample raw screen text", consent: false });
+  expect(await screen.findByText("The service is ready.")).toBeVisible();
+  await user.type(screen.getByLabelText("Ask Nova"), "Does it start automatically?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(nova).toHaveBeenCalledWith({
+    action: "answer", sessionId: "typed-local", text: "Does it start automatically?",
+    history: [
+      { role: "user", text: "What is this?", source: "screen" },
+      { role: "assistant", text: "The service is ready.", source: "screen" },
+    ],
+  }, expect.any(Function)));
+});
+
 it("claims typed Nova without opening the microphone", async () => {
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   const getUserMedia = vi.fn();

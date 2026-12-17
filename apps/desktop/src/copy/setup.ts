@@ -7,13 +7,13 @@ export const SETUP_COPY = {
   dailyRole:
     "Global Reader is recommended for daily read access across Intune and Entra. Coverage depends on tenant licences and service-specific access controls.",
   consentRole:
-    "A Global Administrator is only needed once to grant the requested admin consent. Use your daily account after consent is granted.",
+    "An admin with at least the Cloud Application Administrator role grants delegated Microsoft Graph consent once. Use your daily account after consent is granted.",
   scopedRoles:
     "Scoped roles such as Security Reader, Conditional Access Administrator, and Intune Administrator also work, with reduced coverage outside their area. Consent does not add role permissions or licences.",
   tokenStorage:
     "Tokens are stored through the operating system's protected credential store and are never sent to an OpenAdminOS server.",
   readOnlyNote:
-    "All requested permissions are read-only. Write-mode agents request their specific scope separately at install time, with their own Microsoft consent screen.",
+    "All requested permissions are read-only. Write agents request their specific permissions separately when a run starts, through Microsoft consent.",
   betaNote:
     "Graph reads use Microsoft’s beta endpoint. OpenAdminOS never calls write endpoints from this permission set.",
   signInScopesNote:
@@ -37,7 +37,7 @@ export const SETUP_COPY = {
   openAdminOSAppTitle: "OpenAdminOS app",
   openAdminOSAppPoints: (clientId: string) => [
     `Appears in Enterprise applications and sign-in logs as OpenAdminOS, client ID ${clientId}.`,
-    "An administrator who can grant tenant-wide consent approves once for the tenant.",
+    "An admin with at least the Cloud Application Administrator role approves once for the tenant.",
     "No client secret. Tokens are stored on this device only.",
   ],
   ownRegistrationTitle: "Your own app registration",
@@ -211,7 +211,7 @@ export const SERVICE_COPY = {
 /** The two onboarding steps on first launch: a model, then Microsoft 365 (SPEC.md 4a, first launch). */
 export const ONBOARDING_COPY = {
   stepsLabel: "Setup steps",
-  steps: ["Model", "Microsoft 365"] as const,
+  steps: ["Model", "Microsoft 365", "First agent", "Result"] as const,
   done: "done",
 } as const;
 
@@ -222,7 +222,7 @@ export const MICROSOFT_STEP_COPY = {
   servicesLabel: "Services you manage",
   noneYet: "Pick a service to see the read-only permissions it needs.",
   signIn: "Sign in with Microsoft",
-  ownRegistration: "Use our own app registration",
+  ownRegistration: "Use your own app registration",
   askAdmin: "Ask an admin to approve",
   notNow: "Not now",
   notNowNote: "Chat works without it. A question about your own devices or users asks you to connect first.",

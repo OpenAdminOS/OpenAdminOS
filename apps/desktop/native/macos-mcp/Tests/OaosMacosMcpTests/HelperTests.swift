@@ -106,7 +106,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 11)
+        XCTAssertEqual(Catalog.tools.count, 13)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
@@ -128,6 +128,49 @@ final class HelperTests: XCTestCase {
         XCTAssertTrue(policy.blocks("com.example.editor", "EXAMPLE WRITER"))
         XCTAssertTrue(policy.blocks("COM.EXAMPLE.BLOCKED", "Other"))
         XCTAssertFalse(policy.blocks("com.example.editor", "Other"))
+    }
+
+    func testBrowserOptInOnlyAllowsReadOnlyInspection() throws {
+        let chrome = "com.google.Chrome"
+        let name = "Google Chrome"
+        let fields: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
+                            "parentPid": 1234, "blockedApps": [String]()]
+        for value in [nil, false, 1, "true"] as [Any?] {
+            var hello = fields
+            hello["allowBrowserPicks"] = value
+            let policy = AppPolicy([], allowBrowserPicks: try Hello(hello).allowBrowserPicks)
+            XCTAssertTrue(policy.blocks(chrome, name, readOnly: true))
+            XCTAssertTrue(policy.blocks(chrome, name))
+        }
+        let hello = try Hello(fields.merging(["allowBrowserPicks": true]) { _, new in new })
+        let policy = AppPolicy([], allowBrowserPicks: hello.allowBrowserPicks)
+        XCTAssertFalse(policy.blocks(chrome, name, readOnly: true))
+        XCTAssertTrue(policy.blocks(chrome, name))
+        XCTAssertTrue(policy.blocks("com.apple.Terminal", "Terminal", readOnly: true))
+        for addition in [chrome, name] {
+            XCTAssertTrue(AppPolicy([addition], allowBrowserPicks: true).blocks(chrome, name, readOnly: true))
+        }
+    }
+
+    func testBrowserChannelOptInOnlyAllowsReadOnlyInspection() {
+        let bundleIDs = [
+            "com.google.Chrome.canary",
+            "com.microsoft.edgemac.Beta",
+            "org.mozilla.firefoxdeveloperedition",
+            "com.brave.Browser.nightly",
+            "com.operasoftware.OperaNext",
+            "com.vivaldi.Vivaldi.snapshot",
+            "com.google.chrome.for.testing",
+        ]
+        let name = "Renamed"
+        let defaultPolicy = AppPolicy([])
+        let optedInPolicy = AppPolicy([], allowBrowserPicks: true)
+        for bundleID in bundleIDs {
+            XCTAssertTrue(defaultPolicy.blocks(bundleID, name, readOnly: true), bundleID)
+            XCTAssertTrue(defaultPolicy.blocks(bundleID, name), bundleID)
+            XCTAssertFalse(optedInPolicy.blocks(bundleID, name, readOnly: true), bundleID)
+            XCTAssertTrue(optedInPolicy.blocks(bundleID, name), bundleID)
+        }
     }
 
     func testFinderRefusesScriptsAndSymlinks() throws {

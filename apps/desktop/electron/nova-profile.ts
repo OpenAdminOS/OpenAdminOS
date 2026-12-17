@@ -1,4 +1,4 @@
-import { DEFAULT_NOVA_KEY, NOVA_KEY_FORMAT, novaKeyProblem, parseNovaKey } from "../src/shared/nova-keyboard.js";
+import { DEFAULT_NOVA_KEY, NOVA_KEY_FORMAT, NOVA_PICKER_KEY_CONFLICT, novaKeyProblem, parseNovaKey } from "../src/shared/nova-keyboard.js";
 import { randomUUID } from "node:crypto";
 import {
   isManagedSettingLocked,
@@ -162,6 +162,10 @@ export function sanitizeNovaProfile(value: unknown): NovaProfile | undefined {
   if (isVoiceMode(value.voiceMode)) profile.voiceMode = value.voiceMode;
   const globalShortcut = parseNovaKey(value.globalShortcut);
   if (globalShortcut !== undefined && globalShortcut !== DEFAULT_NOVA_KEY) profile.globalShortcut = globalShortcut;
+  const pickerShortcut = parseNovaKey(value.elementPickerShortcut);
+  if (pickerShortcut && !novaKeyProblem(pickerShortcut) &&
+      pickerShortcut !== (globalShortcut === undefined ? DEFAULT_NOVA_KEY : globalShortcut))
+    profile.elementPickerShortcut = pickerShortcut;
   const greetingName = boundedText(value.greetingName, NOVA_GREETING_NAME_MAX_LENGTH)?.trim();
   if (greetingName) profile.greetingName = greetingName;
   const instructions = boundedText(value.instructions, NOVA_INSTRUCTIONS_MAX_LENGTH);
@@ -319,6 +323,7 @@ export function effectiveNovaProfile(
     ...(voiceMode ? { voiceMode } : {}),
     allowedVoiceModes,
     globalShortcut: profile?.globalShortcut,
+    elementPickerShortcut: profile?.elementPickerShortcut ?? null,
     greetingName: profile?.greetingName ?? "",
     instructions: instructions.instructions,
     instructionsSource: instructions.instructionsSource,
@@ -423,6 +428,7 @@ const PATCH_KEYS = [
   "voiceMode",
   "greetingName",
   "globalShortcut",
+  "elementPickerShortcut",
   "instructions",
   "addendum",
   "capabilities",
@@ -566,17 +572,21 @@ export function applyNovaProfilePatch(
     profile.voiceMode = change.voiceMode;
   }
   // TODO(ugur): Should managed-policy.ts let IT disable or fix Nova's system shortcut?
-  if (change.globalShortcut !== undefined) {
-    if (context.via !== "settings") throw new NovaProfileError("Change the system shortcut in Settings, Nova.");
-    if (typeof change.globalShortcut === "string") {
-      const problem = novaKeyProblem(change.globalShortcut);
-      if (problem) throw new NovaProfileError(problem);
-    }
-    const shortcut = parseNovaKey(change.globalShortcut);
+  for (const setting of ["globalShortcut", "elementPickerShortcut"] as const) {
+    const requested = change[setting];
+    if (requested === undefined) continue;
+    if (context.via !== "settings") throw new NovaProfileError("Change keyboard shortcuts in Settings, Nova.");
+    const problem = typeof requested === "string" ? novaKeyProblem(requested) : undefined;
+    if (problem) throw new NovaProfileError(problem);
+    const shortcut = parseNovaKey(requested);
     if (shortcut === undefined) throw new NovaProfileError(NOVA_KEY_FORMAT);
-    if (shortcut === DEFAULT_NOVA_KEY) delete profile.globalShortcut;
-    else profile.globalShortcut = shortcut;
+    if ((setting === "globalShortcut" && shortcut === DEFAULT_NOVA_KEY) ||
+        (setting === "elementPickerShortcut" && shortcut === null)) delete profile[setting];
+    else profile[setting] = shortcut;
   }
+  if (profile.elementPickerShortcut && profile.elementPickerShortcut ===
+      (profile.globalShortcut === undefined ? DEFAULT_NOVA_KEY : profile.globalShortcut))
+    throw new NovaProfileError(NOVA_PICKER_KEY_CONFLICT);
   if (change.greetingName !== undefined) {
     if (typeof change.greetingName !== "string") throw new NovaProfileError("The greeting name must be text.");
     const name = change.greetingName.trim();
