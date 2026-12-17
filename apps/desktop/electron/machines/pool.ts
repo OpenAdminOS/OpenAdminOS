@@ -82,10 +82,14 @@ export class MachinePool {
       const binaries = await this.release.binaries();
       signal.throwIfAborted();
       for (const worker of workers) {
-        const tunnel = await this.service.openTunnel(worker.id, "rpc", phase => {
+        const tunnel = await this.service.openTunnel(worker.id, "rpc", (phase, reason) => {
           if (this.current !== run) return;
           if (this.status.state === "starting") {
             if (phase === "disconnect") return;
+            if (reason === "llama-download-disabled") {
+              this.finish(`The llama.cpp download is paused on ${worker.name}. Turn on Automatic network requests in Settings, Privacy there, then start the pool again. If IT manages the setting, ask IT to enable it.`);
+              return;
+            }
             this.finish(`${worker.name} could not open its llama.cpp worker. Open OpenAdminOS there as a normal user, check access to GitHub Releases and the GPU driver, then try again.`);
           } else {
             this.workerOffline(worker.id, worker.name);
@@ -99,8 +103,8 @@ export class MachinePool {
       }
       const port = await this.launch.port().catch(() => { throw new Error(POOL_FAILED); });
       const apiKey = randomBytes(32).toString("base64url");
-      const args = poolArguments(modelPath, port, apiKey, run.tunnels.map(tunnel => tunnel.port));
-      const child = this.launch.spawn(binaries.server, binaries.directory, args, join(this.cache, "server"), signal);
+      const args = poolArguments(modelPath, port, run.tunnels.map(tunnel => tunnel.port));
+      const child = this.launch.spawn(binaries.server, binaries.directory, args, join(this.cache, "server"), signal, apiKey);
       const stopped = () => {
         if (this.current === run) this.finish(this.status.state === "starting" ? POOL_FAILED
           : "The pooled model stopped. Check the machines and available memory, then start it again.");

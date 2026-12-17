@@ -39,6 +39,12 @@ const DOWNLOAD_FAILED = "The pinned llama.cpp build could not be downloaded. Che
 const HASH_FAILED = "The llama.cpp download did not match its pinned SHA-256. Try again on a trusted network.";
 const EXTRACT_FAILED = "The verified llama.cpp build could not be unpacked. Check that the OS tar tool is available and the app data folder is writable, then try again.";
 
+export class LlamaDownloadDisabledError extends Error {
+  constructor() {
+    super("The llama.cpp download is paused because Automatic network requests is off. Turn it on in Settings, Privacy on this machine, then start the pool again. If IT manages the setting, ask IT to enable it.");
+  }
+}
+
 export async function verifyLlamaArchive(path: string, expected: string): Promise<void> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -52,7 +58,10 @@ export class LlamaRelease {
   private directory?: string;
   private readonly lifetime = new AbortController();
 
-  constructor(private readonly dataPath: string | undefined) {}
+  constructor(
+    private readonly dataPath: string | undefined,
+    private readonly automaticNetworkRequestsEnabled: () => Promise<boolean>,
+  ) {}
 
   binaries(): Promise<LlamaBinaries> {
     return this.installing ??= this.install().catch(error => {
@@ -86,6 +95,8 @@ export class LlamaRelease {
           throw error;
         });
       } else {
+        if (!(await this.automaticNetworkRequestsEnabled())) throw new LlamaDownloadDisabledError();
+        signal.throwIfAborted();
         try {
           const response = await fetch(`${RELEASE}/${asset.file}`, { signal });
           if (!response.ok || !response.body) throw new Error(DOWNLOAD_FAILED);

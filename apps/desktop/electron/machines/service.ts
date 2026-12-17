@@ -14,7 +14,7 @@ import {
 
 import { validPairId } from "./config.js";
 import type { MachineIdentity } from "./identity.js";
-import { LLAMA_INSTALL_TIMEOUT_MS } from "./llama-release.js";
+import { LLAMA_INSTALL_TIMEOUT_MS, LlamaDownloadDisabledError } from "./llama-release.js";
 import { isModelServer, localHardware, MODEL_TARGETS, parseHello, type TunnelTarget } from "./protocol.js";
 import {
   connectMachine, LINK_ERROR, listen, MACHINE_ALPN, MachineLinkError, PAIRING_ALPN, peerFingerprint,
@@ -28,16 +28,21 @@ const TOKEN_FAILURE = machineFailureCopy({ kind: "token-expired" });
 const PAIR_FAILURE = "The pairing secret was refused. Copy a new token from Share this machine, then try again.";
 const MAX_CONNECTIONS = 64;
 const MAX_RECORDS = 64;
+const REVOCATION_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 interface ShareConfig { host: string; port: number }
 interface SavedPeer extends MachineRecord {
   /** Self-signed coordinator leaf used as the only trust anchor for its connection. */
   certificate?: string;
 }
+interface RevokedPeer extends SavedPeer {
+  /** Older stores have no removal timestamp. Start their retention window on upgrade. */
+  revokedAt?: number;
+}
 export interface MachinesConfig {
   share?: ShareConfig;
   peers: SavedPeer[];
-  revoked: SavedPeer[];
+  revoked: RevokedPeer[];
 }
 
 interface MachineHost {
@@ -121,9 +126,13 @@ export class MachinesService {
   }
 
   private async save(config: MachinesConfig): Promise<void> {
+    const now = this.now();
     const snapshot = {
       ...config,
       peers: config.peers.map(peer => ({ ...peer, lastSeen: this.live.get(peer.id)?.lastSeen ?? peer.lastSeen })),
+      revoked: config.revoked
+        .filter(peer => !revocationExpired(peer, now))
+        .map(peer => peer.revokedAt === undefined ? { ...peer, revokedAt: now } : peer),
     };
     await this.host.save(snapshot);
     const before = coordinatorCertificates(this.config);
@@ -131,9 +140,18 @@ export class MachinesService {
     if (before.join() !== coordinatorCertificates(snapshot).join()) this.updateEnrolledContext();
   }
 
+  private async pruneRevocations(): Promise<void> {
+    const now = this.now();
+    if (this.config.revoked.some(peer => peer.revokedAt === undefined || revocationExpired(peer, now))) {
+      await this.save(this.config);
+    }
+  }
+
   start(): Promise<void> {
     return this.initialized ??= this.exclusive(async () => {
       this.config = await this.host.load();
+      if (this.stopped) return;
+      await this.pruneRevocations();
       if (this.stopped) return;
       if (this.config.share && this.host.sharingAllowed()) {
         try {
@@ -143,7 +161,15 @@ export class MachinesService {
         }
       }
       if (this.stopped) return;
-      this.heartbeat = setInterval(() => this.reconnect(), MACHINE_PING_INTERVAL_MS).unref();
+      this.heartbeat = setInterval(() => {
+        const now = this.now();
+        if (this.config.revoked.some(peer => revocationExpired(peer, now))) {
+          void this.exclusive(() => this.pruneRevocations()).catch(() => {
+            console.warn("[machines] Could not prune expired revocations. Check that the app data folder is writable.");
+          });
+        }
+        this.reconnect();
+      }, MACHINE_PING_INTERVAL_MS).unref();
       this.reconnect();
     }).catch(error => {
       this.initialized = undefined;
@@ -304,7 +330,10 @@ export class MachinesService {
     try {
       await this.save({
         ...this.config, peers: this.config.peers.filter(entry => entry.id !== peer.id),
-        revoked: notify ? [...this.config.revoked.filter(entry => entry.certificateFingerprint !== peer.certificateFingerprint), peer] : this.config.revoked,
+        revoked: notify
+          ? [...this.config.revoked.filter(entry => entry.certificateFingerprint !== peer.certificateFingerprint),
+            { ...peer, revokedAt: this.now() }]
+          : this.config.revoked,
       });
     } catch {
       throw new Error("The pairing removal could not be saved. Check that the app data folder is writable, then try again.");
@@ -402,7 +431,9 @@ export class MachinesService {
       return;
     }
     const peer = this.config.peers.find(entry => entry.role === "coordinator" && entry.certificateFingerprint === fingerprint);
-    const revoked = this.config.revoked.find(entry => entry.role === "coordinator" && entry.certificateFingerprint === fingerprint);
+    const now = this.now();
+    const revoked = this.config.revoked.find(entry =>
+      entry.role === "coordinator" && entry.certificateFingerprint === fingerprint && !revocationExpired(entry, now));
     socket.setNoDelay(true);
     // Recheck the exact leaf against current state before accepting application frames.
     if (socket.alpnProtocol === MACHINE_ALPN && peer) {
@@ -558,7 +589,9 @@ export class MachinesService {
 
   private reconnect(): void {
     if (this.stopped) return;
-    for (const peer of [...this.config.peers, ...this.config.revoked]) {
+    const now = this.now();
+    const pending = this.config.revoked.filter(peer => !revocationExpired(peer, now));
+    for (const peer of [...this.config.peers, ...pending]) {
       if (peer.role !== "worker" || this.outgoing.has(peer.id)) continue;
       const abort = new AbortController();
       this.outgoing.set(peer.id, abort);
@@ -652,15 +685,23 @@ export class MachinesService {
       await this.host.startRpc();
       if (remote.destroyed || this.rpcOwner !== owner || control.destroyed) return undefined;
       return this.host.rpcPort();
-    } catch {
+    } catch (error) {
       release();
+      if (error instanceof LlamaDownloadDisabledError) throw error;
       return undefined;
     }
   }
 
   private async serveTunnel(remote: TLSSocket, target: unknown, id: string): Promise<void> {
-    const port = isModelServer(target) ? MODEL_TARGETS[target].port
-      : target === "rpc" ? await this.rpcTunnelPort(remote, id) : undefined;
+    let port: number | undefined;
+    try {
+      port = isModelServer(target) ? MODEL_TARGETS[target].port
+        : target === "rpc" ? await this.rpcTunnelPort(remote, id) : undefined;
+    } catch (error) {
+      if (!(error instanceof LlamaDownloadDisabledError)) throw error;
+      remote.end('{"type":"llama-download-disabled"}\n');
+      return;
+    }
     if (!port) {
       remote.end('{"type":"target-refused"}\n');
       return;
@@ -683,7 +724,7 @@ export class MachinesService {
     pipeTunnel(local, remote);
   }
 
-  async openTunnel(id: string, target: TunnelTarget, onTunnelFailure?: (phase: "connect" | "disconnect") => void): Promise<{ port: number; close(): void }> {
+  async openTunnel(id: string, target: TunnelTarget, onTunnelFailure?: (phase: "connect" | "disconnect", reason?: "llama-download-disabled") => void): Promise<{ port: number; close(): void }> {
     await this.start();
     return this.exclusive(async () => {
       const peer = this.config.peers.find(entry => entry.id === id && entry.role === "worker");
@@ -714,8 +755,10 @@ export class MachinesService {
             if (server.listening && connectedRpc.size === 0) onTunnelFailure?.("disconnect");
           });
         };
-        void this.connectTunnel(peer, target, local, sockets, connected).catch(() => {
-          if (!local.destroyed && server.listening) onTunnelFailure?.("connect");
+        void this.connectTunnel(peer, target, local, sockets, connected).catch(error => {
+          if (!local.destroyed && server.listening) {
+            onTunnelFailure?.("connect", error instanceof LlamaDownloadDisabledError ? "llama-download-disabled" : undefined);
+          }
           local.destroy();
         });
       });
@@ -748,6 +791,7 @@ export class MachinesService {
       writeFrame(remote, { type: "tunnel", id: peer.id, target });
       if (target === "rpc") remote.setTimeout(0);
       const response = await readFrame(remote, target === "rpc" ? LLAMA_INSTALL_TIMEOUT_MS + 35_000 : SOCKET_TIMEOUT_MS);
+      if (target === "rpc" && response.type === "llama-download-disabled") throw new LlamaDownloadDisabledError();
       if (response.type !== "tunnel-ready" || local.destroyed) throw new Error(LINK_ERROR);
       remote.setTimeout(0);
       connected(remote);
@@ -787,6 +831,10 @@ export class MachinesService {
     this.closeListener();
     for (const id of this.tunnels.keys()) this.closeTunnels(id);
   }
+}
+
+function revocationExpired(peer: RevokedPeer, now: number): boolean {
+  return peer.revokedAt !== undefined && now - peer.revokedAt >= REVOCATION_RETENTION_MS;
 }
 
 function coordinatorCertificates(config: MachinesConfig): string[] {

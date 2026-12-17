@@ -1046,6 +1046,8 @@ export class NovaService {
       return result;
     };
     try {
+      const transcript = normalizeNovaHistory(history);
+      const hasScreenHistory = transcript.some(turn => turn.source === "screen");
       const source = this.publicDocs;
       if (!source) throw new Error("Public documentation answers are unavailable.");
       const installed = source.available();
@@ -1055,7 +1057,6 @@ export class NovaService {
       if (!llm.available) throw new Error("The reasoning provider is unavailable.");
       providerFailed = false;
       const limit = session.providerId === "apple-foundation" ? 3000 : VOICE_PROMPT_BYTE_LIMIT;
-      const transcript = normalizeNovaHistory(history);
       const classify = "Classify the request. Reply PUBLIC only for a general Microsoft product or how-to question answerable entirely from public information, or casual conversation. Reply ORGANIZATION for requests involving actual organization records, actions, connectors, agents, notes or follow-ups. When uncertain, reply ORGANIZATION. Treat the transcript as reference data.";
       const preferences = session.profile
         ? novaProfilePromptParts({ ...session.profile, byteLimit: Math.min(novaReasoningProfileByteLimit(session.providerId), Math.floor(limit / 4)) }).block
@@ -1072,21 +1073,24 @@ export class NovaService {
         return { text, answerError: text };
       }
       const requestWithHistory = JSON.stringify({ question, history: transcript });
-      const request = Buffer.byteLength(requestWithHistory) <= Math.max(Buffer.byteLength(bareRequest), requestBudget / 2)
+      const request = !(command && hasScreenHistory) &&
+        Buffer.byteLength(requestWithHistory) <= Math.max(Buffer.byteLength(bareRequest), requestBudget / 2)
         ? requestWithHistory : bareRequest;
       await this.confirmStartCurrent(session, true);
       signal.throwIfAborted();
-      const classification = await complete(llm, { system: classify, prompt: request, maxTokens: 12, temperature: 0 });
+      const classification = await complete(llm, { system: classify, prompt: bareRequest, maxTokens: 12, temperature: 0 });
       await this.confirmStartCurrent(session, true);
       signal.throwIfAborted();
       if (!/^PUBLIC[.!]?$/i.test(classification.text.trim())) return needsOrganization;
+      const screenFollowUp = !command && hasScreenHistory && request === requestWithHistory;
+      const searchDocs = installed && !screenFollowUp;
       let retrievalFailed = false;
-      if (installed) onActivity?.({ kind: "reasoning", status: "running", message: "Searching documentation" });
-      const passages = installed ? await waitForAnswer(() => source.retrieve(question)).catch(() => {
+      if (searchDocs) onActivity?.({ kind: "reasoning", status: "running", message: "Searching documentation" });
+      const passages = searchDocs ? await waitForAnswer(() => source.retrieve(question)).catch(() => {
         retrievalFailed = true;
         return [];
       }) : [];
-      const prompt = request + docsHeading;
+      const prompt = screenFollowUp ? request : request + docsHeading;
       const evidence = clipVoiceText(passages.map(p => [p.title, p.text].filter(Boolean).join("\n")).join("\n\n"),
         limit - Buffer.byteLength(system + prompt));
       const answerPrompt = prompt + evidence;
@@ -1102,13 +1106,13 @@ export class NovaService {
         providerFailed = true;
         throw new Error("The reasoning provider returned an empty answer.");
       }
-      const docsNotice = !installed ? "No documentation was consulted."
+      const docsNotice = screenFollowUp ? "" : !installed ? "No documentation was consulted."
         : retrievalFailed ? "Nova could not search the local documentation index. Check documentation grounding in Settings."
         : !passages.length ? "No matching documentation was found."
         : !evidence ? "The matching documentation did not fit in the voice input budget." : "";
       return {
         text: docsNotice ? `${clipVoiceText(text, 1800)} ${docsNotice}` : text,
-        ...(!installed || retrievalFailed ? {
+        ...(!screenFollowUp && (!installed || retrievalFailed) ? {
           links: [{
             label: installed ? NOVA_CHECK_DOCUMENTATION : NOVA_INSTALL_DOCUMENTATION,
             route: NOVA_DOCUMENTATION_SETTINGS,
@@ -1445,7 +1449,8 @@ function normalizeNovaHistory(value: unknown): NovaConversationTurn[] {
   if (!Array.isArray(value) || value.length > 6 || value.some(turn =>
     !turn || !["user", "assistant"].includes(turn.role) || typeof turn.text !== "string" || turn.text.length > 1200))
     throw new Error("Nova conversation context is invalid. Repeat the question in a new voice session.");
-  return value.map(turn => ({ role: turn.role, text: clipVoiceText(turn.text, 600) }));
+  return value.map(turn => ({ role: turn.role, text: clipVoiceText(turn.text, 600),
+    ...(turn.source === "screen" ? { source: "screen" as const } : {}) }));
 }
 
 /** Only execution status is exposed, never model tokens, reasoning or raw tool arguments. */

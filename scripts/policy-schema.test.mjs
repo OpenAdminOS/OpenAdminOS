@@ -62,6 +62,8 @@ test("the schema and the app reject the same files", async () => {
     { lock: ["everything"] },
     { version: 2 },
     { telemetry: false },
+    { windowsMcp: { browserElementPicks: true } },
+    { macosMcp: { browserElementPicks: "true" } },
   ];
   for (const policy of invalid) {
     assert.equal(validate(policy), false, JSON.stringify(policy));

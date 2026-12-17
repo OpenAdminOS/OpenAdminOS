@@ -10,27 +10,32 @@ import { encodeMachineToken, MACHINE_TOKEN_LIFETIME_MS, parseMachineToken } from
 
 import { sanitizeMachinesConfig } from "./config.js";
 import { createMachineIdentity, loadMachineIdentity } from "./identity.js";
+import { LlamaDownloadDisabledError } from "./llama-release.js";
 import { MachinesService, type MachinesConfig } from "./service.js";
 import { connectMachine, listen, MACHINE_ALPN, PAIRING_ALPN, readFrame, writeFrame } from "./transport.js";
 
-function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; stopRpc?: () => void } = {}) {
+function machine(name: string, opts: { rpc?: number; allowed?: () => boolean; startRpc?: () => Promise<void>; stopRpc?: () => void } = {}) {
   const identity = createMachineIdentity();
   let time = Date.now();
-  let config: MachinesConfig = { peers: [], revoked: [] };
+  let saved = JSON.stringify({ peers: [], revoked: [] });
   const hello: MachineHello = {
     name, os: "test", appVersion: "0.8.1", llamaBuild: null,
     hardware: { totalMemoryBytes: 16 * 1024 ** 3, unifiedMemory: false, gpus: [] },
     readyServers: [],
   };
   const service = () => new MachinesService({
-    load: async () => sanitizeMachinesConfig(config),
-    save: async next => { config = next; },
+    load: async () => sanitizeMachinesConfig(JSON.parse(saved)),
+    save: async next => { saved = JSON.stringify(next); },
     identity: async () => identity, hello: async () => hello,
     sharingAllowed: opts.allowed ?? (() => true), port: 0,
     now: () => time, rpcPort: () => opts.rpc,
-    ...(opts.rpc ? { startRpc: async () => undefined, stopRpc: opts.stopRpc } : {}),
+    ...(opts.rpc ? { startRpc: opts.startRpc ?? (async () => undefined), stopRpc: opts.stopRpc } : {}),
   });
-  return { service, identity, hello, advance: (ms: number) => { time += ms; } };
+  return {
+    service, identity, hello,
+    savedConfig: () => JSON.parse(saved) as MachinesConfig,
+    advance: (ms: number) => { time += ms; },
+  };
 }
 
 async function until(check: () => Promise<boolean>): Promise<void> {
@@ -113,6 +118,27 @@ test("TLS worker gates application traffic by pin and tokens are single use, exp
   await assert.rejects(coordinator.add(replacement.token), /Too many pairing attempts/);
 });
 
+test("the paired worker returns a download refusal to the coordinator", { timeout: 12_000 }, async t => {
+  const worker = machine("worker", {
+    rpc: 1,
+    startRpc: async () => { throw new LlamaDownloadDisabledError(); },
+  }).service();
+  const coordinator = machine("coordinator").service();
+  t.after(() => { worker.stop(); coordinator.stop(); });
+  await worker.enable("127.0.0.1");
+  const record = await coordinator.add((await worker.issueToken()).token);
+  await until(async () => (await coordinator.list())[0]?.status === "online");
+
+  let refusal: string | undefined;
+  const tunnel = await coordinator.openTunnel(record.id, "rpc", (phase, reason) => {
+    if (phase === "connect") refusal = reason ?? "unknown";
+  });
+  const local = createConnection({ port: tunnel.port, host: "127.0.0.1" });
+  t.after(() => local.destroy());
+  await until(async () => refusal !== undefined);
+  assert.equal(refusal, "llama-download-disabled");
+});
+
 test("loopback tunnel forwards bytes, closes on revocation and preserves peer records on restart", { timeout: 18_000 }, async t => {
   // Use an app-owned ephemeral stand-in for the lazily launched RPC child.
   let connected = 0;
@@ -157,7 +183,12 @@ test("loopback tunnel forwards bytes, closes on revocation and preserves peer re
   const revokedStream = createConnection({ port: tunnel.port, host: "127.0.0.1" });
   t.after(() => revokedStream.destroy());
   await once(revokedStream, "connect");
-  const streamClosed = once(revokedStream, "close");
+  const streamClosed = new Promise<void>((resolve, reject) => {
+    revokedStream.once("close", resolve);
+    revokedStream.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNRESET") reject(error);
+    });
+  });
   revokedStream.write("more bytes");
   await until(async () => connected === 2);
   await restartedWorker.remove(record.id);
@@ -182,4 +213,37 @@ test("managed policy blocks an explicit enable and a saved worker at startup", a
   assert.equal((await restarted.status()).sharingAllowed, false);
   assert.equal((await restarted.status()).sharing, false);
   await assert.rejects(restarted.enable("127.0.0.1"), /policy blocks.*Ask IT/);
+});
+
+test("expired revocations are removed from storage and their certificates are no longer trusted", { timeout: 15_000 }, async t => {
+  const workerHost = machine("worker");
+  const coordinatorHost = machine("coordinator");
+  const worker = workerHost.service();
+  const coordinator = coordinatorHost.service();
+  t.after(() => { worker.stop(); coordinator.stop(); });
+  await worker.enable("127.0.0.1");
+  const { token } = await worker.issueToken();
+  const peer = await coordinator.add(token);
+  coordinator.stop();
+  await worker.remove(peer.id);
+  assert.deepEqual(workerHost.savedConfig().peers, []);
+  assert.equal(workerHost.savedConfig().revoked[0]?.id, peer.id);
+  worker.stop();
+
+  workerHost.advance(30 * 24 * 60 * 60_000);
+  const restarted = workerHost.service();
+  t.after(() => restarted.stop());
+  const status = await restarted.status();
+  assert.equal(status.sharing, true);
+  assert.deepEqual(workerHost.savedConfig().revoked, []);
+  const address = { ...parseMachineToken(token), port: status.port! };
+  await assert.rejects(async () => {
+    const socket = await connectMachine(address, coordinatorHost.identity, MACHINE_ALPN);
+    try {
+      writeFrame(socket, { type: "hello", id: peer.id, hello: coordinatorHost.hello });
+      await readFrame(socket);
+    } finally {
+      socket.destroy();
+    }
+  }, /did not answer/);
 });

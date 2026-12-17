@@ -19,8 +19,8 @@ export function rpcArguments(port: number): string[] {
   return ["-H", LOOPBACK, "-p", String(port), "-c"];
 }
 
-export function poolArguments(path: string, port: number, apiKey: string, ports: number[]): string[] {
-  return ["-m", path, "--alias", POOL_ALIAS, "--host", LOOPBACK, "--port", String(port), "--api-key", apiKey,
+export function poolArguments(path: string, port: number, ports: number[]): string[] {
+  return ["-m", path, "--alias", POOL_ALIAS, "--host", LOOPBACK, "--port", String(port),
     "--rpc", ports.map(worker => `${LOOPBACK}:${worker}`).join(","), "-ngl", "999"];
 }
 
@@ -49,12 +49,16 @@ export async function ephemeralLoopbackPort(): Promise<number> {
 }
 
 export function spawnLlama(
-  binary: string, directory: string, args: string[], cache: string, signal: AbortSignal,
+  binary: string, directory: string, args: string[], cache: string, signal: AbortSignal, apiKey?: string,
 ): ChildProcess {
   signal.throwIfAborted();
   const child = spawn(binary, args, {
     cwd: directory,
-    env: { LLAMA_CACHE: cache, ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}) },
+    env: {
+      LLAMA_CACHE: cache,
+      ...(apiKey === undefined ? {} : { LLAMA_API_KEY: apiKey }),
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+    },
     stdio: "ignore",
     windowsHide: true,
     signal,

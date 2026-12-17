@@ -1,4 +1,4 @@
-import type { DeviceControlPermissions } from "@openadminos/agent-sdk";
+import type { DeviceControlPermissions, ManagedDeviceControlPolicy } from "@openadminos/agent-sdk";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { desktopMcpName, desktopPlatform, type DeviceControlPlatform } from "../policy.js";
 import { DeviceControlRefusal } from "../refusal.js";
 import {
-  DESKTOP_EVENT_METHOD, DESKTOP_PROTOCOL_VERSION, DESKTOP_TOOLS,
-  type DesktopEvent, type DesktopHello, type DesktopToolArgs, type DesktopToolDefinition, type DesktopToolResults,
+  DESKTOP_EVENT_METHOD, DESKTOP_PROTOCOL_VERSION, DESKTOP_TOOLS, MACOS_INSPECTION_TOOLS,
+  type DesktopBounds, type DesktopEvent, type DesktopHello, type DesktopPickedElement, type DesktopToolArgs, type DesktopToolDefinition, type DesktopToolResults,
 } from "./protocol.js";
 
 const STOP_TIMEOUT = 2000;
@@ -45,6 +45,13 @@ const badProtocol = (name: string) => new DeviceControlRefusal(
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
+}
+
+function pickBounds(value: unknown): DesktopBounds | undefined {
+  const bounds = record(value);
+  if (!bounds || ![bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isSafeInteger)) return;
+  const rect = bounds as unknown as DesktopBounds;
+  if (rect.right > rect.left && rect.bottom > rect.top) return rect;
 }
 
 function readEvent(value: unknown): DesktopEvent | undefined {
@@ -130,7 +137,23 @@ export class DesktopMcpHelperClient extends EventEmitter<{
 
   get tools(): readonly DesktopToolDefinition[] { return this.#tools; }
 
-  static async start(options: HelperOptions, environment: HelperEnvironment = {}): Promise<DesktopMcpHelperClient> {
+  static start(options: HelperOptions, environment: HelperEnvironment = {}): Promise<DesktopMcpHelperClient> {
+    return this.#start(options, environment, false);
+  }
+
+  static startPicker(
+    options: Omit<HelperOptions, "blockedApps" | "platform">,
+    policy: ManagedDeviceControlPolicy | undefined,
+    environment: HelperEnvironment = {},
+  ): Promise<DesktopMcpHelperClient> {
+    return this.#start(
+      { ...options, platform: "darwin", blockedApps: policy?.blockedApps ?? [] },
+      environment,
+      policy?.browserElementPicks === true,
+    );
+  }
+
+  static async #start(options: HelperOptions, environment: HelperEnvironment, allowBrowserPicks: boolean): Promise<DesktopMcpHelperClient> {
     const os = environment.platform ?? options.platform ?? process.platform;
     const platform = desktopPlatform(os);
     if (!platform) {
@@ -157,6 +180,7 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     try {
       const hello: DesktopHello = {
         oaos: "hello", nonce: helper.#nonce, blockedApps: [...options.blockedApps], parentPid: process.pid,
+        ...(platform === "macos" && allowBrowserPicks ? { allowBrowserPicks: true } : {}),
       };
       helper.#write(hello);
       const initialized = record(await helper.#request("initialize", {
@@ -168,15 +192,17 @@ export class DesktopMcpHelperClient extends EventEmitter<{
       if (platform === "macos") helper.#permissions = decodePermissions(initialized, name);
       helper.#notify("notifications/initialized");
       const list = record(await helper.#request("tools/list"));
-      if (!Array.isArray(list?.tools) || list.tools.length !== DESKTOP_TOOLS.length) throw badProtocol(name);
+      if (!Array.isArray(list?.tools)) throw badProtocol(name);
+      const allowed = new Set<string>(platform === "macos" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS);
       const names = new Set(list.tools.map((value: unknown) => {
         const tool = record(value);
         if (!tool || typeof tool.name !== "string" || typeof tool.description !== "string" || !record(tool.inputSchema)) {
           throw badProtocol(name);
         }
+        if (!allowed.has(tool.name)) throw badProtocol(name);
         return tool.name;
       }));
-      if (!DESKTOP_TOOLS.every((name) => names.has(name))) throw badProtocol(name);
+      if (names.size !== list.tools.length || !DESKTOP_TOOLS.every((name) => names.has(name))) throw badProtocol(name);
       helper.#tools = list.tools as DesktopToolDefinition[];
       return helper;
     } catch (error) {
@@ -204,6 +230,66 @@ export class DesktopMcpHelperClient extends EventEmitter<{
       return items as DesktopToolResults[K];
     }
     return data as unknown as DesktopToolResults[K];
+  }
+
+  async pickElement(timeoutMs = 20_000, signal?: AbortSignal): Promise<DesktopPickedElement | undefined> {
+    this.#requireInspector();
+    if (signal?.aborted) return;
+    const meta = { _meta: { oaosNonce: this.#nonce } };
+    const cancel = () => {
+      try {
+        if (!this.#failure) this.#notify("notifications/oaos/pick-cancel", meta);
+      } catch {
+        // The helper may have closed before the cancellation was delivered.
+      }
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const result = record(await this.#request("oaos/pick", { timeoutMs, ...meta }, timeoutMs + 4_000));
+      if (result?.cancelled === true || signal?.aborted) return;
+      const element = record(result?.element);
+      const bounds = pickBounds(element?.bounds);
+      const windowBounds = pickBounds(element?.windowBounds);
+      const point = record(element?.clickPoint);
+      const parents = Array.isArray(element?.parents) ? element.parents.map(record) : undefined;
+      if (!element || typeof element.windowId !== "string" || typeof element.role !== "string" || typeof element.appName !== "string" ||
+          typeof point?.x !== "number" || typeof point.y !== "number" || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+          !bounds || !windowBounds || !parents || parents.length > 3 ||
+          !parents.every(parent => typeof parent?.role === "string" && typeof parent.name === "string")) {
+        this.#protocolFailed();
+        throw badProtocol(this.name);
+      }
+      const optionalText = (key: string) => typeof element[key] === "string" ? element[key] as string : undefined;
+      const icon = optionalText("appIconPng");
+      return {
+        windowId: element.windowId, role: element.role, secure: element.secure === true,
+        bounds, windowBounds, clickPoint: { x: point.x, y: point.y },
+        appName: element.appName, appIconPng: icon && icon.length <= 16_384 && /^[A-Za-z0-9+/]+={0,2}$/.test(icon) ? icon : undefined,
+        parents: parents as DesktopPickedElement["parents"],
+        name: optionalText("name"), title: optionalText("title"), value: optionalText("value"),
+      };
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async selectedText(windowId: string): Promise<string | undefined> {
+    this.#requireInspector();
+    const result = record(await this.#request("tools/call", {
+      name: "desktop_get_selection", arguments: { windowId }, _meta: { oaosNonce: this.#nonce },
+    }));
+    const data = record(result?.structuredContent);
+    if (!data || (data.text !== undefined && typeof data.text !== "string")) {
+      this.#protocolFailed();
+      throw badProtocol(this.name);
+    }
+    return data.text;
+  }
+
+  #requireInspector(): void {
+    if (this.platform !== "macos" || !MACOS_INSPECTION_TOOLS.every(name => this.#tools.some(tool => tool.name === name))) {
+      throw new DeviceControlRefusal("picker-unavailable", "Build the macOS desktop helper with element picker support, then restart OpenAdminOS.");
+    }
   }
 
   async reviewPending(pending: boolean): Promise<void> {

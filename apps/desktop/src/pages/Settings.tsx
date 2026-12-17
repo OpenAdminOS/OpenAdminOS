@@ -73,6 +73,8 @@ import { UPDATE_UNAVAILABLE_DETAIL, isNightlyVersion } from "../shared/update-ch
 import { GATEWAY_TENANT_NOT_CONNECTED_COPY } from "../shared/gateway-copy";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { isProviderImplemented } from "../shared/providers";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus, type ProviderDisplayStatus } from "../shared/provider-status";
+import { providerInstallGuideUrl } from "../shared/providers";
 import { detectedHostedProviders } from "../shared/provider-detection";
 import {
   OFFICIAL_REGISTRY_SOURCE,
@@ -101,12 +103,14 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
+import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { MachinesSettings } from "./MachinesSettings";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
   Badge,
+  type BadgeTone,
   Button as UiButton,
   KeyValue,
   SegmentedControl,
@@ -183,6 +187,7 @@ export default function Settings() {
   );
   const {
     state,
+    loading,
     setActiveProvider,
     setActiveModel,
     setRegistrySource,
@@ -491,6 +496,7 @@ export default function Settings() {
                 providers={state.providers}
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
+                showLocalModels={!loading}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
@@ -583,11 +589,36 @@ function SettingsPageSection({
   );
 }
 
+export function RunProviderSettings({ onSelection }: {
+  onSelection: (id: ProviderId, model?: string | null) => void;
+}) {
+  const { state, loading, setActiveProvider, setActiveModel, refresh } = useAppState();
+  return (
+    <ProvidersSection
+      policy={state.managedPolicy}
+      providers={state.providers}
+      activeProviderId={state.activeProviderId}
+      activeModelByProviderId={state.activeModelByProviderId}
+      showLocalModels={!loading}
+      onSetActiveProvider={async id => {
+        await setActiveProvider(id);
+        onSelection(id);
+      }}
+      onSetActiveModel={async (id, model) => {
+        await setActiveModel(id, model);
+        onSelection(id, model);
+      }}
+      onProviderConfigSaved={refresh}
+    />
+  );
+}
+
 function ProvidersSection({
   policy,
   providers,
   activeProviderId,
   activeModelByProviderId,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -596,6 +627,7 @@ function ProvidersSection({
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -604,6 +636,7 @@ function ProvidersSection({
   // made active without the user's click.
   const detected = detectedHostedProviders(providers, activeProviderId);
   const detectedIds = new Set(detected.map((provider) => provider.id));
+  const localModelProviders = providers.filter(isLocalModelProvider);
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
@@ -624,6 +657,8 @@ function ProvidersSection({
             provider={provider}
             activeProviderId={activeProviderId}
             activeModel={activeModelByProviderId?.[provider.id]}
+            localModelProviders={localModelProviders}
+            showLocalModels={showLocalModels}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -634,11 +669,29 @@ function ProvidersSection({
   );
 }
 
+const PROVIDER_STATUS_TONES: Record<ProviderDisplayStatus, BadgeTone> = {
+  ready: "success",
+  checking: "info",
+  "not-checked": "neutral",
+  "not-installed": "neutral",
+  "not-running": "neutral",
+  "signed-out": "danger",
+  "check-required": "warning",
+  "no-model": "neutral",
+  "not-configured": "neutral",
+  "could-not-check": "danger",
+  unavailable: "neutral",
+  "access-denied": "danger",
+  "unsupported-version": "danger",
+};
+
 function ProviderRow({
   policy,
   provider,
   activeProviderId,
   activeModel,
+  localModelProviders,
+  showLocalModels,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -647,6 +700,8 @@ function ProviderRow({
   provider: ProviderSummary;
   activeProviderId: ProviderId;
   activeModel: string | undefined;
+  localModelProviders: ProviderSummary[];
+  showLocalModels: boolean;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -669,26 +724,11 @@ function ProviderRow({
     provider.status === "connected" ||
     (provider.status === "available" && !provider.cli)
   );
-  const cliLabel = provider.cli ? ({ ready: "Connected", "check-required": "Test required", "not-installed": "Not installed", "signed-out": "Signed out", "access-denied": "Access denied", "unsupported-version": "Update required", "request-failed": "Request failed" } as const)[provider.cli.state] : undefined;
   // A hosted provider names where its prompts go, like every other surface.
   const modelProvider = providerForModel(provider, effectiveModel);
   const kind = modelProvider.id === "machines" ? machineTrustLabel(modelProvider)
     : modelProvider.isLocal ? "Local" : promptsGoTo(modelProvider);
-  const status = testing
-    ? { label: "Checking", tone: "info" as const }
-    : !implemented
-      ? { label: "Coming soon", tone: "neutral" as const }
-      : provider.status === "connected"
-        ? { label: "Connected", tone: "success" as const }
-        : provider.status === "available"
-          ? provider.cli && provider.cli.state !== "ready"
-            ? { label: cliLabel ?? "Needs attention", tone: "warning" as const }
-            : { label: "Available", tone: "neutral" as const }
-          : provider.status === "error"
-            ? { label: cliLabel ?? "Error", tone: "danger" as const }
-            : provider.installed
-              ? { label: "Installed, not running", tone: "neutral" as const }
-              : { label: provider.id === "machines" ? "No model ready" : "Not installed", tone: "neutral" as const };
+  const status = testing ? "checking" : providerDisplayStatus(provider);
 
   const handleTest = async () => {
     setTesting(true);
@@ -716,7 +756,7 @@ function ProviderRow({
           <div className="text-base font-medium text-[var(--color-text)]">{provider.name}</div>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]" title={provider.isLocal ? undefined : providerDataLocationDetail(provider)}>{kind}</p>
         </div>
-        <Badge tone={status.tone}>{status.label}</Badge>
+        <Badge tone={PROVIDER_STATUS_TONES[status]}>{PROVIDER_STATUS_LABELS[status]}</Badge>
         {providerLocked && isActive ? <SetByItBadge /> : null}
         <label className="inline-flex items-center gap-2 text-sm text-[var(--color-text-soft)]">
           <input
@@ -752,7 +792,7 @@ function ProviderRow({
         <div className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-raised)]/30 px-5 py-4">
           <p className="max-w-[720px] text-sm leading-5 text-[var(--color-text-soft)]">{modelProvider.name === OLLAMA_CLOUD_NAME ? `${promptsGoTo(modelProvider)}.` : provider.description}</p>
           {/* The check's own recovery: how to start an installed runtime, or why the check failed. */}
-          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && (provider.installed || provider.id === "machines")) || provider.status === "error") ? (
+          {implemented && provider.detail && provider.detail !== testResult?.message && ((provider.status === "not-installed" && (provider.installed || provider.id === "machines")) || provider.status === "error" || (provider.status === "connected" && provider.detail.startsWith("Connected via "))) ? (
             <p className="mt-2 max-w-[720px] text-sm leading-5 text-[var(--color-text)]">{provider.detail}</p>
           ) : null}
           {provider.cli && implemented ? (
@@ -827,6 +867,10 @@ function ProviderRow({
             <div className="mt-4"><AzureOpenAIConfigForm onSaved={onRefresh} /></div>
           ) : null}
         </div>
+      ) : null}
+      {showLocalModels && isLocalModelProvider(provider) ? (
+        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+          onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>
   );
@@ -1196,30 +1240,6 @@ function ProviderFact({ label, value }: { label: string; value: string }) {
   );
 }
 
-function providerInstallGuideUrl(providerId: ProviderId): string | undefined {
-  switch (providerId) {
-    case "ollama":
-      return "https://ollama.com/download";
-    case "apple-foundation":
-      return "https://support.apple.com/121115";
-    case "lm-studio":
-      return "https://lmstudio.ai";
-    case "lemonade":
-      return "https://lemonade-server.ai";
-    case "anthropic":
-      return "https://docs.anthropic.com/en/docs/claude-code/overview";
-    case "openai":
-      return "https://github.com/openai/codex";
-    case "copilot":
-      return "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli";
-    case "gemini":
-      return "https://geminicli.com/docs/get-started/authentication/";
-    case "azure-openai":
-      return "https://learn.microsoft.com/en-us/azure/ai-services/openai/";
-    default:
-      return undefined;
-  }
-}
 
 function ChatSettingsSectionV2() {
   const { state } = useAppState();
@@ -4078,7 +4098,7 @@ function PrivacySection({
         />
         <SettingRow
           id="automatic-network-requests"
-          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
+          description="Allows automatic app update checks, agent registry refreshes, documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and registry install counts. Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run."
           control={
             <PrivacySwitch
               name="Automatic network requests"

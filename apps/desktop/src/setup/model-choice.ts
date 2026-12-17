@@ -1,7 +1,7 @@
-import { OLLAMA_CLOUD_NAME, activeModelProvider, machineTrustLabel, providerModelLabel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, activeModelProvider, machineTrustLabel, providerForModel, providerModelLabel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { MODEL_CHOICE_COPY, PROVIDER_TOOL_NAMES, promptsGoTo } from "../copy";
 import type { ModelScanOutcome, ModelScanProbe, ProviderId, ProviderSummary } from "../shared/openAdminOS";
-import { isProviderReady, providerCheckFailed } from "../shared/provider-detection";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 
 /**
  * The one choice of what answers in Chat (mockup 32, section B), shared by
@@ -21,7 +21,8 @@ export type ChoiceAction =
   /** Ollama without a model: set up OpenAdmin 8B. */
   | "get-model"
   /** LM Studio without a loaded model, or Lemonade not running or without a chat model: scan again after fixing it. */
-  | "rescan";
+  | "rescan"
+  | "sign-in";
 
 export interface ChoiceOption {
   providerId: ProviderId;
@@ -29,12 +30,13 @@ export interface ChoiceOption {
   where: "local" | "hosted";
   /** "On this device. ..." for local rows; "Prompts go to ..." for hosted rows. */
   whereLine: string;
-  /** Short state on the right: "Not running", "Signed in", "No model yet". */
+  /** The provider status label shown on the right. */
   state: string;
   action: ChoiceAction;
+  signInCommand?: string;
   /** The model Chat answers with, when known. */
   model?: string;
-  /** The row's check did not finish: it cannot be chosen until a Retry succeeds. */
+  /** The row cannot be chosen in its current state. */
   unavailable?: boolean;
   /** Its endpoint is outside this device and was not contacted: no Retry, the reason points to Settings. */
   notContacted?: true;
@@ -44,6 +46,12 @@ export interface ChoiceOption {
 
 const LOCAL_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation", "machines"];
 const HOSTED_ORDER: readonly ProviderId[] = ["anthropic", "openai", "copilot", "gemini", "azure-openai"];
+const SIGN_IN_COMMANDS: Partial<Record<ProviderId, string>> = {
+  anthropic: "claude auth login",
+  openai: "codex login",
+  copilot: "copilot login",
+  gemini: "gemini",
+};
 const order = (id: ProviderId) => {
   const local = LOCAL_ORDER.indexOf(id);
   if (local >= 0) return local;
@@ -65,6 +73,21 @@ export function toolName(id: ProviderId, fallback: string): string {
   return fallback === OLLAMA_CLOUD_NAME ? fallback : PROVIDER_TOOL_NAMES[id] ?? fallback;
 }
 
+function signedOutOption(providerId: ProviderId, name: string): ChoiceOption {
+  const signInCommand = SIGN_IN_COMMANDS[providerId];
+  return {
+    providerId,
+    name,
+    where: "hosted",
+    whereLine: [promptsGoTo({ id: providerId, name }) + ".", !signInCommand && MODEL_CHOICE_COPY.signInInTerminal(name)].filter(Boolean).join(" "),
+    state: PROVIDER_STATUS_LABELS["signed-out"],
+    action: "sign-in",
+    unavailable: true,
+    ...(signInCommand ? { signInCommand } : {}),
+    ...(providerId === "gemini" ? { noRetry: true as const } : {}),
+  };
+}
+
 /** The scan's found rows as choices. Not-found rows and refused off-device endpoints are not choices. */
 export function optionsFromProbes(
   probes: readonly ModelScanProbe[],
@@ -81,8 +104,8 @@ export function optionsFromProbes(
         providerId: probe.providerId,
         name,
         where: probe.where,
-        whereLine: probe.facts[0] ?? (unavailable ? MODEL_CHOICE_COPY.unavailableLine(name) : MODEL_CHOICE_COPY.couldNotCheckLine(name)),
-        state: unavailable ? MODEL_CHOICE_COPY.unavailable : MODEL_CHOICE_COPY.couldNotCheck,
+        whereLine: [probe.facts[0] ?? (unavailable ? MODEL_CHOICE_COPY.unavailableLine(name) : MODEL_CHOICE_COPY.couldNotCheckLine(name)), probe.where === "hosted" && promptsGoTo({ id: probe.providerId, name }) + "."].filter(Boolean).join(" "),
+        state: probe.summary,
         action: probe.where === "local" ? "start" : "use",
         unavailable: true,
         ...(unavailable ? { noRetry: true as const } : {}),
@@ -95,12 +118,12 @@ export function optionsFromProbes(
         const whereLine = probe.providerId === "machines"
           ? [model ? providerModelLabel(probe, model) : undefined, probe.facts[0]].filter(Boolean).join(" · ")
           : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
-        options.push({ providerId: probe.providerId, name, where: "local", whereLine, state: MODEL_CHOICE_COPY.ready, action: "open", ...(model ? { model } : {}) });
-      } else if (probe.summary === "Installed, not running" && probe.providerId === "lemonade") {
+        options.push({ providerId: probe.providerId, name, where: "local", whereLine, state: probe.summary, action: "open", ...(model ? { model } : {}) });
+      } else if (probe.summary === PROVIDER_STATUS_LABELS["not-running"] && probe.providerId === "lemonade") {
         // The scan names the command for this OS.
-        options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localStartLemonade(probe.facts[0]), state: MODEL_CHOICE_COPY.notRunning, action: "rescan" });
-      } else if (probe.summary === "Installed, not running") {
-        options.push({ providerId: probe.providerId, name, where: "local", whereLine: MODEL_CHOICE_COPY.localStart(probe.providerId), state: MODEL_CHOICE_COPY.notRunning, action: "start" });
+        options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localStartLemonade(probe.facts[0]), state: probe.summary, action: "rescan" });
+      } else if (probe.summary === PROVIDER_STATUS_LABELS["not-running"]) {
+        options.push({ providerId: probe.providerId, name, where: "local", whereLine: MODEL_CHOICE_COPY.localStart(probe.providerId), state: probe.summary, action: "start" });
       } else {
         // Running without a model it can answer with.
         options.push({
@@ -113,10 +136,14 @@ export function optionsFromProbes(
               : probe.providerId === "lemonade"
                 ? MODEL_CHOICE_COPY.localDownloadLemonadeModel
                 : MODEL_CHOICE_COPY.localLoadModel,
-          state: MODEL_CHOICE_COPY.noModel,
+          state: probe.summary,
           action: probe.providerId === "ollama" ? "get-model" : "rescan",
         });
       }
+      continue;
+    }
+    if (probe.summary === PROVIDER_STATUS_LABELS["signed-out"]) {
+      options.push(signedOutOption(probe.providerId, name));
       continue;
     }
     options.push({
@@ -124,7 +151,7 @@ export function optionsFromProbes(
       name,
       where: "hosted",
       whereLine: promptsGoTo({ id: probe.providerId, name }),
-      state: probe.ready ? MODEL_CHOICE_COPY.signedIn : probe.summary === "Installed, not signed in" ? MODEL_CHOICE_COPY.notSignedIn : MODEL_CHOICE_COPY.installed,
+      state: probe.summary,
       action: "use",
     });
   }
@@ -145,7 +172,9 @@ export function optionsFromProviders(
     const provider = activeModelProvider(endpoint, activeModelByProviderId);
     const name = toolName(provider.id, provider.name);
     // The same readiness the send path uses: a runtime without a model it can answer with is not ready.
-    const ready = isProviderReady(provider);
+    const status = providerDisplayStatus(provider);
+    const ready = status === "ready";
+    const label = PROVIDER_STATUS_LABELS[status];
     // An endpoint the scan refused to contact stays not contacted: Retry would contact it.
     if (!ready && provider.notContacted) {
       options.push({
@@ -153,7 +182,7 @@ export function optionsFromProviders(
         name,
         where: "hosted",
         whereLine: provider.detail ?? MODEL_CHOICE_COPY.notCheckedLine(name),
-        state: MODEL_CHOICE_COPY.notChecked,
+        state: label,
         action: "use",
         unavailable: true,
         notContacted: true,
@@ -161,7 +190,7 @@ export function optionsFromProviders(
       continue;
     }
     // A check that failed is could not check with its reason, for every provider, as in the scan.
-    if (!ready && providerCheckFailed(provider)) {
+    if (status === "could-not-check") {
       const reason = provider.detail ?? MODEL_CHOICE_COPY.couldNotCheckLine(name);
       options.push({
         providerId: provider.id,
@@ -169,8 +198,8 @@ export function optionsFromProviders(
         where: provider.isLocal ? "local" : "hosted",
         // Retry reads Gemini's install again; an earlier failed request (the CLI started and
         // lists its model) stays until a Test. A CLI that did not start lists none: Retry fixes that.
-        whereLine: provider.id === "gemini" && provider.models.length > 0 ? `${reason} ${MODEL_CHOICE_COPY.geminiTestHint}` : reason,
-        state: MODEL_CHOICE_COPY.couldNotCheck,
+        whereLine: [reason, provider.id === "gemini" && provider.models.length > 0 && MODEL_CHOICE_COPY.geminiTestHint, !provider.isLocal && promptsGoTo({ id: provider.id, name }) + "."].filter(Boolean).join(" "),
+        state: label,
         action: provider.isLocal ? "start" : "use",
         unavailable: true,
       });
@@ -179,23 +208,27 @@ export function optionsFromProviders(
     if (provider.isLocal) {
       if (ready) {
         const model = resolveProviderDefaultModel(provider, activeModelByProviderId).model;
-        const whereLine = provider.id === "machines" ? machineTrustLabel(provider) : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
-        options.push({ providerId: provider.id, name, where: "local", whereLine, state: MODEL_CHOICE_COPY.ready, action: "open", ...(model ? { model } : {}) });
+        const whereLine = provider.id === "machines" ? machineTrustLabel(providerForModel(provider, model)) : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
+        options.push({ providerId: provider.id, name, where: "local", whereLine, state: label, action: "open", ...(model ? { model } : {}) });
       } else if (provider.status === "connected" && provider.id === "lm-studio") {
         // Running without a loaded model: the scan's recovery.
-        options.push({ providerId: "lm-studio", name, where: "local", whereLine: MODEL_CHOICE_COPY.localLoadModel, state: MODEL_CHOICE_COPY.noModel, action: "rescan" });
+        options.push({ providerId: "lm-studio", name, where: "local", whereLine: MODEL_CHOICE_COPY.localLoadModel, state: label, action: "rescan" });
       } else if (provider.status === "connected" && provider.id === "lemonade") {
-        options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localDownloadLemonadeModel, state: MODEL_CHOICE_COPY.noModel, action: "rescan" });
+        options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localDownloadLemonadeModel, state: label, action: "rescan" });
       } else if (provider.installed && provider.id === "lemonade") {
         // The provider check names the command for this OS.
-        options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localStartLemonade(provider.detail), state: MODEL_CHOICE_COPY.notRunning, action: "rescan" });
+        options.push({ providerId: "lemonade", name, where: "local", whereLine: MODEL_CHOICE_COPY.localStartLemonade(provider.detail), state: label, action: "rescan" });
       } else if (provider.status === "connected" && provider.id === "ollama") {
-        options.push({ providerId: "ollama", name, where: "local", whereLine: MODEL_CHOICE_COPY.localGetModel, state: MODEL_CHOICE_COPY.noModel, action: "get-model" });
+        options.push({ providerId: "ollama", name, where: "local", whereLine: MODEL_CHOICE_COPY.localGetModel, state: label, action: "get-model" });
       } else if (provider.installed && (provider.id === "ollama" || provider.id === "lm-studio")) {
-        options.push({ providerId: provider.id, name, where: "local", whereLine: MODEL_CHOICE_COPY.localStart(provider.id), state: MODEL_CHOICE_COPY.notRunning, action: "start" });
+        options.push({ providerId: provider.id, name, where: "local", whereLine: MODEL_CHOICE_COPY.localStart(provider.id), state: label, action: "start" });
       } else if (provider.id === "ollama") {
-        options.push({ providerId: "ollama", name, where: "local", whereLine: MODEL_CHOICE_COPY.localGetModel, state: provider.status === "error" ? MODEL_CHOICE_COPY.noModel : MODEL_CHOICE_COPY.notInstalled, action: "get-model" });
+        options.push({ providerId: "ollama", name, where: "local", whereLine: MODEL_CHOICE_COPY.localGetModel, state: label, action: "get-model" });
       }
+      continue;
+    }
+    if (status === "signed-out") {
+      options.push(signedOutOption(provider.id, name));
       continue;
     }
     const signedIn = provider.status === "connected" || provider.cli?.state === "ready";
@@ -207,8 +240,8 @@ export function optionsFromProviders(
         providerId: provider.id,
         name,
         where: "hosted",
-        whereLine: provider.detail ?? MODEL_CHOICE_COPY.unavailableLine(name),
-        state: MODEL_CHOICE_COPY.unavailable,
+        whereLine: `${provider.detail ?? MODEL_CHOICE_COPY.unavailableLine(name)} ${promptsGoTo({ id: provider.id, name })}.`,
+        state: label,
         action: "use",
         unavailable: true,
         noRetry: true,
@@ -220,7 +253,7 @@ export function optionsFromProviders(
       name,
       where: "hosted",
       whereLine: promptsGoTo({ id: provider.id, name }),
-      state: provider.id === "azure-openai" ? MODEL_CHOICE_COPY.configured : MODEL_CHOICE_COPY.signedIn,
+      state: label,
       action: "use",
     });
   }
@@ -242,7 +275,7 @@ export function preselect(options: readonly ChoiceOption[]): ProviderId | null {
 
 /** The primary button's label follows the chosen row. */
 export function actionLabel(option: ChoiceOption | undefined, activeProviderId?: ProviderId, place: "scan" | "chat" = "scan"): string {
-  if (!option) return MODEL_CHOICE_COPY.chooseModel;
+  if (!option || option.action === "sign-in") return MODEL_CHOICE_COPY.chooseModel;
   switch (option.action) {
     case "open":
       return option.providerId === activeProviderId && place === "scan" ? MODEL_CHOICE_COPY.openChat : MODEL_CHOICE_COPY.use(modelDisplayName(option.model) ?? option.name);

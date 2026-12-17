@@ -61,6 +61,10 @@ describe("provider billing copy", () => {
       expect(scheduleBillingMessage({ ...provider, id, isLocal: true })).toBe("Runs on this device. No API charges.");
     }
   });
+  it("names the paired machine and keeps the local billing treatment", () => {
+    expect(scheduleBillingMessage({ ...provider, id: "machines", isLocal: true, remoteMachines: ["Studio PC"] }))
+      .toBe("Prompts leave this device for Studio PC over an encrypted link. No API charges.");
+  });
   it("distinguishes CLI subscriptions, per-token billing, and external local-server endpoints", () => {
     for (const id of ["openai", "anthropic", "copilot", "gemini"] as const) {
       expect(scheduleBillingMessage({ ...provider, id })).toContain("subscription limits");

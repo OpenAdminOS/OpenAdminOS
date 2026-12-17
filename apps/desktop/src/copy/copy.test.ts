@@ -11,12 +11,21 @@ import {
   HOSTED_CONFIRM_COPY,
   LOCAL_RESET_COPY,
   PROVIDER_COMPANIES,
+  pairedInferenceCopy,
   promptsGoTo,
   sendsThroughTool,
   providerDataLocation,
   providerDataLocationDetail,
   searchSettings,
 } from "./index.js";
+
+it("names paired inference destinations and describes what travels over the link", () => {
+  const provider = { id: "machines" as const, name: "Your machines", isLocal: true, remoteMachines: ["Studio PC"] };
+  expect(deriveTrustCopy({ provider }).boundary).toBe("Prompts leave this device for Studio PC over an encrypted link.");
+  expect(pairedInferenceCopy({ remoteMachines: ["Studio PC", "Workshop"], machinePoolSelected: true }))
+    .toBe("This device and Studio PC, Workshop process the prompt. Derived activations travel to those paired machines over an encrypted link.");
+  expect(pairedInferenceCopy()).toBe("Inference uses your paired machines over an encrypted link.");
+});
 
 function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -42,7 +51,11 @@ describe("v0.4 copy catalog", () => {
 
   it("recommends a daily reader and separates consent from scoped coverage", () => {
     expect(SETUP_COPY.dailyRole).toContain("Global Reader");
-    expect(SETUP_COPY.consentRole).toMatch(/Global Administrator.*only needed once/);
+    expect(SETUP_COPY.consentRole).toMatch(/at least the Cloud Application Administrator role.*once/);
+    expect(SETUP_COPY.openAdminOSAppPoints("fixture")).toContain(
+      "An admin with at least the Cloud Application Administrator role approves once for the tenant.",
+    );
+    expect(SETUP_COPY.readOnlyNote).toMatch(/when a run starts/);
     expect(SETUP_COPY.scopedRoles).toMatch(/Security Reader.*Conditional Access Administrator.*Intune Administrator/);
     expect(SETUP_COPY.scopedRoles).toContain("reduced coverage");
     expect(SETUP_COPY.dailyRole + SETUP_COPY.consentRole + SETUP_COPY.scopedRoles).not.toContain("\u2014");

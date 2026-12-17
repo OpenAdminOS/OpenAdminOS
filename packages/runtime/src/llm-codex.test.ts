@@ -82,39 +82,83 @@ describe("codex child environment", () => {
 });
 
 describe("Codex sign-in detection", () => {
-  for (const loggedIn of [true, false]) {
-    it(loggedIn ? "accepts a CLI login without auth.json" : "rejects a stale auth.json when the CLI is signed out", async () => {
+  for (const [label, status, exitCode, config] of [
+    ["accepts a CLI ChatGPT login without auth.json", "Logged in using ChatGPT", 0, ""],
+    ["accepts a CLI API-key login without auth.json", "API key configured - sk-***", 0, ""],
+    ["rejects a stale auth.json when the CLI is signed out", "Not logged in", 1, ""],
+    ["checks login for a provider requiring OpenAI auth", "Not logged in", 1,
+      'model_provider = "custom"\n[model_providers.custom]\nrequires_openai_auth = true\n'],
+  ] as const) {
+    it(label, async () => {
       const root = await mkdtemp(join(tmpdir(), "codex-auth-probe-"));
       try {
-        const script = `#!/usr/bin/env node
+        const binaryPath = await writeFakeCodex(root, `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('codex-cli 0.100.0'); }
 else if (process.argv.slice(2).join(' ') === 'login status') {
-  if (!${loggedIn}) { console.error('Not logged in'); process.exitCode = 1; }
+  console.error(${JSON.stringify(status)});
+  process.exitCode = ${exitCode};
 }
 else { process.exit(99); }
-`;
-        let binaryPath = join(root, "codex");
-        if (process.platform === "win32") {
-          binaryPath += ".cmd";
-          const folder = join(root, "node_modules/@openai/codex/bin");
-          await mkdir(folder, { recursive: true });
-          await writeFile(join(folder, "codex.js"), script);
-          await writeFile(binaryPath, "@exit /b 99\r\n");
-        } else {
-          await writeFile(binaryPath, script);
-          await chmod(binaryPath, 0o755);
-        }
-        if (!loggedIn) await writeFile(join(root, "auth.json"), "{}");
+`);
+        await writeFile(join(root, "config.toml"), config);
+        if (exitCode) await writeFile(join(root, "auth.json"), "{}");
         const probe = await probeCodexLlm({ binaryPath, homePath: root });
         assert.equal(probe.installed, true);
-        assert.equal(probe.ready, loggedIn);
-        if (!loggedIn) {
+        assert.equal(probe.ready, exitCode === 0);
+        if (exitCode) {
           assert.equal(probe.failure, "signed-out");
-          assert.match(probe.detail ?? "", /Run `codex login` in a terminal, then test the provider again in Settings/);
+          assert.equal(probe.detail, "Codex CLI is signed out or its login is no longer valid. Run `codex login` in a terminal, then test the provider again in Settings. Not logged in");
         }
       } finally { await rm(root, { recursive: true, force: true }); }
     });
   }
+
+  it("uses a profile's CLIProxyAPI provider without exposing its credentials in argv or status", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "codex-custom-provider-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const token = "test-bearer";
+    const originalKey = process.env.TEST_CODEX_PROVIDER_KEY;
+    process.env.TEST_CODEX_PROVIDER_KEY = "test-provider-key";
+    t.after(() => {
+      if (originalKey === undefined) delete process.env.TEST_CODEX_PROVIDER_KEY;
+      else process.env.TEST_CODEX_PROVIDER_KEY = originalKey;
+    });
+    const providerTable = `[model_providers.proxy]\nname = "CLIProxyAPI"\nwire_api = "responses"\nrequires_openai_auth = false\nexperimental_bearer_token = "${token}"\nenv_key = "TEST_CODEX_PROVIDER_KEY"\n`;
+    await writeFile(join(root, "config.toml"),
+      `profile = "work"\nmodel_provider = "openai"\n[profiles.work]\nmodel_provider = "proxy"\n${providerTable}[mcp_servers.private]\ncommand = "must-not-run"\n`);
+    const binaryPath = await writeFakeCodex(root, `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("codex-cli 0.100.0"); }
+else if (args[0] === "login") { console.error("Not logged in"); process.exitCode = 1; }
+else if (args[0] === "exec") {
+  const home = process.env.CODEX_HOME;
+  const file = path.join(home, "config.toml");
+  const text = JSON.stringify({ args, home, config: fs.readFileSync(file, "utf8"),
+    hasEnvKey: process.env.TEST_CODEX_PROVIDER_KEY === "test-provider-key",
+    homeMode: fs.statSync(home).mode & 0o777, configMode: fs.statSync(file).mode & 0o777 });
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
+} else { process.exit(99); }
+`);
+    const probe = await probeCodexLlm({ binaryPath, homePath: root });
+    assert.equal(probe.ready, true);
+    assert.equal(probe.detail, "Connected via CLIProxyAPI");
+
+    const llm = createCodexLlm({ binaryPath, homePath: root });
+    const { text } = await llm.complete({ prompt: "Reply with ok." });
+    const result = JSON.parse(text);
+    assert.equal(result.config, `model_provider = "proxy"\n${providerTable}`);
+    assert.ok(!result.args.includes("--ignore-user-config"));
+    assert.ok(!result.args.join(" ").includes(token));
+    assert.ok(!result.args.join(" ").includes("test-provider-key"));
+    assert.equal(result.hasEnvKey, true);
+    if (process.platform !== "win32") {
+      assert.equal(result.homeMode, 0o700);
+      assert.equal(result.configMode, 0o600);
+    }
+    await assert.rejects(stat(result.home), { code: "ENOENT" });
+  });
 });
 
 
