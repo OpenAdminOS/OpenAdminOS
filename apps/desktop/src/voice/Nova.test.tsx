@@ -13,16 +13,16 @@ async function openNovaForTest() {
 }
 
 it.each(["openai", "local"] as const)("discloses paired reasoning in %s voice mode", async mode => {
+  const { effective } = await makeMockBridge().novaProfile({ action: "get" });
   const state = createMockAppState({
     activeProviderId: "machines",
+    novaProfile: { ...effective, voiceMode: mode },
     providers: [{
       id: "machines", name: "Your machines", description: "", models: ["routed/model"],
       status: "connected", isLocal: true, remoteMachines: ["Studio PC"],
     }],
   });
   const bridge = makeMockBridge({ nova: vi.fn(async () => ({ hasKey: true })) }, state);
-  const profile = await bridge.novaProfile!({ action: "read" });
-  vi.mocked(bridge.novaProfile!).mockResolvedValue({ ...profile, effective: { ...profile.effective, voiceMode: mode } });
   renderRoute(<Nova />, { bridge, route: "/cache", path: "/cache" });
   act(openNovaPanel);
   const voice = mode === "local" ? "Local" : "Hosted";
