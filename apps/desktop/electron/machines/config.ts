@@ -18,6 +18,7 @@ function time(value: unknown): value is string {
 }
 
 type SavedPeer = MachinesConfig["peers"][number];
+type RevokedPeer = MachinesConfig["revoked"][number];
 
 function validSavedHost(host: string): boolean {
   const separator = host.indexOf("%");
@@ -54,14 +55,18 @@ function record(item: unknown): SavedPeer | undefined {
   };
 }
 
-function records(value: unknown, kind: "paired" | "revoked"): SavedPeer[] {
+function records(value: unknown, kind: "paired" | "revoked"): RevokedPeer[] {
   if (!Array.isArray(value)) {
     if (value !== undefined) console.warn(`[machines] The saved ${kind} machine list is invalid. Pair any missing machines again in Machine Settings.`);
     return [];
   }
   return Array.from(value).flatMap((item: unknown, index) => {
     const peer = record(item);
-    if (peer) return [peer];
+    if (peer) {
+      const revokedAt = kind === "revoked" ? (item as Partial<RevokedPeer>).revokedAt : undefined;
+      if (revokedAt === undefined) return [peer];
+      if (Number.isSafeInteger(revokedAt) && revokedAt >= 0) return [{ ...peer, revokedAt }];
+    }
     console.warn(`[machines] Skipped invalid ${kind} machine record ${index + 1}. Pair any missing machines again in Machine Settings.`);
     return [];
   });
