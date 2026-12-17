@@ -141,7 +141,7 @@ describe("Office", () => {
     );
     await user.click(dialog.getByText("Assessment and schedule options"));
     expect(
-      dialog.getByLabelText("Metric field in workflow result"),
+      dialog.getByLabelText("Metric field in agent result"),
     ).toHaveValue("counts.noncompliant");
     await user.click(dialog.getByRole("button", { name: "Back" }));
     await user.click(dialog.getByRole("button", { name: "Back" }));
@@ -195,6 +195,7 @@ describe("Office", () => {
     await user.clear(draft.getByLabelText("Name"));
     await user.type(draft.getByLabelText("Name"), "Research draft");
     await user.click(draft.getByRole("button", { name: "Continue" }));
+    expect(draft.getByText("Browse available agents")).toBeInTheDocument();
     await user.click(
       draft.getByRole("button", {
         name: "Review and install Team evidence review",
@@ -203,12 +204,20 @@ describe("Office", () => {
     const review = within(
       screen.getByRole("dialog", { name: "Install Team evidence review" }),
     );
+    expect(
+      review.getByText(
+        "Install this agent locally. Your teammate draft stays open.",
+      ),
+    ).toBeInTheDocument();
     expect(install).not.toHaveBeenCalled();
     await user.click(review.getByRole("button", { name: "Confirm install" }));
     expect(await review.findByRole("alert")).toHaveTextContent(
       "Registry manifest hash could not be verified",
     );
     await user.click(review.getByRole("button", { name: "Confirm install" }));
+    expect(await review.findByRole("status")).toHaveTextContent(
+      "Agent installed. Return to your teammate to finish its assignment.",
+    );
     await user.click(
       await review.findByRole("button", { name: "Return to teammate" }),
     );

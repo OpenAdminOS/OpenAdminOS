@@ -1,3 +1,4 @@
+import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
@@ -103,6 +104,8 @@ import {
   listAllRegistryAgentsWithIssues,
   listRegisteredConnectors,
   loadAgentManifestPreview,
+  loadAgentModule,
+  lookupDirectory,
   noSecrets,
   noopLlm,
   parseAgentTemplate,
@@ -227,6 +230,13 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   deriveTrustState,
+  agentServiceIds,
+  missingServicesForAgent,
+  agentSettingError,
+  DIRECTORY_PICKER_SCOPES,
+  type AgentSettingsPrecheck,
+  type AgentSettingsSuggestions,
+  type DirectoryLookup,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
@@ -270,6 +280,7 @@ import {
   type AgentTeamsDelivery,
   type AgentWhatsAppWebDelivery,
   type AppState,
+  type FirstRunCheckpoint,
   isManagedSettingLocked,
   managedLockedModel,
   managedNovaMemoryOff,
@@ -470,7 +481,22 @@ import { filterClosedTenantChanges, sanitizeTenantRemovals, tenantCleanupPending
 export { __agentDraftTestUtils } from "./agent-draft-helpers.js";
 
 
+function parseFirstRunCheckpoint(value: unknown): FirstRunCheckpoint | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { step, organizationId, agentId, runId } = value as Record<string, unknown>;
+  if (step === "model" || step === "microsoft") return { step };
+  if (typeof organizationId !== "string" || organizationId.length > 128 || !organizationId.trim()) return undefined;
+  if (step === "agent" && agentId === undefined) return { step, organizationId };
+  if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(agentId)) return undefined;
+  if (step === "agent" || step === "review") return { step, organizationId, agentId };
+  if (step === "result" && typeof runId === "string" && runId.length > 0 && runId.length <= 128) {
+    return { step, organizationId, agentId, runId };
+  }
+  return undefined;
+}
+
 interface PersistedState {
+  localModelSpeeds?: Partial<Record<LocalModelRuntime, Record<string, LocalModelSpeedMeasurement>>>;
   redaction?: RedactionPreferences;
   activeProviderId: ProviderId;
   /**
@@ -489,6 +515,7 @@ interface PersistedState {
   firstRunScan?: "pending";
   /** The first launch went to provider setup before Connect Microsoft 365; it shows later, once. */
   firstRunMicrosoftStep?: "pending";
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** The one-time removal of pilot mode's sample tenant happened; a one-line notice says so once. */
   sampleDataRemovedNotice?: true;
   /**
@@ -4806,6 +4833,7 @@ export class AppStateStore {
     }
     if (persisted.firstRunScan === "pending") state.firstRunScanPending = true;
     if (persisted.firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStepPending = true;
+    if (persisted.firstRunCheckpoint) state.firstRunCheckpoint = persisted.firstRunCheckpoint;
     if (persisted.sampleDataRemovedNotice === true) state.sampleDataRemoved = true;
     const autoSelection = persisted.providerAutoSelection;
     if (
@@ -4884,6 +4912,7 @@ export class AppStateStore {
       return {
         ...preview,
         isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+        settingsPrecheck: await this.hasSettingsPrecheck(registryAgent, preview),
       };
     }
     // Fall back to an installed agent for the rare case where it's no
@@ -4898,7 +4927,14 @@ export class AppStateStore {
     return {
       ...preview,
       isUserAuthored: this.isUserAuthoredRegistryPath(preview.registryPath),
+      settingsPrecheck: await this.hasSettingsPrecheck(installed, preview),
     };
+  }
+
+  private async hasSettingsPrecheck(agent: AgentSummary | RegistryAgentSummary, preview: AgentManifestPreview) {
+    if (preview.manifest.execution?.kind !== "script" || preview.manifest.descriptor.mode !== "write") return false;
+    const module = await loadAgentModule(agent).catch(() => undefined);
+    return module?.mode === "write" && !!module.precheckSettings;
   }
 
   async listAgents(): Promise<AgentSummary[]> {
@@ -5418,6 +5454,25 @@ export class AppStateStore {
       await this.write(rest);
     });
     this.emitStateChanged("first-run-microsoft-step-completed");
+    return this.getAppState();
+  }
+
+  async saveFirstRunCheckpoint(value: unknown): Promise<AppState> {
+    const checkpoint = parseFirstRunCheckpoint(value);
+    if (value !== null && !checkpoint) throw new Error("The first run checkpoint is invalid.");
+    await this.serialize(async () => {
+      const current = await this.read();
+      const next = { ...current };
+      delete next.firstRunCheckpoint;
+      if (checkpoint) {
+        next.firstRunCheckpoint = checkpoint;
+        if (next.firstRunScan === "pending") this.scanResultsServed = true;
+        delete next.firstRunScan;
+        delete next.firstRunMicrosoftStep;
+      }
+      await this.write(next);
+    });
+    this.emitStateChanged("first-run-checkpoint-changed");
     return this.getAppState();
   }
 
@@ -6872,6 +6927,128 @@ export class AppStateStore {
     this.connectorConfigCache.set(WHATSAPP_WEB_CONNECTOR_ID, defaultConfig);
   }
 
+  private async activeSettingsTenant(tenantId: string | null) {
+    const persisted = await this.read();
+    const tenant = tenantId && persisted.activeTenantId === tenantId
+      ? persisted.tenants.find(record => record.id === tenantId) : undefined;
+    if (!tenant) throw new Error("Connect or select an organization in Connections, then try again.");
+    return tenant;
+  }
+
+  private async settingsReadGraph(tenant: TenantRecord, allowedScopes: string[]): Promise<RunGraphApi> {
+    const { createGraph } = await this.buildGraph(tenant.id, allowedScopes);
+    const graph = createGraph(() => {});
+    return {
+      ...graph,
+      listManagedDevices: async () => { throw new Error("Use a declared read for settings checks."); },
+      retireManagedDevice: async () => { throw new Error("Settings checks cannot change devices."); },
+      request: async input => {
+        await this.activeSettingsTenant(tenant.id);
+        const scopes = input.optionalScopes ?? allowedScopes;
+        if (input.method !== "GET" || !scopes.length || scopes.some(scope => !allowedScopes.includes(scope))) {
+          throw new Error("This read is outside the agent's settings permissions.");
+        }
+        const value = await graph.request({ ...input, optionalScopes: scopes });
+        await this.activeSettingsTenant(tenant.id);
+        return value;
+      },
+    };
+  }
+
+  private async installedSettingsAgent(slug: string) {
+    const agent = (await this.read()).installedAgents.find(entry => entry.slug === slug);
+    if (!agent) throw new Error("Install the agent before configuring its settings.");
+    return agent;
+  }
+
+  private async directorySetting(slug: string, field: string) {
+    const agent = await this.installedSettingsAgent(slug);
+    const preview = loadAgentManifestPreview(agent);
+    const kind = preview?.manifest.definition.settings?.find(setting => setting.id === field)?.picker;
+    const scope = kind && DIRECTORY_PICKER_SCOPES[kind];
+    if (!kind || !scope || !agent.scopes.includes(scope)) {
+      throw new Error("This agent does not declare directory read access for this setting.");
+    }
+    return { kind, scope };
+  }
+
+  async searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup> {
+    if (!tenantId) return { status: "no-tenant", message: "Connect an organization to search the directory, or paste an ID." };
+    try {
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const { kind, scope } = await this.directorySetting(slug, field);
+      if (!grantedScopeSet(tenant).has(scope)) {
+        return { status: "consent", message: "Grant read access to search the directory, or paste an ID." };
+      }
+      const graph = await this.settingsReadGraph(tenant, [scope]);
+      return { status: "ok", items: await lookupDirectory(graph, kind, query, ids) };
+    } catch (error) {
+      if (/\b403\b/.test(agentSettingError(error).message)) {
+        return { status: "consent", message: "Directory access was refused. Grant read access or ask your administrator to review your permissions." };
+      }
+      return { status: "error", message: "The directory search did not finish. Retry, check the sign-in in Connections, or paste an ID." };
+    }
+  }
+
+  async grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState> {
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const { scope } = await this.directorySetting(slug, field);
+    if (tenant.appRegistration?.kind === "custom") {
+      throw new Error(`Add ${scope} to your app registration, then choose Check again in Connections.`);
+    }
+    return this.runTenantCheck(tenant, "access", async operation => {
+      try {
+        const result = await this.tenantCheckSignIn(operation, tenant, toResourceScopes([scope]));
+        assertSignedInAccount(result, connectedAccountOf(tenant));
+        const grants = grantsFromTokenScopes(result.scopes);
+        await this.saveCheckGrants(operation, entry => mergeGrantedScopes(entry, grants));
+        operation.grants = "added";
+        return this.getAppState();
+      } catch (error) {
+        throw await this.signInFailure(error, tenant.appRegistration);
+      }
+    });
+  }
+
+  async precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null> {
+    try {
+      const agent = await this.installedSettingsAgent(slug);
+      const module = await loadAgentModule(agent);
+      if (module.mode !== "write" || !module.precheckSettings) return null;
+      const tenant = await this.activeSettingsTenant(tenantId);
+      const services = missingServicesForAgent(tenant, agentServiceIds(agent));
+      if (services.length) {
+        return { ok: false, error: { message: `Connect ${services.map(service => service.title).join(" and ")} in Connections, then retry.` } };
+      }
+      const readScopes = this.settingsReadScopes(agent);
+      const missing = readScopes.filter(scope => !grantedScopeSet(tenant).has(scope));
+      if (missing.length) {
+        return { ok: false, error: { message: `Grant these read permissions in Connections, then retry: ${missing.join(", ")}.` } };
+      }
+      return module.precheckSettings(await this.settingsReadGraph(tenant, readScopes), settings ?? agent.settings ?? {});
+    } catch (error) {
+      return { ok: false, error: agentSettingError(error) };
+    }
+  }
+
+  async suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions> {
+    const agent = await this.installedSettingsAgent(slug);
+    const module = await loadAgentModule(agent);
+    if (module.mode !== "write" || !module.suggestSettings) return {};
+    const tenant = await this.activeSettingsTenant(tenantId);
+    const scopes = this.settingsReadScopes(agent);
+    if (missingServicesForAgent(tenant, agentServiceIds(agent)).length ||
+        scopes.some(scope => !grantedScopeSet(tenant).has(scope))) return {};
+    const auditor = (await this.read()).installedAgents.find(entry => entry.slug === "intune-rbac-auditor");
+    return module.suggestSettings(await this.settingsReadGraph(tenant, scopes), settings, auditor?.settings ?? {});
+  }
+
+  private settingsReadScopes(agent: AgentSummary) {
+    const skills = loadAgentManifestPreview(agent)?.manifest.skills ?? [];
+    return [...new Set(skills.flatMap(skill => skill.format === "graph" && skill.settings.method === "GET"
+      ? (skill.settings.scopes ?? []).filter(scope => !/write|privilegedoperations/i.test(scope)) : []))];
+  }
+
   /**
    * Persist per-install overrides for an agent's `definition.settings[]`.
    * The manifest is the source of truth for the legal key set and type
@@ -7901,6 +8078,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ...compatibleAgent,
         updateAvailable: {
           version: candidate.version,
+          changes: candidate.changes,
           manifestUrl: candidate.manifestUrl,
           manifestSha256: candidate.manifestSha256,
           minAppVersion: candidate.minAppVersion,
@@ -8438,7 +8616,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (!kept && (!input.tenantId || !keptInChat)) throw new Error(NOVA_VOICE_CONSENT_NOT_KEPT);
   }
 
-  recordNovaScreenShare(consent: boolean, details: { destination: string; width: number; height: number; engine: string; textLength: number }): void {
+  recordNovaScreenShare(consent: boolean, details: ReturnType<typeof import("./nova-screen-question.js").screenAudit>): void {
     const timestamp = this.clock().toISOString();
     this.appendAuditEvents([
       ...(consent ? [{
@@ -8559,6 +8737,32 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       forget: async (id) => changed(this.novaMemory.forget(id)),
       discardProposed: async (id) => changed(this.novaMemory.discardProposed(id)),
     };
+  }
+
+  async localModelManagementEndpoint(runtime: LocalModelRuntime = "ollama"): Promise<string | undefined> {
+    this.requireProviderAllowed(runtime);
+    return (await this.providerTarget(runtime)).endpoint;
+  }
+
+  async getLocalModelSpeeds(runtime: LocalModelRuntime): Promise<Record<string, LocalModelSpeedMeasurement>> {
+    return (await this.read()).localModelSpeeds?.[runtime] ?? {};
+  }
+
+  async saveLocalModelSpeed(runtime: LocalModelRuntime, name: string, speed: LocalModelSpeedMeasurement): Promise<void> {
+    await this.serialize(async () => {
+      const state = await this.read();
+      const key = (runtime === "ollama" ? ollamaSpeedKey : lmStudioSpeedKey)(name, speed.digest);
+      const existing = Object.entries(state.localModelSpeeds?.[runtime] ?? {}).filter(([entry]) => entry !== key).slice(-127);
+      const speeds = Object.fromEntries([...existing, [key, speed]]);
+      await this.write({ ...state, localModelSpeeds: { ...state.localModelSpeeds, [runtime]: speeds } });
+    });
+  }
+
+  async recheckLocalModelProvider(runtime: LocalModelRuntime): Promise<void> {
+    const entry = providerCatalog.find((provider) => provider.id === runtime);
+    if (!entry) return;
+    const summary = await this.checkProviderEntry(entry, undefined, undefined, { localOnly: true });
+    if (this.scanResultsServed) this.modelScanProviders.set(runtime, summary);
   }
 
   /** An opaque fingerprint of where a provider is reached now, for a model fit review to compare later. */
@@ -10863,6 +11067,16 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           // Ignore invalid legacy state. New writes validate before persistence.
         }
       }
+      for (const runtime of ["ollama", "lm-studio"] as const) {
+        const rawSpeeds = parsed.localModelSpeeds?.[runtime];
+        if (!rawSpeeds || typeof rawSpeeds !== "object" || Array.isArray(rawSpeeds)) continue;
+        const speeds = Object.entries(rawSpeeds).slice(-128).filter(([key, speed]) =>
+          key.length > 0 && key.length <= 512 && typeof speed?.digest === "string"
+          && speed.digest.length > 0 && speed.digest.length <= 128
+          && Number.isFinite(speed.decodeTps) && speed.decodeTps > 0
+          && (runtime === "lm-studio" || (typeof speed.prefillTps === "number" && Number.isFinite(speed.prefillTps) && speed.prefillTps > 0)));
+        state.localModelSpeeds = { ...state.localModelSpeeds, [runtime]: Object.fromEntries(speeds) };
+      }
       const rawActiveModels = (parsed as { activeModelByProviderId?: unknown })
         .activeModelByProviderId;
       if (rawActiveModels && typeof rawActiveModels === "object" && !Array.isArray(rawActiveModels)) {
@@ -10903,6 +11117,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (mcpServers) state.mcpServers = mcpServers;
       if ((parsed as { firstRunScan?: unknown }).firstRunScan === "pending") state.firstRunScan = "pending";
       if ((parsed as { firstRunMicrosoftStep?: unknown }).firstRunMicrosoftStep === "pending") state.firstRunMicrosoftStep = "pending";
+      const checkpoint = parseFirstRunCheckpoint(parsed.firstRunCheckpoint);
+      if (checkpoint) state.firstRunCheckpoint = checkpoint;
       if ((parsed as { sampleDataRemovedNotice?: unknown }).sampleDataRemovedNotice === true) state.sampleDataRemovedNotice = true;
       const rawConnectors = (parsed as { connectors?: unknown }).connectors;
       if (
@@ -11384,6 +11600,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       organizations: reconciled.organizations,
       installedAgents: reconciled.installedAgents,
     };
+    const checkpoint = state.firstRunCheckpoint;
+    if (checkpoint && "organizationId" in checkpoint) {
+      const organization = reconciled.organizations.find(entry => entry.id === checkpoint.organizationId);
+      if (!organization || (checkpoint.step === "result" && state.runs.some(run =>
+        run.id === checkpoint.runId && run.agentSlug === checkpoint.agentId &&
+        run.tenantId === organization.connections.microsoft365?.tenantId && run.status === "completed",
+      ))) delete state.firstRunCheckpoint;
+    }
     if (reconciled.notice) state.organizationMigration = reconciled.notice;
     else delete state.organizationMigration;
     // What the last state showed is recorded before a write, such as a

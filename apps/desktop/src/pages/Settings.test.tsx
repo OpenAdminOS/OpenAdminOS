@@ -43,6 +43,48 @@ describe("Settings provider section", () => {
     expect(view.queryByRole("button", { name: "Install guide" })).toBeNull();
   });
 
+  it.each([
+    {
+      name: "an off-device endpoint",
+      overrides: { checkFailed: true, notContacted: true as const },
+      label: "Not checked",
+      toneClass: "text-[var(--color-text-soft)]",
+    },
+    {
+      name: "an embedding-only runtime",
+      overrides: {},
+      label: "No model yet",
+      toneClass: "text-[var(--color-text-soft)]",
+    },
+    {
+      name: "a failed provider check",
+      overrides: { checkFailed: true },
+      label: "Could not check",
+      toneClass: "text-[var(--color-danger)]",
+    },
+  ])("uses the display status badge tone for $name", async ({ overrides, label, toneClass }) => {
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers",
+      bridge: makeMockBridge({}, createMockAppState({
+        providers: [{ ...provider("ollama"), status: "error", models: [], ...overrides }],
+      })),
+    });
+    const heading = await screen.findByRole("heading", { name: "Providers" });
+    const view = within(heading.closest("section") as HTMLElement);
+    expect(view.getByText(label)).toHaveClass(toneClass);
+  });
+
+  it("shows the same installed and signed-out status as the first-run scan", async () => {
+    const signedOut = { ...provider("openai"), status: "error" as const, cli: { state: "signed-out" as const }, models: [] };
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers",
+      bridge: makeMockBridge({}, createMockAppState({ providers: [signedOut] })),
+    });
+    expect(await screen.findByText("Installed, not signed in")).toBeVisible();
+  });
+
   it("names how to start a stopped Lemonade in its details, and no detail for a connected provider", async () => {
     const user = userEvent.setup();
     const hint = "Start it with sudo launchctl kickstart -k system/ai.lemonadeserver.server, then scan again.";
@@ -74,7 +116,8 @@ describe("Settings provider section", () => {
       bridge: makeMockBridge({}, createMockAppState({ providers: [ollama] })),
     });
     expect(await screen.findByText(capabilityWarning)).toBeVisible();
-    expect(screen.getByText("Connected")).toBeInTheDocument();
+    const row = screen.getByRole("radio", { name: "Set Ollama active" }).closest("label")!.parentElement!;
+    expect(within(row).getByText("Ready")).toBeInTheDocument();
   });
 
   it("stores the Chat answer font as a device-local General preference", async () => {
@@ -189,6 +232,18 @@ describe("Settings provider section", () => {
     await waitFor(() => expect(bridge.setActiveModel).toHaveBeenCalledWith("copilot", "fusion-standard"));
   });
 
+  it("names the custom Codex model provider in the connected details", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({}, createMockAppState({
+      activeProviderId: "ollama",
+      providers: [{ ...provider("openai"), status: "connected", detail: "Connected via CLIProxyAPI",
+        cli: { state: "ready", version: "0.175.0", binaryPath: "/example/bin/codex" } }],
+    }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
+    await user.click(await screen.findByRole("button", { name: /^Show details for / }));
+    expect(screen.getByText("Connected via CLIProxyAPI")).toBeInTheDocument();
+  });
+
   it("requires a real Gemini test and shows CLI diagnostics before activation", async () => {
     const user = userEvent.setup();
     const bridge = makeMockBridge({
@@ -199,7 +254,7 @@ describe("Settings provider section", () => {
         cli: { state: "check-required", version: "0.59.0", binaryPath: "/example/bin/gemini" } }],
     }));
     renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
-    expect(await screen.findByText("Test required")).toBeInTheDocument();
+    expect(await screen.findByText("Installed, sign-in not confirmed")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show details for Google Gemini" }));
     expect(screen.getByText("/example/bin/gemini")).toBeInTheDocument();
     expect(screen.getByText("0.59.0")).toBeInTheDocument();
@@ -528,9 +583,10 @@ describe("Settings provider section", () => {
     const providerView = within(providersSection as HTMLElement);
     expect(providerView.getByText("Ollama")).toBeInTheDocument();
     expect(providerView.getByText("Codex")).toBeInTheDocument();
-    expect(providerView.getAllByText("Connected")).toHaveLength(2);
+    expect(providerView.getAllByText("Ready")).toHaveLength(2);
     expect(providerView.getAllByText("Active")).toHaveLength(5);
-    expect(providerView.getAllByText("Not installed")).toHaveLength(3);
+    expect(providerView.getAllByText("Not installed")).toHaveLength(2);
+    expect(providerView.getByText("Not configured")).toBeInTheDocument();
     expect(providerView.queryByText("Coming soon")).not.toBeInTheDocument();
     expect(providerView.getByText("Prompts leave this device through Codex; location set by your account")).toBeInTheDocument();
     expect(providerView.getByText("Prompts go to Azure OpenAI · location set by your deployment type")).toBeInTheDocument();
@@ -593,7 +649,7 @@ describe("Settings provider section", () => {
     expect(screen.queryByRole("region", { name: PROVIDER_DETECTION_COPY.detectedLabel })).not.toBeInTheDocument();
   });
 
-  it("renders an available inactive provider with a neutral status", async () => {
+  it("shows an unavailable inactive provider", async () => {
     renderRoute(<Settings />, {
       path: "/settings/:section?",
       route: "/settings/providers",
@@ -605,9 +661,10 @@ describe("Settings provider section", () => {
       ),
     });
 
-    const available = await screen.findByText("Available");
-    expect(available).toHaveClass("text-[var(--color-text-soft)]");
-    expect(available).not.toHaveClass("text-[var(--color-warning)]");
+    const picker = await screen.findByRole("radio", { name: "Set Apple Intelligence active" });
+    const badge = within(picker.closest("label")!.parentElement!).getByText("Unavailable");
+    expect(badge).toHaveClass("text-[var(--color-text-soft)]");
+    expect(badge).not.toHaveClass("text-[var(--color-warning)]");
   });
 
   it("saves Azure OpenAI settings without displaying the stored key", async () => {

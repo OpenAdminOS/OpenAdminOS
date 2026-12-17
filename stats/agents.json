@@ -1,77 +1,77 @@
 {
-  "updatedAt": "2026-12-08T00:00:43.639Z",
+  "updatedAt": "2026-12-17T00:00:43.984Z",
   "agents": {
     "find-inactive-devices": {
-      "installs": 38,
-      "installs7d": 2
-    },
-    "intune-device-posture-auditor": {
-      "installs": 13,
+      "installs": 43,
       "installs7d": 1
     },
+    "intune-device-posture-auditor": {
+      "installs": 18,
+      "installs7d": 3
+    },
     "offboarding-agent": {
-      "installs": 25,
+      "installs": 29,
       "installs7d": 2
     },
     "compliance-overview": {
-      "installs": 64,
-      "installs7d": 1
+      "installs": 72,
+      "installs7d": 4
     },
     "os-update-posture": {
-      "installs": 27,
+      "installs": 31,
       "installs7d": 1
     },
     "tenant-health-report": {
-      "installs": 41,
-      "installs7d": 3
+      "installs": 44,
+      "installs7d": 1
     },
     "user-license-overview": {
-      "installs": 41,
+      "installs": 45,
       "installs7d": 1
     },
     "conditional-access-explainer": {
-      "installs": 66,
-      "installs7d": 3
-    },
-    "dormant-app-registrations": {
-      "installs": 45,
-      "installs7d": 0
-    },
-    "risky-sign-in-triage": {
-      "installs": 27,
-      "installs7d": 0
-    },
-    "secure-score-prioritizer": {
-      "installs": 34,
+      "installs": 73,
       "installs7d": 2
     },
-    "sign-in-failure-explainer": {
-      "installs": 30,
-      "installs7d": 0
+    "dormant-app-registrations": {
+      "installs": 51,
+      "installs7d": 2
     },
-    "stale-guest-cleanup": {
-      "installs": 28,
+    "risky-sign-in-triage": {
+      "installs": 31,
+      "installs7d": 2
+    },
+    "secure-score-prioritizer": {
+      "installs": 36,
       "installs7d": 1
     },
+    "sign-in-failure-explainer": {
+      "installs": 34,
+      "installs7d": 1
+    },
+    "stale-guest-cleanup": {
+      "installs": 29,
+      "installs7d": 0
+    },
     "tenant-change-audit": {
-      "installs": 24,
+      "installs": 27,
       "installs7d": 1
     },
     "team-evidence-review": {
-      "installs": 20,
+      "installs": 23,
       "installs7d": 1
     },
     "team-script-draft": {
-      "installs": 16,
+      "installs": 19,
       "installs7d": 1
     },
     "intune-rbac-auditor": {
-      "installs": 1,
-      "installs7d": 1
+      "installs": 4,
+      "installs7d": 0
     },
     "intune-rbac-hardener": {
       "installs": 1,
-      "installs7d": 1
+      "installs7d": 0
     }
   }
 }

@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 import type {
   HostPlatform,
+  LocalModelSnapshot,
+  LocalModelRuntime,
   OpenAdminOSApi,
   AgentCommunitySubmissionMetadata,
   ExportAuditLogInput,
@@ -94,6 +96,7 @@ const api: OpenAdminOSApi = {
   completeFirstRunScan: (options?: { microsoftStepPending?: boolean }) =>
     ipcRenderer.invoke("openadminos:complete-first-run-scan", options ? { microsoftStepPending: options.microsoftStepPending === true } : undefined),
   completeFirstRunMicrosoftStep: () => ipcRenderer.invoke("openadminos:complete-first-run-microsoft-step"),
+  saveFirstRunCheckpoint: (checkpoint: unknown) => ipcRenderer.invoke("openadminos:save-first-run-checkpoint", checkpoint),
   dismissSampleDataRemovedNotice: () => ipcRenderer.invoke("openadminos:dismiss-sample-data-removed-notice"),
   refreshProviders: () => ipcRenderer.invoke("openadminos:refresh-providers"),
   setActiveProviderAndModel: (providerId: ProviderId, model: string) =>
@@ -137,6 +140,17 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:preview-intune-chat-send", input),
   getProviderDestination: (providerId: ProviderId) =>
     ipcRenderer.invoke("openadminos:get-provider-destination", providerId),
+  getLocalModelRecommendations: (refreshHardware?: boolean, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware, runtime),
+  startLocalModelAction: (ref: string, action: "download" | "measure", runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime),
+  cancelLocalModelAction: (ref: string, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:cancel-local-model-action", ref, runtime),
+  onLocalModelChange: (listener: (snapshot: LocalModelSnapshot) => void) => {
+    const handler = (_event: unknown, snapshot: LocalModelSnapshot) => listener(snapshot);
+    ipcRenderer.on("openadminos:local-model-change", handler);
+    return () => { ipcRenderer.removeListener("openadminos:local-model-change", handler); };
+  },
   getModelFitContextWindow: (providerId: ProviderId, model: string) =>
     ipcRenderer.invoke("openadminos:get-model-fit-context-window", providerId, model),
   streamIntuneChatMessage: (input, onEvent, options) => {
@@ -595,6 +609,14 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:remove-saved-app-registration", clientId, directoryTenantId),
   getAgentManifest: (slug: string) =>
     ipcRenderer.invoke("openadminos:get-agent-manifest", slug),
+  searchDirectory: (slug, field, tenantId, query, ids) =>
+    ipcRenderer.invoke("openadminos:directory-search", slug, field, tenantId, query, ids),
+  grantDirectoryAccess: (slug, field, tenantId) =>
+    ipcRenderer.invoke("openadminos:directory-consent", slug, field, tenantId),
+  precheckAgent: (slug, tenantId, settings) =>
+    ipcRenderer.invoke("openadminos:agent-settings-precheck", slug, tenantId, settings),
+  suggestAgentSettings: (slug, tenantId, settings) =>
+    ipcRenderer.invoke("openadminos:agent-settings-suggest", slug, tenantId, settings),
   updateAgentSettings: (slug: string, values: Record<string, unknown>) =>
     ipcRenderer.invoke("openadminos:update-agent-settings", slug, values),
   updateAgentSchedule: (slug, schedule) =>

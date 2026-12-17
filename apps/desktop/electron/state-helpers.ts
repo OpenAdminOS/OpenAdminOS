@@ -86,6 +86,7 @@ export function entryToRegistrySummary(
     registryId: entry.id,
     name: entry.name,
     description: entry.description,
+    changes: typeof entry.changes === "string" ? entry.changes.slice(0, 300) : undefined,
     version: entry.version,
     mode: entry.mode,
     category: entry.category as RegistryAgentSummary["category"],
@@ -388,6 +389,9 @@ export function humanizeMsalError(
   if (lower.includes("user_cancelled") || lower.includes("cancelled by user")) {
     return "Sign-in was cancelled in the browser. Try again from Connections.";
   }
+  if (hasAadstsCode(lower, "65004") || (lower.includes("access_denied") && !lower.includes("aadsts"))) {
+    return "Microsoft did not grant the requested permissions. Nothing was changed.";
+  }
   if (hasAadstsCode(lower, "50011") || hasAadstsCode(lower, "500113")) {
     return app.custom
       ? `Microsoft rejected the sign-in redirect for ${app.name}. In Entra, open the registration, go to Authentication, add the platform Mobile and desktop applications with the redirect URI http://localhost, save, then try again.`
@@ -421,12 +425,13 @@ export function humanizeMsalError(
   }
   if (
     hasAadstsCode(lower, "65001") ||
+    hasAadstsCode(lower, "90094") ||
     lower.includes("consent") ||
     lower.includes("requires admin")
   ) {
     return app.custom
-      ? `Admin consent has not been granted for ${app.name}. In Entra, open the registration, go to API permissions, and select Grant admin consent. Or create a new registration with the setup script in the connect dialog. Then try again.`
-      : `Admin consent is required for ${app.name} in this tenant. Have a Global Administrator sign in once and approve the requested permissions, then try again.`;
+      ? `Admin consent has not been granted for ${app.name}. An admin with at least the Cloud Application Administrator role can open the registration in Entra, go to API permissions, and select Grant admin consent. You can also create a registration with the setup script in the connect dialog. Then try again.`
+      : `Admin consent is required for ${app.name} in this tenant. Ask an admin with at least the Cloud Application Administrator role to approve the requested permissions, then try again.`;
   }
   if (hasAadstsCode(lower, "50020") || lower.includes("user account") || lower.includes("not exist")) {
     return "That account doesn't exist in this tenant. Pick a directory account during sign-in instead of a personal Microsoft account.";

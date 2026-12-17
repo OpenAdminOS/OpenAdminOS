@@ -36,14 +36,14 @@ function view(effective: Partial<EffectiveNovaProfile> = {}, rest: Partial<NovaP
 
 const slack = { descriptor: { id: "slack", name: "Slack" }, status: "connected", config: {} } as unknown as ConnectorSummary;
 
-function setup(initial: NovaProfileView, connectors: ConnectorSummary[] = []) {
+function setup(initial: NovaProfileView, connectors: ConnectorSummary[] = [], overrides: Parameters<typeof makeMockBridge>[0] = {}) {
   let current = initial;
   const novaProfile = vi.fn(async (request: Parameters<NonNullable<typeof window.openAdminOS>["novaProfile"]>[0]) => {
     if (request.action === "save" && request.patch.instructions !== undefined) current = view({ ...current.effective, instructions: request.patch.instructions, instructionsSource: "user" });
     if (request.action === "save" && request.patch.saveShortcut) current = view({ ...current.effective, shortcuts: [{ id: "s1", createdAt: "2026-11-12T08:00:00.000Z", ...request.patch.saveShortcut }] });
     return current;
   });
-  const bridge = makeMockBridge({ novaProfile, listConnectors: vi.fn(async () => connectors) }, createMockAppState({
+  const bridge = makeMockBridge({ novaProfile, listConnectors: vi.fn(async () => connectors), ...overrides }, createMockAppState({
     organizations: [{ id: "org-a", name: "Northwind", createdAt: "", connections: { microsoft365: { tenantId: "tenant-a" } } }],
     activeOrganizationId: "org-a",
   }));
@@ -61,6 +61,25 @@ describe("Settings, Nova", () => {
     expect(novaProfile).not.toHaveBeenCalledWith(expect.objectContaining({ action: "save" }));
     fireEvent.keyDown(screen.getByRole("button", { name: "Press a key combination" }), { key: "F9", code: "F9", ctrlKey: true, altKey: true });
     await waitFor(() => expect(novaProfile).toHaveBeenCalledWith({ action: "save", patch: { globalShortcut: "Control+Alt+F9" } }));
+  });
+
+  it("offers an opt-in picker shortcut on macOS and shows its policy reason", async () => {
+    const { novaProfile } = setup(view(), [], {
+      platform: "macos",
+      novaWindow: vi.fn(async action => action === "element-picker-shortcut-error"
+        ? "macOS desktop access is off because of IT policy. Ask IT to enable it before picking elements."
+        : undefined),
+    });
+    const button = await screen.findByRole("button", { name: "Turn on picker" });
+    expect(screen.getByText(/macOS desktop access is off because of IT policy/)).toBeVisible();
+    await userEvent.click(button);
+    expect(novaProfile).toHaveBeenCalledWith({ action: "save", patch: { elementPickerShortcut: "Control+Alt+Shift+Space" } });
+  });
+
+  it("hides the picker shortcut outside macOS", async () => {
+    setup(view({ elementPickerShortcut: "Control+Alt+Shift+Space" }), [], { platform: "windows" });
+    await screen.findByRole("button", { name: "Record shortcut" });
+    expect(screen.queryByText("Element picker shortcut")).not.toBeInTheDocument();
   });
 
   it("saves standing instructions and refuses text over the limit", async () => {

@@ -91,6 +91,7 @@ export {
   recordOllamaModelList,
   refreshOllamaModelFamily,
   resolveOllamaEndpoint,
+  ollamaModelName,
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
 export { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
@@ -998,6 +999,7 @@ async function failPhase(
     finishedAt,
     summary: `${input.agent.name} failed: ${message}`,
     error: message,
+    ...(error instanceof Error && "field" in error && typeof error.field === "string" ? { errorField: error.field } : {}),
     ...(accessDenial ? { accessDenial } : {}),
     ...(failureReason ? { failureReason } : {}),
     graphDenialChecked: true,
@@ -1577,6 +1579,10 @@ export { cliSpawn } from "./cli-invocation.js";
 export { classifyNetworkFailure, type NetworkFailureKind } from "./network-failure.js";
 export { describeModelServerCheckFailure, modelServerHttpFailure } from "./model-server-check-failure.js";
 
+export { lookupDirectory } from "./directory-settings.js";
 export * from "./redaction.js";
 export * from "./canonical-egress.js";
 export * from "./redaction-stopwords.js";
+export * from "./ollama-model-management.js";
+
+export * from "./lm-studio-model-management.js";

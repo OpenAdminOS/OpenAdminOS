@@ -655,7 +655,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
     if (response.ok) {
       const status = response.status;
       let parsed: unknown = undefined;
-      if (expectJson && body.length > 0) {
+      if ((expectJson || status === 202) && body.length > 0) {
         try {
           parsed = JSON.parse(body) as unknown;
         } catch {
@@ -694,6 +694,11 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
             },
           },
         );
+      }
+      if (!expectJson && status === 202) {
+        const fields = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed : body ? { message: body } : {};
+        return { ...fields, status: 202 } as T;
       }
       return expectJson ? (parsed as T) : (undefined as T);
     }

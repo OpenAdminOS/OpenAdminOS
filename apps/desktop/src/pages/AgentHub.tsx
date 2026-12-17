@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
 import { Card } from "../components/Card";
+import { CheckForUpdatesButton } from "../components/CheckForUpdatesButton";
 import { Button } from "../components/Button";
 import { Select } from "../components/Select";
 import { Avatar } from "../components/Avatar";
@@ -467,9 +468,7 @@ export function AgentInstallDetails({
                 {openLabel}
               </Button>
             ) : agent.compatibility?.supported === false ? (
-              <Button variant="secondary" onClick={onRequestInstall}>
-                Update OpenAdminOS
-              </Button>
+              <CheckForUpdatesButton />
             ) : !confirmInstall ? (
               <Button variant="primary" onClick={onRequestInstall}>
                 Install
@@ -765,6 +764,7 @@ function HubAgentCard({
               <Button
                 variant="primary"
                 size="sm"
+                aria-label={`Install ${agent.name}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   onInstall();

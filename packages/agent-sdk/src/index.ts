@@ -1,3 +1,5 @@
+import type { LocalModelRuntime } from "./model-catalog.js";
+import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
@@ -422,6 +424,7 @@ export interface AgentCommunitySubmissionState {
 }
 
 export interface AgentUpdateInfo {
+  changes?: string;
   /** Semver string from `agents/index.json` at the registry root. */
   version: string;
   /** Raw GitHub URL of the new manifest.yaml. */
@@ -715,6 +718,7 @@ export interface WhatsAppWebGroupRef {
 }
 
 export interface RegistryAgentSummary extends AgentContract {
+  changes?: string;
   registryId: string;
   registryPath?: string;
   installs?: number;
@@ -742,6 +746,7 @@ export type RunStatus =
   | "cancelled";
 
 export interface StartRunOptions {
+  undoRunId?: string;
   /** Plan a write agent without permitting any apply or external mutation. */
   dryRun?: boolean;
   /** Start fresh from a completed dry run using its host-owned input snapshot. */
@@ -1049,6 +1054,7 @@ export interface RunLogRecord {
 }
 
 export interface RunRecord {
+  undoOfRunId?: string;
   dryRun?: boolean;
   /** Input settings saved at queue time for a fresh run after a dry run. */
   inputSettings?: Record<string, unknown>;
@@ -1127,6 +1133,7 @@ export interface RunRecord {
   summary?: string;
   result?: unknown;
   error?: string;
+  errorField?: string;
   steps: RunStepRecord[];
   accessDenial?: GraphAccessDenial;
   /** Model fit rerun on a model on this device: every phase checks again that it runs here before building the model. */
@@ -1374,6 +1381,12 @@ export interface TenantCleanupSummary {
   error?: string;
 }
 
+export type FirstRunCheckpoint =
+  | { step: "model" | "microsoft" }
+  | { step: "agent"; organizationId: string; agentId?: string }
+  | { step: "review"; organizationId: string; agentId: string }
+  | { step: "result"; organizationId: string; agentId: string; runId: string };
+
 export interface AppState {
   redaction?: RedactionSettings;
   appVersion: string;
@@ -1443,6 +1456,7 @@ export interface AppState {
    * and the admin leaves Settings, or on a later launch.
    */
   firstRunMicrosoftStepPending?: boolean;
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** Pilot mode's sample data was removed at this launch; shown once in a one-line notice. */
   sampleDataRemoved?: boolean;
   /** The MCP catalog with local install state. */
@@ -1455,6 +1469,7 @@ export interface AppState {
   /** Nova's settings with defaults and the IT policy applied. */
   novaProfile?: EffectiveNovaProfile;
   novaRegisteredShortcut?: string | null;
+  novaElementPickerRegisteredShortcut?: string | null;
   /** Nova follow-ups waiting to run, on this device. */
   novaFollowUpsPending?: number;
   /** Why Nova's notes and follow-ups are unavailable on this device, when openadminos.db cannot be opened. */
@@ -1608,11 +1623,12 @@ export interface IntuneChatMessage {
 }
 
 /**
- * Why the local model is a poor fit for a request: the prompt does not fit
- * its context window, the investigation failed on it repeatedly, or it spent
- * its whole answer budget on reasoning.
+ * The local model can be a poor fit if the prompt exceeds its context window,
+ * the investigation fails repeatedly, or it spends its whole answer budget on reasoning.
+ * It may also answer without checking tenant data, return an invalid tool request,
+ * or describe a lookup without finishing it.
  */
-export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only";
+export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only" | "no-evidence" | "malformed" | "unfinished";
 
 export interface ModelFitIssue {
   reason: ModelFitReason;
@@ -2455,6 +2471,7 @@ export interface NovaActivity {
 export interface NovaConversationTurn {
   role: "user" | "assistant";
   text: string;
+  source?: "screen";
 }
 
 /**
@@ -2487,10 +2504,18 @@ export type NovaScreenRequest =
   | { action: "settings" }
   | { action: "send"; id: string; question: string; text: string; consent: boolean };
 
+export type NovaScreenContextSource = "selection" | "accessibility" | "ocr";
+
+export interface NovaScreenElementContext {
+  contextSource: NovaScreenContextSource;
+  appName: string;
+  appIcon?: string;
+}
+
 export type NovaScreenResponse =
   | { status: "cancelled" | "permission" }
   | { status: "answered"; text: string }
-  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean };
+  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean; element?: NovaScreenElementContext };
 export interface NovaLocalVoicePreferences {
   interaction: "hands-free" | "hold-to-talk";
   silenceMs: number;
@@ -2588,6 +2613,7 @@ export interface NovaInstructionRevision {
 /** Nova's settings on this device, kept in main-process state. Absent fields use the defaults. */
 export interface NovaProfile {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   /** Standing instructions, reference data for Nova that cannot override its fixed rules. */
@@ -2609,6 +2635,7 @@ export interface NovaProfile {
 /** The profile with defaults and the IT policy applied, as Nova and Settings use it. */
 export interface EffectiveNovaProfile {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   /** Undefined when the IT policy allows no voice mode. */
   voiceMode?: NovaVoiceMode;
   allowedVoiceModes: NovaVoiceMode[];
@@ -2648,6 +2675,7 @@ export interface NovaProfileView {
 
 export interface NovaProfilePatch {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   instructions?: string;
@@ -3711,6 +3739,7 @@ export interface OpenAdminOSApi {
   completeFirstRunScan?(options?: { microsoftStepPending?: boolean }): Promise<AppState>;
   /** Records that the deferred Connect Microsoft 365 step was shown and left. */
   completeFirstRunMicrosoftStep?(): Promise<AppState>;
+  saveFirstRunCheckpoint?(checkpoint: FirstRunCheckpoint | null): Promise<AppState>;
   /** Records that the notice about removed sample data was shown. */
   dismissSampleDataRemovedNotice?(): Promise<AppState>;
   /**
@@ -3749,6 +3778,10 @@ export interface OpenAdminOSApi {
    * when it opens; the host refuses the send or run if it changed since.
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
+  getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
+  onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   /** Reads metadata for a local model without loading it or sending a prompt. */
   getModelFitContextWindow?(providerId: ProviderId, model: string): Promise<number | undefined>;
   streamIntuneChatMessage(
@@ -3783,7 +3816,7 @@ export interface OpenAdminOSApi {
   nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
   novaWindow(
-    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
+    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,
   ): Promise<string | undefined>;
   novaProfile(request: NovaProfileRequest): Promise<NovaProfileView>;
@@ -4046,7 +4079,7 @@ export interface OpenAdminOSApi {
    * state.
    */
   onAppStateChanged?(
-    listener: (info: { reason: string; runId?: string }) => void,
+    listener: (info: { reason: string; runId?: string; novaElementPreview?: Extract<NovaScreenResponse, { status: "preview" }> }) => void,
   ): () => void;
   /**
    * Resolves the pending confirmation identified by `requestId` with
@@ -4188,6 +4221,10 @@ export interface OpenAdminOSApi {
    * manifest schema (type-coerced where it's a safe widening; rejected
    * with a thrown error otherwise). Unknown setting ids are dropped.
    */
+  searchDirectory(slug: string, field: string, tenantId: string | null, query: string, ids: string[]): Promise<DirectoryLookup>;
+  grantDirectoryAccess(slug: string, field: string, tenantId: string): Promise<AppState>;
+  precheckAgent(slug: string, tenantId: string | null, settings: Record<string, unknown> | null): Promise<AgentSettingsPrecheck | null>;
+  suggestAgentSettings(slug: string, tenantId: string, settings: Record<string, unknown>): Promise<AgentSettingsSuggestions>;
   updateAgentSettings(
     slug: string,
     values: Record<string, unknown>,
@@ -4487,6 +4524,7 @@ export interface AgentDraft {
  * for the "View raw" affordance.
  */
 export interface AgentManifestPreview {
+  settingsPrecheck?: boolean;
   kind: "agent-template";
   registryPath?: string;
   isUserAuthored?: boolean;
@@ -4724,6 +4762,54 @@ export interface TemplateTrigger {
   intervalSeconds?: number;
 }
 
+export const DIRECTORY_PICKER_SCOPES = {
+  "entra-group": "GroupMember.Read.All",
+  "entra-user": "User.Read.All",
+  "intune-scope-tag": "DeviceManagementRBAC.Read.All",
+} as const;
+
+export type DirectoryPickerKind = keyof typeof DIRECTORY_PICKER_SCOPES;
+export interface DirectoryChoice {
+  id: string;
+  label: string;
+  detail?: string;
+}
+export type DirectoryLookup =
+  | { status: "ok"; items: DirectoryChoice[] }
+  | { status: "no-tenant" | "consent" | "error"; message: string };
+
+export type AgentSettingsPrecheck =
+  | { ok: true; summary: string; actionsCount: number; skipped: string[]; approvers?: number }
+  | { ok: false; error: { field?: string; message: string } };
+export type AgentSettingsSuggestions = Record<string, DirectoryChoice[]>;
+export function agentSettingError(error: unknown): { field?: string; message: string } {
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/^(?:Error invoking remote method '[^']+': )?(?:Error: )?updateAgentSettings(?:\([^)]+\))?: /, "");
+  const field = error instanceof Error && "field" in error && typeof error.field === "string" ? error.field : undefined;
+  return { message, ...(field ? { field } : {}) };
+}
+export interface SettingCondition {
+  setting: string;
+  includes: string | string[];
+}
+
+export function settingValues(value: unknown): string[] {
+  return typeof value === "string" ? value.split(",").map(entry => entry.trim()).filter(Boolean) : [];
+}
+
+export function matchesSetting(condition: SettingCondition, values: Record<string, unknown>): boolean {
+  const choices = settingValues(values[condition.setting]);
+  const accepted = Array.isArray(condition.includes) ? condition.includes : [condition.includes];
+  return accepted.some(value => choices.includes(value));
+}
+
+export function effectiveAgentSettings(declared: TemplateSetting[], overrides?: Record<string, unknown>) {
+  return Object.fromEntries(declared.flatMap(({ id, default: fallback }) => {
+    const value = Object.hasOwn(overrides ?? {}, id) ? overrides?.[id] ?? fallback : fallback;
+    return value === undefined ? [] : [[id, value]];
+  }));
+}
+
 export interface TemplateSetting {
   id: string;
   label: string;
@@ -4732,6 +4818,20 @@ export interface TemplateSetting {
   description?: string;
   hint?: string;
   required?: boolean;
+  options?: { value: string; label: string; description?: string }[];
+  picker?: DirectoryPickerKind;
+  multiple?: boolean;
+  showWhen?: SettingCondition;
+  requiredWhen?: SettingCondition;
+}
+
+export function settingSelectionError(setting: TemplateSetting, value: unknown): string | undefined {
+  const choices = settingValues(value);
+  if (!setting.options && !setting.picker) return;
+  if (!setting.multiple && choices.length > 1) return "Choose one value.";
+  if (setting.options && choices.some(choice => !setting.options?.some(option => option.value === choice))) {
+    return "Choose one of the listed options.";
+  }
 }
 
 export interface TemplateResult {
@@ -4751,6 +4851,7 @@ export interface AgentTemplate {
      * can show an upgrade prompt instead of attempting unsupported DSL.
      */
     minAppVersion?: string;
+    changes?: string;
     author: AgentAuthor;
     category: AgentCategory;
     /**
@@ -5100,6 +5201,7 @@ export interface WritePlan {
   summary: string;
   confirmationPhrase: string;
   actions: WriteAction[];
+  skipped?: Array<{ id: string; label: string; reason: string }>;
 }
 
 export interface WritePlanRiskFlag {
@@ -5127,6 +5229,8 @@ export interface ReadAgentModule extends AgentDefinition {
 }
 
 export interface WriteAgentModule extends AgentDefinition {
+  precheckSettings?(graph: RunGraphApi, settings: Record<string, unknown>): Promise<AgentSettingsPrecheck>;
+  suggestSettings?(graph: RunGraphApi, settings: Record<string, unknown>, related: Record<string, unknown>): Promise<AgentSettingsSuggestions>;
   mode: "write";
   plan(ctx: RunContext): Promise<WritePlan>;
   apply(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult>;
@@ -5788,3 +5892,8 @@ export interface ConnectorSummary {
   lastTestedAt?: string;
   lastTestMessage?: string;
 }
+
+export * from "./hardware-profile.js";
+export * from "./model-catalog.js";
+export * from "./model-bandwidth.js";
+export * from "./local-model-management.js";

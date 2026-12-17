@@ -1,16 +1,25 @@
+import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
+import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
 import { DeviceControlInteraction, deviceControlIpcId, validateDeviceControlIpc } from "./device-control/interaction.js";
 import { DeviceControlIndicator } from "./device-control/indicator.js";
-import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import type { ActiveDeviceControlSession, DeviceControlActionConfirmation, DeviceControlApp, LocalModelRuntime, ManagedPolicyStatus, ManagedPolicyValues } from "@openadminos/agent-sdk";
 import { isPlainRecord, requireBoundedString, validateSaveTextFileArgs } from "./save-text-file-args.js";
 import { novaScreenCapture } from "./nova-screen-capture.js";
 import { createNovaScreenHandler } from "./nova-screen.js";
+import { captureNovaElement } from "./nova-element-capture.js";
+import { DesktopMcpHelperClient } from "./device-control/desktop/helper-client.js";
+import { novaCapabilityAllowed } from "./nova-profile.js";
+import { screenPolicyRefusal } from "./nova-screen-question.js";
+import { DEFAULT_NOVA_KEY, NOVA_PICKER_KEY_CONFLICT } from "../src/shared/nova-keyboard.js";
+import { anchoredNovaBounds, elementCenter } from "./nova-element-position.js";
+import type { DesktopRect } from "./device-control/desktop/protocol.js";
 import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
-import { hostedOllamaDestination, providerForModel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { activeModelProvider, DEFAULT_GRAPH_READ_SCOPE_NAMES, hostedOllamaDestination, providerForModel, qualifyScope, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { readModelFitContextWindow } from "./model-fit-context.js";
 import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
@@ -259,8 +268,13 @@ const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
 const captureConsentModel = "claude-sonnet-5";
+const isHardenerSettingsCapture = process.env.OPENADMINOS_HARDENER_SETTINGS_CAPTURE === "1";
+const isHardenerUndoCapture = process.env.OPENADMINOS_HARDENER_UNDO_CAPTURE === "1";
+const isHardenerUndoBeforeCapture = process.env.OPENADMINOS_HARDENER_UNDO_BEFORE === "1";
 const isRbacCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_RBAC_CAPTURE === "1";
 const isRedactionCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_REDACTION_CAPTURE === "1";
+const isModelFitCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_MODEL_FIT_CAPTURE === "1";
+const modelFitCaptureAnswer = JSON.stringify({ final: true, answer: "There are 12 managed devices." });
 const redactionCaptureModel = "contoso-hosted-fixture";
 const screenshotCaptureUserData =
   process.env.OPENADMINOS_SCREENSHOT_CAPTURE_USER_DATA;
@@ -270,9 +284,9 @@ const isLandingCapture =
   isScreenshotCaptureLaunch && process.env.OPENADMINOS_LANDING_CAPTURE === "1";
 const isFirstRunCapture =
   isScreenshotCaptureLaunch && process.env.OPENADMINOS_FIRST_RUN_CAPTURE === "1";
-const smokeModelName = isLandingCapture ? "gpt-oss:20b" : "test-smoke-local-model";
-const screenshotModelName = isLandingCapture
-  ? "gpt-oss:20b"
+const smokeModelName = isLandingCapture ? "gpt-oss:20b" : isModelFitCapture ? "qwen3:8b" : "test-smoke-local-model";
+const screenshotModelName = isLandingCapture || isModelFitCapture
+  ? smokeModelName
   : "screenshot-local-model-with-a-deliberately-long-identifier";
 const screenshotCaptureOutDir = !app.isPackaged
   ? process.env.OPENADMINOS_SCREENSHOT_OUT_DIR
@@ -832,12 +846,12 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
     JSON.stringify(
       {
         activeProviderId: isRedactionCapture ? "anthropic" : "ollama",
-        ...((isRedactionCapture || isRbacCapture || isDeviceControlCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
+        ...((isRedactionCapture || isRbacCapture || isDeviceControlCapture || isModelFitCapture) ? { automaticNetworkRequestsEnabled: false, providerChosenByUser: true } : {}),
         activeModelByProviderId: {
           ollama: screenshotModelName,
         },
-        installedAgents: isDeviceControlCapture ? [] : installedAgents,
-        runs: isDeviceControlCapture ? [] : rbacRuns ?? [
+        installedAgents: isDeviceControlCapture || isModelFitCapture ? [] : installedAgents,
+        runs: isDeviceControlCapture || isModelFitCapture ? [] : rbacRuns ?? [
           {
             id: "screenshot-write-run",
             agentSlug: "offboarding-agent",
@@ -857,13 +871,14 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         tenants: [
           {
             id: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
-            displayName: isDeviceControlCapture ? "Demo workspace" : isWebsiteCapture || isRbacCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
+            displayName: isDeviceControlCapture ? "Demo workspace" : isHardenerSettingsCapture ? "Contoso Lab" : isWebsiteCapture || isRbacCapture || isModelFitCapture ? "Contoso" : "Contoso Demo: European Endpoint Administration and Security",
             username: isDeviceControlCapture ? "admin@demo.invalid" : isWebsiteCapture
               ? "admin@contoso.invalid"
               : "admin@contoso-demo.invalid",
             homeAccountId: isWebsiteCapture ? "contoso-home-account" : "contoso-demo-home-account",
             addedAt: now,
             entraTier: "p2",
+            ...(isHardenerSettingsCapture ? { grantedScopes: DEFAULT_GRAPH_READ_SCOPE_NAMES.map(qualifyScope) } : {}),
             ...(isLandingCapture
               ? { appRegistration: { kind: "openadminos", clientId: OPENADMINOS_APP_CLIENT_ID } }
               : {}),
@@ -1150,6 +1165,7 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     available: true,
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isModelFitCapture) return { text: modelFitCaptureAnswer, model: smokeModelName };
       if (isRedactionCapture) return { text: redactionAnswer(options.prompt), model: redactionCaptureModel };
       if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
       return {
@@ -1158,6 +1174,10 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isModelFitCapture) {
+        yield { delta: modelFitCaptureAnswer, accumulated: modelFitCaptureAnswer, done: true, model: smokeModelName };
+        return;
+      }
       if (isRedactionCapture) {
         const text = redactionAnswer(options.prompt);
         yield { delta: text, accumulated: text, done: true, model: redactionCaptureModel };
@@ -1209,10 +1229,12 @@ function createIntuneChatSmokeProviders(): ProviderSummary[] {
             ? "Running on http://localhost:11434"
             : isRedactionCapture ? "Hosted provider fixture for screenshot capture."
             : "Deterministic local provider fixture for Electron smoke tests.",
-          models: [isRedactionCapture ? redactionCaptureModel : smokeModelName],
+          models: isModelFitCapture ? [smokeModelName, "qwen3:4b"] : [isRedactionCapture ? redactionCaptureModel : smokeModelName],
           defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
         }
-      : isDeviceControlCapture && provider.id === "anthropic"
+      : isModelFitCapture && provider.id === "anthropic"
+        ? { ...provider, status: "connected", models: ["contoso-hosted-fixture"], defaultModel: "contoso-hosted-fixture", cli: { state: "ready" } }
+        : isDeviceControlCapture && provider.id === "anthropic"
         ? { ...provider, status: "connected", models: [captureConsentModel], defaultModel: captureConsentModel }
         : { ...provider },
   );
@@ -1371,6 +1393,12 @@ async function runReportIssueSmoke(): Promise<void> {
 const rbacCaptureRunId = "screenshot-rbac-run";
 const rbacCoverageCaptureRunId = "screenshot-rbac-coverage-run";
 const rbacHardenerCaptureRunId = "screenshot-rbac-hardener-run";
+const rbacHardenerCompletedRunId = "screenshot-rbac-hardener-completed";
+const rbacHardenerUndoReviewRunId = "screenshot-rbac-hardener-undo-review";
+const rbacHardenerUndoOutcomeRunId = "screenshot-rbac-hardener-undo-outcome";
+const hardenerUndoApprovalDetail = "A second admin must approve this removal in Intune. Requests expire after 3 days.";
+const rbacHardenerDryRunId = "screenshot-rbac-hardener-planned";
+const rbacHardenerInvalidStepRunId = "screenshot-rbac-hardener-invalid-step";
 const rbacHardenerRefusalRunId = "screenshot-rbac-hardener-refusal";
 
 async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
@@ -1397,12 +1425,17 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
   const coverageAudit = buildAudit(await contosoRbacEvidenceWithoutPim(), settings, observedAt);
   const planUrl = pathToFileURL(join(repository, "agents/intune-rbac-hardener/plan.mjs")).href;
   const hardenerFixtureUrl = pathToFileURL(join(repository, "packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
-  const [{ buildPlan }, { contosoHardenerEvidence, contosoHardenerSettings }] = await Promise.all([
-    import(planUrl) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs")>,
+  const [{ buildPlan, buildUndoPlan }, { contosoHardenerEvidence, contosoHardenerSettings }] = await Promise.all([
+    import(planUrl) as Promise<typeof import("../../../agents/intune-rbac-hardener/plan.mjs") & {
+      buildUndoPlan(evidence: Record<string, unknown>, objects: unknown[]): WritePlan;
+    }>,
     import(hardenerFixtureUrl) as Promise<typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")>,
   ]);
   const evidence = contosoHardenerEvidence();
   const plan = buildPlan(evidence, contosoHardenerSettings);
+  const dryPlan = buildPlan({
+    ...evidence, roleDefinitions: [{ displayName: "Server Operations (No Wipe)" }],
+  }, contosoHardenerSettings);
   evidence.entraAssignments.pop();
   let refusal: string;
   try {
@@ -1412,15 +1445,225 @@ async function buildRbacCaptureRuns(): Promise<RunRecord[]> {
     if (!(error instanceof Error) || !error.message.includes("two enabled human approvers")) throw error;
     refusal = error.message;
   }
+  const role = { id: "server-operations-role", objectId: "contoso-role-id", kind: "role", displayName: "Server Operations (No Wipe)" };
+  const { policyType, policyPlatform, approverGroupIds } = plan.actions[1]!.request!.body as Record<string, unknown>;
+  const policy = { id: "maa-deviceAction", objectId: "contoso-policy-id", kind: "approvalPolicy",
+    displayName: "Require approval for Device actions", properties: { policyType, policyPlatform, approverGroupIds } };
+  const tag = { id: "servers-scope-tag", objectId: "contoso-scope-tag-id", kind: "scopeTag", displayName: "Servers" };
+  const undoPlan = isHardenerUndoCapture && !isHardenerUndoBeforeCapture ? buildUndoPlan({
+    roleDefinitions: [{ ...role, id: role.objectId, permissions: ["ManagedDevices_Read"] }], roleAssignments: [],
+    maaPolicies: [{ ...plan.actions[1]!.request!.body as object, id: policy.objectId }],
+  }, [{ ...role, properties: { allowedResourceActions: ["ManagedDevices_Read"] } }, policy, tag]) : undefined;
+  const undoRun: RunRecord = { ...baseRun, agentSlug: "intune-rbac-hardener", undoOfRunId: rbacHardenerCompletedRunId,
+    providerId: "ollama", model: "test-smoke-local-model" };
+  const [policyDelete, roleDelete] = undoPlan?.actions ?? [];
   return [
     baseRun,
+    { ...baseRun, id: rbacHardenerInvalidStepRunId, agentSlug: "intune-rbac-hardener",
+      status: "failed", error: 'Step "123" is unavailable for automation.', errorField: "steps",
+      providerId: "ollama", model: "test-smoke-local-model", result: undefined },
+    { ...baseRun, id: rbacHardenerDryRunId, agentSlug: "intune-rbac-hardener",
+      dryRun: true, status: "planned", plan: dryPlan, summary: dryPlan.summary, result: undefined,
+      inputSettings: contosoHardenerSettings, providerId: "ollama", model: "test-smoke-local-model",
+      riskAssessment: { status: "complete", flags: [] } },
     { ...baseRun, id: rbacCoverageCaptureRunId, result: coverageAudit },
     { ...baseRun, id: rbacHardenerCaptureRunId, agentSlug: "intune-rbac-hardener",
       status: "awaiting-confirmation", providerId: "ollama", model: "test-smoke-local-model", finishedAt: undefined, result: undefined, plan,
       summary: plan.summary, riskAssessment: { status: "complete", flags: [] } },
     { ...baseRun, id: rbacHardenerRefusalRunId, agentSlug: "intune-rbac-hardener",
       status: "failed", providerId: "ollama", model: "test-smoke-local-model", error: refusal, result: undefined },
+    ...(undoPlan ? [{ ...undoRun, id: rbacHardenerUndoReviewRunId, status: "awaiting-confirmation", finishedAt: undefined,
+      summary: undoPlan.summary, plan: undoPlan, result: undefined, riskAssessment: { status: "complete", flags: [] } }, {
+      ...undoRun, id: rbacHardenerUndoOutcomeRunId, summary: "Removed 0 of 2 Intune RBAC objects. 1 already removed. 1 pending approval in Intune.",
+      result: { mode: "undo", undoOfRunId: rbacHardenerCompletedRunId,
+        completed: [], alreadyRemoved: [{ ...role, id: roleDelete!.id, name: roleDelete!.label }],
+        pendingApproval: [{ ...policy, id: policyDelete!.id, name: policyDelete!.label, detail: hardenerUndoApprovalDetail }],
+        skipped: undoPlan.skipped, failed: [], total: 2, successCount: 0, pendingApprovalCount: 1, failureCount: 0 } }] satisfies RunRecord[] : []),
+    { ...baseRun, id: rbacHardenerCompletedRunId, agentSlug: "intune-rbac-hardener",
+      status: "completed", providerId: "ollama", model: "test-smoke-local-model",
+      summary: "Applied 2 of 2 Intune RBAC changes.",
+      result: {
+        completed: [
+          { ...role, name: "Create Server Operations (No Wipe)" },
+          { ...policy, name: policy.displayName },
+        ],
+        failed: [], total: 2, successCount: 2, failureCount: 0,
+      },
+    },
   ];
+}
+
+async function hardenerCaptureGraph() {
+  const fixture = pathToFileURL(join(app.getAppPath(), "../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs")).href;
+  const { contosoHardenerEvidence, approverGroup, serverDeviceGroup } = await import(fixture) as
+    typeof import("../../../packages/qa-graph/fixtures/intune-rbac-hardener-contoso.mjs");
+  const evidence = contosoHardenerEvidence();
+  const members = evidence.users.map((user, index) => ({ ...user, userPrincipalName: `approver${index + 1}@contoso.invalid` }));
+  const limitedGroupId = "01000000-0000-4000-8000-000000000004";
+  const groups = [
+    { ...evidence.groups[0], id: approverGroup, displayName: "Contoso Approvers", members, directMembers: members },
+    { ...evidence.groups[1], id: serverDeviceGroup, displayName: "Contoso Workstations", members: [], directMembers: [] },
+    { id: limitedGroupId, displayName: "Contoso Pilot Approvers", securityEnabled: true, mailEnabled: false,
+      members: members.slice(0, 1), directMembers: members.slice(0, 1) },
+  ];
+  const tag = { id: "7", displayName: "Workstations", description: "Scope tag for Contoso workstations" };
+  const collections = new Map([
+    ["/deviceManagement/roleDefinitions", evidence.roleDefinitions],
+    ["/deviceManagement/roleAssignments", []],
+    ["/deviceManagement/roleScopeTags", [tag]],
+    ["/deviceManagement/operationApprovalPolicies", evidence.maaPolicies],
+    ["/roleManagement/directory/roleDefinitions", evidence.entraDefinitions],
+    ["/roleManagement/directory/roleAssignments", evidence.entraAssignments],
+    ["/users", members],
+    ["/groups", groups],
+  ]);
+  return {
+    ...createIntuneChatSmokeGraph(),
+    async request({ method, path, query }) {
+      if (method !== "GET") throw new Error("The capture fixture only supports reads.");
+      if (path === "/groups" && query?.$search) {
+        const name = query.$search.split(":")[1]?.replaceAll('"', "").toLowerCase();
+        return { value: groups.filter(group => group.displayName.toLowerCase().includes(name ?? "")) };
+      }
+      if (collections.has(path)) return { value: collections.get(path) };
+      if (path === "/deviceManagement/roleScopeTags/7") return tag;
+      const match = /^\/groups\/([^/]+)(?:\/(members|transitiveMembers))?$/.exec(path);
+      const group = groups.find(entry => entry.id === match?.[1]);
+      if (group) return match?.[2] ? { value: group.members } : group;
+      throw new Error("No matching fixture object.");
+    },
+  } satisfies RunGraphApi;
+}
+
+async function captureHardenerSettingsScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const agent = "/agents/intune-rbac-hardener";
+  const js = (code: string) => window.webContents.executeJavaScript(code);
+  const wait = (phrase: string) => js(`(async () => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (document.body.innerText.includes(${JSON.stringify(phrase)})) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Missing hardener capture text " + ${JSON.stringify(phrase)});
+  })()`);
+  const click = (name: string) => js(`[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ${JSON.stringify(name)})?.click()`);
+  const go = (route: string, ...waitFor: string[]) =>
+    runScreenshotCaptureStep(window, { kind: "route", route, reducedMotion: true, waitFor });
+  for (const [width, height, size] of [[1440, 900, "desktop"], [390, 1420, "narrow"]] as const) {
+    window.setContentSize(width, height);
+    window.webContents.setZoomFactor(1);
+    const shot = async (scene: string, field?: string) => {
+      await js(`(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (innerWidth !== ${width} || innerHeight !== ${height}) throw new Error("Unexpected hardener capture viewport.");
+        if (${JSON.stringify(field ?? "")}) document.getElementById(${JSON.stringify(field ?? "")})?.scrollIntoView({ block: "center" });
+        const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+        if (dialog && dialog.scrollWidth > dialog.clientWidth + 1) throw new Error("Hardener dialog overflows horizontally.");
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${size}-${scene}.png`));
+    };
+    await go(agent, "Intune RBAC Hardener");
+    if (width === 390) await js(`document.querySelector('button[aria-label="Collapse sidebar"]')?.click()`);
+    await wait("Edit");
+    await shot("drawer");
+    await click("Dry run");
+    await wait("Ready: 1 change would be created");
+    await shot("preflight");
+    await click("Cancel");
+    await click("Edit");
+    await wait("No other settings are needed.");
+    await shot("configure");
+    await js(`for (const label of document.querySelectorAll("label")) {
+      if (["Workstation Helpdesk role", "Approval for device actions"].some(name => label.innerText.startsWith(name))) label.querySelector("input")?.click();
+    }`);
+    const pick = async (field: string, query: string, name: string) => {
+      await js(`(() => {
+        const input = document.getElementById(${JSON.stringify("setting-" + field)});
+        input.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(query)});
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await js(`(async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const option = [...document.querySelectorAll('[role="option"]')].find(item => item.firstElementChild.textContent === ${JSON.stringify(name)});
+          if (option) { option.click(); return; }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw new Error("Missing directory fixture result: " + ${JSON.stringify(name)});
+      })()`);
+    };
+    await pick("memberGroupIds", "Approvers", "Contoso Approvers");
+    await pick("workstationGroupId", "Workstations", "Contoso Workstations");
+    await pick("workstationScopeTagId", "Workstations", "Workstations");
+    await wait("Suggested");
+    if (width === 1440) {
+      await shot("configure-selected-steps", "setting-steps");
+      await shot("configure-selected", "setting-approverGroupIds");
+    } else await shot("configure-selected");
+    await pick("approverGroupIds", "Pilot", "Contoso Pilot Approvers");
+    await click("Save");
+    await wait("Found 1 enabled approver.");
+    await shot("configure-error", "setting-approverGroupIds");
+    await click("Cancel");
+    await go(`/runs/${rbacHardenerDryRunId}`, "Would create", "Already exists, skipped");
+    await shot("planned");
+    await go(`/runs/${rbacHardenerInvalidStepRunId}`, "Intune RBAC run stopped", 'Step "123"');
+    await shot("failure");
+    await click("Open hardener settings");
+    await wait("Configure Intune RBAC Hardener");
+    const focused = await js("new Promise(resolve => requestAnimationFrame(() => resolve(document.activeElement?.id)))");
+    if (focused !== "setting-steps") throw new Error("The failure link did not focus the hardening steps.");
+  }
+}
+
+async function captureHardenerUndoScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
+  const outcomes = ["Change outcomes", "Create Server Operations (No Wipe)", ...(isHardenerUndoBeforeCapture ? [] : ["Undo changes"])];
+  const scenes = [
+    [rbacHardenerCompletedRunId, "outcomes", 1100, 1, outcomes],
+    ...(!isHardenerUndoBeforeCapture ? [
+      [rbacHardenerUndoReviewRunId, "undo-review", 2100, 0.68, ["Before", "After", "Deleted", "Skipped", "Scope tags can be used by profiles, apps and scripts that undo cannot check.", "DELETE 2 RBAC OBJECTS"]],
+      [rbacHardenerUndoOutcomeRunId, "undo-outcome", 1200, 1, ["Change outcomes", "Pending approval in Intune", hardenerUndoApprovalDetail, "Already removed"]],
+    ] as const : []),
+  ] as const;
+  for (const [runId, name, narrowHeight, desktopZoom, waitFor] of scenes) {
+    for (const [width, height, zoom, layout] of [[1440, 900, desktopZoom, "desktop"], [390, narrowHeight, 1, "narrow"]] as const) {
+      window.setContentSize(width, height);
+      window.webContents.setZoomFactor(zoom);
+      await runScreenshotCaptureStep(window, { kind: "route", route: `/runs/${runId}`, reducedMotion: true, waitFor: [...waitFor] });
+      await window.webContents.executeJavaScript(`(async () => {
+        const expand = document.querySelector('button[aria-label="Expand sidebar"]');
+        if (Boolean(expand) === (${width} !== 390)) (expand ?? document.querySelector('button[aria-label="Collapse sidebar"]'))?.click();
+        await document.fonts.ready;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (Math.abs(innerWidth * ${zoom} - ${width}) > 1 || Math.abs(innerHeight * ${zoom} - ${height}) > 1)
+          throw new Error("Unexpected hardener viewport: " + innerWidth + "x" + innerHeight);
+        const page = document.querySelector(".app-page-body");
+        if (!page) throw new Error("Missing hardener page body");
+        if ([page, document.documentElement].some(element => element.scrollWidth > element.clientWidth)) throw new Error("Hardener page has horizontal overflow");
+        const bounds = page.getBoundingClientRect();
+        if (${runId === rbacHardenerUndoReviewRunId}) {
+          page.scrollTop = 0;
+          const field = document.getElementById("run-confirmation-phrase")?.getBoundingClientRect();
+          if (!field || field.top < bounds.top || field.bottom > bounds.bottom) throw new Error("Undo confirmation is outside the capture area");
+          return;
+        }
+        const heading = [...document.querySelectorAll("h2")].find(element => element.textContent.trim() === "Change outcomes");
+        const section = heading?.closest("section");
+        if (!section) throw new Error("Missing hardener outcomes section");
+        const target = page.scrollTop + section.getBoundingClientRect().top - bounds.top - 12;
+        if (target > page.scrollHeight - page.clientHeight) {
+          const spacer = document.createElement("div");
+          spacer.style.height = page.clientHeight + "px";
+          page.append(spacer);
+        }
+        page.scrollTop = target;
+        const visible = section.getBoundingClientRect();
+        if (Math.abs(visible.top - bounds.top - 12) > 1 || visible.bottom > bounds.bottom)
+          throw new Error("Hardener outcomes are outside the capture area at " + innerWidth + "px (scroll " + page.scrollTop + " of " + target + ")");
+      })()`);
+      await writeWindowScreenshot(window, join(outDir, `${layout}-${name}.png`));
+    }
+  }
 }
 
 async function captureRbacScreenshots(window: BrowserWindow, outDir: string): Promise<void> {
@@ -1939,6 +2182,63 @@ async function captureDeviceControlScreenshots(window: BrowserWindow, outDir: st
   }
 }
 
+async function captureModelFitScreenshots(window: BrowserWindow): Promise<void> {
+  const question = "Which managed devices are not compliant?";
+  const composer = 'textarea[role="combobox"]';
+  window.setContentSize(1440, 900);
+  await store.setChatInvestigationMode("always-agentic");
+  await store.refreshGraphCache({ resources: ["managedDevices"] });
+  await runScreenshotCaptureStep(window, {
+    kind: "route", route: "/chat", waitFor: ["Contoso"], selector: composer, reducedMotion: true,
+  });
+  await window.webContents.executeJavaScript(`(() => {
+    const input = document.querySelector(${JSON.stringify(composer)});
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(question)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  const route = await window.webContents.executeJavaScript(`(async () => {
+    const send = document.querySelector('button[aria-label="Send"]');
+    if (!send || send.disabled) throw new Error("Chat could not send the fixture question.");
+    send.click();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (location.hash.startsWith("#/chat/")) return location.hash.slice(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Chat did not open the fixture conversation.");
+  })()`);
+  const baseline = process.env.OPENADMINOS_MODEL_FIT_CAPTURE_BASELINE === "1";
+  const answer = "Counted from the Intune device cache";
+  await runScreenshotCaptureStep(window, {
+    kind: "route", route, waitFor: [answer, ...(baseline ? [] : ["Ask this again with"])], reducedMotion: true,
+  });
+  const state = await window.webContents.executeJavaScript('[innerWidth, innerHeight, Boolean(document.querySelector("[data-model-fit]"))]');
+  if (state[0] !== 1440 || state[1] !== 900 || state[2] === baseline) {
+    throw new Error(`Model fit capture has an unexpected size or offer state: ${JSON.stringify(state)}.`);
+  }
+  const scrollToAnswer = () => window.webContents.executeJavaScript(`(() => {
+    const transcript = document.querySelector('[role="log"][aria-label="Conversation"]');
+    transcript.scrollTo({ top: transcript.scrollHeight, behavior: "instant" });
+  })()`);
+  await scrollToAnswer();
+  await captureScreenshotPng(window, baseline ? "app/chat-cached-fallback.png" : "app/chat-model-fit-offer.png");
+  if (baseline) return;
+
+  await window.webContents.executeJavaScript(`(async () => {
+    const hosted = [...document.querySelectorAll("[data-model-fit] button")]
+      .find(button => button.textContent.includes("Run with Claude Code"));
+    if (!hosted) throw new Error("Chat did not offer the hosted fixture.");
+    hosted.click();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const dialog = document.querySelector('[role="dialog"]');
+      if (dialog?.textContent.includes("Asked for every request. Nothing is remembered.")) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error("Chat did not open the per-request confirmation.");
+  })()`);
+  await scrollToAnswer();
+  await captureScreenshotPng(window, "app/chat-model-fit-confirmation.png");
+}
+
 async function runScreenshotCapture(): Promise<void> {
   if (!isScreenshotCaptureLaunch) return;
   if (!screenshotCaptureOutDir) {
@@ -1957,7 +2257,14 @@ async function runScreenshotCapture(): Promise<void> {
     return;
   }
   if (isRbacCapture) {
-    await captureRbacScreenshots(window, screenshotCaptureOutDir);
+    const capture = isHardenerUndoCapture ? captureHardenerUndoScreenshots
+      : isHardenerSettingsCapture ? captureHardenerSettingsScreenshots : captureRbacScreenshots;
+    await capture(window, screenshotCaptureOutDir);
+    app.exit(0);
+    return;
+  }
+  if (isModelFitCapture) {
+    await withOfficeSmokeOllama(smokeModelName, () => captureModelFitScreenshots(window));
     app.exit(0);
     return;
   }
@@ -4524,6 +4831,7 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
   }
   if (value.runForRealOfRunId !== undefined) options.runForRealOfRunId = requireBoundedString(value.runForRealOfRunId, "startRun.runForRealOfRunId", 256);
   if (value.retryOfRunId !== undefined) options.retryOfRunId = requireBoundedString(value.retryOfRunId, "startRun.retryOfRunId", 256);
+  if (value.undoRunId !== undefined) options.undoRunId = requireBoundedString(value.undoRunId, "startRun.undoRunId", 256);
   if (value.tenantId !== undefined) {
     options.tenantId = requireBoundedString(value.tenantId, "startRun.tenantId", 256);
   }
@@ -6154,7 +6462,7 @@ async function createWindow({
         ? SCREENSHOT_CAPTURE_HEIGHT
         : persisted.height,
     minWidth: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 390 : isScreenshotCaptureLaunch ? 800 : 960,
-    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture ? 680 : isFirstRunCapture
+    minHeight: isRedactionCapture || isRbacCapture || isDeviceControlCapture || isModelFitCapture ? 680 : isFirstRunCapture
       ? FIRST_RUN_CAPTURE_HEIGHT
       : isScreenshotCaptureLaunch
         ? SCREENSHOT_CAPTURE_HEIGHT
@@ -6289,9 +6597,48 @@ const novaUsesWayland = process.platform === "linux" &&
   app.commandLine.getSwitchValue("ozone-platform") !== "x11" &&
   (process.env.XDG_SESSION_TYPE === "wayland" || Boolean(process.env.WAYLAND_DISPLAY));
 const novaWindowShortcut = new NovaWindowShortcut(globalShortcut, () => { void showOrToggleNovaBubble(); }, novaUsesWayland);
+let pickNovaElement: (() => Promise<void>) | undefined;
+const novaElementPickerShortcut = new NovaWindowShortcut(globalShortcut, () => { void pickNovaElement?.(); });
+let pickerHelper: { policyKey: string; client: Promise<DesktopMcpHelperClient> } | undefined;
+let pickerAbort: AbortController | undefined;
+let pickerQuitting = false;
+let pickerRevision = 0;
+
+function stopNovaPickerHelper() {
+  pickerAbort?.abort();
+  const previous = pickerHelper;
+  pickerHelper = undefined;
+  if (previous) void previous.client.then(client => client.stop(), () => {});
+}
+
+function novaPickerHelper(policy: ManagedPolicyValues["macosMcp"], policyKey: string): Promise<DesktopMcpHelperClient> {
+  if (pickerHelper?.policyKey === policyKey) return pickerHelper.client;
+  const previous = pickerHelper;
+  const client = (previous ? previous.client.then(old => old.stop(), () => {}) : Promise.resolve())
+    .then(() => DesktopMcpHelperClient.startPicker({ isPackaged: app.isPackaged, appPath: app.getAppPath() }, policy));
+  const session = pickerHelper = { policyKey, client };
+  const clear = () => { if (pickerHelper === session) pickerHelper = undefined; };
+  void client.then(helper => {
+    helper.once("closed", () => { clear(); void helper.stop(); });
+    helper.on("event", event => {
+      if (event.type === "session-locked") void helper.stop();
+    });
+  }, clear);
+  return client;
+}
 let novaStartupNotification: Notification | undefined;
 let novaRegistrationRevision = 0;
 const novaWindowSession = new NovaWindowSession();
+type NovaElementPreview = Extract<import("@openadminos/agent-sdk").NovaScreenResponse, { status: "preview" }>;
+let novaElementPreview: NovaElementPreview | undefined;
+let discardNovaScreenOwner: ((ownerId: number) => void) | undefined;
+let novaBubbleAnchored = false;
+
+function sendNovaElementPreview() {
+  if (!novaBubbleReady || !novaBubble?.isVisible() || !novaElementPreview) return;
+  novaBubble.webContents.send("openadminos:app-state-changed", { reason: "nova-element-preview", novaElementPreview });
+  novaElementPreview = undefined;
+}
 
 function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: string) {
   if (window && !window.isDestroyed()) window.webContents.send("openadminos:app-state-changed", { reason });
@@ -6299,8 +6646,66 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 
 function hideNovaBubble() {
   novaBubbleTogglePending = false;
+  if (novaBubble && !novaBubble.isDestroyed()) discardNovaScreenOwner?.(novaBubble.webContents.id);
+  novaElementPreview = undefined;
   sendNovaWindowEvent(novaBubble, "nova-bubble-hidden");
   novaBubble?.hide();
+}
+
+async function ensureNovaBubble(bounds: DesktopRect) {
+  if (novaBubble && !novaBubble.isDestroyed()) return novaBubble;
+  const bubble = novaBubble = new BrowserWindow({
+    ...bounds, title: "Nova", show: false, frame: false, alwaysOnTop: true,
+    resizable: false, skipTaskbar: true, backgroundColor: "#1c1917",
+    ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
+    webPreferences: {
+      preload: join(currentDir, "nova-bubble-preload.cjs"), contextIsolation: true,
+      nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, webviewTag: false,
+    },
+  });
+  if (process.platform === "darwin") bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  bubble.setContentProtection(true);
+  bubble.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  bubble.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedAppNavigation(url)) event.preventDefault();
+  });
+  bubble.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.key === "Escape") {
+      event.preventDefault();
+      hideNovaBubble();
+    }
+  });
+  const id = bubble.webContents.id;
+  const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
+  bubble.webContents.once("destroyed", release);
+  bubble.webContents.on("render-process-gone", () => bubble.destroy());
+  bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
+    if (!isSameDocument && isMainFrame) {
+      novaBubbleReady = false;
+      release();
+    }
+  });
+  let positionSave: ReturnType<typeof setTimeout> | undefined;
+  bubble.on("move", () => {
+    clearTimeout(positionSave);
+    if (novaBubbleAnchored) return;
+    const { x, y } = bubble.getBounds();
+    const destination = screen.getDisplayMatching(bubble.getBounds());
+    positionSave = setTimeout(() => {
+      if (novaBubbleAnchored) return;
+      void writeFile(join(app.getPath("userData"), `nova-bubble-${destination.id}.json`), JSON.stringify({ x, y }))
+        .catch(error => console.warn("[nova] Could not save bubble position", error));
+    }, 300);
+  });
+  bubble.on("closed", () => {
+    discardNovaScreenOwner?.(id);
+    novaBubble = undefined;
+    novaBubbleReady = false;
+    novaElementPreview = undefined;
+  });
+  if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
+  else await bubble.loadURL(`${devServerUrl}/#/nova-bubble`);
+  return bubble;
 }
 
 async function showOrToggleNovaBubble() {
@@ -6328,54 +6733,8 @@ async function showOrToggleNovaBubble() {
       y: Math.max(y, Math.min(y + height - h, position.y)),
       width: w, height: h,
     };
-    if (!novaBubble) {
-      const bubble = novaBubble = new BrowserWindow({
-        ...bounds, title: "Nova", show: false, frame: false, alwaysOnTop: true,
-        resizable: false, skipTaskbar: true, backgroundColor: "#1c1917",
-        ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
-        webPreferences: {
-          preload: join(currentDir, "nova-bubble-preload.cjs"), contextIsolation: true,
-          nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, webviewTag: false,
-        },
-      });
-      if (process.platform === "darwin") bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      bubble.setContentProtection(true);
-      bubble.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      bubble.webContents.on("will-navigate", (event, url) => {
-        if (!isAllowedAppNavigation(url)) event.preventDefault();
-      });
-      bubble.webContents.on("before-input-event", (event, input) => {
-        if (input.type === "keyDown" && input.key === "Escape") {
-          event.preventDefault();
-          hideNovaBubble();
-        }
-      });
-      const id = bubble.webContents.id;
-      const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
-      bubble.webContents.once("destroyed", release);
-      bubble.webContents.on("render-process-gone", () => bubble.destroy());
-      bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
-        if (!isSameDocument && isMainFrame) {
-          novaBubbleReady = false;
-          release();
-        }
-      });
-      let positionSave: ReturnType<typeof setTimeout> | undefined;
-      bubble.on("move", () => {
-        clearTimeout(positionSave);
-        const { x, y } = bubble.getBounds();
-        const destination = screen.getDisplayMatching(bubble.getBounds());
-        positionSave = setTimeout(() => {
-          void writeFile(join(app.getPath("userData"), `nova-bubble-${destination.id}.json`), JSON.stringify({ x, y }))
-            .catch(error => console.warn("[nova] Could not save bubble position", error));
-        }, 300);
-      });
-      bubble.on("closed", () => { novaBubble = undefined; novaBubbleReady = false; });
-      if (app.isPackaged) await bubble.loadFile(join(app.getAppPath(), "dist/index.html"), { hash: "/nova-bubble" });
-      else await bubble.loadURL(`${devServerUrl}/#/nova-bubble`);
-    }
-    const bubble = novaBubble;
-    if (!bubble) return;
+    const bubble = await ensureNovaBubble(bounds);
+    novaBubbleAnchored = false;
     bubble.setBounds(bounds);
     bubble.show();
     if (novaBubbleReady && novaBubbleTogglePending) {
@@ -6396,7 +6755,22 @@ async function registerNovaKey(startup = false, saved?: import("@openadminos/age
   try {
     const view = saved ?? await store?.handleNovaProfile({ action: "get" });
     if (revision !== novaRegistrationRevision) return;
-    if (view) novaWindowShortcut.update(view.effective.globalShortcut);
+    if (view) {
+      const pickerKey = process.platform === "darwin" ? view.effective.elementPickerShortcut ?? null : null;
+      const novaKey = view.effective.globalShortcut === undefined ? DEFAULT_NOVA_KEY : view.effective.globalShortcut;
+      if (novaKey && novaKey === novaElementPickerShortcut.activeKey) novaElementPickerShortcut.update(null);
+      novaWindowShortcut.update(novaKey);
+      if (pickerKey && pickerKey === novaWindowShortcut.activeKey) {
+        novaElementPickerShortcut.update(null);
+        novaElementPickerShortcut.error = NOVA_PICKER_KEY_CONFLICT;
+      } else {
+        novaElementPickerShortcut.update(pickerKey);
+      }
+      if (!pickerKey) {
+        ++pickerRevision;
+        stopNovaPickerHelper();
+      }
+    }
   } catch (error) {
     if (revision !== novaRegistrationRevision) return;
     console.warn("[nova] Could not update the shortcut", error);
@@ -7050,7 +7424,7 @@ function registerStorelessIpcHandlers(): void {
   );
 }
 
-function registerIpcHandlers() {
+function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus | undefined>) {
   ipcMain.handle(
     "openadminos:get-companion-snapshot",
     handleTrusted(() => getCompanionSnapshot()),
@@ -7059,7 +7433,7 @@ function registerIpcHandlers() {
     "openadminos:get-companion-launch-settings",
     handleTrusted(() => getCompanionLaunchSettings()),
   );
-  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey })));
+  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey, novaElementPickerRegisteredShortcut: novaElementPickerShortcut.activeKey })));
   ipcMain.handle(
     "openadminos:get-scheduler-launch-settings",
     handleTrusted(() => getSchedulerLaunchSettings()),
@@ -7197,6 +7571,7 @@ function registerIpcHandlers() {
     ),
   );
   ipcMain.handle("openadminos:complete-first-run-microsoft-step", handleTrusted(() => store.completeFirstRunMicrosoftStep()));
+  ipcMain.handle("openadminos:save-first-run-checkpoint", handleTrusted((_event, checkpoint: unknown) => store.saveFirstRunCheckpoint(checkpoint)));
   ipcMain.handle("openadminos:dismiss-sample-data-removed-notice", handleTrusted(() => store.dismissSampleDataRemovedNotice()));
   ipcMain.handle("openadminos:refresh-providers", handleTrusted(() => store.refreshProviders()));
   ipcMain.handle(
@@ -7286,6 +7661,33 @@ function registerIpcHandlers() {
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
+    endpoint: () => store.localModelManagementEndpoint(runtime),
+    readSpeeds: () => store.getLocalModelSpeeds(runtime),
+    saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
+    recheckProvider: async () => {
+      await store.recheckLocalModelProvider(runtime);
+      if (runtime === "ollama") sendNovaWindowEvent(mainWindow, "ollama-model-pulled");
+    },
+    changed: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openadminos:local-model-change", snapshot);
+    },
+  }, runtime === "ollama" ? readOllamaDisk : readLmStudioDisk, runtime);
+  const localModels = { ollama: manageLocalModels("ollama"), "lm-studio": manageLocalModels("lm-studio") };
+  function localModelService(runtime: unknown) {
+    if (runtime === undefined || runtime === "ollama") return localModels.ollama;
+    if (runtime === "lm-studio") return localModels[runtime];
+    throw new Error("Choose Ollama or LM Studio.");
+  }
+  ipcMain.handle("openadminos:get-local-model-recommendations",
+    handleTrusted((_event, refresh: unknown, runtime: unknown) => localModelService(runtime).get(refresh === true)));
+  ipcMain.handle("openadminos:start-local-model-action",
+    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown) => {
+      if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
+      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action);
+    }));
+  ipcMain.handle("openadminos:cancel-local-model-action",
+    handleTrusted((_event, ref: unknown, runtime: unknown) => localModelService(runtime).cancel(requireBoundedString(ref, "catalog model", 256))));
   ipcMain.handle(
     "openadminos:get-model-fit-context-window",
     handleTrusted(async (_event, providerId: unknown, model: unknown) => {
@@ -7467,10 +7869,110 @@ function registerIpcHandlers() {
     join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx"),
   );
   const screenWindows = () => [mainWindow, novaBubble];
-  const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, join(
-    app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
-    "native", "apple-foundation-helper", "openadminos-apple-foundation-helper",
-  )));
+  const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
+    "native", "apple-foundation-helper", "openadminos-apple-foundation-helper");
+  const novaScreen = createNovaScreenHandler(store, screenWindows, novaScreenCapture(screenWindows, appleScreenHelper));
+  discardNovaScreenOwner = novaScreen.discardOwner;
+  async function pickerPolicy(local: boolean) {
+    const [policy, profile] = await Promise.all([
+      readDevicePolicy().catch(() => { throw new Error("Nova could not read the IT policy. Check Managed policy in Settings, then retry."); }),
+      store.novaProfile(),
+    ]);
+    if (policy?.issues.some(issue => issue.key === undefined || ["macosMcp", "novaScreen", "novaCapabilities"].includes(issue.key)))
+      throw new Error("Nova could not read the IT policy for element picking. Check Managed policy in Settings, then retry.");
+    if (policy?.values.macosMcp?.desktop === "off")
+      throw new Error("macOS desktop access is off because of IT policy. Ask IT to enable it before picking elements.");
+    const refusal = screenPolicyRefusal(policy?.values.novaScreen, true, local) ??
+      screenPolicyRefusal(profile.policy?.values.novaScreen, true, local);
+    if (refusal) throw new Error(refusal);
+    if (!profile.effective.capabilities.screenQuestions || !novaCapabilityAllowed(profile.profile, policy, "screenQuestions")) {
+      throw new Error(profile.effective.locked.capabilities.screenQuestions || policy?.values.novaCapabilities?.screenQuestions === false
+        ? "Screen questions are off because of IT policy. Ask IT to enable them before picking elements."
+        : "Screen questions are off. Turn them on in Settings, Nova, before picking elements.");
+    }
+    return { key: profile.effective.elementPickerShortcut, policy: policy?.values.macosMcp };
+  }
+
+  if (process.platform === "darwin") {
+    const notify = (body: string) => new Notification({ title: "Nova element picker", body }).show();
+    pickNovaElement = async () => {
+      if (novaBubbleOpening || pickerQuitting) return;
+      if (novaBubble?.isVisible()) {
+        notify("Close the Nova panel, then start the element picker again.");
+        return;
+      }
+      novaBubbleOpening = true;
+      novaBubbleTogglePending = false;
+      novaBubbleAnchored = true;
+      const abort = pickerAbort = new AbortController();
+      const revision = pickerRevision;
+      let discard: (() => void) | undefined;
+      try {
+        const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+        const initial = anchoredNovaBounds({ ...display.workArea, width: 0, height: 0 }, display.workArea);
+        const bubble = await ensureNovaBubble(initial).catch(() => {
+          novaBubble?.destroy();
+          throw new Error("Nova could not open the floating panel. Start the element picker again.");
+        });
+        const owner = bubble.webContents;
+        const ownerId = owner.id;
+        let anchor: DesktopRect | undefined;
+        let macosPolicy: ManagedPolicyValues["macosMcp"];
+        let policyKey: string | undefined;
+        let pickedAt: bigint | undefined;
+        const result = await novaScreen(owner, { action: "capture" }, async (_sender, signal) => {
+          const combined = AbortSignal.any([signal, abort.signal]);
+          if (combined.aborted || policyKey === undefined) return { status: "cancelled" };
+          const helper = await novaPickerHelper(macosPolicy, policyKey);
+          return captureNovaElement(helper, appleScreenHelper, combined, rect => {
+            anchor = rect;
+            if (!app.isPackaged) pickedAt = process.hrtime.bigint();
+          }).catch((error: unknown) => {
+            if (combined.aborted) return { status: "cancelled" as const };
+            throw error;
+          });
+        }, async local => {
+          const settings = await pickerPolicy(local);
+          if (!settings.key || abort.signal.aborted || revision !== pickerRevision)
+            throw new Error("The element picker was turned off. Turn it on in Settings, Nova, to pick another element.");
+          const nextPolicyKey = JSON.stringify([
+            [...(settings.policy?.blockedApps ?? [])].sort(), settings.policy?.browserElementPicks === true,
+          ]);
+          if (policyKey !== undefined && policyKey !== nextPolicyKey)
+            throw new Error("The IT policy for element picking changed. Pick the element again.");
+          macosPolicy = settings.policy;
+          policyKey = nextPolicyKey;
+        });
+        if (result.status === "permission") {
+          notify("Allow OpenAdminOS in System Settings, Privacy and Security, Screen Recording, then restart and try again.");
+        }
+        if (result.status !== "preview") return;
+        discard = () => novaScreen.discardOwner(ownerId);
+        if (!anchor || bubble.isDestroyed() || abort.signal.aborted) return;
+        // The helper and Electron both use macOS global points here. OCR dimensions are pixels.
+        const target = screen.getDisplayNearestPoint(elementCenter(anchor));
+        bubble.setBounds(anchoredNovaBounds(anchor, target.workArea));
+        novaElementPreview = result;
+        bubble.showInactive();
+        if (!app.isPackaged && pickedAt !== undefined && result.element) {
+          console.info("[nova-picker]", JSON.stringify({ app: result.element.appName, contextSource: result.element.contextSource,
+            pickToShowMs: Number(process.hrtime.bigint() - pickedAt) / 1e6 }));
+        }
+        sendNovaElementPreview();
+        discard = undefined;
+      } catch (error) {
+        if (!abort.signal.aborted)
+          notify(error instanceof Error ? error.message : "The element picker closed. Start it again.");
+      } finally {
+        if (discard) {
+          novaElementPreview = undefined;
+          discard();
+        }
+        pickerAbort = undefined;
+        novaBubbleOpening = false;
+      }
+    };
+  }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
   ipcMain.handle("openadminos:nova", handleTrusted((event, input: import("@openadminos/agent-sdk").NovaRequest, streamId?: unknown) => {
@@ -7512,12 +8014,19 @@ function registerIpcHandlers() {
       hide: hideNovaBubble,
       other: async (action, fromBubble) => {
         if (action === "shortcut-error" && !fromBubble) return novaWindowShortcut.error;
+        if (action === "element-picker-shortcut-error" && !fromBubble && process.platform === "darwin") {
+          const state = await store.getAppState();
+          const provider = activeModelProvider(state.providers.find(entry => entry.id === state.activeProviderId), state.activeModelByProviderId);
+          await pickerPolicy(provider?.isLocal === true);
+          return novaElementPickerShortcut.error;
+        }
         if (action === "microphone-settings" && process.platform === "darwin") {
           await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
           return;
         }
         if (action === "ready" && fromBubble) {
           novaBubbleReady = true;
+          sendNovaElementPreview();
           if (novaBubble?.isVisible() && novaBubbleTogglePending) {
             novaBubbleTogglePending = false;
             sendNovaWindowEvent(novaBubble, "nova-bubble-toggle");
@@ -8555,6 +9064,23 @@ function registerIpcHandlers() {
     store.getAgentManifest(requireAgentSlug(slug, "slug")),
   ),
   );
+  ipcMain.handle("openadminos:directory-search", handleTrusted((_event, slug, field, tenantId, query, ids) => {
+    if (!Array.isArray(ids) || ids.length > 40 || typeof query !== "string" || query.length > 160) {
+      throw new Error("Enter a shorter query or look up fewer directory objects.");
+    }
+    return store.searchDirectory(requireAgentSlug(slug, "slug"), requireBoundedString(field, "setting", 120),
+      tenantId === null ? null : requireBoundedString(tenantId, "tenantId", 256), query,
+      ids.map(id => requireBoundedString(id, "directory identifier", 320)));
+  }));
+  ipcMain.handle("openadminos:directory-consent", handleTrusted((_event, slug, field, tenantId) =>
+    store.grantDirectoryAccess(requireAgentSlug(slug, "slug"), requireBoundedString(field, "setting", 120),
+      requireBoundedString(tenantId, "tenantId", 256))));
+  ipcMain.handle("openadminos:agent-settings-precheck", handleTrusted((_event, slug, tenantId, settings) =>
+    store.precheckAgent(requireAgentSlug(slug, "slug"), tenantId === null ? null : requireBoundedString(tenantId, "tenantId", 256),
+      settings === null ? null : validateJsonRecord(settings, "agent settings", 50_000))));
+  ipcMain.handle("openadminos:agent-settings-suggest", handleTrusted((_event, slug, tenantId, settings) =>
+    store.suggestAgentSettings(requireAgentSlug(slug, "slug"), requireBoundedString(tenantId, "tenantId", 256),
+      validateJsonRecord(settings, "agent settings", 50_000))));
   ipcMain.handle(
     "openadminos:update-agent-settings",
     handleTrusted((_event, slug: unknown, values: unknown) =>
@@ -9024,6 +9550,7 @@ if (!gotLock) {
       connectorConfigLookup: (id) => store.getConnectorConfigCached(id),
     });
 
+    const settingsCaptureGraph = isRbacCapture && isHardenerSettingsCapture ? await hardenerCaptureGraph() : undefined;
     store = new AppStateStore({
       filePath: join(userDataDir, "state.json"),
       chatDateTimeLocale,
@@ -9095,7 +9622,7 @@ if (!gotLock) {
           }
         : isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
         ? {
-            graphFactory: () => createIntuneChatSmokeGraph(),
+            graphFactory: () => settingsCaptureGraph ?? createIntuneChatSmokeGraph(),
             llmFactory: () => createIntuneChatSmokeLlm(),
             providerListFactory: () => createIntuneChatSmokeProviders(),
           }
@@ -9120,7 +9647,7 @@ if (!gotLock) {
     );
     await store.recoverInterruptedRuns();
     applySandboxedCodeEnabled(await store.getSandboxedCodeEnabled());
-    registerIpcHandlers();
+    registerIpcHandlers(readDevicePolicy);
     if (!isScreenshotCaptureLaunch) void registerNovaKey(true).catch(error => console.warn("[nova] Could not report shortcut startup status", error));
     void store.processPendingRunDeliveries();
     debugStartupLog("registered ipc handlers");
@@ -9283,6 +9810,8 @@ app.on("before-quit", (event) => {
 app.on("will-quit", () => {
   deviceControlIndicator.close();
   deviceControlConfirmation.close();
+  pickerQuitting = true;
+  stopNovaPickerHelper();
   globalShortcut.unregisterAll();
   store?.stopEmbeddingModelDownload();
 });

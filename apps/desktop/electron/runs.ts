@@ -638,6 +638,34 @@ export class RunService {
       // manually, from Chat or from a schedule.
       const manifestError = this.host.agentManifestError?.(agent);
       if (manifestError) throw new Error(invalidAgentManifestCopy(agent.name, manifestError));
+      let undoOfRunId: string | undefined;
+      if (options.undoRunId !== undefined) {
+        if (agentSlug !== "intune-rbac-hardener" || options.trigger === "schedule" || options.dryRun ||
+            options.runForRealOfRunId || options.retryOfRunId || options.office || options.officeContext) {
+          throw new Error("Undo requires a fresh manual run from a completed Intune RBAC Hardener run. Open the original run and try again.");
+        }
+        const original = persisted.runs.find(run => run.id === options.undoRunId);
+        if (!original || original.agentSlug !== agentSlug || original.status !== "completed" ||
+            original.dryRun || original.undoOfRunId || !original.tenantId) {
+          throw new Error("The completed Intune RBAC Hardener run is unavailable for undo. Open the run record and try again.");
+        }
+        const completed = (original.result as { completed?: unknown } | undefined)?.completed;
+        const deletable = new Set(["role", "assignment", "scopeTag", "approvalPolicy"]);
+        const createdObjects = (Array.isArray(completed) ? completed : []).filter(entry =>
+          entry && typeof entry.objectId === "string" && /^[a-z0-9_-]+$/i.test(entry.objectId) &&
+          (deletable.has(entry.kind) || entry.kind === "scopeTagAssignment"));
+        if (!createdObjects.some(entry => deletable.has(entry.kind))) {
+          throw new Error("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.");
+        }
+        if ((options.tenantId && options.tenantId !== original.tenantId) || persisted.activeTenantId !== original.tenantId) {
+          const originalName = organizationForTenant(persisted.organizations ?? [], original.tenantId)?.name ??
+            persisted.tenants.find(tenant => tenant.id === original.tenantId)?.displayName ?? original.tenantId;
+          throw new OrganizationBoundaryError(`Undo can only run in ${originalName}, where the original run was applied. Switch to ${originalName} and try again.`);
+        }
+        undoOfRunId = original.id;
+        agent = { ...agent, settings: { __undoRunId: original.id, __undoObjects: createdObjects } };
+        options = { ...options, tenantId: original.tenantId };
+      }
       // A run reviewed with no organization does not start in one that became active since.
       if (options.expectNoTenant && persisted.activeTenantId) {
         throw new OrganizationBoundaryError("An organization became active after you reviewed this run, so it did not start. Review it again.");
@@ -715,6 +743,10 @@ export class RunService {
           ...(original.requireOnDeviceModel ? { requireOnDeviceModel: true } : {}),
         };
         inheritedEndpointBinding = original.providerEndpointBinding;
+      }
+      if (!undoOfRunId && agent.settings && ("__undoRunId" in agent.settings || "__undoObjects" in agent.settings)) {
+        const { __undoRunId, __undoObjects, ...settings } = agent.settings;
+        agent = { ...agent, settings };
       }
       assertAgentCompatible(
         withAgentCompatibility(agent, this.host.appVersion),
@@ -1010,7 +1042,8 @@ export class RunService {
       } else if (inheritedEndpointBinding) {
         queuedRun.providerEndpointBinding = inheritedEndpointBinding;
       }
-      if (options.dryRun || options.runForRealOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (undoOfRunId) queuedRun.undoOfRunId = undoOfRunId;
       if (options.runForRealOfRunId) queuedRun.runForRealOfRunId = options.runForRealOfRunId;
       queuedRun.assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
         slug: agent.slug, version: agent.version, manifest: agent.provenance?.manifestSha256,
@@ -1426,6 +1459,11 @@ export class RunService {
       // A plan with no organization has no tenant to apply to, whatever is
       // active now; it is refused here so it stays exactly as it was.
       if (!run.tenantId) throw new OrganizationBoundaryError(PLAN_NO_ORGANIZATION_COPY);
+      if (run.undoOfRunId && run.tenantId !== persisted.activeTenantId) {
+        const name = organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
+          persisted.tenants.find((tenant) => tenant.id === run.tenantId)?.displayName ?? run.tenantId;
+        throw new OrganizationBoundaryError(`Undo can only run in ${name}, where the original run was applied. Switch to ${name} and try again.`);
+      }
       if ((boundary.activeOrganizationOnly || run.origin === "device-control") && run.tenantId !== persisted.activeTenantId) {
         const name =
           organizationForTenant(persisted.organizations ?? [], run.tenantId)?.name ??
@@ -1872,6 +1910,9 @@ export class RunService {
           : `The plan could not be checked against the tenant before applying, so nothing was applied. ${fresh.error ?? "Select Run again to review a fresh plan."}`, fresh.accessDenial, fresh.failureReason, fresh.failureCause);
       }
       const change = planChangeSinceReview(input.plan, fresh.plan);
+      if (change.changed && input.run.undoOfRunId) {
+        throw new Error("The tenant changed since this undo was planned. Start the undo again and review the new plan.");
+      }
       if (change.changed) throw new Error(planChangedSinceReviewCopy(change, kind, { usesModel: (fresh.usage?.calls ?? 0) > 0 }));
       controller.signal.throwIfAborted();
       // Apply gets the reviewed plan, never the fresh one, and runs its

@@ -20,7 +20,7 @@ import type {
   TemplateSetting,
 } from "@openadminos/agent-sdk";
 import { validatePath, type EndpointSummary } from "./graph-catalog.js";
-import { DEFAULT_WRITE_MAX_ACTIONS } from "@openadminos/agent-sdk";
+import { DEFAULT_WRITE_MAX_ACTIONS, effectiveAgentSettings, matchesSetting, settingSelectionError } from "@openadminos/agent-sdk";
 
 
 export const AGENT_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -39,7 +39,16 @@ export function sanitizeSettingsAgainstSchema(
   slug: string,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
+  const effective = effectiveAgentSettings(declared, values);
   for (const def of declared) {
+    const visible = !def.showWhen || matchesSetting(def.showWhen, effective);
+    const value = effective[def.id];
+    const selectionError = settingSelectionError(def, value);
+    const missing = def.requiredWhen && matchesSetting(def.requiredWhen, effective) &&
+      (value === undefined || (typeof value === "string" && !value.trim()));
+    if (visible && (selectionError || missing)) {
+      throw new Error(`updateAgentSettings(${slug}): ${def.label}. ${selectionError ?? "Choose a value."}`);
+    }
     if (!Object.prototype.hasOwnProperty.call(values, def.id)) continue;
     const raw = values[def.id];
     if (raw === undefined || raw === null) continue;

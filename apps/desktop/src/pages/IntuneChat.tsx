@@ -1,7 +1,7 @@
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
-import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isRemoteBackedModel, providerForModel, resolveRunModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -87,7 +87,7 @@ import {
 import { csvCell } from "../shared/csv";
 import { copyTextToClipboard } from "../shared/clipboard";
 import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
-import { ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
+import { FirstRunChatActions, ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
 import { isProviderReady } from "../shared/provider-detection";
 import {
   chatSendReducer,
@@ -236,7 +236,6 @@ function IntuneChatContent() {
   } = useParams<{ conversationId?: string; workspaceId?: string }>();
   const {
     state,
-    startRun,
     refresh,
     loading,
     setActiveProvider,
@@ -285,7 +284,6 @@ function IntuneChatContent() {
       setError(caught instanceof Error ? caught.message : String(caught)),
     );
   };
-  const [runningAgentSlug, setRunningAgentSlug] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chatProgress, setChatProgress] = useState<ChatProgressState | null>(null);
   const [progressAssistantMessageId, setProgressAssistantMessageId] = useState<string | null>(null);
@@ -714,11 +712,26 @@ function IntuneChatContent() {
         ? conversationIdOverride
         : activeConversationId;
     const requestedAgentMatch = matchComposerAgent(content, state.installedAgents);
+    if (requestedAgentMatch?.extraInstructions) {
+      writeChatDraft(targetConversationId, content);
+      setInput(content);
+      setError(null);
+      setNotice(
+        `${formatAgentDisplayName(requestedAgentMatch.agent)} runs without extra instructions. Remove the text after the agent name and send again, or send the text as a normal chat message.`,
+      );
+      return;
+    }
+    if (requestedAgentMatch) {
+      const requestedAgent = requestedAgentMatch.agent;
+      clearChatDraft(targetConversationId);
+      setInput("");
+      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
+      return;
+    }
     // With a tenant the setup flow gates the send as before. With nothing
-    // connected, a question needs only a model; agents and multi-tenant
-    // questions still need a tenant.
+    // connected, a question needs only a model unless it spans organizations.
     const needsTenantSetup =
-      Boolean(activeTenant) || Boolean(requestedAgentMatch) || shouldUseMultiTenantFlow(content, scopeMode);
+      Boolean(activeTenant) || shouldUseMultiTenantFlow(content, scopeMode);
     if (
       needsTenantSetup &&
       !requireTenantAndProvider(
@@ -738,43 +751,6 @@ function IntuneChatContent() {
       setInput(content);
       setError(null);
       setNotice(FIRST_RUN_CHAT_COPY.noModelSendNotice);
-      return;
-    }
-    if (requestedAgentMatch?.extraInstructions) {
-      writeChatDraft(targetConversationId, content);
-      setInput(content);
-      setError(null);
-      setNotice(
-        `${formatAgentDisplayName(requestedAgentMatch.agent)} runs without extra instructions. Remove the text after the agent name and send again, or send the text as a normal chat message.`,
-      );
-      return;
-    }
-    if (requestedAgentMatch) {
-      const requestedAgent = requestedAgentMatch.agent;
-      clearChatDraft(targetConversationId);
-      setInput("");
-      const model = resolveRunModel({
-        provider: endpoint,
-        preferredModel: requestedAgent.preferredModel,
-        activeModelByProviderId: state.activeModelByProviderId,
-      }).model;
-      if (requestedAgent.mode === "write" || (endpoint?.id === "ollama" && isRemoteBackedModel(endpoint, model))) {
-        navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
-        return;
-      }
-      setRunningAgentSlug(requestedAgent.slug);
-      setError(null);
-      setNotice(null);
-      try {
-        const run = await startRun(requestedAgent.slug);
-        await refresh();
-        navigate(`/runs/${run.id}`);
-      } catch (caught) {
-        setInput(content);
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        setRunningAgentSlug(null);
-      }
       return;
     }
     if (shouldUseMultiTenantFlow(content, scopeMode)) {
@@ -1634,58 +1610,10 @@ function IntuneChatContent() {
     }
   };
 
-  const handleRunAgent = async (
-    slug: string,
-    conversationId: string,
-    messageId: string,
-    dryRun = false,
-  ) => {
-    if (
-      !requireTenantAndProvider(
-        createPendingIntent({
-          kind: "agent-run",
-          slug,
-          ...(dryRun ? { dryRun: true } : {}),
-          returnTo: currentReturnTo(location.pathname, location.search),
-        }),
-      )
-    ) {
-      return;
-    }
-    const matchedAgent = state.installedAgents.find((agent) => agent.slug === slug);
-    if (matchedAgent?.mode === "write") {
-      navigate(`/agents/${encodeURIComponent(slug)}/confirm`, dryRun ? {
-        state: {
-          resumePendingIntent: createPendingIntent({
-            kind: "agent-run", slug, dryRun: true,
-            returnTo: currentReturnTo(location.pathname, location.search),
-          }),
-        },
-      } : undefined);
-      return;
-    }
-    setRunningAgentSlug(slug);
-    setError(null);
-    setNotice(null);
-    try {
-      const run = await startRun(slug, {
-        ...(dryRun ? { dryRun: true } : {}),
-        source: {
-          type: "intune-chat",
-          conversationId,
-          messageId,
-        },
-      });
-      if (window.openAdminOS) {
-        setMessages(await window.openAdminOS.getIntuneChatMessages(conversationId));
-      }
-      await refresh();
-      navigate(`/runs/${run.id}`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setRunningAgentSlug(null);
-    }
+  const handleRunAgent = (slug: string, conversationId: string, messageId: string, dryRun = false) => {
+    navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
+      state: { runChoice: { dryRun, source: { type: "intune-chat", conversationId, messageId } } },
+    });
   };
 
   const handleEditPrompt = (message: IntuneChatMessage) => {
@@ -2248,6 +2176,7 @@ function IntuneChatContent() {
             {!activeTenant && modelReady ? (
               <NoTenantChatHome state={state} disabled={sending} onAsk={(question) => void handleSend(question, null)} />
             ) : null}
+            <FirstRunChatActions />
             {!activeTenant ? null : (
             <div className="mt-5 space-y-1.5">
             {starterGroups.map((group) => (
@@ -2410,7 +2339,6 @@ function IntuneChatContent() {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
-                          runningAgentSlug={runningAgentSlug}
                           onRun={(slug, dryRun) => void handleRunAgent(slug, message.conversationId, message.id, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
@@ -4807,7 +4735,7 @@ function AnswerScopeDisclosure({
       // The reason stays with the stored answer after a reload; the choices live only with the request that failed.
       <div data-model-fit-reason="" className="mb-2.5 rounded-lg bg-[var(--color-surface)] px-3 py-2 text-sm ring-1 ring-[var(--color-border)]">
         <span className="font-medium text-[var(--color-text)]">{MODEL_FIT_COPY.title(message.modelFit, modelFitModelName(message.modelFit), "chat")}.</span>{" "}
-        <span className="text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(message.modelFit, modelFitModelName(message.modelFit), "chat")}</span>
+        <span className="text-[var(--color-text-soft)] tabular-nums">{MODEL_FIT_COPY.why(message.modelFit, modelFitModelName(message.modelFit), "chat", message.status === "completed")}</span>
       </div>
     ) : null}
     {docsOnly ? null : (
@@ -5315,12 +5243,10 @@ function mergeSuggestedAgents(
 
 function SuggestedAgentsBlock({
   suggestions,
-  runningAgentSlug,
   onRun,
   onDismiss,
 }: {
   suggestions: UnifiedAgentSuggestion[];
-  runningAgentSlug: string | null;
   onRun: (slug: string, dryRun?: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -5332,8 +5258,8 @@ function SuggestedAgentsBlock({
         const detailsOpen = detailsSlug === suggestion.slug;
         return (
           <div key={suggestion.slug} className="rounded-[14px] px-4 py-3 font-sans text-base text-[var(--color-text-soft)] ring-1 ring-[var(--color-border)]">
-            <div className="flex items-center gap-4">
-              <div className="min-w-0 flex-1 leading-5">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="min-w-0 flex-[1_1_220px] leading-5">
                 <span className="font-medium text-[var(--color-text)]">{suggestion.name}</span>{" "}
                 <Badge tone={suggestion.mode === "write" ? "warning" : "info"}>
                   {suggestion.mode === "write" ? "Write agent" : "Read agent"}
@@ -5359,21 +5285,16 @@ function SuggestedAgentsBlock({
               >
                 Details
               </Button>
-              {suggestion.mode === "write" ? (
-                <Button size="sm" variant="secondary" disabled={runningAgentSlug === suggestion.slug} onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
-              ) : null}
               <Button
                 size="sm"
-                variant="secondary"
-                disabled={runningAgentSlug === suggestion.slug}
+                variant={suggestion.mode === "write" ? "primary" : "secondary"}
                 onClick={() => onRun(suggestion.slug)}
               >
-                {runningAgentSlug === suggestion.slug
-                  ? "Starting"
-                  : suggestion.mode === "write"
-                    ? "Review change"
-                    : "Run agent"}
+                {suggestion.mode === "write" ? "Prepare changes" : "Run agent"}
               </Button>
+              {suggestion.mode === "write" ? (
+                <Button size="sm" variant="secondary" onClick={() => onRun(suggestion.slug, true)}>Dry run</Button>
+              ) : null}
               <IconButton
                 size="sm"
                 label="Dismiss suggested agent"

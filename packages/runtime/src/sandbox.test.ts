@@ -82,6 +82,7 @@ describe("MXC sandbox runner", () => {
     let capturedContainment: string | undefined;
     const readonlyPath = path.resolve("/app/guest");
     const readwritePath = path.resolve("/tmp/openadminos-run");
+    const agentSettings = JSON.stringify({ steps: "undo" });
 
     const runner = createMxcSandboxRunner({
       env: {
@@ -89,6 +90,7 @@ describe("MXC sandbox runner", () => {
         PATH: "/usr/bin",
         OPENAI_API_KEY: "secret",
         OPENADMINOS_EXIT_RECORD: "/tmp/openadminos-run/work/exit-record.json",
+        OPENADMINOS_AGENT_SETTINGS: agentSettings,
       },
       loadSdk: async () => ({
         getPlatformSupport: () => ({ isSupported: true }),
@@ -123,6 +125,7 @@ describe("MXC sandbox runner", () => {
     assert.equal(capturedEnv?.OPENAI_API_KEY, undefined);
     // The script's process records the error it ended with here.
     assert.equal(capturedEnv?.OPENADMINOS_EXIT_RECORD, "/tmp/openadminos-run/work/exit-record.json");
+    assert.equal(capturedEnv?.OPENADMINOS_AGENT_SETTINGS, agentSettings);
 
     const network = capturedPolicy?.network as { allowOutbound?: boolean } | undefined;
     assert.equal(network?.allowOutbound, false);

@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { PERMISSIONS } from "../../../agents/intune-rbac-auditor/access.mjs";
-import { buildPlan } from "../../../agents/intune-rbac-hardener/plan.mjs";
+import * as planner from "../../../agents/intune-rbac-hardener/plan.mjs";
 import {
   approverGroup, approverOne, contosoHardenerEvidence, contosoHardenerSettings, contosoScopeTagSettings, serverDeviceGroup,
 } from "../fixtures/intune-rbac-hardener-contoso.mjs";
+
+const { buildPlan, buildUndoPlan } = planner as typeof planner & {
+  buildUndoPlan(evidence: Record<string, unknown>, objects: unknown[]): ReturnType<typeof planner.buildPlan>;
+};
 
 describe("Intune RBAC hardener plans", () => {
   const roleSettings = { ...contosoHardenerSettings, steps: "maa-role" };
@@ -174,4 +178,64 @@ describe("Intune RBAC hardener plans", () => {
     }
     assert.match(JSON.stringify(helpdesk.actions[1]?.request?.body), /resourceScope.*roleScopeTagIds.*createdRoleId/);
   });
+});
+
+describe("Intune RBAC undo plans", () => {
+  const role = { id: "contoso-role", displayName: "Contoso Operators", permissions: ["ManagedDevices_Read"] };
+  const tag = { id: "contoso-tag", displayName: "Servers", assignments: [{ target: { groupId: serverDeviceGroup } }] };
+  const assignment = { id: "contoso-assignment", displayName: "Contoso Assignment", roleDefinitionId: role.id, roleScopeTagIds: [tag.id] };
+  const policySettings = { policyType: "deviceAction", policyPlatform: "windows10AndLater", approverGroupIds: [approverGroup] };
+  const policy = { id: "contoso-policy", displayName: "Contoso Approval", ...policySettings };
+  const objects = [
+    { ...role, kind: "role", properties: { allowedResourceActions: role.permissions } },
+    { ...tag, kind: "scopeTag" },
+    { id: "contoso-tag-assignment", displayName: "Contoso Servers", kind: "scopeTagAssignment",
+      properties: { scopeTagId: tag.id, groupId: serverDeviceGroup } },
+    { ...assignment, kind: "assignment", properties: { roleDefinitionId: role.id, roleScopeTagIds: [tag.id] } },
+    { ...policy, kind: "approvalPolicy", properties: policySettings },
+  ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
+  const evidence = { roleDefinitions: [role], roleAssignments: [assignment], maaPolicies: [policy] };
+
+  it("deletes in reverse dependency order and skips created scope tags", () => {
+    const plan = buildUndoPlan(evidence, objects);
+    assert.deepEqual(plan.actions.map(action => [action.id, action.request?.method, action.severity, action.metadata?.after]),
+      [policy, assignment, role].map(row => [`undo-${row.id}`, "DELETE", "destructive", "Deleted"]));
+    assert.equal(plan.confirmationPhrase, "DELETE 3 RBAC OBJECTS");
+    assert.deepEqual(plan.skipped, [{ id: tag.id, label: tag.displayName,
+      reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." }]);
+  });
+
+  it("refuses an undo plan when every recorded object is skipped", () => {
+    assert.throws(() => buildUndoPlan({ roleDefinitions: [], roleAssignments: [], maaPolicies: [] }, objects), {
+      message: "Nothing left to undo. 4 objects were already removed or changed; see the list in Intune under Tenant administration.",
+    });
+  });
+
+  for (const field of Object.keys(policySettings) as Array<keyof typeof policySettings>) {
+    it(`skips approval policies missing recorded ${field}`, () => {
+      const plan = buildUndoPlan(evidence, objects.map(entry => entry.id === policy.id
+        ? { ...entry, properties: { ...policySettings, [field]: undefined } } : entry));
+      assert.ok(plan.skipped?.some(item => item.id === policy.id &&
+        item.reason === "Recorded settings are incomplete, so changes could not be verified."));
+      assert.ok(!plan.actions.some(action => action.id === `undo-${policy.id}`));
+    });
+  }
+
+  for (const [changes, id, label, reason] of [
+    [{ maaPolicies: [] }, policy.id, policy.displayName, "Already removed in Intune."],
+    [{ maaPolicies: [{ ...policy, displayName: "Contoso Renamed" }] }, policy.id, policy.displayName, "Display name changed since this run."],
+    [{ maaPolicies: [{ ...policy, policyType: "script" }] }, policy.id, policy.displayName, "Policy settings changed since this run."],
+    [{ roleDefinitions: [{ ...role, permissions: [] }] }, role.id, role.displayName, "Role permissions or scope tags changed since this run."],
+    [{ roleAssignments: [{ ...assignment, members: [approverGroup] }] }, assignment.id, assignment.displayName, "Role assignment settings changed since this run."],
+    [{ roleAssignments: [assignment, { ...assignment, id: "contoso-other-assignment", roleScopeTagIds: [] }] },
+      role.id, role.displayName, "Role has assignments other than the one this run created."],
+  ] as const) {
+    it(`skips unsafe deletions: ${reason}`, () => {
+      const plan = buildUndoPlan({ ...evidence, ...changes }, objects);
+      assert.ok(plan.skipped?.some(item => item.id === id && item.label === label && item.reason === reason));
+      assert.ok(!plan.actions.some(action => action.id === `undo-${id}`));
+      assert.equal(plan.actions.length, id === assignment.id ? 1 : 2);
+      assert.equal(plan.confirmationPhrase, `DELETE ${plan.actions.length} RBAC OBJECTS`);
+    });
+  }
 });

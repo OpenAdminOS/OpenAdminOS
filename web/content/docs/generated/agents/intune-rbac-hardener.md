@@ -1,27 +1,27 @@
 ---
 title: "Intune RBAC Hardener"
-description: "Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for typed review."
+description: "Creates safer Intune admin roles, scope tags and approval rules. A default run adds one role: Server Operations (No Wipe)."
 ---
 
 
 # Intune RBAC Hardener
 
-Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for typed review.
+Creates safer Intune admin roles, scope tags and approval rules. A default run adds one role: Server Operations (No Wipe).
 
 ## Classification
 
 | Field | Value |
 | --- | --- |
 | Agent ID | `intune-rbac-hardener` |
-| Version | `0.1.2` |
+| Version | `0.1.4` |
 | Mode | `write` |
 | Tier | `agent` |
 | Category | `devices` |
 | Required Entra tier | `free` |
 | Preferred model | `not pinned` |
-| Minimum app version | `0.8.0` |
+| Minimum app version | `0.8.2-nightly.20261208120000` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-07 · `781597cd` |
+| Last changed | 2026-12-08 · `49c1efcb` |
 
 ## Execution
 
@@ -35,6 +35,7 @@ This agent runs `agent.mjs` inside the experimental `mxc` sandbox. The Graph and
 | Read roleAssignments | `GET /deviceManagement/roleAssignments` | `DeviceManagementRBAC.Read.All` |
 | Read role assignment details | `GET /deviceManagement/roleAssignments/{id}` | `DeviceManagementRBAC.Read.All` |
 | Read scopeTags | `GET /deviceManagement/roleScopeTags` | `DeviceManagementRBAC.Read.All` |
+| Read scope tag assignments | `GET /deviceManagement/roleScopeTags/{id}/assignments` | `DeviceManagementRBAC.Read.All` |
 | Read maaPolicies | `GET /deviceManagement/operationApprovalPolicies` | `DeviceManagementRBAC.Read.All` |
 | Read entraAssignments | `GET /roleManagement/directory/roleAssignments` | `RoleManagement.Read.Directory` |
 | Read entraDefinitions | `GET /roleManagement/directory/roleDefinitions` | `RoleManagement.Read.Directory` |
@@ -62,6 +63,9 @@ At most 8 actions per run (manifest limit). Plans above the limit fail before co
 | Create tag | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
 | Create auto assignment | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
 | Create policy | Graph write | `APPLY N RBAC CHANGES` | `DeviceManagementRBAC.ReadWrite.All` |
+| Delete approval policy | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
+| Delete role assignment | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
+| Delete role | Graph write | `DELETE N RBAC OBJECTS` | `DeviceManagementRBAC.ReadWrite.All` |
 
 Write agents always pause for confirmation in OpenAdminOS. Destructive operations require the typed confirmation phrase shown by the app.
 
@@ -75,14 +79,14 @@ Write agents always pause for confirmation in OpenAdminOS. Destructive operation
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `steps` | string | `server-operations-role` | A blank value uses the Server Operations (No Wipe) default. Enter comma-separated IDs: server-operations-role, workstation-helpdesk-role, servers-scope-tag, maa-deviceAction, maa-script, or maa-role. |
-| `memberGroupIds` | string | None | Comma-separated Entra object IDs for the administrators. |
-| `workstationGroupId` | string | None | Entra object ID for the workstation device group. |
-| `workstationScopeTagId` | string | None | Intune ID for an existing workstation scope tag. |
-| `serverDeviceGroupId` | string | None | Entra object ID for the server device group. |
-| `approverGroupIds` | string | None | Comma-separated Entra object IDs for approval groups. Device actions and Scripts need at least two distinct enabled human approvers across the selected groups. Each Roles group needs at least two enabled direct human members with approval access. |
-| `policyPlatform` | string | None | Choose notApplicable, androidDeviceAdministrator, androidEnterprise, iOSiPadOS, macOS, windows10AndLater, windows81AndLater, or windows10X. |
-| `breakGlass` | string | None | Comma-separated Entra object IDs or user principal names. |
+| `steps` | string | `server-operations-role` | Hardening steps |
+| `memberGroupIds` | string | None | Administrators who will receive the Helpdesk role. |
+| `workstationGroupId` | string | None | Workstation device group |
+| `workstationScopeTagId` | string | None | Choose an existing tag other than Default. |
+| `serverDeviceGroupId` | string | None | Server device group |
+| `approverGroupIds` | string | None | Select groups with at least two distinct enabled human approvers. Roles approval requires two qualified direct members in each group. |
+| `policyPlatform` | string | `windows10AndLater` | Approval policy platform |
+| `breakGlass` | string | None | Protect emergency access accounts from changes to group access. |
 
 ## Source
 

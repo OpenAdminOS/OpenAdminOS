@@ -3,10 +3,11 @@ descriptor:
   id: intune-rbac-hardener
   name: Intune RBAC Hardener
   description: >-
-    Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for
-    typed review.
-  version: 0.1.2
-  minAppVersion: 0.8.0
+    Creates safer Intune admin roles, scope tags and approval rules.
+    A default run adds one role: Server Operations (No Wipe).
+  version: 0.1.4
+  minAppVersion: 0.8.2-nightly.20261208120000
+  changes: "Review and undo eligible custom roles, role assignments, and approval policies created by a completed run."
   author:
     name: OpenAdminOS
     handle: openadminos
@@ -59,6 +60,13 @@ skills:
       path: /deviceManagement/roleScopeTags
       scopes:
         - DeviceManagementRBAC.Read.All
+  - id: read_scope_tag_assignments
+    format: graph
+    label: Read scope tag assignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags/{id}/assignments
+      scopes: [DeviceManagementRBAC.Read.All]
   - id: read_maa_policies
     format: graph
     label: Read maaPolicies
@@ -190,6 +198,48 @@ skills:
           path: /deviceManagement/operationApprovalPolicies
       scopes:
         - DeviceManagementRBAC.ReadWrite.All
+  - id: delete_policy
+    format: write
+    label: Delete approval policy
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete approval policy
+        request:
+          method: DELETE
+          path: /deviceManagement/operationApprovalPolicies/{operationApprovalPolicy-id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_assignment
+    format: write
+    label: Delete role assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete role assignment
+        request:
+          method: DELETE
+          path: /deviceManagement/roleAssignments/{deviceAndAppManagementRoleAssignment-id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_role
+    format: write
+    label: Delete role
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete role
+        request:
+          method: DELETE
+          path: /deviceManagement/roleDefinitions/{roleDefinition-id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
   - id: summarize
     format: llm
     label: Summarize the verified change counts
@@ -199,53 +249,92 @@ skills:
 definition:
   settings:
     - id: steps
-      label: Hardening step IDs
+      label: Hardening steps
       type: string
       default: server-operations-role
-      description: >-
-        A blank value uses the Server Operations (No Wipe) default. Enter comma-separated IDs:
-        server-operations-role, workstation-helpdesk-role,
-        servers-scope-tag, maa-deviceAction, maa-script, or maa-role.
+      required: true
+      multiple: true
+      options:
+        - value: server-operations-role
+          label: Server Operations (No Wipe) role
+          description: A custom role for routine server work without wipe or retire.
+        - value: workstation-helpdesk-role
+          label: Workstation Helpdesk role
+          description: Creates a custom helpdesk role and limits its assignment to selected workstations.
+        - value: servers-scope-tag
+          label: Servers scope tag
+          description: Creates a scope tag and assigns it automatically to the server device group.
+        - value: maa-deviceAction
+          label: Approval for device actions
+          description: Requires a second admin to approve protected device actions.
+        - value: maa-script
+          label: Approval for scripts
+          description: Requires a second admin to approve protected script changes.
+        - value: maa-role
+          label: Approval for roles
+          description: "Configure last: a wrong approver group can block further role changes."
     - id: memberGroupIds
-      label: Helpdesk member group IDs
+      label: Helpdesk member groups
       type: string
       default: ''
-      description: Comma-separated Entra object IDs for the administrators.
+      picker: entra-group
+      multiple: true
+      description: Administrators who will receive the Helpdesk role.
+      showWhen: &helpdesk { setting: steps, includes: workstation-helpdesk-role }
+      requiredWhen: *helpdesk
     - id: workstationGroupId
-      label: Workstation device group ID
+      label: Workstation device group
       type: string
       default: ''
-      description: Entra object ID for the workstation device group.
+      picker: entra-group
+      showWhen: *helpdesk
+      requiredWhen: *helpdesk
     - id: workstationScopeTagId
-      label: Workstation scope tag ID
+      label: Workstation scope tag
       type: string
       default: ''
-      description: Intune ID for an existing workstation scope tag.
+      picker: intune-scope-tag
+      description: Choose an existing tag other than Default.
+      showWhen: *helpdesk
+      requiredWhen: *helpdesk
     - id: serverDeviceGroupId
-      label: Server device group ID
+      label: Server device group
       type: string
       default: ''
-      description: Entra object ID for the server device group.
+      picker: entra-group
+      showWhen: &serverTag { setting: steps, includes: servers-scope-tag }
+      requiredWhen: *serverTag
     - id: approverGroupIds
-      label: Approver group IDs
+      label: Approver groups
       type: string
       default: ''
-      description: >-
-        Comma-separated Entra object IDs for approval groups. Device actions and Scripts need at least two distinct
-        enabled human approvers across the selected groups. Each Roles group needs at least two enabled direct
-        human members with approval access.
+      picker: entra-group
+      multiple: true
+      description: Select groups with at least two distinct enabled human approvers. Roles approval requires two qualified direct members in each group.
+      showWhen: &approval { setting: steps, includes: [maa-deviceAction, maa-script, maa-role] }
+      requiredWhen: *approval
     - id: policyPlatform
       label: Approval policy platform
       type: string
-      default: ''
-      description: >-
-        Choose notApplicable, androidDeviceAdministrator, androidEnterprise, iOSiPadOS, macOS,
-        windows10AndLater, windows81AndLater, or windows10X.
+      default: windows10AndLater
+      showWhen: *approval
+      requiredWhen: *approval
+      options:
+        - { value: windows10AndLater, label: Windows 10 and later }
+        - { value: windows81AndLater, label: Windows 8.1 and later }
+        - { value: windows10X, label: Windows 10X }
+        - { value: androidDeviceAdministrator, label: Android device administrator }
+        - { value: androidEnterprise, label: Android Enterprise }
+        - { value: iOSiPadOS, label: iOS and iPadOS }
+        - { value: macOS, label: macOS }
+        - { value: notApplicable, label: Not applicable }
     - id: breakGlass
       label: Break-glass accounts
       type: string
       default: ''
-      description: Comma-separated Entra object IDs or user principal names.
+      picker: entra-user
+      multiple: true
+      description: Protect emergency access accounts from changes to group access.
   triggers:
     - id: manual
       kind: manual

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 19,
+  "revision": 25,
   "agents": [
     {
       "id": "compliance-overview",
@@ -180,8 +180,9 @@
       "id": "intune-rbac-hardener",
       "slug": "intune-rbac-hardener",
       "name": "Intune RBAC Hardener",
-      "description": "Plans custom Intune roles, scoped assignments, scope tags, and Multi Admin Approval policies for typed review.",
-      "version": "0.1.2",
+      "description": "Creates safer Intune admin roles, scope tags and approval rules. A default run adds one role: Server Operations (No Wipe).",
+      "changes": "Review and undo eligible custom roles, role assignments, and approval policies created by a completed run.",
+      "version": "0.1.4",
       "mode": "write",
       "category": "devices",
       "tier": "agent",
@@ -202,7 +203,7 @@
         "intune",
         "entra"
       ],
-      "minAppVersion": "0.8.0",
+      "minAppVersion": "0.8.2-nightly.20261208120000",
       "execution": {
         "kind": "script",
         "sandbox": "mxc",
@@ -214,7 +215,7 @@
         "maxActions": 8
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
-      "manifestSha256": "38c1518852bdd17e8efb66eb8e793c3a88961d89fcbc7e09a529ff79353a3b70"
+      "manifestSha256": "7b375090cb6c84c3303b0bd8ca225e0f8c7d5f84f56d0c7e8da893182ef001d1"
     },
     {
       "id": "offboarding-agent",
