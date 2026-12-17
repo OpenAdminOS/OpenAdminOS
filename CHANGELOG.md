@@ -40,6 +40,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Design for data policy and the personal agent: data classes masked or blocked per provider tier with the counts shown under answers, and an agent the admin names, grants access to, teaches skills in SKILL.md format and approves learning for (`docs/mockups/34-data-policy.html`, `docs/mockups/35-personal-agent.html`, plan in `tasks/data-policy-and-personal-agent.md`). Not built yet.
+
 - Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
 
 - Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.
