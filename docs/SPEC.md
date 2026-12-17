@@ -3440,6 +3440,8 @@ The loopback llama-server receives its per-launch key in the child environment. 
 
 The Machines page appears in a dedicated Local models section beside Providers. The network address picker lists non-loopback addresses, IPv4 first. The Preview pool picks one local GGUF file through the system dialog. The capacity bar compares usable memory with reported memory for this device and selected online workers. Before starting, the page compares the file size with usable capacity and displays an estimated layer split. When the layer count is unavailable in the file header, it shows estimated percentages. llama.cpp determines the actual allocation at load. Model catalog fit remains a follow-up to the local model explorer.
 
+Machine settings clear the pairing token when it expires, the worker pairs with a coordinator, or sharing turns off or is blocked. After the page reopens with a stopped pool, choose the GGUF file again before starting it.
+
 ### Desktop renderer security
 
 The Electron renderer runs with `contextIsolation: true`, `nodeIntegration:

@@ -75,14 +75,33 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
   const [errors, setErrors] = useState<ActionMessages>({});
   const [busy, setBusy] = useState<Partial<Record<Action, boolean>>>({});
   const [address, setAddress] = useState("");
-  const [token, setToken] = useState<Awaited<ReturnType<Bridge["createMachinePairingToken"]>>>();
+  const [pairing, setPairing] = useState<{
+    token: Awaited<ReturnType<Bridge["createMachinePairingToken"]>>;
+    copyState?: "copied" | "failed";
+  }>();
+  const { token, copyState } = pairing ?? {};
   const [clock, setClock] = useState(Date.now);
-  const [copyState, setCopyState] = useState<"copied" | "failed">();
+  const [tokenExpired, setTokenExpired] = useState(false);
   const [paste, setPaste] = useState("");
   const [remove, setRemove] = useState<MachineRecord>();
   const [model, setModel] = useState<MachinePoolModel>();
   const [selected, setSelected] = useState<string[]>();
   const revision = useRef(0);
+  const tokenRevision = useRef(0);
+  const hasCoordinator = snapshot?.status.machines.some(machine => machine.role === "coordinator") ?? false;
+  const canPair = Boolean(snapshot?.status.sharing && snapshot.status.sharingAllowed && !hasCoordinator);
+  const seconds = token ? Math.max(0, Math.ceil((Date.parse(token.expiresAt) - clock) / 1000)) : 0;
+
+  const clearToken = useCallback((expired = false) => {
+    if (!expired) tokenRevision.current += 1;
+    setPairing(undefined);
+    setTokenExpired(expired);
+  }, []);
+
+  function updateStatus(status: Snapshot["status"]) {
+    revision.current += 1;
+    setSnapshot(current => current && { ...current, status });
+  }
 
   const refresh = useCallback(async () => {
     const request = ++revision.current;
@@ -109,10 +128,21 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
   }, [refresh]);
 
   useEffect(() => {
-    if (!token) return;
-    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    if (!canPair) clearToken();
+  }, [canPair, clearToken]);
+
+  useEffect(() => {
+    if (!token || !canPair) return;
+    const expires = Date.parse(token.expiresAt);
+    const tick = () => {
+      const now = Date.now();
+      if (now >= expires) clearToken(true);
+      else setClock(now);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [token]);
+  }, [canPair, clearToken, token]);
 
   async function act(action: Action, operation: () => Promise<void>, recovery: string) {
     setBusy(current => ({ ...current, [action]: true }));
@@ -131,10 +161,12 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
   }
 
   async function createToken() {
+    const request = ++tokenRevision.current;
     const next = await bridge.createMachinePairingToken();
+    if (request !== tokenRevision.current) return;
     setClock(Date.now());
-    setToken(next);
-    setCopyState(undefined);
+    setPairing({ token: next });
+    setTokenExpired(false);
   }
 
   const retryMessage = statusError && (
@@ -151,8 +183,6 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
   const bind = status.sharing ? status.host ?? "" :
     addresses.some(entry => entry.address === address) ? address :
       addresses.find(entry => entry.address === status.host)?.address ?? addresses[0]?.address ?? "";
-  const hasCoordinator = status.machines.some(machine => machine.role === "coordinator");
-  const seconds = token ? Math.max(0, Math.ceil((Date.parse(token.expiresAt) - clock) / 1000)) : 0;
   const workers = status.machines.filter(machine => machine.role === "worker");
   const selection = active && pool.machineIds.length ? pool.machineIds : selected ?? pool.machineIds;
   const chosen = selection.flatMap(id => workers.find(worker => worker.id === id) ?? []);
@@ -198,13 +228,13 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
               onCheckedChange={enabled => void act("sharing", async () => {
                 if (enabled) {
                   const result = await bridge.enableMachineSharing({ host: bind });
-                  if (!result.machines.some(machine => machine.role === "coordinator")) {
+                  updateStatus(result);
+                  if (result.sharing && result.sharingAllowed && !result.machines.some(machine => machine.role === "coordinator")) {
                     await act("token", createToken, tokenRecovery);
                   }
                 } else {
-                  await bridge.disableMachineSharing();
-                  setToken(undefined);
-                  setCopyState(undefined);
+                  updateStatus(await bridge.disableMachineSharing());
+                  clearToken();
                 }
               }, "The sharing setting could not be changed. Check the network address, then try again.")}
             />
@@ -236,14 +266,17 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
                         <div className="flex flex-wrap items-center justify-between gap-1">
                           <span className={`tabular-nums ${soft}`}>Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>
                           <Button size="sm" variant="ghost" onClick={() => {
-                            void copyTextToClipboard(token.token).then(() => setCopyState("copied"), () => setCopyState("failed"));
+                            const showResult = (copyState: "copied" | "failed") => {
+                              setPairing(current => current?.token === token ? { token, copyState } : current);
+                            };
+                            void copyTextToClipboard(token.token).then(() => showResult("copied"), () => showResult("failed"));
                           }}>Copy token</Button>
                         </div>
                         {copyState === "copied" ? <p role="status" className={soft}>Token copied.</p> : null}
                         {copyState === "failed" ? <Problem>Select and copy the token text manually.</Problem> : null}
                       </div>
                     </div>
-                  ) : <p className={soft}>{token ? "This token expired. Create a new token to pair." : "Create a token to pair this machine with a coordinator."}</p>}
+                  ) : <p className={soft}>{tokenExpired ? "This token expired. Create a new token to pair." : "Create a token to pair this machine with a coordinator."}</p>}
                   <Button size="sm" disabled={busy.sharing || busy.token} onClick={() => void act("token", createToken, tokenRecovery)}>
                     Create new token
                   </Button>
@@ -305,7 +338,11 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
         <div className="space-y-2.5">
           <p className={soft}>Use a pool to run models that exceed one machine's memory at roughly reading speed, with no speed gain.</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="min-w-0 break-all">{model?.name ?? pool.model ?? "No GGUF file selected"}{model ? ` · ${gb(model.sizeBytes)}` : ""}</span>
+            <span className="min-w-0 break-all">
+              {active && pool.model ? pool.model
+                : model ? `${model.name} · ${gb(model.sizeBytes)}`
+                  : pool.model ? "Choose the GGUF file again to restart the pool." : "Choose a GGUF file to start the pool."}
+            </span>
             <Button size="sm" disabled={active || busy.pick || !poolAllowed} onClick={() => void act("pick", async () => {
               const picked = await bridge.pickMachinePoolModel();
               if (picked) setModel(picked);
@@ -370,7 +407,7 @@ function MachinesPanels({ bridge, poolAllowed }: { bridge: Bridge; poolAllowed: 
             <Button size="sm" variant="danger" disabled={busy.remove} onClick={() => {
               if (!remove) return;
               void act("remove", async () => {
-                await bridge.removeMachine(remove.id);
+                updateStatus(await bridge.removeMachine(remove.id));
                 setSelected(current => current?.filter(id => id !== remove.id));
                 setRemove(undefined);
               }, "The machine could not be removed. Try again from this device.");

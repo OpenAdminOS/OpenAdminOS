@@ -1,9 +1,9 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { MachineRecord, MachinesBridge, OpenAdminOSApi } from "@openadminos/agent-sdk";
-import { makeMockBridge, renderRoute } from "../test/test-utils";
+import type { AppState, MachineRecord, MachinesBridge, OpenAdminOSApi } from "@openadminos/agent-sdk";
+import { createMockAppState, makeMockBridge, renderRoute } from "../test/test-utils";
 import Settings from "./Settings";
 
 const GIB = 1024 ** 3;
@@ -17,21 +17,35 @@ const worker: MachineRecord = {
 };
 const gguf = { path: "C:/Models/example.gguf", name: "example.gguf", sizeBytes: 20 * GIB, layers: 32 };
 
-function setup(overrides: Partial<MachinesBridge & Pick<OpenAdminOSApi, "writeClipboardText">> = {}) {
-  const status = {
-    sharing: false, sharingAllowed: true, host: null, port: null,
-    hardware, machines: [], appVersion: "0.8.1", llamaBuild: "b13146",
+const off = {
+  sharing: false, sharingAllowed: true, host: null, port: null,
+  hardware, machines: [] as MachineRecord[], appVersion: "0.8.1", llamaBuild: "b13146",
+};
+const sharing = { ...off, sharing: true, host: "192.0.2.10", port: 8093 };
+const coordinator: MachineRecord = { ...worker, name: "control-pc", role: "coordinator", port: 0 };
+const running = { ...idle, state: "running", model: gguf.name, machineIds: [worker.id], machineNames: [worker.name] } as const;
+
+function pairingToken(lifetimeMs = 600_000) {
+  return {
+    token: "oaos-node:fixture", qrDataUrl: "data:image/png;base64,fixture",
+    expiresAt: new Date(Date.now() + lifetimeMs).toISOString(),
   };
+}
+
+function setup(
+  overrides: Partial<MachinesBridge & Pick<OpenAdminOSApi, "writeClipboardText">> = {},
+  state: Partial<AppState> = {},
+) {
   const bridge = {
-    getMachinesStatus: vi.fn().mockResolvedValue(status),
+    getMachinesStatus: vi.fn().mockResolvedValue(off),
     listMachineAddresses: vi.fn().mockResolvedValue([{ address: "192.0.2.10", name: "Ethernet", family: "IPv4" }]),
     pickMachinePoolModel: vi.fn().mockResolvedValue(gguf),
     getMachinePoolStatus: vi.fn().mockResolvedValue(idle),
-    enableMachineSharing: vi.fn().mockResolvedValue(status),
-    disableMachineSharing: vi.fn().mockResolvedValue(status),
+    enableMachineSharing: vi.fn().mockResolvedValue(off),
+    disableMachineSharing: vi.fn().mockResolvedValue(off),
     createMachinePairingToken: vi.fn(),
     addMachineFromToken: vi.fn(),
-    removeMachine: vi.fn().mockResolvedValue(status),
+    removeMachine: vi.fn().mockResolvedValue(off),
     startMachinePool: vi.fn().mockResolvedValue(idle),
     stopMachinePool: vi.fn().mockResolvedValue(idle),
     ...overrides,
@@ -39,7 +53,7 @@ function setup(overrides: Partial<MachinesBridge & Pick<OpenAdminOSApi, "writeCl
   renderRoute(<Settings />, {
     path: "/settings/:section?",
     route: "/settings/local-models",
-    bridge: makeMockBridge(bridge),
+    bridge: makeMockBridge(bridge, createMockAppState(state)),
   });
   return { bridge, user: userEvent.setup() };
 }
@@ -138,14 +152,164 @@ describe("Machines in Settings", () => {
         sharing: false, sharingAllowed: true, hardware, machines: [{ ...worker, status: "offline", rttMs: undefined }],
         appVersion: "0.8.1", llamaBuild: "b13146",
       }),
-      getMachinePoolStatus: vi.fn().mockResolvedValue({ ...idle, state: "error", error, machineIds: [worker.id] }),
+      getMachinePoolStatus: vi.fn().mockResolvedValue({ ...running, state: "error", error }),
     });
     expect(await screen.findByText(/studio-pc stopped responding/)).toHaveAttribute("role", "alert");
     expect(screen.getByText("Pool stopped with an error")).toBeInTheDocument();
+    expect(screen.getByText("Choose the GGUF file again to restart the pool.")).toBeVisible();
+    expect(screen.queryByText(gguf.name)).not.toBeInTheDocument();
     const choice = screen.getByRole("checkbox", { name: "studio-pc" });
     expect(choice).toBeChecked();
     await user.click(choice);
     expect(choice).not.toBeChecked();
     await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toBeDisabled());
   });
+
+  it("clears the token and countdown when it expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const first = pairingToken(2_000);
+      const next = { ...pairingToken(), token: "oaos-node:replacement" };
+      setup({
+        getMachinesStatus: vi.fn().mockResolvedValue(sharing),
+        createMachinePairingToken: vi.fn().mockResolvedValueOnce(first).mockResolvedValue(next),
+      });
+      const create = await screen.findByRole("button", { name: "Create new token" });
+      fireEvent.click(create);
+      expect(await screen.findByRole("textbox", { name: "Pairing token" })).toHaveValue(first.token);
+      expect(screen.getByText("Expires in 0:02")).toBeVisible();
+      await act(async () => vi.advanceTimersByTime(2_000));
+      expect(screen.queryByRole("textbox", { name: "Pairing token" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("img", { name: "Pairing token QR code" })).not.toBeInTheDocument();
+      expect(screen.getByText("This token expired. Create a new token to pair.")).toBeVisible();
+      fireEvent.click(create);
+      expect(await screen.findByRole("textbox", { name: "Pairing token" })).toHaveValue(next.token);
+      expect(screen.queryByText(/This token expired/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears a consumed token and keeps it cleared after confirmed coordinator removal", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const paired = { ...sharing, machines: [coordinator] };
+      const getMachinesStatus = vi.fn().mockResolvedValue(sharing);
+      const removeMachine = vi.fn(async () => {
+        getMachinesStatus.mockResolvedValue(sharing);
+        return sharing;
+      });
+      setup({ getMachinesStatus, removeMachine, createMachinePairingToken: vi.fn().mockResolvedValue(pairingToken()) });
+      fireEvent.click(await screen.findByRole("button", { name: "Create new token" }));
+      expect(await screen.findByRole("textbox", { name: "Pairing token" })).toBeVisible();
+      getMachinesStatus.mockResolvedValue(paired);
+      await act(async () => vi.advanceTimersByTime(2_500));
+      expect(screen.getByText(/This machine already has a coordinator/)).toBeVisible();
+      expect(screen.queryByRole("textbox", { name: "Pairing token" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Remove control-pc" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Remove control-pc?" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Remove machine" }));
+      expect(await screen.findByText("No paired machines")).toBeVisible();
+      expect(removeMachine).toHaveBeenCalledExactlyOnceWith(coordinator.id);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByText("Create a token to pair this machine with a coordinator.")).toBeVisible();
+      expect(screen.queryByRole("textbox", { name: "Pairing token" })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the token and copy feedback when sharing turns off", async () => {
+    const getMachinesStatus = vi.fn().mockResolvedValue(sharing);
+    const disableMachineSharing = vi.fn(async () => {
+      getMachinesStatus.mockResolvedValue(off);
+      return off;
+    });
+    const enableMachineSharing = vi.fn(async () => {
+      getMachinesStatus.mockResolvedValue(sharing);
+      return sharing;
+    });
+    const createMachinePairingToken = vi.fn().mockResolvedValueOnce(pairingToken()).mockRejectedValue(new Error("Wait a few seconds."));
+    const { user } = setup({
+      getMachinesStatus, disableMachineSharing, enableMachineSharing, createMachinePairingToken,
+      writeClipboardText: vi.fn().mockResolvedValue(undefined),
+    });
+    await user.click(await screen.findByRole("button", { name: "Create new token" }));
+    await user.click(await screen.findByRole("button", { name: "Copy token" }));
+    expect(await screen.findByText("Token copied.")).toBeVisible();
+    const toggle = screen.getByRole("switch", { name: "Share this machine" });
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    await user.click(toggle);
+    expect(await screen.findByText("Wait a few seconds.")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Pairing token" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Token copied.")).not.toBeInTheDocument();
+  });
+
+  it("keeps the confirmation open after removal fails", async () => {
+    const error = "Machine removal could not be saved. Check that the app data folder is writable.";
+    const removeMachine = vi.fn().mockRejectedValue(new Error(error));
+    const { user } = setup({
+      getMachinesStatus: vi.fn().mockResolvedValue({ ...off, machines: [worker] }),
+      removeMachine,
+    });
+    await user.click(await screen.findByRole("button", { name: "Remove studio-pc" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Remove studio-pc?" }));
+    await user.click(dialog.getByRole("button", { name: "Remove machine" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(error);
+    expect(dialog.getByRole("button", { name: "Remove machine" })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "studio-pc Worker" })).toBeInTheDocument();
+    expect(removeMachine).toHaveBeenCalledExactlyOnceWith(worker.id);
+  });
+
+  it("blocks pool selection and startup when policy excludes paired inference", async () => {
+    const { bridge } = setup({
+      getMachinesStatus: vi.fn().mockResolvedValue({ ...off, machines: [worker] }),
+    }, { managedPolicy: { values: { allowedProviders: ["ollama"] }, files: [], locked: [], sources: {}, issues: [] } });
+    expect(await screen.findByText(/policy blocks the Your machines provider/)).toHaveAttribute("role", "alert");
+    expect(screen.getByRole("button", { name: "Choose GGUF file" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "studio-pc" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(bridge.startMachinePool).not.toHaveBeenCalled();
+  });
+
+  it("retries after the initial machine status request fails", async () => {
+    const getMachinesStatus = vi.fn().mockRejectedValueOnce(new Error("Status unavailable")).mockResolvedValue(off);
+    const { user } = setup({ getMachinesStatus });
+    expect(await screen.findByText(/Machine status could not be loaded/)).toHaveAttribute("role", "alert");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("switch", { name: "Share this machine" })).toBeVisible();
+    expect(getMachinesStatus).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Machine status could not be loaded/)).not.toBeInTheDocument();
+  });
+
+  it("stops a running pool and asks for a file before restarting", async () => {
+    const getMachinePoolStatus = vi.fn().mockResolvedValue(running);
+    const stopMachinePool = vi.fn(async () => {
+      const stopped = { ...running, state: "stopped" } as const;
+      getMachinePoolStatus.mockResolvedValue(stopped);
+      return stopped;
+    });
+    const { user } = setup({
+      getMachinePoolStatus, stopMachinePool, getMachinesStatus: vi.fn().mockResolvedValue({ ...off, machines: [worker] }),
+    });
+    expect(await screen.findByText("Running")).toBeVisible();
+    expect(screen.getByText(gguf.name)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText("Choose the GGUF file again to restart the pool.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDisabled();
+    expect(stopMachinePool).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("shows percent shares if the file has no layer count in its preview", async () => {
+    const { user } = setup({
+      getMachinesStatus: vi.fn().mockResolvedValue({ ...off, machines: [worker] }),
+      pickMachinePoolModel: vi.fn().mockResolvedValue({ ...gguf, layers: null }),
+    });
+    await user.click(await screen.findByRole("button", { name: "Choose GGUF file" }));
+    await user.click(screen.getByRole("checkbox", { name: "studio-pc" }));
+    expect(screen.getByText("Estimated layer shares")).toBeVisible();
+    expect(screen.getAllByText("50%")).toHaveLength(2);
+  });
+
 });
