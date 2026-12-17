@@ -107,6 +107,21 @@ function handlerFixture(local = false) {
   };
 }
 
+test("a host-provided element preview uses the same consent and untrusted text checks", async () => {
+  const f = handlerFixture();
+  const text = "Open the tenant settings";
+  const preview = await f.handler(f.sender, { action: "capture" }, async () => ({
+    status: "captured", text, thumbnail: "",
+    region: { width: 90, height: 30 }, engine: "macos-accessibility",
+  }));
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.text, text);
+  await assert.rejects(f.send(preview.id, false, text), /Confirm screen sharing/);
+  assert.deepEqual(f.events, []);
+  assert.equal((await f.send(preview.id, true, text)).status, "answered");
+  assert.equal(JSON.parse(f.getPrompt()).untrustedScreenText, text);
+});
+
 test("screen handler rejects untrusted senders, wrong IDs, expired previews and changed scope", async () => {
   const f = handlerFixture();
   await assert.rejects(f.handler({ id: f.sender.id } as Electron.WebContents, { action: "capture" }), /Open Nova/);
@@ -199,6 +214,18 @@ function spawnFixture(output: string | Buffer, exit: number | undefined = 0, byt
   }) as unknown as typeof import("node:child_process").spawn;
   return { bytes, result, spawnProcess };
 }
+
+test("normalizes small Vision rounding errors at the crop edges", async () => {
+  const edge = { ...nativeLine, x: -2.1e-10, y: -6.8e-11, width: 0.18, height: 0.06 };
+  const mac = spawnFixture(JSON.stringify([edge]));
+  assert.deepEqual((await recognizeScreen(mac.bytes, "", {
+    platform: "darwin", spawnProcess: mac.spawnProcess,
+  })).lines, [{ ...edge, x: 0, y: 0 }]);
+  const invalid = spawnFixture(JSON.stringify([{ ...edge, x: -0.02 }]));
+  await assert.rejects(recognizeScreen(invalid.bytes, "", {
+    platform: "darwin", spawnProcess: invalid.spawnProcess,
+  }), /Apple Vision could not read/);
+});
 
 test("OCR pipes images to each engine and validates native output", async () => {
   const mac = spawnFixture(JSON.stringify([nativeLine]));

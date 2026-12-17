@@ -35,6 +35,12 @@ final class Desktop {
 
     func reviewPending(_ pending: Bool) { session.setReview(pending) }
 
+    func pick(timeoutMs: Int) async throws -> JSON {
+        try await Picker().run(inspecting: ElementInspector(windows: windows), timeoutMs: timeoutMs) {
+            try self.session.requireInput()
+        }
+    }
+
     func overlay(_ key: String?) throws {
         if let key {
             try session.setOverlay(windows.require(key))
@@ -47,6 +53,13 @@ final class Desktop {
         switch name {
         case "desktop_list_windows": return ["windows": windows.list()]
         case "desktop_list_apps": return ["apps": applications.list()]
+        case "desktop_element_at_point":
+            guard let x = finiteNumber(args["x"]), let y = finiteNumber(args["y"]) else { throw Refusal.invalid }
+            let inspector = ElementInspector(windows: windows)
+            guard let hit = try inspector.hit(at: CGPoint(x: x, y: y)) else { return [:] }
+            return inspector.payload(hit)
+        case "desktop_get_selection":
+            return try ElementInspector(windows: windows).selection(windowId: args["windowId"] as? String)
         case "desktop_launch":
             guard let id = args["appId"] as? String else { throw Refusal.invalid }
             try session.requireInput()
@@ -86,7 +99,7 @@ final class Desktop {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 outline = try selected(target, id: id, forInput: false).bounds
             }
-            return try await Capture.read(target, element: outline) {
+            return try await Capture.read(target, element: outline, crop: Capture.requestedRect(args["rect"])) {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 try self.revalidate(target)
                 let root = try AX.matchingWindow(AX.app(target.pid), target: target)

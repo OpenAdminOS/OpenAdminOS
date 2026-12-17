@@ -28,6 +28,19 @@ export type DesktopParentNotification =
   | { jsonrpc: "2.0"; method: "notifications/initialized" | "notifications/oaos/overlay-clear" | "notifications/oaos/stop" }
   | { jsonrpc: "2.0"; method: "notifications/oaos/overlay"; params: { windowId: string } };
 
+export const MACOS_INSPECTION_TOOLS = ["desktop_element_at_point", "desktop_get_selection"] as const;
+
+export interface DesktopRect { x: number; y: number; width: number; height: number }
+export interface DesktopPickedElement {
+  windowId: string;
+  bounds: DesktopBounds;
+  role: string;
+  secure?: boolean;
+  name?: string;
+  title?: string;
+  value?: string;
+}
+
 export interface DesktopBounds { left: number; top: number; right: number; bottom: number }
 export interface DesktopWindow {
   id: string;
@@ -74,7 +87,7 @@ export interface DesktopToolArgs {
   desktop_list_windows: Record<string, never>;
   desktop_snapshot: WindowArgs;
   desktop_find: WindowArgs & { text?: string; role?: string };
-  desktop_capture: WindowArgs & { outline?: number };
+  desktop_capture: WindowArgs & { outline?: number; rect?: DesktopRect };
   desktop_focus: WindowArgs;
   desktop_invoke: ElementArgs;
   desktop_type: ElementArgs & { text: string };

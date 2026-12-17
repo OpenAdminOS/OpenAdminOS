@@ -549,7 +549,18 @@ export function Nova({
   }, [bubble, stop]);
   useEffect(() => {
     if (!api?.novaWindow || !api.onAppStateChanged) return;
-    const unsubscribe = api.onAppStateChanged(({ reason }) => bubbleAction.current(reason));
+    const unsubscribe = api.onAppStateChanged(({ reason, novaElementPreview }) => {
+      if (bubble && reason === "nova-element-preview" && novaElementPreview) {
+        ++screenRevision.current;
+        setScreenQuestion("");
+        setScreenError("");
+        setScreenConsent(false);
+        setScreenBusy(false);
+        setScreenResult(novaElementPreview);
+        return;
+      }
+      bubbleAction.current(reason);
+    });
     void api.novaWindow(bubble ? "ready" : "ready-main").catch(error => setError(voiceErrorMessage(error)));
     return unsubscribe;
   }, [api, bubble]);
@@ -629,7 +640,7 @@ export function Nova({
       </div>
     </div>}
     {screenResult?.status === "preview" && !screenResult.emptyOcr && <form className="nova-screen-preview" onSubmit={event => { event.preventDefault(); void sendScreen(); }}>
-      <img src={screenResult.thumbnail} alt="Selected screen area" />
+      {screenResult.thumbnail && <img src={screenResult.thumbnail} alt="Selected screen area" />}
       <fieldset disabled={screenBusy} className="nova-screen-fields">
         <div className="nova-screen-text-label">
           <label htmlFor={`${bubbleTrustId}-screen-text`}>Screen text</label>

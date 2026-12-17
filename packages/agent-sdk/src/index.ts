@@ -4065,7 +4065,7 @@ export interface OpenAdminOSApi {
    * state.
    */
   onAppStateChanged?(
-    listener: (info: { reason: string; runId?: string }) => void,
+    listener: (info: { reason: string; runId?: string; novaElementPreview?: Extract<NovaScreenResponse, { status: "preview" }> }) => void,
   ): () => void;
   /**
    * Resolves the pending confirmation identified by `requestId` with

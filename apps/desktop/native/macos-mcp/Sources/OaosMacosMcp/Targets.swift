@@ -218,3 +218,51 @@ final class AppCatalog {
         return WindowIdentity(pid: running.processIdentifier, bundle: live.id, launched: date)
     }
 }
+
+extension Windows {
+    func window(at point: CGPoint) throws -> DesktopWindow? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        for row in rows(options) ?? [] {
+            guard integer(row[kCGWindowOwnerPID as String]) != Int(getpid()),
+                  integer(row[kCGWindowOwnerPID as String]) != Int(parentPid),
+                  let target = inspect(row, visible: true), target.bounds.contains(point) else { continue }
+            return try rememberInspectionTarget(target)
+        }
+        return nil
+    }
+
+    func requireInspectableApp(_ pid: pid_t) throws {
+        guard pid != parentPid, pid != getpid(),
+              let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleIdentifier,
+              !policy.blocks(bundle, app.localizedName ?? bundle) else { throw inspectionBlocked }
+    }
+
+    func focusedWindow(pid: pid_t, bounds: CGRect, title: String?) throws -> DesktopWindow? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        let candidates = (rows(options) ?? []).compactMap { row -> DesktopWindow? in
+            guard integer(row[kCGWindowOwnerPID as String]) == Int(pid),
+                  let target = inspect(row, visible: true),
+                  AX.sameGeometry(bounds, target.bounds),
+                  target.title.isEmpty || target.title == title else { return nil }
+            return target
+        }
+        guard candidates.count == 1, let target = candidates.first else { return nil }
+        return try rememberInspectionTarget(target)
+    }
+
+    private var inspectionBlocked: Refusal {
+        Refusal("blocked-app", "This app is blocked from element inspection. Pick an element in another app.")
+    }
+
+    private func rememberInspectionTarget(_ target: DesktopWindow) throws -> DesktopWindow {
+        if let prior = listed[target.id], prior != target.identity {
+            retired.insert(target.id)
+            listed.removeValue(forKey: target.id)
+            throw Refusal.stale
+        }
+        guard target.available else { throw inspectionBlocked }
+        guard listed[target.id] != nil || listed.count < 1024 else { throw Refusal.unavailable }
+        listed[target.id] = target.identity
+        return target
+    }
+}

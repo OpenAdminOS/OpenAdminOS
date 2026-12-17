@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { desktopMcpName, desktopPlatform, type DeviceControlPlatform } from "../policy.js";
 import { DeviceControlRefusal } from "../refusal.js";
 import {
-  DESKTOP_EVENT_METHOD, DESKTOP_PROTOCOL_VERSION, DESKTOP_TOOLS,
-  type DesktopEvent, type DesktopHello, type DesktopToolArgs, type DesktopToolDefinition, type DesktopToolResults,
+  DESKTOP_EVENT_METHOD, DESKTOP_PROTOCOL_VERSION, DESKTOP_TOOLS, MACOS_INSPECTION_TOOLS,
+  type DesktopBounds, type DesktopEvent, type DesktopHello, type DesktopPickedElement, type DesktopToolArgs, type DesktopToolDefinition, type DesktopToolResults,
 } from "./protocol.js";
 
 const STOP_TIMEOUT = 2000;
@@ -168,15 +168,17 @@ export class DesktopMcpHelperClient extends EventEmitter<{
       if (platform === "macos") helper.#permissions = decodePermissions(initialized, name);
       helper.#notify("notifications/initialized");
       const list = record(await helper.#request("tools/list"));
-      if (!Array.isArray(list?.tools) || list.tools.length !== DESKTOP_TOOLS.length) throw badProtocol(name);
+      if (!Array.isArray(list?.tools)) throw badProtocol(name);
+      const allowed = new Set<string>(platform === "macos" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS);
       const names = new Set(list.tools.map((value: unknown) => {
         const tool = record(value);
         if (!tool || typeof tool.name !== "string" || typeof tool.description !== "string" || !record(tool.inputSchema)) {
           throw badProtocol(name);
         }
+        if (!allowed.has(tool.name)) throw badProtocol(name);
         return tool.name;
       }));
-      if (!DESKTOP_TOOLS.every((name) => names.has(name))) throw badProtocol(name);
+      if (names.size !== list.tools.length || !DESKTOP_TOOLS.every((name) => names.has(name))) throw badProtocol(name);
       helper.#tools = list.tools as DesktopToolDefinition[];
       return helper;
     } catch (error) {
@@ -204,6 +206,41 @@ export class DesktopMcpHelperClient extends EventEmitter<{
       return items as DesktopToolResults[K];
     }
     return data as unknown as DesktopToolResults[K];
+  }
+
+  async pickElement(timeoutMs = 20_000): Promise<DesktopPickedElement | undefined> {
+    this.#requireInspector();
+    const result = record(await this.#request("oaos/pick", { timeoutMs, _meta: { oaosNonce: this.#nonce } }, timeoutMs + 4_000));
+    if (result?.cancelled === true) return undefined;
+    const element = record(result?.element);
+    const bounds = record(element?.bounds);
+    if (!element || typeof element.windowId !== "string" || typeof element.role !== "string" || !bounds ||
+        ![bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isSafeInteger) ||
+        (bounds.right as number) <= (bounds.left as number) || (bounds.bottom as number) <= (bounds.top as number)) {
+      throw badProtocol(this.name);
+    }
+    const optionalText = (key: string) => typeof element[key] === "string" ? element[key] as string : undefined;
+    return {
+      windowId: element.windowId, role: element.role, secure: element.secure === true,
+      bounds: bounds as unknown as DesktopBounds,
+      name: optionalText("name"), title: optionalText("title"), value: optionalText("value"),
+    };
+  }
+
+  async selectedText(windowId: string): Promise<string | undefined> {
+    this.#requireInspector();
+    const result = record(await this.#request("tools/call", {
+      name: "desktop_get_selection", arguments: { windowId }, _meta: { oaosNonce: this.#nonce },
+    }));
+    const data = record(result?.structuredContent);
+    if (!data || (data.text !== undefined && typeof data.text !== "string")) throw badProtocol(this.name);
+    return data.text;
+  }
+
+  #requireInspector(): void {
+    if (this.platform !== "macos" || !MACOS_INSPECTION_TOOLS.every(name => this.#tools.some(tool => tool.name === name))) {
+      throw new DeviceControlRefusal("picker-unavailable", "Build the macOS desktop helper with element picker support, then restart OpenAdminOS.");
+    }
   }
 
   async reviewPending(pending: boolean): Promise<void> {
