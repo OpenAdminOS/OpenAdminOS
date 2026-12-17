@@ -4,6 +4,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
+
+- Added a dev screenshot of the trust strip for the Your machines pool.
+- Added Machines under Settings → Local models for pairing, checking link health and capacity, and starting or stopping a Preview GGUF pool.
 - Name paired inference destinations in Chat, Nova and device control approvals.
 
 - Disclose paired inference destinations, keep the llama-server key out of command-line arguments, and respect Automatic network requests for pooled inference downloads.

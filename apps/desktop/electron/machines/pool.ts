@@ -1,15 +1,16 @@
 import { randomBytes } from "node:crypto";
-import { open, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, join } from "node:path";
+import { basename, extname, join } from "node:path";
 
-import type { MachineHardware, MachineHello, MachinePoolStatus, MachineRecord, StartMachinePoolInput } from "@openadminos/agent-sdk";
-import { machineFailureCopy, machineSplitLink, machineSplitVersion, pooledMachineCapacity } from "@openadminos/runtime";
+import {
+  machinePoolWorkerBlock, type MachineHardware, type MachineHello, type MachinePoolStatus, type MachineRecord, type StartMachinePoolInput,
+} from "@openadminos/agent-sdk";
+import { machineFailureCopy, pooledMachineCapacity } from "@openadminos/runtime";
 
 import { ephemeralLoopbackPort, healthyPool, POOL_FAILED, poolArguments, spawnLlama, waitForLlama } from "./llama-process.js";
 import { LLAMA_BUILD, type LlamaRelease } from "./llama-release.js";
+import { inspectMachineGguf } from "./gguf.js";
 import type { MachinesService } from "./service.js";
 
-const FILE_ERROR = "The selected file is not a readable GGUF model. Pick a GGUF file on this machine and try again.";
 const STOPPED: MachinePoolStatus = { state: "stopped", preview: true, machineIds: [], machineNames: [], warnings: [] };
 const GIB = 1024 ** 3;
 
@@ -23,17 +24,11 @@ export function checkMachinePool(
   const warnings: string[] = [];
   const workers = ids.map(id => {
     const worker = records.find(record => record.id === id && record.role === "worker");
-    const name = worker?.name ?? "A selected machine";
-    const hello = worker?.hello;
-    if (!worker || worker.status !== "online" || !hello || worker.rttMs === undefined) {
-      throw new Error(`${name} is unavailable for the pool. Check that the selected machines are paired, awake and sharing, then try again.`);
-    }
-    const version = machineSplitVersion(local, hello);
-    if (version) throw new Error(machineFailureCopy(version));
-    const link = machineSplitLink(name, worker.rttMs, hello.wifi === true);
-    if (link.failure) throw new Error(machineFailureCopy(link.failure));
-    if (link.warning) warnings.push(`${name} is on Wi-Fi. Connect it by cable if the split model is slow or drops.`);
-    hardware.push(hello.hardware);
+    if (!worker) throw new Error("A selected machine is unavailable for the pool. Check that the selected machines are paired, awake and sharing, then try again.");
+    const block = machinePoolWorkerBlock(local, worker);
+    if (block) throw new Error(block);
+    if (worker.hello?.wifi) warnings.push(`${worker.name} is on Wi-Fi. Connect it by cable if the split model is slow or drops.`);
+    if (worker.hello) hardware.push(worker.hello.hardware);
     return worker;
   });
   if (workers.some(worker => worker.hello?.wifi === undefined)) {
@@ -44,27 +39,6 @@ export function checkMachinePool(
     throw new Error(machineFailureCopy({ kind: "capacity", requiredGb: Math.ceil(size / GIB), usableGb: Math.floor(available / GIB) }));
   }
   return { workers, warnings };
-}
-
-async function ggufSize(path: string): Promise<number> {
-  if (!isAbsolute(path) || extname(path).toLowerCase() !== ".gguf") throw new Error(FILE_ERROR);
-  if (/-\d{5}-of-\d{5}\.gguf$/i.test(path)) {
-    throw new Error("The Preview pool needs a single GGUF file. Merge the model shards or choose a single-file model, then try again.");
-  }
-  try {
-    if (!(await stat(path)).isFile()) throw new Error(FILE_ERROR);
-    const file = await open(path, "r");
-    try {
-      const { size } = await file.stat();
-      const magic = Buffer.alloc(4);
-      if (size < 24 || (await file.read(magic, 0, 4, 0)).bytesRead !== 4 || magic.toString() !== "GGUF") throw new Error(FILE_ERROR);
-      return size;
-    } finally {
-      await file.close();
-    }
-  } catch {
-    throw new Error(FILE_ERROR);
-  }
 }
 
 interface PoolRun {
@@ -100,9 +74,9 @@ export class MachinePool {
     const model = basename(modelPath, extname(modelPath));
     this.status = { ...STOPPED, state: "starting", model, machineIds: [...machineIds] };
     try {
-      const size = await ggufSize(modelPath);
+      const { sizeBytes } = await inspectMachineGguf(modelPath);
       const local = { appVersion: this.appVersion, llamaBuild: LLAMA_BUILD, hardware: this.hardware() };
-      const { workers, warnings } = checkMachinePool(machineIds, await this.service.list(), local, size);
+      const { workers, warnings } = checkMachinePool(machineIds, await this.service.list(), local, sizeBytes);
       signal.throwIfAborted();
       this.status = { ...this.status, machineNames: workers.map(worker => worker.name), warnings };
       const binaries = await this.release.binaries();
