@@ -13,6 +13,7 @@ function fakeCheck(overrides = {}) {
   const blocked = overrides.blockedImage ?? (platform === "macos" ? "com.apple.Terminal" : "cmd.exe");
   const calls = [];
   const prompts = [];
+  const lifecycle = [];
   let helperCount = 0;
   const closedHelpers = new Set();
   let time = 0;
@@ -39,6 +40,7 @@ function fakeCheck(overrides = {}) {
     manualTimeoutMs: 50,
     openHelper() {
       const session = ++helperCount;
+      lifecycle.push(["open", session]);
       const windowId = `target-${session}`;
       const blockedId = `blocked-${session}`;
       return {
@@ -53,6 +55,7 @@ function fakeCheck(overrides = {}) {
         async close() {
           assert.ok(!closedHelpers.has(session));
           closedHelpers.add(session);
+          lifecycle.push(["close", session]);
         },
         async reviewPending(pending) { calls.push(["review", pending]); },
         async overlay(id) { calls.push(["overlay", id]); },
@@ -63,6 +66,7 @@ function fakeCheck(overrides = {}) {
         },
         async tool(name, args, options) {
           calls.push([name, args]);
+          assert.ok(!closedHelpers.has(session));
           if (options?.badNonce) throw new HelperRefusal(overrides.badNonceCode ?? "bad-nonce");
           switch (name) {
             case "desktop_list_apps":
@@ -137,7 +141,7 @@ function fakeCheck(overrides = {}) {
     },
   };
   return {
-    run: () => runLiveCheck({ ...settings, ...overrides }), calls, prompts, pngText,
+    run: () => runLiveCheck({ ...settings, ...overrides }), calls, prompts, pngText, lifecycle,
     helpers: () => [helperCount, closedHelpers.size],
   };
 }
@@ -177,21 +181,36 @@ test("fresh manual helpers can see cold-started Notepad after the launching help
   assert.deepEqual(report.steps.filter(({ id }) => manualSteps.includes(id)).map(({ id, status }) => [id, status]),
     manualSteps.map((id) => [id, "pass"]));
   assert.deepEqual(fake.helpers(), [5, 5]);
+  assert.deepEqual(fake.lifecycle.slice(0, 3), [["open", 1], ["close", 1], ["open", 2]]);
   const before = fake.prompts.indexOf("Next check (target-closed): Close the target window. Press Enter in this window to arm it, or type s and press Enter to skip.");
   const armed = fake.prompts.indexOf("Armed (target-closed): Close the target window. Discard any changes when prompted.");
   assert.ok(before >= 0 && armed > before);
 });
 
-test("skipping target closure after a manual step asks the operator to clean up", async () => {
+test("Windows skips cleanup with a reason when the launching helper has closed", async () => {
   let promptCount = 0;
   const fake = fakeCheck({ acceptClose: true, ask: async () => ++promptCount === 1 ? "ready" : "skip" });
   const report = await fake.run();
   assert.equal(report.steps.find(({ id }) => id === "real-input")?.status, "pass");
   assert.equal(report.steps.find(({ id }) => id === "target-closed")?.reason, "operator");
-  assert.deepEqual(report.steps.at(-1), { id: "cleanup", status: "fail", durationMs: 1, reason: "check-failed" });
+  assert.deepEqual(report.steps.at(-1), { id: "cleanup", status: "skipped", durationMs: 1, reason: "launching-helper-closed" });
   assert.ok(!fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Alt+F4"));
   assert.match(fake.prompts.at(-1), /Close the test document by hand/);
   assert.deepEqual(fake.helpers(), [2, 2]);
+});
+
+test("macOS keeps the launching helper open during manual checks and uses it for cleanup", async () => {
+  let promptCount = 0;
+  const fake = fakeCheck({
+    platform: "macos", acceptClose: true, closeAfterPolls: 0,
+    ask: async () => ++promptCount === 1 ? "ready" : "skip",
+  });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "real-input")?.status, "pass");
+  assert.equal(report.steps.find(({ id }) => id === "target-closed")?.reason, "operator");
+  assert.equal(report.steps.at(-1)?.status, "pass");
+  assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Command+W"));
+  assert.deepEqual(fake.lifecycle, [["open", 1], ["open", 2], ["close", 2], ["close", 1]]);
 });
 
 test("live check types, reads back and cleans up when Notepad focuses its title bar", async () => {

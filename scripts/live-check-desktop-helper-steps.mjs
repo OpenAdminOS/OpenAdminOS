@@ -136,7 +136,7 @@ export async function runLiveCheck({
   };
   const passed = (id) => report.steps.some((step) => step.id === id && step.status === "pass");
   const skip = Symbol("skip");
-  async function step(id, task) {
+  async function step(id, task, skipReason = "operator") {
     const start = now();
     let status = "skipped";
     let reason = "prerequisite";
@@ -144,7 +144,7 @@ export async function runLiveCheck({
       try {
         const result = await task();
         status = result === skip ? "skipped" : "pass";
-        reason = result === skip ? "operator" : undefined;
+        reason = result === skip ? skipReason : undefined;
       } catch (error) {
         status = "fail";
         reason = error instanceof StepTimeout ? "timeout" : "check-failed";
@@ -255,8 +255,8 @@ export async function runLiveCheck({
       await step(event, blankConfirmed && (async () => {
         announce(`Next check (${event}): ${prompt}. Press Enter in this window to arm it, or type s and press Enter to skip.`);
         if (await within(manualTimeoutMs, (signal) => ask(signal)) === "skip") return skip;
-        // A live launcher can make its target a blocked descendant in a fresh session.
-        if (helper) {
+        // A live launcher on Windows can make its target a blocked descendant in a fresh session.
+        if (platform === "windows" && helper) {
           await helper.close();
           helper = undefined;
         }
@@ -284,7 +284,7 @@ export async function runLiveCheck({
     // Only the launching helper can send the close key.
     await step("cleanup", blankConfirmed && (async () => {
       if (passed("target-closed")) return;
-      requireCheck(helper);
+      if (!helper) return skip;
       const id = await findTarget(helper, target);
       requireCheck(id === windowId);
       await action(helper, "desktop_focus", { windowId: id });
@@ -312,7 +312,7 @@ export async function runLiveCheck({
       requireCheck(discard.length === 1);
       await action(helper, "desktop_invoke", { windowId: id, elementId: discard[0].id });
       requireCheck(!(await list(helper, "windows")).some((window) => isTarget(window, target)));
-    }));
+    }), "launching-helper-closed");
   } finally {
     await helper?.close();
   }

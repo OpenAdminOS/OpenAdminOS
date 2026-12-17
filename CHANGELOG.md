@@ -89,6 +89,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Kept the macOS live-check launcher available for TextEdit cleanup and reported skipped Windows cleanup when the launcher has already closed.
 - Fixed Windows desktop live checks for Windows Terminal and cold-started Notepad, and clarified when to perform each manual action.
 - Fixed macOS screen text previews when OCR text boxes cross a crop edge.
 - Let Nova answer follow-ups based on an earlier screen answer without requiring a connected organization, and keep the latest answer readable when a speech warning is present.

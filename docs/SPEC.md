@@ -5146,6 +5146,7 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 - Finder items are checked through Accessibility and local metadata. Scripts, aliases and symlinks require manual opening. Executables and installers remain subject to typed approval in the host. A native frame and Stop control track the target window, and the helper uses HID idle polling to detect physical input without an Input Monitoring prompt.
 
 - The contributor live check opts in through both the helper environment and hello. Only the helper instance that started the test process accepts the close key for Notepad or TextEdit. On Windows, the Alt+F4 request closes Notepad through UI Automation with the keystroke as fallback. On macOS, the helper sends Command+W to TextEdit. Electron strips the opt-in environment variable and omits the hello flag. If the helper cannot discard the test document from a fresh snapshot, the script asks the operator to close it by hand.
+- On Windows, the live check stops the launching helper before opening the first manual session so that cold-started Notepad is available to the fresh helper. If the target-closed check did not pass and the launcher has stopped, cleanup is reported as skipped with the reason `launching-helper-closed`, and the operator is asked to close the test document by hand. On macOS, the launching helper stays open through the manual checks so it can close TextEdit during cleanup.
 
 ### Marketplace MCP servers, second wave (2026-11-05)
 
