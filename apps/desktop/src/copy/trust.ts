@@ -1,5 +1,11 @@
 import { machineTrustDetail, machineTrustLabel, OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
 
+export function pairedInferenceCopy(provider?: Pick<ProviderSummary, "remoteMachines" | "machinePoolSelected">): string {
+  return provider?.remoteMachines?.length
+    ? machineTrustDetail(provider)
+    : "Inference uses your paired machines over an encrypted link.";
+}
+
 export interface TrustScope {
   tenantNames: string[];
 }
@@ -200,7 +206,7 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
   }
 
   if (input.provider.id === "machines") {
-    const boundary = machineTrustDetail(input.provider);
+    const boundary = pairedInferenceCopy(input.provider);
     return {
       strip: machineTrustLabel(input.provider),
       ...(toolHosts ? { toolHosts } : {}),

@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { isOnDeviceModel, providerCatalog } from "@openadminos/agent-sdk";
+
 import { createMachinesLlm, type MachineModelRoute } from "./llm-machines.js";
 
 const ollama = { server: "ollama", name: "studio/pc", port: 1111, model: "owner/model-8b:latest" } as const;
 const lmStudio = { server: "lm-studio", name: "studio/pc", port: 2222, model: "owner/model-14b" } as const;
 const lemonade = { server: "lemonade", name: "studio/pc", port: 3333, model: "model-32b" } as const;
 const pool = { server: "pool", port: 4444, model: "model-70b", signal: new AbortController().signal, apiKey: "test-key" } as const;
+
+test("paired and pooled inference are off-device while loopback inference is on-device", () => {
+  const machines = providerCatalog.find(entry => entry.id === "machines")!;
+  const local = providerCatalog.find(entry => entry.id === "ollama")!;
+  assert.equal(isOnDeviceModel(machines, "worker-a~ollama/model-8b"), false);
+  assert.equal(isOnDeviceModel(machines, "pool/model-70b"), false);
+  assert.equal(isOnDeviceModel(local, "model-8b"), true);
+});
 
 test("dispatches models to Ollama, LM Studio, Lemonade and the API-key-protected pool", async () => {
   const routes = new Map<string, MachineModelRoute>([

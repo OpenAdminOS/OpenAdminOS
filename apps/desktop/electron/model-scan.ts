@@ -217,7 +217,7 @@ export function scanProbeFromProvider(
     where: !cloud && provider.isLocal ? ("local" as const) : ("hosted" as const),
     target: extra.target ?? SCAN_TARGETS[provider.id] ?? provider.name,
     models: provider.isLocal && !cloud
-      ? provider.models.filter((model) => isOnDeviceModel(provider, model))
+      ? provider.models.filter((model) => !isRemoteBackedModel(provider, model))
       : provider.models,
   };
   const ready = isProviderReady(provider);

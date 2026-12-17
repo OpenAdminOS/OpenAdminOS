@@ -5369,7 +5369,7 @@ export function hostedOllamaDestination(
 }
 
 export function isOnDeviceModel(provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels">, model: string | undefined): boolean {
-  return provider.isLocal && !isRemoteBackedModel(provider, model);
+  return provider.id !== "machines" && provider.isLocal && !isRemoteBackedModel(provider, model);
 }
 
 /** The trust identity of a selected model. The original summary describes the server. */

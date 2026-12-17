@@ -22,7 +22,7 @@ it("offers routed and pooled models as local candidates and names the selected m
   expect(optionsFromProviders([provider], { machines: pooled })[0]?.whereLine).toBe("Local · Pooled across 3 of your machines · Encrypted link");
   expect(deriveTrustState({ provider, model: pooled }).detail).toContain("studio/pc, worker");
   expect(modelFitLocalCandidates({ reason: "thinking-only", providerId: "ollama", model: "model-8b" }, [provider])
-    .map(candidate => candidate.model)).toEqual([routed, pooled]);
+    .map(candidate => candidate.model)).toEqual([]);
   expect(resolveProviderDefaultModel({ ...provider, models: [routed] }, { machines: pooled }).model).toBe(pooled);
 });
 

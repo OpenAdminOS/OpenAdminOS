@@ -1629,6 +1629,7 @@ it("paired machines are offered without replacing the active provider", async ()
   assert.equal(probe.ready, true);
   assert.equal(probe.where, "local");
   assert.match(probe.facts[0]!, /studio-pc/);
+  assert.deepEqual(probe.models, provider.models);
   assert.deepEqual(scanOutcome([provider], { activeProviderId: "ollama", providerChosenByUser: false }), {
     kind: "local-available", providerId: "machines", model: "pool/model-70b", selectedProviderId: "ollama",
   });

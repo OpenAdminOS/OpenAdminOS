@@ -11,12 +11,21 @@ import {
   HOSTED_CONFIRM_COPY,
   LOCAL_RESET_COPY,
   PROVIDER_COMPANIES,
+  pairedInferenceCopy,
   promptsGoTo,
   sendsThroughTool,
   providerDataLocation,
   providerDataLocationDetail,
   searchSettings,
 } from "./index.js";
+
+it("names paired inference destinations and describes what travels over the link", () => {
+  const provider = { id: "machines" as const, name: "Your machines", isLocal: true, remoteMachines: ["Studio PC"] };
+  expect(deriveTrustCopy({ provider }).boundary).toBe("Prompts leave this device for Studio PC over an encrypted link.");
+  expect(pairedInferenceCopy({ remoteMachines: ["Studio PC", "Workshop"], machinePoolSelected: true }))
+    .toBe("This device and Studio PC, Workshop process the prompt. Derived activations travel to those paired machines over an encrypted link.");
+  expect(pairedInferenceCopy()).toBe("Inference uses your paired machines over an encrypted link.");
+});
 
 function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];

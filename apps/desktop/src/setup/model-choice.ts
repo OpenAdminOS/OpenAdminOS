@@ -1,4 +1,4 @@
-import { OLLAMA_CLOUD_NAME, activeModelProvider, machineTrustLabel, providerModelLabel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, activeModelProvider, machineTrustLabel, providerForModel, providerModelLabel, resolveProviderDefaultModel } from "@openadminos/agent-sdk";
 import { MODEL_CHOICE_COPY, PROVIDER_TOOL_NAMES, promptsGoTo } from "../copy";
 import type { ModelScanOutcome, ModelScanProbe, ProviderId, ProviderSummary } from "../shared/openAdminOS";
 import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
@@ -208,7 +208,7 @@ export function optionsFromProviders(
     if (provider.isLocal) {
       if (ready) {
         const model = resolveProviderDefaultModel(provider, activeModelByProviderId).model;
-        const whereLine = provider.id === "machines" ? machineTrustLabel(provider) : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
+        const whereLine = provider.id === "machines" ? machineTrustLabel(providerForModel(provider, model)) : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
         options.push({ providerId: provider.id, name, where: "local", whereLine, state: label, action: "open", ...(model ? { model } : {}) });
       } else if (provider.status === "connected" && provider.id === "lm-studio") {
         // Running without a loaded model: the scan's recovery.
