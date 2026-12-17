@@ -76,7 +76,7 @@ that downloaded manifests match that catalog, not independent publisher identity
 
 ## Mutation register for the safety guards
 
-`scripts/mutation-register.mjs` plants known defects in the write and audit guards (typed confirmation phrases, write limits, dry run, the organization boundary and exact phrase at confirm, the plan check before apply, connector confirmation, gateway tokens, the append-only audit log) and fails unless the named tests catch each one. Mutations are applied in memory as Node loads the file; nothing on disk is written. It runs in CI after the unit tests. Run it locally with Node 22:
+`scripts/mutation-register.mjs` plants known defects in the write and audit guards (typed confirmation phrases, write limits, dry run, the organization boundary and exact phrase at confirm, the plan check before apply, connector confirmation, gateway tokens, the append-only audit log) and fails unless the named tests catch each one. Mutations are applied in memory as Node loads the file; nothing on disk is written. It runs in CI after the unit tests. Run it locally with Node 26:
 
 ```
 npm run test:mutations                 # every entry
