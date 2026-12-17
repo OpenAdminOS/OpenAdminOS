@@ -113,6 +113,27 @@ final class HelperTests: XCTestCase {
         }
     }
 
+    func testBrowserChannelOptInOnlyAllowsReadOnlyInspection() {
+        let bundleIDs = [
+            "com.google.Chrome.canary",
+            "com.microsoft.edgemac.Beta",
+            "org.mozilla.firefoxdeveloperedition",
+            "com.brave.Browser.nightly",
+            "com.operasoftware.OperaNext",
+            "com.vivaldi.Vivaldi.snapshot",
+            "com.google.chrome.for.testing",
+        ]
+        let name = "Renamed"
+        let defaultPolicy = AppPolicy([])
+        let optedInPolicy = AppPolicy([], allowBrowserPicks: true)
+        for bundleID in bundleIDs {
+            XCTAssertTrue(defaultPolicy.blocks(bundleID, name, readOnly: true), bundleID)
+            XCTAssertTrue(defaultPolicy.blocks(bundleID, name), bundleID)
+            XCTAssertFalse(optedInPolicy.blocks(bundleID, name, readOnly: true), bundleID)
+            XCTAssertTrue(optedInPolicy.blocks(bundleID, name), bundleID)
+        }
+    }
+
     func testFinderRefusesScriptsAndSymlinks() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
