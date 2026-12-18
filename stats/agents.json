@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-17T00:00:43.984Z",
+  "updatedAt": "2026-12-18T00:00:43.543Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 43,
@@ -7,15 +7,15 @@
     },
     "intune-device-posture-auditor": {
       "installs": 18,
-      "installs7d": 3
+      "installs7d": 2
     },
     "offboarding-agent": {
       "installs": 29,
-      "installs7d": 2
+      "installs7d": 1
     },
     "compliance-overview": {
       "installs": 72,
-      "installs7d": 4
+      "installs7d": 2
     },
     "os-update-posture": {
       "installs": 31,
@@ -39,15 +39,15 @@
     },
     "risky-sign-in-triage": {
       "installs": 31,
-      "installs7d": 2
+      "installs7d": 1
     },
     "secure-score-prioritizer": {
       "installs": 36,
-      "installs7d": 1
+      "installs7d": 0
     },
     "sign-in-failure-explainer": {
       "installs": 34,
-      "installs7d": 1
+      "installs7d": 0
     },
     "stale-guest-cleanup": {
       "installs": 29,
@@ -63,7 +63,7 @@
     },
     "team-script-draft": {
       "installs": 19,
-      "installs7d": 1
+      "installs7d": 0
     },
     "intune-rbac-auditor": {
       "installs": 4,
