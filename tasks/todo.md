@@ -1,5 +1,11 @@
 # Current active plan
 
+- [ ] **Agent Network · IT teams stage** ([#349](https://github.com/OpenAdminOS/OpenAdminOS/issues/349)). Two admins in one organization can exchange questions, read-only task requests and feedback through their own agents. No release date assigned.
+  - [ ] Resolve the sharing rules in SPEC §8b, identity checks and host extension contract (#153). Use synthetic data until approved.
+  - [ ] Connect two verified agent owners and test encrypted offline delivery and revocation.
+  - [ ] Pilot reviewed conversations in Chat and Agent Team. Require separate local run review and outgoing disclosure checks. Pass the two-desktop release matrix and rollback rehearsal.
+  - [ ] Evaluate peer review, shared investigations and bounded automatic coordination separately after the pilot.
+
 - [ ] First-launch and Chat follow-ups from PR #204 (branch `setup/could-not-check-followups`, 2026-11-18).
 
   Acceptance criteria

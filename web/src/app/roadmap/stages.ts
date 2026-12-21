@@ -88,6 +88,10 @@ export const ROADMAP_STAGES: readonly RoadmapStage[] = [
     summary: "Shared control, end-to-end encrypted.",
     items: [
       {
+        title: "Agent Network",
+        text: "Ask a colleague’s agent a question, request a read-only check or give feedback. Each admin reviews what they share.",
+      },
+      {
         title: "Team approvals",
         text: "A second admin signs off before a write applies.",
       },
