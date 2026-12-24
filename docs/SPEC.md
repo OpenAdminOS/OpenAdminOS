@@ -267,6 +267,9 @@ of large AI product sites (researched: Anthropic, Claude Code, OpenAI, Cursor,
 Mistral, Cohere, Sierra, Harvey, Factory, Cognition, Linear, ElevenLabs,
 Decagon, Glean): product windows always sit on an art stage, the site owns a
 visual language, and credibility comes from real momentum rather than claims.
+The homepage leads with "Sovereign local AI and agents for IT" (2026-12-24).
+Sovereign means local models run on the user's machine by default, with hosted
+models optional and labeled.
 Order: a release announcement bar; a split hero (serif headline left, deck and
 OS-aware download right); the Offboarding agent paused for write confirmation
 in a window frame on a relief-map stage, with the proposed device retirements
