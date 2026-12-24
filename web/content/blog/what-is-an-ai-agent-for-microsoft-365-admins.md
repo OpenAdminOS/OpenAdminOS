@@ -141,9 +141,9 @@ The important pieces are:
 
 - Each agent declares Microsoft Graph scopes.
 - Each agent has a read or write classification.
-- Local LLM providers keep prompts and tenant context on the device.
-- Hosted providers remain optional and are labeled when tenant context leaves.
-- Write agents always pause for diff confirmation.
+- A model running on the device processes prompts and tenant context there.
+- OpenAdminOS shows the destination before sending prompts and relevant tenant context to a hosted provider.
+- Write agents pause for diff confirmation before applying proposed changes.
 - Destructive operations require typed confirmation.
 - Community agents can be reviewed through their manifest before install.
 
@@ -155,11 +155,11 @@ Some admins, such as consultants and managed service providers, look after more 
 
 OpenAdminOS does this in three ways:
 
-- **Separate organizations.** Each company you manage is an organization on your device. Runs, conversations, the local cache, change history and schedules belong to one organization and never mix with another. One organization is active at a time, and the active one is always visible.
+- **Separate organizations.** Each connected Microsoft 365 tenant has an organization on your device. Single-tenant runs, conversations, cached data, change history and schedules stay scoped to their organization. The top bar shows the active organization or **No organization**.
 - **Multi-tenant Chat is read-only.** Chat answers for the active tenant by default. When a question asks for all tenants, every connected tenant or a selected group, OpenAdminOS opens a scope review first. It lists the tenants, the Graph resources, cache freshness, the provider and model, and any tenant that will be skipped. Tenant groups are local shortcuts that expand into explicit tenants before the run starts.
 - **Failures stay visible.** One expired, throttled or failed tenant does not fail the whole answer. Skipped and failed tenants show in the result and in exported reports.
 
-Writes stay per tenant. A cross-tenant agent batch queues one normal run for each ready tenant, and a write agent still needs its own plan review and typed confirmation. There is no confirm-all-tenants shortcut. With a hosted model provider, OpenAdminOS asks for a fresh confirmation that names the selected tenants and the provider before any tenant context is sent. With a local model, tenant data and prompts stay on the device.
+A cross-tenant agent batch queues one run pinned to each ready tenant. Before applying proposed writes, each run needs its own plan review and typed confirmation. There is no confirm-all-tenants shortcut. For Multi-tenant Chat with a hosted provider, OpenAdminOS asks for a fresh confirmation that names the selected tenants and the provider before sending retrieved tenant context. When the selected model runs on the device, it processes the prompts and tenant data there.
 
 When you compare tools for multi-tenant work, ask whether the scope of a cross-tenant question is shown before it runs, whether tenant data from different organizations can end up in one prompt without you choosing it, and whether a write can be approved for many tenants at once. See [Multi-tenant Chat](https://docs.openadminos.com/features/multi-tenant-intune-chat) for the full behavior.
 
@@ -169,10 +169,10 @@ OpenAdminOS is free, MIT-licensed and developed in the open on GitHub. For an ad
 
 A license does not make a tool safe by itself. When you evaluate any open-source tool for managing Microsoft 365, check these points:
 
-- Does it sign in with delegated permissions as the admin, or does it need a client secret with application permissions in your tenant? OpenAdminOS uses delegated permissions through MSAL with PKCE and no client secret, so every call runs with the signed-in admin's own roles.
-- Does it show the scopes before consent, and does it ask for write scopes only when something needs to write?
-- Where do prompts and tenant data go? With a local model they stay on the device. With a hosted provider they go to that provider, and the app should say so before it sends them.
-- Do writes stop for a reviewed diff every time, with no setting that skips it?
+- How does it sign in, and what limits its access? OpenAdminOS uses MSAL with PKCE and delegated permissions, without a client secret. Microsoft Graph access is limited by both the app's consented scopes and the signed-in account's permissions.
+- Can you review the scopes before consenting? With the published OpenAdminOS app, you can review the selected service read scopes before continuing to Microsoft. If a write agent needs a scope that has not been granted, the run review flags it before consent. With your own app registration, an administrator manages the grants.
+- Where are prompts and tenant data processed? A model running on the device processes them there. OpenAdminOS shows the hosted destination before sending prompts and relevant tenant context. Enabled public references can receive words from your question, and configured connectors can send run reports.
+- Does the tool show a diff and require approval before applying changes?
 
 OpenAdminOS is an independent project and is not made or endorsed by Microsoft. See the [source repository](https://github.com/OpenAdminOS/OpenAdminOS) and the [trust model](/trust-model).
 

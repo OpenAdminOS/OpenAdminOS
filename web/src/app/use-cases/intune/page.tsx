@@ -44,19 +44,19 @@ const USE_CASES = [
 const CRITERIA = [
   {
     title: "Permissions you can inspect",
-    text: "The tool shows the Microsoft Graph scopes before consent, asks for read access by default, and requests write scopes only when something needs to write. OpenAdminOS signs in with delegated permissions, so every call runs with your own admin roles and no client secret is stored.",
+    text: "When you connect with the published OpenAdminOS app, you can review the Microsoft Graph read scopes for your selected services before continuing to Microsoft. A write agent requests any missing write scope when it starts. With your own app registration, an administrator manages its grants. OpenAdminOS uses delegated Graph permissions and requires no client secret.",
   },
   {
     title: "A write gate that cannot be skipped",
-    text: "Changes to devices, groups or policies should stop for a reviewed diff every time. In OpenAdminOS every write agent pauses for confirmation, destructive actions need a typed phrase such as RETIRE 47 DEVICES, and there is no trust-this-agent setting.",
+    text: "OpenAdminOS write agents show a diff and wait for confirmation before applying changes to devices, groups or policies. Destructive actions need a typed phrase such as RETIRE 47 DEVICES. There is no trust-this-agent setting.",
   },
   {
     title: "A clear data boundary",
-    text: "You should know where prompts and tenant data go before a question runs. With a local model such as Ollama, they stay on the admin machine. With a hosted provider they go to that provider, and OpenAdminOS labels this before it sends anything.",
+    text: "With a model running on the admin machine, prompts and tenant data are processed there. With a hosted provider, OpenAdminOS identifies the destination before sending prompts and relevant tenant context for processing.",
   },
   {
     title: "Evidence you can check",
-    text: "An answer is only useful if you can see what it was built from. OpenAdminOS Chat is read-only and shows a What ran trace of the tool calls behind each answer.",
+    text: "OpenAdminOS Tenant Chat is read-only. Its What ran trace shows the tools called and what they returned.",
   },
 ];
 
@@ -69,17 +69,17 @@ const FAQ = [
   {
     question: "Does an AI agent for Intune change my tenant on its own?",
     answer:
-      "Not in OpenAdminOS. Chat and read agents only read through Microsoft Graph. Write agents prepare a plan, show a diff and wait for your confirmation on every run, and destructive actions need a typed phrase.",
+      "OpenAdminOS Tenant Chat and read agents can inspect tenant data without changing it. Before applying proposed changes, a write agent shows a diff and waits for your confirmation. Destructive actions need a typed phrase.",
   },
   {
     question: "Does the agent see more than I can see?",
     answer:
-      "No. OpenAdminOS signs in with delegated permissions, so every call runs with the signed-in admin's own roles. Effective access is the overlap of the scopes you consented to and the roles you hold.",
+      "OpenAdminOS makes Microsoft Graph calls on behalf of the signed-in account. Effective access is limited by both the app's consented scopes and the account's permissions, including applicable Intune scope tags.",
   },
   {
     question: "Does my Intune data leave my device?",
     answer:
-      "With a local model provider such as Ollama or LM Studio, prompts and tenant data stay on the device. If you choose a hosted provider, the data goes to that provider, and the app labels this before it is sent.",
+      "Prompts and tenant data are processed on your device when the selected model runs there. A hosted provider receives prompts and relevant tenant context, and the app shows that destination before sending it. Public references you enable can receive words from your question, and connectors you configure can send run reports.",
   },
   {
     question: "Does OpenAdminOS cost anything?",
@@ -146,15 +146,15 @@ export default function IntuneUseCasePage() {
         </div>
         <div className="space-y-5 text-sm leading-6 text-brand-muted">
           <p>
-            OpenAdminOS does not ask for broad tenant access on behalf of an
-            invisible automation layer. Each agent declares the Graph resources
-            it reads or writes. The app shows those scopes before consent and
-            keeps the active tenant visible while work runs.
+            Each agent declares the Microsoft Graph permissions it needs.
+            The run review shows the required scopes and keeps the selected
+            tenant visible.
           </p>
           <p>
-            Local LLM providers such as Ollama keep Intune evidence and prompts
-            on the admin machine. Hosted providers remain available, but the UI
-            labels that tenant context will leave the device.
+            When the selected model runs on the admin machine, Intune evidence
+            and prompts are processed there. For hosted processing, the app
+            shows where prompts and relevant tenant context go before sending
+            them.
           </p>
           <Link
             href="/llm-providers"
