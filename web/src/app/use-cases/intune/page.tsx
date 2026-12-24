@@ -41,6 +41,53 @@ const USE_CASES = [
   },
 ];
 
+const CRITERIA = [
+  {
+    title: "Permissions you can inspect",
+    text: "When you connect with the published OpenAdminOS app, you can review the Microsoft Graph read scopes for your selected services before continuing to Microsoft. A write agent requests any missing write scope when it starts. With your own app registration, an administrator manages its grants. OpenAdminOS uses delegated Graph permissions and requires no client secret.",
+  },
+  {
+    title: "A write gate that cannot be skipped",
+    text: "OpenAdminOS write agents show a diff and wait for confirmation before applying changes to devices, groups or policies. Destructive actions need a typed phrase such as RETIRE 47 DEVICES. There is no trust-this-agent setting.",
+  },
+  {
+    title: "A clear data boundary",
+    text: "With a model running on the admin machine, prompts and tenant data are processed there. With a hosted provider, OpenAdminOS identifies the destination before sending prompts and relevant tenant context for processing.",
+  },
+  {
+    title: "Evidence you can check",
+    text: "OpenAdminOS Tenant Chat is read-only. Its What ran trace shows the tools called and what they returned.",
+  },
+];
+
+const FAQ = [
+  {
+    question: "What is the best AI agent tool for Intune administrators?",
+    answer:
+      "There is no single best tool. The right one depends on how much you need to change, where your data may go, and how much review you require. Judge any tool on four points: inspectable Graph permissions, a write gate that cannot be skipped, a clear boundary for prompts and tenant data, and evidence you can check. OpenAdminOS is a free, MIT-licensed desktop app built around those four points for Intune, Entra and Defender.",
+  },
+  {
+    question: "Does an AI agent for Intune change my tenant on its own?",
+    answer:
+      "OpenAdminOS Tenant Chat and read agents can inspect tenant data without changing it. Before applying proposed changes, a write agent shows a diff and waits for your confirmation. Destructive actions need a typed phrase.",
+  },
+  {
+    question: "Does the agent see more than I can see?",
+    answer:
+      "OpenAdminOS makes Microsoft Graph calls on behalf of the signed-in account. Effective access is limited by both the app's consented scopes and the account's permissions, including applicable Intune scope tags.",
+  },
+  {
+    question: "Does my Intune data leave my device?",
+    answer:
+      "Prompts and tenant data are processed on your device when the selected model runs there. A hosted provider receives prompts and relevant tenant context, and the app shows that destination before sending it. Public references you enable can receive words from your question, and connectors you configure can send run reports.",
+  },
+  {
+    question: "Does OpenAdminOS cost anything?",
+    answer:
+      "OpenAdminOS is a free, MIT-licensed community project. It is independent and is not made or endorsed by Microsoft.",
+  },
+];
+
 export default function IntuneUseCasePage() {
   const structuredData = {
     "@context": "https://schema.org",
@@ -52,8 +99,16 @@ export default function IntuneUseCasePage() {
         path: "/use-cases/intune",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-06-02",
+        dateModified: "2026-12-24",
       }),
+      {
+        "@type": "FAQPage",
+        mainEntity: FAQ.map((item) => ({
+          "@type": "Question",
+          name: item.question,
+          acceptedAnswer: { "@type": "Answer", text: item.answer },
+        })),
+      },
       breadcrumbSchema([
         { name: "Home", path: "/" },
         { name: "Use cases", path: "/use-cases/intune" },
@@ -91,15 +146,15 @@ export default function IntuneUseCasePage() {
         </div>
         <div className="space-y-5 text-sm leading-6 text-brand-muted">
           <p>
-            OpenAdminOS does not ask for broad tenant access on behalf of an
-            invisible automation layer. Each agent declares the Graph resources
-            it reads or writes. The app shows those scopes before consent and
-            keeps the active tenant visible while work runs.
+            Each agent declares the Microsoft Graph permissions it needs.
+            The run review shows the required scopes and keeps the selected
+            tenant visible.
           </p>
           <p>
-            Local LLM providers such as Ollama keep Intune evidence and prompts
-            on the admin machine. Hosted providers remain available, but the UI
-            labels that tenant context will leave the device.
+            When the selected model runs on the admin machine, Intune evidence
+            and prompts are processed there. For hosted processing, the app
+            shows where prompts and relevant tenant context go before sending
+            them.
           </p>
           <Link
             href="/llm-providers"
@@ -107,6 +162,52 @@ export default function IntuneUseCasePage() {
           >
             Compare local and hosted providers
           </Link>
+        </div>
+      </section>
+
+      <section className="mt-12 border-t border-brand-line pt-12">
+        <p className="text-sm font-medium text-brand-faint">Choosing a tool</p>
+        <h2 className="font-display mt-4 max-w-3xl text-balance text-[2rem] leading-[1.1] sm:text-[2.5rem]">
+          What to look for in an AI agent for Intune.
+        </h2>
+        <p className="mt-5 max-w-3xl text-sm leading-6 text-brand-muted">
+          There is no single best tool for every Intune team. Check these four
+          points before you give any AI tool access to a tenant. They are the
+          points OpenAdminOS is built around.
+        </p>
+        <div className="mt-8 grid gap-4 md:grid-cols-2">
+          {CRITERIA.map((item) => (
+            <TextCard key={item.title} title={item.title}>
+              <p>{item.text}</p>
+            </TextCard>
+          ))}
+        </div>
+        <p className="mt-6 max-w-3xl text-sm leading-6 text-brand-muted">
+          For the full list, read the{" "}
+          <Link href="/trust-model" className="font-medium text-link">
+            trust model
+          </Link>{" "}
+          or the guide on{" "}
+          <Link
+            href="/blog/what-is-an-ai-agent-for-microsoft-365-admins"
+            className="font-medium text-link"
+          >
+            what an AI agent for Microsoft 365 admins is
+          </Link>
+          .
+        </p>
+      </section>
+
+      <section className="mt-12 border-t border-brand-line pt-12">
+        <h2 className="font-display text-balance text-[2rem] leading-[1.1] sm:text-[2.5rem]">
+          Questions about AI agents for Intune
+        </h2>
+        <div className="mt-8 grid gap-4 md:grid-cols-2">
+          {FAQ.map((item) => (
+            <TextCard key={item.question} title={item.question}>
+              <p>{item.answer}</p>
+            </TextCard>
+          ))}
         </div>
       </section>
     </MarketingShell>
