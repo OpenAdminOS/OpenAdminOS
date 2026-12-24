@@ -35,7 +35,7 @@ Microsoft Graph changes that. It lets a workflow read the objects and events tha
 - License assignments
 - Device compliance state
 
-Security data follows the same rule: for how read-only scopes and a read role limit what an assistant can do with Defender alerts and incidents, see `/blog/summarize-defender-alerts-incidents-read-only`.
+For a read-only Defender example in Tenant Chat, see `/blog/summarize-defender-alerts-incidents-read-only`.
 
 That evidence is what makes agent output specific. "Several devices are stale" is vague. "These 12 corporate-owned Windows devices have not synced in 120 days, have no pending retire action, and have matching inactive Entra device records" is useful.
 

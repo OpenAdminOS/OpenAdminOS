@@ -33,7 +33,7 @@ License: MIT
 - Why run Microsoft 365 AI agents on your own device?: https://www.openadminos.com/blog/why-run-microsoft-365-ai-agents-on-your-own-device
 - How to build your own Microsoft 365 admin agent: https://www.openadminos.com/blog/how-to-build-your-own-microsoft-365-admin-agent
 - How to find inactive, stale and orphaned devices in Intune: https://www.openadminos.com/blog/find-inactive-stale-orphaned-devices-intune
-- Can an AI agent summarize Defender alerts and incidents without changing them?: https://www.openadminos.com/blog/summarize-defender-alerts-incidents-read-only
+- How to summarize Defender alerts and incidents in read-only Chat: https://www.openadminos.com/blog/summarize-defender-alerts-incidents-read-only
 
 ## Product facts
 
