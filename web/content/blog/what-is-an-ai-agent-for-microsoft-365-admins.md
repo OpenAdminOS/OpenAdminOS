@@ -2,10 +2,14 @@
 status: published
 title: "What is an AI agent for Microsoft 365 admins?"
 slug: "what-is-an-ai-agent-for-microsoft-365-admins"
-description: "A practical definition of Microsoft 365 admin agents, how they differ from chatbots and scripts, and why the runtime contract matters."
+description: "A practical definition of Microsoft 365 admin agents, how they differ from chatbots and scripts, and how to judge multi-tenant and open-source admin tools."
+published_at: "2026-06-05"
+updated_at: "2026-12-24"
 primary_keyword: "AI agent for Microsoft 365 admins"
 secondary_keywords:
   - "Microsoft 365 AI agents"
+  - "multi-tenant Microsoft 365 admin tools"
+  - "open-source Microsoft 365 admin tools"
   - "Intune agents"
   - "Microsoft Graph agents"
   - "local-first admin agents"
@@ -145,6 +149,33 @@ The important pieces are:
 
 That is less dramatic than the usual AI assistant pitch. It is also more useful for administrative work.
 
+## Working across several tenants
+
+Some admins, such as consultants and managed service providers, look after more than one Microsoft 365 tenant. A tool that handles this well keeps each tenant separate by default and makes any cross-tenant question explicit.
+
+OpenAdminOS does this in three ways:
+
+- **Separate organizations.** Each company you manage is an organization on your device. Runs, conversations, the local cache, change history and schedules belong to one organization and never mix with another. One organization is active at a time, and the active one is always visible.
+- **Multi-tenant Chat is read-only.** Chat answers for the active tenant by default. When a question asks for all tenants, every connected tenant or a selected group, OpenAdminOS opens a scope review first. It lists the tenants, the Graph resources, cache freshness, the provider and model, and any tenant that will be skipped. Tenant groups are local shortcuts that expand into explicit tenants before the run starts.
+- **Failures stay visible.** One expired, throttled or failed tenant does not fail the whole answer. Skipped and failed tenants show in the result and in exported reports.
+
+Writes stay per tenant. A cross-tenant agent batch queues one normal run for each ready tenant, and a write agent still needs its own plan review and typed confirmation. There is no confirm-all-tenants shortcut. With a hosted model provider, OpenAdminOS asks for a fresh confirmation that names the selected tenants and the provider before any tenant context is sent. With a local model, tenant data and prompts stay on the device.
+
+When you compare tools for multi-tenant work, ask whether the scope of a cross-tenant question is shown before it runs, whether tenant data from different organizations can end up in one prompt without you choosing it, and whether a write can be approved for many tenants at once. See [Multi-tenant Chat](https://docs.openadminos.com/features/multi-tenant-intune-chat) for the full behavior.
+
+## Open source: what it tells you and what it does not
+
+OpenAdminOS is free, MIT-licensed and developed in the open on GitHub. For an admin tool that touches a tenant, open source is useful because you or your security team can read how the runtime handles permissions, prompts and writes, and you can read an agent's manifest before you install it.
+
+A license does not make a tool safe by itself. When you evaluate any open-source tool for managing Microsoft 365, check these points:
+
+- Does it sign in with delegated permissions as the admin, or does it need a client secret with application permissions in your tenant? OpenAdminOS uses delegated permissions through MSAL with PKCE and no client secret, so every call runs with the signed-in admin's own roles.
+- Does it show the scopes before consent, and does it ask for write scopes only when something needs to write?
+- Where do prompts and tenant data go? With a local model they stay on the device. With a hosted provider they go to that provider, and the app should say so before it sends them.
+- Do writes stop for a reviewed diff every time, with no setting that skips it?
+
+OpenAdminOS is an independent project and is not made or endorsed by Microsoft. See the [source repository](https://github.com/OpenAdminOS/OpenAdminOS) and the [trust model](/trust-model).
+
 ## Checklist: does this tool really behave like an admin agent?
 
 Use this checklist before giving any AI tool tenant access:
@@ -166,6 +197,7 @@ If the answer is no to several of these, the tool may still be useful, but it sh
 - Agent registry: `/registry`
 - LLM providers: `/llm-providers`
 - Intune use cases: `/use-cases/intune`
+- Multi-tenant Chat: `https://docs.openadminos.com/features/multi-tenant-intune-chat`
 
 ## LinkedIn draft
 
