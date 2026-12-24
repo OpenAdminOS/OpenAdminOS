@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Added Agent Network to the roadmap for questions, read-only task requests and feedback between admins’ agents.
+
 - Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
 
 - Added a dev screenshot of the trust strip for the Your machines pool.

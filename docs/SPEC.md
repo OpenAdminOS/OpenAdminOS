@@ -4816,6 +4816,10 @@ Registry-sensitive paths are protected by `.github/CODEOWNERS`: agents, stats, s
 
 Registry QA is expected to run cleanly for bundled agents. When the upstream Microsoft Graph search/sample indexes miss valid collection endpoints or exact resource docs, the QA package may carry narrow local metadata overrides for bundled endpoint permissions, select-property checks, and curated sample backing. Those overrides must stay scoped to endpoints used by shipped agents and must not weaken schema, scope, write-confirmation, or connector validation.
 
+### IT teams stage
+
+Agent Network ([#349](https://github.com/OpenAdminOS/OpenAdminOS/issues/349)) is planned for two admins in one organization to exchange questions, read-only task requests and feedback through their own agents. The pilot requires verified connections, reviewed replies and a separate local decision to run a workflow. Later stages cover peer review, shared investigations and limited automation. This work has no release date and does not block v1.0.
+
 ### Systemic concerns to track
 
 - **Agent execution lifecycle (v0.5.1)**: all Microsoft interactive sign-ins have a five-minute deadline. Runs explicitly show when Microsoft sign-in is needed; Cancel stops the wait and prevents subsequent work. The system browser does not report window closure, so closing it requires explicit run cancellation or deadline expiry. Scheduled runs fail with manual sign-in instructions instead of opening a browser. Startup marks interrupted queued/running records failed without replaying writes or discarding pending approvals. Cancellation preserves outcomes for requests already dispatched and never implies their remote effects were reversed. See `docs/agent-run-lifecycle-audit.md` for the original findings and regression coverage.
@@ -4939,6 +4943,8 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 **What stays free.** Nothing a single admin uses today moves behind a paywall: multi-tenant chat, multi-tenant jobs, tenant groups, Fleet, drift and rollback, the MCP write-gateway, and local audit export stay free.
 
 **Code boundary.** This repository never contains paid code and never references it through git submodules. Where paid features plug in, it ships a no-op stub package, `@openadminos/enterprise`, with a documented, versioned interface, so a build from this repository is the complete free app. Contributor builds and CI never need access to anything private. Official signed builds include the paid module; it stays dormant until the app holds a valid licence, which the app checks offline against a public key built into it.
+
+**Agent Network proposal (#349).** The feature depends on the team extension point (#153). Live messaging requires separate approval of expanded payload categories, routing metadata, retention and explicit Network consent under the trust rules below and the repository hard constraints. Joining a team alone grants no messaging permission. Until approval, prototypes use synthetic data and a local fake relay.
 
 **Trust rules for paid features.**
 - Dormant paid code makes no network calls. Nothing leaves the device for the team service before an explicit team join, which names the service in its trust messaging.
