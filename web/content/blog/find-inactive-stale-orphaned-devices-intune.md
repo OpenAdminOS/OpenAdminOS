@@ -17,7 +17,7 @@ secondary_keywords:
 
 # How to find inactive, stale and orphaned devices in Intune
 
-Compare three records for the same device: the Intune managed device (`lastSyncDateTime`), the Microsoft Entra device object (`approximateLastSignInDateTime` and `isManaged`), and the Windows Autopilot registration. A device Intune has not synced with for a long time is inactive, a registered device with an old Entra activity timestamp is stale, a record whose counterpart is gone is orphaned, and an Entra device with `isManaged` set to false is unmanaged. An AI agent can do the first pass read-only, but deleting anything should stay a separate, confirmed step.
+Start with the Intune managed device record and its last successful sync. For a wider review, compare it with the Microsoft Entra device object and, where applicable, the Windows Autopilot registration. An old Intune sync flags inactivity, an old Entra activity timestamp flags a stale candidate, and a missing record in another inventory can flag a possible orphan. Entra reports MDM status through `isManaged`. The OpenAdminOS agent covers the Intune first pass with read-only access.
 
 The Microsoft behavior in this guide was checked against Microsoft Learn on 2026-12-24. Microsoft changes these pages, so re-check the numbers before you build a policy on them.
 
@@ -27,16 +27,16 @@ The words overlap in Microsoft's own documentation. Intune's cleanup rule page, 
 
 | Term | Where to look | What it means |
 | --- | --- | --- |
-| Inactive | Intune managed device, `lastSyncDateTime` | The date and time the device last completed a successful sync with Intune |
+| Inactive | Intune managed device, `lastSyncDateTime` | The last successful Intune sync is older than your review cutoff |
 | Stale | Entra device, `approximateLastSignInDateTime` | A registered device that has not accessed any cloud apps for a timeframe you define |
-| Orphaned | Intune, Entra or Autopilot | In this guide: a record whose counterpart no longer exists. Microsoft uses the word for leftover records, but it is not a status field you can filter on |
+| Orphaned | Intune, Entra or Autopilot | A leftover record whose expected counterpart no longer exists |
 | Unmanaged | Entra device, `isManaged` | `false` means the device is not managed by a Mobile Device Management (MDM) app |
 
 ## Step 1: find inactive devices from Intune
 
-Start with Intune, because it holds the sync time. The Graph `managedDevice` resource describes `lastSyncDateTime` as the date and time the device last completed a successful sync with Intune, and it supports `$filter` with `lt` and `gt`. A request such as `GET /deviceManagement/managedDevices?$filter=lastSyncDateTime lt 2026-09-25T00:00:00Z` lists devices that have not synced in the 90 days before 2026-12-24.
+Start with Intune, because it holds the sync time. The Graph `managedDevice` resource describes `lastSyncDateTime` as the date and time the device last completed a successful sync with Intune, and it supports `$filter` with `lt` and `gt`. For a review at midnight UTC on December 24, 2026, `GET /beta/deviceManagement/managedDevices?$filter=lastSyncDateTime lt 2026-09-25T00:00:00Z` returns records whose last successful sync is older than 90 days. If Graph returns an `@odata.nextLink`, follow it to read the next page.
 
-Microsoft describes the estimated maintenance check-in for all platforms as about every 8 hours, so a gap measured in weeks says something. It does not say what. The same resource carries the fields that help you decide:
+Microsoft estimates that routine maintenance syncs occur about every 8 hours. Check the device details alongside the timestamp before deciding what to do:
 
 - `complianceState`, for example compliant or noncompliant.
 - `managedDeviceOwnerType`, which is `company`, `personal` or `unknown`.
@@ -55,25 +55,25 @@ Three details change how you read it:
 - It is not updated on every sign-in. If the gap between the stored value and the current value is more than 14 days (plus or minus 5 days), the stored value is replaced.
 - Because of that window, Microsoft says not to treat a timestamp younger than 21 days as a stale indicator. It also warns that some active devices have a blank timestamp.
 
-So the Entra timestamp is coarse by design. Use it to confirm a long absence, not to spot a short one.
+Use the Entra timestamp to flag devices for review. Microsoft recommends the sign-in audit logs when you need more frequent updates.
 
 ## Step 3: find orphaned devices
 
-Orphaned records usually appear when one system deletes or loses a device and another keeps its record. Microsoft documents three common cases.
+Microsoft documents several ways that device inventories can diverge.
 
-1. **Deleted virtual machines.** When you delete VMs from Azure, the Intune admin center retains orphaned device records. Intune tries to permanently delete records for devices inactive for 60 days or more, but Microsoft states that deletion is not guaranteed at 60 days and can take longer.
-2. **Autopilot out of order.** To completely remove a device from a tenant you need to delete its records in Intune, Microsoft Entra ID and Windows Autopilot. Microsoft says to delete the device from Intune before deregistering it from Autopilot, and that skipping steps or removing records out of order can result in orphaned records or unrecoverable devices.
-3. **Entra objects left behind.** Devices hidden from Intune by a cleanup rule are not removed from Microsoft Entra ID, so the Entra object stays.
+1. Deleted Azure Virtual Desktop VMs. When you delete these VMs from Azure, the Intune admin center retains orphaned device records. Intune tries to permanently delete records for devices inactive for 60 days or more, but Microsoft states that deletion is not guaranteed at 60 days and can take longer.
+2. Autopilot deregistration. Microsoft says to delete the Intune record before deregistering the device from Autopilot. Follow its guidance for the device's join type and avoid manually deleting its Entra object during standard deregistration. Removing records out of order can leave orphaned records or make devices unrecoverable.
+3. Entra objects left behind. Devices hidden from Intune by a cleanup rule are not removed from Microsoft Entra ID, so the Entra object stays.
 
-The method is a comparison. Intune records carry `azureADDeviceId` and Entra device objects carry `deviceId`, so the two lists can be matched. List what exists on one side and not the other. Then compare Autopilot registrations by serial number against the devices you plan to clean up; Microsoft's Entra guidance points to the `Get-MgDeviceManagementWindowsAutopilotDeviceIdentity` cmdlet for that list.
+The method is a comparison. Intune records carry `azureADDeviceId` and Entra device objects carry `deviceId`, so the two lists can be matched. Review unmatched records against your enrollment and cleanup history. For example, Intune cleanup rules can hide a record while leaving the Entra object in place. Then compare Autopilot registrations by serial number against the devices you plan to clean up; Microsoft's Entra guidance points to the `Get-MgDeviceManagementWindowsAutopilotDeviceIdentity` cmdlet for that list.
 
 One trap on Apple devices: if you delete a device from Intune but it is still assigned to the automated device enrollment token in Apple Business, it reappears in Intune on the next full sync.
 
 ## Step 4: find unmanaged devices
 
-Intune cannot list devices it has never managed, so this step starts in Entra. The `isManaged` property on the Entra device object is `true` if an MDM app manages the device and `false` otherwise. The Graph device resource supports `$filter` on it, and Microsoft notes that some device filters need the `ConsistencyLevel: eventual` header with `$count`.
+Start with the Entra device inventory. The Intune managed-device list covers devices that are managed or pre-enrolled through Intune. The `isManaged` property on the Entra device object is `true` if an MDM app manages the device and `false` otherwise. To list devices reporting no MDM management, use `GET /beta/devices?$filter=isManaged eq false`.
 
-An unmanaged result is not automatically a problem. The `trustType` value `Workplace` indicates bring-your-own personal devices, and those are often registered on purpose. The question is which unmanaged devices should have been managed, such as a corporate laptop with an Entra join and no Intune record.
+An unmanaged result is not automatically a problem. The `trustType` value `Workplace` indicates bring-your-own personal devices, and registration may be intentional. The question is which unmanaged devices should have been managed, such as a corporate laptop with an Entra join and no Intune record.
 
 ## Why an old date is not a cleanup decision
 
@@ -99,7 +99,7 @@ Use the preview as a dry look before you commit a number.
 
 ## Using an AI agent for the first pass
 
-The OpenAdminOS Find inactive devices agent covers Step 1. It is read-only. It reads Intune `managedDevices` with the delegated Graph permission `DeviceManagementManagedDevices.Read.All` and assigns each device to a bucket by days since `lastSyncDateTime`.
+The OpenAdminOS Find inactive devices agent covers Step 1. It is read-only. It reads Intune `managedDevices` with the delegated Graph permission `DeviceManagementManagedDevices.Read.All` and groups devices that meet the inactivity thresholds by days since `lastSyncDateTime`.
 
 | Bucket | Default inactivity | Suggested action |
 | --- | --- | --- |
@@ -107,9 +107,9 @@ The OpenAdminOS Find inactive devices agent covers Step 1. It is read-only. It r
 | Stale | 90 to 179 days | Contact the owner before any cleanup |
 | Retire | 180 days or more | Review for retirement and reassignment |
 
-The three thresholds are named settings in the agent manifest (`warnDays`, `staleDays` and `retireDays`) with these defaults. The report also breaks stale and retirement-candidate devices down by compliance state, groups warn-band devices by operating system, shows ownership for the retirement candidates and samples the oldest devices. The agent is written to treat a stale sync as an investigation signal that must be checked against ownership, enrollment type, compliance state and business context, not as approval to clean up.
+To change the default thresholds, open the agent detail page and select Edit in the Settings section. The report also breaks stale and retirement-candidate devices down by compliance state, groups warn-band devices by operating system, shows ownership for the retirement candidates and samples the oldest devices in the Retire bucket. The agent is written to treat a stale sync as an investigation signal that must be checked against ownership, enrollment type, compliance state and business context, not as approval to clean up.
 
-Be clear about the boundary. The agent reads Intune managed devices only. It does not read Entra, so it will not show Entra activity, unmanaged devices or orphaned records. Steps 2 to 4 still need the comparison above, by script or by hand.
+Be clear about the boundary. The agent reads Intune managed devices only. Use the separate checks in Steps 2 to 4 for Entra activity, unmanaged devices and orphan candidates.
 
 To run it:
 
@@ -117,27 +117,27 @@ To run it:
 2. Pick a model provider. The grouping runs on the device, and the selected provider writes the short report from counts, breakdowns and the oldest-device sample.
 3. Run the agent and read the buckets, starting with the retire band and the compliance breakdown.
 
-With a local model, tenant data and prompts stay on the device. With a hosted provider, that context goes to the provider you chose, and OpenAdminOS labels this before it is sent. The agent reference is at `https://docs.openadminos.com/agents/find-inactive-devices`. For the Graph model behind it, see `/blog/microsoft-graph-and-ai-agents`; for the data boundary, see `/trust-model` and `/blog/why-run-microsoft-365-ai-agents-on-your-own-device`.
+When you use a model that runs on this device, OpenAdminOS processes the report and its tenant data locally. With a hosted provider, the prompt and relevant tenant context go to that provider. OpenAdminOS shows this in the provider and run review. The agent reference is at `https://docs.openadminos.com/agents/find-inactive-devices`. For the Graph model behind it, see `/blog/microsoft-graph-and-ai-agents`; for the data boundary, see `/trust-model` and `/blog/why-run-microsoft-365-ai-agents-on-your-own-device`.
 
 ## After the review: cleanup is a separate step
 
-Cleanup is not part of the read-only agent. In OpenAdminOS it is a separate write agent, for example offboarding, and write agents always pause for a diff and a typed confirmation such as `OFFBOARD N DEVICES`. There is no setting that skips the prompt. Write permissions are requested only when a write agent runs.
+The separate OpenAdminOS offboarding agent can propose Intune retire actions. Write agents pause for diff review and confirmation before applying changes. Destructive actions also require a typed phrase, such as `OFFBOARD N DEVICES` for offboarding. There is no setting that skips the prompt. With the OpenAdminOS app registration, write scopes are requested when a write agent needs them.
 
-Plan the order yourself, using Microsoft's guidance from above: retire in the MDM first, disable in Entra and wait out a grace period, back up BitLocker keys, and handle Autopilot registrations in the right order.
+For ordinary Entra stale-device cleanup, follow Microsoft's grace-period guidance and back up any BitLocker keys you might need before deletion. For Autopilot devices, follow Microsoft's separate deregistration procedure.
 
 ## FAQ
 
 ### How do I identify orphaned devices in Intune?
 
-Match records across systems. Compare `azureADDeviceId` from Intune managed devices with `deviceId` on Entra device objects, and compare Autopilot registrations against the devices you intend to clean up. A record with no counterpart is a candidate. Microsoft documents leftover records after deleted virtual machines, after out-of-order Autopilot removal and after Intune-side cleanup, where the Entra object remains.
+Match records across systems. Compare `azureADDeviceId` from Intune managed devices with `deviceId` on Entra device objects, and compare Autopilot registrations against the devices you intend to clean up. A record with no counterpart is a candidate. Microsoft documents leftover Intune records after Azure Virtual Desktop VMs are deleted, and warns that out-of-order Autopilot removal can leave orphaned records. An Entra record can also remain after an Intune cleanup rule hides the Intune record.
 
 ### How do I identify unmanaged devices?
 
-Look in Entra, not Intune. Filter Entra devices on `isManaged` equal to false. Then separate the registered personal devices (`trustType` `Workplace`) from corporate devices that should have enrolled.
+Start with the Entra device inventory. Filter Entra devices on `isManaged` equal to false. Then separate the registered personal devices (`trustType` `Workplace`) from corporate devices that should have enrolled.
 
 ### What is the difference between an inactive and a stale device?
 
-Inactive is based on the Intune sync time, `lastSyncDateTime`. Stale is based on the Entra activity timestamp, `approximateLastSignInDateTime`, which is only refreshed when the stored value is more than about 14 days old. Intune's cleanup rule documentation uses "stale or inactive" together, so check which field a report uses.
+Inactive is based on the Intune sync time, `lastSyncDateTime`. For Entra, use `approximateLastSignInDateTime` to identify stale candidates and account for its 14-day refresh window, which can vary by 5 days. Intune's cleanup rule documentation uses "stale or inactive" together, so check which field a report uses.
 
 ### How can I use an AI agent to find stale or inactive devices in Intune?
 
@@ -149,4 +149,4 @@ No. Microsoft states that cleanup rules hide device records from the Intune port
 
 ### Does my tenant data leave my computer when I run the agent?
 
-Only if you choose a hosted model provider. With a local model, tenant data and prompts stay on the device. With a hosted provider, the context sent for the summary goes to that provider.
+For the report summary, tenant data and prompts are processed on your computer when you use a model that runs on this device. With a hosted provider, the context for the summary goes to that provider.
