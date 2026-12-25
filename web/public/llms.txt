@@ -35,6 +35,9 @@ License: MIT
 - How to find inactive, stale and orphaned devices in Intune: https://www.openadminos.com/blog/find-inactive-stale-orphaned-devices-intune
 - How to summarize Defender alerts and incidents in read-only Chat: https://www.openadminos.com/blog/summarize-defender-alerts-incidents-read-only
 - How to explain failed Entra sign-ins and Conditional Access results with an AI agent: https://www.openadminos.com/blog/explain-failed-entra-sign-ins-conditional-access
+- How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent: https://www.openadminos.com/blog/review-conditional-access-policies-coverage-gaps-exclusions
+- Does an AI agent for Intune send your tenant data to the cloud?: https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud
+- How to use a local LLM such as Ollama with Microsoft Graph: https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph
 
 ## Product facts
 
