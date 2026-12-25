@@ -220,3 +220,5 @@ With a hosted provider, it may leave the device.
 Both choices can be valid. The product should make the boundary visible before the run.
 
 That is the practical reason to run agents on your own device.
+
+For the exact list of requests the app makes and where each kind of data goes, see [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud). For the local model setup, see [How to use a local LLM such as Ollama with Microsoft Graph](https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph).

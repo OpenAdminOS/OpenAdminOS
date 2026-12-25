@@ -144,7 +144,7 @@ The sign-in explainer prompt includes user principal names in the top-users list
 
 OpenAdminOS marks tenant text as untrusted data when it sends it to a model, because names, descriptions and records can carry instructions written by someone in the tenant. The docs say this reduces prompt-injection risk and is not a guarantee, so read the report as a lead to verify.
 
-For the data boundary in more detail, see `/blog/why-run-microsoft-365-ai-agents-on-your-own-device` and `/trust-model`. For the Graph model behind the scopes, see `/blog/microsoft-graph-and-ai-agents`. For what an agent is in this context, see `/blog/what-is-an-ai-agent-for-microsoft-365-admins`. The agent references are at `https://docs.openadminos.com/agents/sign-in-failure-explainer` and `https://docs.openadminos.com/agents/conditional-access-explainer`, and the installers are at `/download`.
+To review the whole policy set for coverage gaps and exclusions, see `/blog/review-conditional-access-policies-coverage-gaps-exclusions`. For the data boundary in more detail, see `/blog/why-run-microsoft-365-ai-agents-on-your-own-device` and `/trust-model`. For the Graph model behind the scopes, see `/blog/microsoft-graph-and-ai-agents`. For what an agent is in this context, see `/blog/what-is-an-ai-agent-for-microsoft-365-admins`. The agent references are at `https://docs.openadminos.com/agents/sign-in-failure-explainer` and `https://docs.openadminos.com/agents/conditional-access-explainer`, and the installers are at `/download`.
 
 ## Microsoft sources
 
