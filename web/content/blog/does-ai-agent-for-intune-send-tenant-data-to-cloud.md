@@ -29,6 +29,7 @@ It depends on two choices: which model answers, and which services you connect. 
 | Run history, cache, settings | Stored on your device in a local database. Secrets use the operating system's secure storage |
 | Telemetry | No tenant-content, prompt, run-result or crash-report telemetry |
 | Delivery connectors you configure | Run reports go to the service you chose, such as Teams, Slack or Outlook |
+| Public references you enable | A filtered query based on your current question goes to the reference host, not Graph or cache data |
 
 The rest of this page expands each row.
 
@@ -44,13 +45,13 @@ This choice decides where the prompt goes. The prompt is built from tenant evide
 
 | Provider | Local or hosted | Where prompts go |
 | --- | --- | --- |
-| Ollama | Local | Stay on this device |
+| Ollama | Local | Stay on this device for local models |
 | LM Studio | Local | Stay on this device, through the local LM Studio server |
 | Lemonade | Local | Stay on this device. Models Lemonade routes to a cloud API are not offered |
 | Apple Foundation Models (compatible Macs) | Local | Stay on this device through Apple's on-device framework |
 | OpenAI through the Codex CLI | Hosted | Sent to OpenAI through your Codex account |
 | Anthropic through the Claude Code CLI | Hosted | Sent through your Claude Code login. The location depends on your account |
-| GitHub Copilot CLI | Hosted | Sent through GitHub Copilot to the selected model service |
+| GitHub Copilot CLI | Hosted | Sent through GitHub Copilot to the selected model service; with Copilot Fusion, GitHub picks the models per prompt and several can receive it |
 | Google Gemini CLI | Hosted | Sent to Google |
 | Azure OpenAI | Hosted | Sent to your configured Azure OpenAI resource. OpenAdminOS stores one encrypted key locally |
 
@@ -64,20 +65,21 @@ Even with a local model, the desktop app can contact a few hosts. The documentat
 
 | Activity | Host | What is sent |
 | --- | --- | --- |
-| Update checks | GitHub (OpenAdminOS releases) | A release metadata request with a randomly generated ID saved on the device. Packaged Windows and macOS builds only. Linux packages and development builds skip these checks |
+| Update checks | GitHub (OpenAdminOS releases) | A release metadata request with a randomly generated ID saved on the device, and background download of an available update. Packaged Windows and macOS builds only. Linux packages, Microsoft Store builds and development builds skip these checks |
 | Agent registry refresh | `raw.githubusercontent.com` by default | A request for the public agent catalog |
 | Documentation index download | GitHub Releases, and the Ollama registry through your local Ollama server | Index requests, and an embedding model pull if needed. The download is about 264 MB, with at most one automatic attempt per 24 hours. Questions are embedded on your device |
-| Registry install counts | The OpenAdminOS website | The agent slug, app version and platform, when you install a public registry agent in a packaged build. The totals are stored by agent slug without a per-install identifier |
+| Registry install counts | The OpenAdminOS website | The agent slug, app version and platform, when you install a public registry agent in a packaged build. The server derives a short-lived rate-limit key from the IP address, and daily totals are stored by agent slug with Supabase in Frankfurt, Germany, without a per-install identifier |
 
-Each remote host receives your IP address and standard request headers. The setting **Settings > Privacy > Automatic network requests** controls all four activities, and **Registry install counts** can be turned off separately in the same place. An IT team can manage these settings with a policy file. The desktop app has no analytics or crash-reporting SDK and no crash upload.
+Each remote host receives your IP address and standard request headers. The setting **Settings > Privacy > Automatic network requests** controls all four activities, and **Automatically install the documentation index** and **Registry install counts** can each be turned off separately in the same place. Manual update checks, registry refreshes and documentation index installs remain available when automatic requests are off. An IT team can manage these settings with a policy file. The desktop app has no analytics or crash-reporting SDK and no crash upload.
 
 ## Requests that follow your own choices
 
 Some network activity happens only because you set something up:
 
-- **Connected services.** Microsoft 365, Sophos Central, Splashtop and delivery connectors contact their services after you connect them. This includes background work you enable, such as scheduled runs and saved delivery rules.
+- **Connected services.** Microsoft 365, Sophos Central, Splashtop and delivery connectors contact their services after you connect them. This includes background work you enable, such as scheduled runs, cache refreshes for connected organizations and saved delivery rules.
 - **Delivery connectors.** Connectors such as Teams, Slack and Outlook send run reports to the destination you configure. Treat a report as tenant data when you pick the destination.
 - **Public references.** After you install and enable a public reference, the app can send it a filtered query based on your current question. Disable the reference in the Marketplace, or restrict the list with a policy key, to stop this.
+- **Model discovery and provider tests.** The first-run scan checks local runtimes on loopback and runs installed vendor CLI status commands (for example Claude Code's auth status check, which may contact its configured service without sending a prompt). Outside the scan, the full GitHub Copilot check contacts GitHub for the model catalog if signed in, and **Test** sends a small connection-check prompt without tenant data.
 - **Support reports.** These reach the OpenAdminOS website only when you submit them.
 
 ## What stays on your device
@@ -110,7 +112,7 @@ Ask these questions of any product:
 
 ### Does OpenAdminOS send my Intune data to the cloud?
 
-Not to OpenAdminOS. It has no tenant-content, prompt, run-result or crash-report telemetry. The data it reads comes from Microsoft Graph, and if you select a hosted model provider, the prompt and tenant context go to that provider.
+Not to OpenAdminOS. It has no tenant-content, prompt, run-result or crash-report telemetry. The data it reads comes from Microsoft Graph, delivery connectors you configure send run reports to the service you chose, and if you select a hosted model provider, the prompt and tenant context go to that provider.
 
 ### Is it fully offline with a local model?
 
@@ -122,7 +124,7 @@ A local one: Ollama, LM Studio, Lemonade or Apple Foundation Models. See [How to
 
 ### Can my team control this centrally?
 
-The automatic network requests and registry install counts can be managed with a policy file, and the list of public references can be restricted with a policy key.
+A local policy file can control automatic network requests and registry install counts, restrict allowed AI providers (for example local only) and public references, set a default provider and model, pre-seed your own Entra app registration, and lock those settings so they cannot be changed in the app.
 
 ### Where can I read the details?
 

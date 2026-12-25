@@ -17,7 +17,7 @@ secondary_keywords:
 
 # How to use a local LLM such as Ollama with Microsoft Graph
 
-A local model such as Ollama does not talk to Microsoft Graph by itself. The model reads text and writes text. A separate program has to sign in to Microsoft, call Graph, and put the result into the prompt. The practical way to use Ollama with Graph is to let an application own the sign-in and the Graph calls, keep the model's job to reading and explaining, and make sure the prompt fits the model's context window. OpenAdminOS is a desktop app built that way, with Ollama, LM Studio, Lemonade or Apple Foundation Models as the local model.
+A local model running in Ollama does not talk to Microsoft Graph by itself. The model reads text and writes text. A separate program has to sign in to Microsoft, call Graph, and put the result into the prompt. The practical way to use Ollama with Graph is to let an application own the sign-in and the Graph calls, keep the model's job to reading and explaining, and make sure the prompt fits the model's context window. OpenAdminOS is a desktop app built that way, with Ollama, LM Studio, Lemonade or Apple Foundation Models as local providers.
 
 The Ollama and Microsoft behavior in this guide was checked against their documentation on 2026-12-25. Both change, so re-check before you build on them.
 
@@ -45,25 +45,25 @@ This is why dumping raw Graph JSON into a local model often fails. A Conditional
 
 ## Tool calling, and where it stops
 
-Ollama supports tool calling, which its documentation describes as letting a model invoke tools and incorporate their results into its replies. Tools are passed in a `tools` field of the chat request, each with a name, a description and parameters. Support depends on the model, so check the one you choose.
+Ollama supports tool calling, which its documentation describes as letting a model invoke tools and incorporate their results into its replies. Tools are passed in a `tools` field of the chat request, each with a name, a description and parameters. The model returns a tool call request, and the application runs the tool and sends the result back in a follow-up message.
 
-In OpenAdminOS, Tenant Chat uses a small set of bounded, read-only tools, not free-form Graph queries. Each run keeps a **What ran** trace that lists which tools were called and what they returned. When the model cannot produce a grounded answer, Chat falls back to a deterministic response instead of guessing. Agents work differently: they are YAML manifests with `graph`, `transform`, `llm`, `map`, `write` and `connector` steps, run top to bottom. The app makes the Graph calls, shapes the data, and passes it to the model in an `llm` step. Every agent has at least one `llm` step.
+In OpenAdminOS, Tenant Chat uses a small set of bounded, read-only tools, not free-form Graph queries. Each run keeps a **What ran** trace that lists which tools were called and what they returned. When the model cannot produce a grounded answer, Chat falls back to a deterministic response instead of guessing. Most agents work differently: they are YAML manifests with `graph`, `transform`, `llm`, `map`, `write` and `connector` steps, run top to bottom. The app makes the Graph calls, shapes the data, and passes it to the model in an `llm` step. Every agent has at least one `llm` step.
 
 ## Set it up in OpenAdminOS
 
 1. Install Ollama and start it. OpenAdminOS can start an installed Ollama for you when the first-run scan finds it stopped.
 2. Pull a model. The project's own fine-tuned model is `openadminos/openadmin-8b`: run `ollama run openadminos/openadmin-8b`. Open models through Ollama, LM Studio or Lemonade work too, within the context limit above.
-3. Open OpenAdminOS. The first-run scan checks Ollama, LM Studio and Lemonade on this device and the Apple Foundation helper, and runs each installed vendor CLI's own version and sign-in status command, which may check the sign-in with its provider. It sends no prompt to any model. Models on this device are listed first, and a hosted tool is never selected for you.
-4. Connect your tenant through the browser sign-in and approve the read scopes for the services you use. Connecting Intune requests 10 delegated Graph read scopes, plus the sign-in scopes.
+3. Open OpenAdminOS. The first-run scan checks Ollama, LM Studio and Lemonade on this device and the Apple Foundation helper, and runs version and sign-in status commands for installed vendor CLIs where supported, which may check the sign-in with their provider. It sends no prompt to any model. Models on this device are listed first, and a hosted tool is never selected for you.
+4. Connect your tenant through the browser sign-in and approve the read scopes for the services you use. Connecting all Intune parts requests 10 delegated Graph read scopes, plus the four sign-in scopes.
 5. Ask a question in Chat, or install and run a read agent. Check the **What ran** trace to see what was called.
 
 The first-run scan does not contact an Ollama or LM Studio endpoint on another machine. If you run a model on a different machine, anything sent to it travels over your network, so apply your own controls there and do not assume the local-only message covers it.
 
 ## What stays local, and what does not
 
-With a local model, the prompt, tenant data and model responses stay on this device. The Graph calls still go to Microsoft, because that is where the data lives. The app also makes a few automatic requests that carry no tenant content, such as update checks and the agent registry refresh, which you can turn off. The full list is in [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
+With a local model, the prompt, tenant data and model responses stay on this device. The Graph calls still go to Microsoft, because that is where the data lives. Optional delivery connectors and enabled public references also contact their configured hosts, and the app makes a few automatic requests that carry no tenant content, such as update checks and the agent registry refresh, which you can turn off. The full list is in [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
 
-A local model is also not a substitute for review. It can misread evidence, and a small model more often than a large one. OpenAdminOS write agents pause for a diff and a typed confirmation for destructive changes, whichever model drafted the plan. For the reasoning behind running locally, see [Why run Microsoft 365 AI agents on your own device?](https://www.openadminos.com/blog/why-run-microsoft-365-ai-agents-on-your-own-device). For how Graph, permissions and agents fit together, see [Microsoft Graph and AI agents](https://www.openadminos.com/blog/microsoft-graph-and-ai-agents).
+A local model is also not a substitute for review. Any model can misread evidence, so treat its output as a lead to verify. OpenAdminOS write agents pause for a diff and a typed confirmation for destructive changes, whichever model drafted the plan. For the reasoning behind running locally, see [Why run Microsoft 365 AI agents on your own device?](https://www.openadminos.com/blog/why-run-microsoft-365-ai-agents-on-your-own-device). For how Graph, permissions and agents fit together, see [Microsoft Graph and AI agents](https://www.openadminos.com/blog/microsoft-graph-and-ai-agents).
 
 ## Checklist
 
@@ -83,7 +83,7 @@ Not on its own. Ollama serves the model. A separate application has to sign in t
 
 ### Which Ollama model should I use for Intune and Entra questions?
 
-OpenAdminOS ships a fine-tuned model for Microsoft 365 administration, OpenAdmin 8B, which you run with `ollama run openadminos/openadmin-8b`. Its published benchmark is a vendor-run test with stated caveats, so judge it on your own tenant. Other open models work within their context limits.
+OpenAdminOS publishes a fine-tuned model for Microsoft 365 administration, OpenAdmin 8B, which you run with `ollama run openadminos/openadmin-8b`. Its published benchmark is a vendor-run test with stated caveats, so judge it on your own tenant. Other open models work within their context limits.
 
 ### Why does my local model cut off or ignore part of the data?
 
@@ -91,7 +91,7 @@ The prompt may be longer than the context window. Ollama's default context depen
 
 ### Does my tenant data leave the device with Ollama?
 
-The prompt and the model's answer do not. Graph requests still go to Microsoft, and optional connectors you configure send their reports to the services you choose.
+With a local Ollama model, the prompt and the model's answer do not leave your device. Graph requests still go to Microsoft, enabled public references receive filtered queries from your question, and optional connectors you configure send their reports to the services you choose.
 
 ### Does it need an internet connection?
 
