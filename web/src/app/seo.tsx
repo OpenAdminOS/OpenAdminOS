@@ -133,6 +133,11 @@ export function organizationSchema() {
     url: SITE_HOME_URL,
     logo: absoluteUrl("/apple-icon.png"),
     sameAs: [GITHUB_URL, LINKEDIN_URL, DOCS_URL],
+    parentOrganization: {
+      "@type": "Organization",
+      name: LEGAL_ENTITY_SHORT_NAME,
+      url: "https://ugurlabs.com",
+    },
     address: {
       "@type": "PostalAddress",
       ...LEGAL_ENTITY_ADDRESS,
