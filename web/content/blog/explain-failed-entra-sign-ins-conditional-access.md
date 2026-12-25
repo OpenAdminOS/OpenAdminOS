@@ -32,10 +32,11 @@ One failed sign-in has a lot of context around it. The Microsoft Graph `signIn` 
 | Client | `clientAppUsed` | Separates modern clients such as `Browser` from legacy clients such as `Exchange ActiveSync`, `IMAP`, `MAPI`, `SMTP` and `POP` |
 | Overall Conditional Access status | `conditionalAccessStatus` | One of `success`, `failure`, `notApplied` or `unknownFutureValue` |
 | Per-policy results | `appliedConditionalAccessPolicies` | Name, result, enforced grant controls and enforced session controls of each policy that the sign-in triggered |
-| Device | `deviceDetail` | Device ID, operating system and browser; the sample response also shows `isCompliant`, `isManaged` and `trustType` |
+| Device | `deviceDetail` | Device ID, operating system, browser, `isCompliant`, `isManaged` and `trustType` |
 | Location | `location`, `ipAddress` | City, state and country or region, plus the client IP address |
 | Risk | `riskLevelDuringSignIn`, `riskLevelAggregated` | Details are only available with Microsoft Entra ID P2; other tenants get `hidden` |
-| Identity of the event | `id`, `correlationId`, `createdDateTime`, `isInteractive` | Lets you find the same event again in the portal or in a support request |
+| Identity of the event | `id`, `correlationId`, `createdDateTime` | Lets you find the same event again in the portal or in a support request |
+| Sign-in type | `isInteractive` | Indicates whether the sign-in was interactive; `GET /auditLogs/signIns` returns interactive user sign-ins by default unless filtered on `signInEventTypes` (beta) for non-interactive, service principal or managed identity sign-ins |
 
 One caution on this evidence: the `appliedConditionalAccessPolicies` property is omitted from the response when the caller can read sign-in logs but not Conditional Access data, so a missing property is not the same as "no policy applied".
 
@@ -54,9 +55,9 @@ The overall `conditionalAccessStatus` reports the status of an activated Conditi
 Four rules follow from that table.
 
 1. One `success` does not mean the sign-in was allowed. Another policy can still block it. Look at every policy with a `failure` result, and at the grant controls each one enforced.
-2. A `reportOnly` result is a prediction, not an event that happened. Microsoft says report-only mode evaluates policies but does not enforce grant controls or session controls, and users are not prompted or blocked by report-only policies. A report-only failure did not block this sign-in.
+2. A `reportOnly` result is a prediction, not an event that happened. Microsoft says report-only mode evaluates policies but does not enforce grant controls or session controls, and users are not prompted for multifactor authentication or blocked by report-only policies. One exception Microsoft warns about: report-only policies that require a compliant device can still prompt users on macOS, iOS and Android to select a device certificate during evaluation, even though compliance is not enforced. A report-only failure did not block this sign-in.
 3. Report-only has a documented blind spot. Microsoft says you can evaluate policies in report-only mode except for items in the "User Actions" scope, so do not expect a report-only result for those.
-4. In Graph, Microsoft says to send the `Prefer: include-unknown-enum-members` request header to get the four `reportOnly` values, because they belong to an evolvable enum. The Microsoft pages I checked describe "Report-only: User action required" in the portal and list `reportOnlyInterrupted` in Graph, so check which label your tool shows before you compare the two.
+4. In Graph, Microsoft says to send the `Prefer: include-unknown-enum-members` request header to get the four `reportOnly` values, because they belong to an evolvable enum. Microsoft's documentation describes "Report-only: User action required" in the portal and lists `reportOnlyInterrupted` in Graph, so check which label your tool shows before you compare the two.
 
 Microsoft also states that Conditional Access policies only apply when all conditions are satisfied or not configured. When a policy shows `notApplied`, the useful question is which condition was not met: the user, the app, the platform, the location, the device or the client type.
 
@@ -68,11 +69,12 @@ Error codes shown in the sign-in log appear with the prefix `AADSTS` in the brow
 | --- | --- | --- |
 | 53000 | DeviceNotCompliant | A Conditional Access policy requires a compliant device, and the device isn't compliant |
 | 53001 | DeviceNotDomainJoined | A Conditional Access policy requires a domain joined device, and the device isn't domain joined |
-| 53002 | ApplicationUsedIsNotAnApprovedApp | Listed as a common Conditional Access error code |
+| 53002 | ApplicationUsedIsNotAnApprovedApp | The app used isn't an approved app for Conditional Access; the user needs to use an app from the list of approved apps |
 | 53003 | BlockedByConditionalAccess | Access has been blocked by Conditional Access policies, and the access policy does not allow token issuance |
-| 53004 | ProofUpBlockedDueToRisk | Listed as a common Conditional Access error code |
+| 53004 | ProofUpBlockedDueToRisk | User needs to complete the multifactor authentication registration process before accessing the content |
+| 53009 | Application needs to enforce Intune protection policies | Listed in Microsoft's Conditional Access troubleshooting table for apps that must enforce Intune protection policies |
 
-Other codes in the same log are not Conditional Access problems at all. Microsoft says `AADSTS50126` (invalid username or password) is expected to show up "due to users making mistakes", and that `AADSTS50158` (an external security challenge) "alone doesn't indicate a failure on your users' part to sign in". `AADSTS50076` and `AADSTS50074` mean that multifactor authentication is required or was not passed. A count of failures by code therefore mixes real blocks with ordinary prompts, so read the top codes before drawing a conclusion.
+Other frequent codes in the same log are credential mistakes or authentication prompts rather than hard Conditional Access blocks. Microsoft says `AADSTS50126` (invalid username or password) is expected to show up "due to users making mistakes", and that `AADSTS50158` (an external security challenge) "alone doesn't indicate a failure on your users' part to sign in". `AADSTS50076` and `AADSTS50074` mean that multifactor authentication is required (which can itself come from a Conditional Access policy, per-user enforcement or a new location) or was not passed. A count of failures by code therefore mixes hard blocks with ordinary prompts and credential errors, so read the top codes before drawing a conclusion.
 
 Microsoft also warns that error codes and messages are subject to change, that this documentation should never be used by the client itself, and that apps which depend on the error text or number "will be broken over time". Treat a code as a pointer into the log entry and use `https://login.microsoftonline.com/error?code=<number>` for the current description.
 
@@ -80,8 +82,8 @@ Microsoft also warns that error codes and messages are subject to change, that t
 
 Three limits decide whether you can investigate at all.
 
-- License. Microsoft states that you must have a Microsoft Entra ID P1 or P2 license to download sign-in logs through the Microsoft Graph API. Both OpenAdminOS agents declare a P1 requirement.
-- Roles. For delegated access, the signed-in user needs a supported role. For `GET /auditLogs/signIns` Microsoft lists Global Reader, Reports Reader, Security Administrator, Security Operator and Security Reader. To see the applied Conditional Access policies inside a sign-in, the roles are Global Reader, Security Administrator, Security Reader and Conditional Access Administrator, and an application also needs `Policy.Read.All`, `Policy.Read.ConditionalAccess` or `Policy.ReadWrite.ConditionalAccess`.
+- License. Microsoft states that you must have a Microsoft Entra ID P1 or P2 license to download sign-in logs through the Microsoft Graph API, and Conditional Access itself requires Microsoft Entra ID P1 (or P2). Both OpenAdminOS agents declare a P1 requirement.
+- Roles. For delegated access, the signed-in user needs a supported role. For `GET /auditLogs/signIns` Microsoft lists Global Reader, Reports Reader, Security Administrator, Security Operator and Security Reader. To see the applied Conditional Access policies inside a sign-in, the roles are Global Reader, Security Administrator, Security Reader and Conditional Access Administrator, and an application also needs `Policy.Read.All`, `Policy.Read.ConditionalAccess` or `Policy.ReadWrite.ConditionalAccess`. For listing Conditional Access policies (`GET /identity/conditionalAccess/policies`), Microsoft lists Global Secure Access Administrator, Security Reader, Security Administrator, Global Reader and Conditional Access Administrator. Reports Reader alone does not cover Conditional Access policy data.
 - Retention. Sign-in logs are kept for seven days with Microsoft Entra ID Free and 30 days with P1 or P2. Microsoft says only sign-ins within the default retention period are available through the API, and that upgrading does not recover data that already expired. If you need older evidence, route the logs to long-term storage before the failure, not after.
 
 ## How the two OpenAdminOS agents do it
@@ -94,11 +96,12 @@ The agent reads `GET /auditLogs/signIns` with `$filter` set to `status/errorCode
 
 The counting happens before any model is involved. The agent counts failures by error code, app, user, client app, Conditional Access status and risk level during sign-in, and keeps the 20 newest failures as a sample. The model then receives the largest buckets (up to 25 each for error codes, apps and users) plus the sample, and is asked for a main finding, likely root-cause clusters and recommended next actions. For each cluster it must pick a triage path: ignore a known issue, user education, check device compliance posture, review a Conditional Access policy, reset credentials, or escalate to incident response.
 
-The instructions to the model are conservative on purpose. They tell it never to invent error codes or counts, to reference only the figures it is given, to be conservative about claiming compromise, and to say so honestly if the failures do not cluster cleanly. The README says the same about the window: it is the last 200 failures, not a clean time range, because the `signIns` endpoint does not honor a clean time-window filter.
+The instructions to the model are conservative on purpose. They tell it never to invent error codes or counts, to reference only the figures it is given, to be conservative about claiming compromise, and to say so honestly if the failures do not cluster cleanly. Note on the query window: although the manifest query sets `$top` to 200 without a `createdDateTime` filter (and the agent README describes a 200-failure cap), the OpenAdminOS agent template runtime treats `$top` as the Graph page size and follows `@odata.nextLink` across available pages within retention up to its paging safety limit, while still passing only the top 25 buckets and the 20 newest failures to the model.
 
 What this means in practice:
 
 - The filter is any non-zero error code. Multifactor prompts and ordinary password mistakes are counted next to hard blocks, which is why the code table above matters when you read the report.
+- The query does not filter on `signInEventTypes`, so it covers interactive user sign-ins rather than non-interactive token refreshes, service principals or managed identities.
 - The agent selects `conditionalAccessStatus`, not `appliedConditionalAccessPolicies`. It can tell you that 77 failures had a Conditional Access status of `failure` (the README example), but not which policy returned the failure.
 - It does not select device details or the resource name, so a device-compliance explanation is an inference from the error codes, not a check of the device.
 
@@ -116,7 +119,7 @@ The two agents answer different halves of the question. A practical order:
 
 1. Run the sign-in failure explainer and read the top error codes, apps and Conditional Access statuses. Note which cluster is large and which is a handful of users.
 2. Run the Conditional Access explainer and look for policies that match the cluster: the app, the client type, the device requirement, or an exclusion.
-3. Open one or two sample sign-ins in the Microsoft Entra admin center, as Reports Reader or higher, and read the Conditional Access tab to see the per-policy results. Microsoft's troubleshooting guidance filters on correlation ID and on the Conditional Access column, and points to the sign-in diagnostic and the What If tool for further checks.
+3. Open one or two sample sign-ins in the Microsoft Entra admin center using a role that can view both sign-in logs and Conditional Access data (such as Security Reader or Global Reader), and read the Conditional Access tab to see the per-policy results. Microsoft's troubleshooting guidance filters on correlation ID and on the Conditional Access column, and points to the sign-in diagnostic and the What If tool for further checks.
 4. Decide any change yourself. If it affects an enforced policy, test the edit as a new report-only copy and review its impact before you enforce it, as Microsoft recommends.
 
 ## What the agents do not do
@@ -125,10 +128,10 @@ The two agents answer different halves of the question. A practical order:
 - They do not guarantee a root cause. The output is a cluster and a suggested next check from a limited set of fields.
 - They do not simulate policy evaluation. Neither agent can tell you what would happen for a given user, device and app. Use the What If tool for that.
 - They do not read device or resource detail for the sign-in explanation, and the sign-in explainer does not read the per-policy results (see above).
-- They do not see sign-ins older than the retention period, and the sign-in explainer sees at most the 200 most recent failures per run.
+- They do not see sign-ins older than the retention period, and the sign-in explainer does not query non-interactive, service principal or managed identity sign-ins.
 - They cannot prove that nobody is attacking you. A cluster of failures from one location is a signal to investigate, not a finding of compromise.
 
-If you suspect a compromised account, the sign-in explainer README points to the separate `risky-sign-in-triage` agent, which reads Entra risky-user records from Identity Protection.
+If you suspect a compromised account, the sign-in explainer README points to the separate `risky-sign-in-triage` agent, which reads Entra risky-user records from Identity Protection and requires Microsoft Entra ID P2.
 
 ## Where model prompts go
 
@@ -137,7 +140,7 @@ Both agents send a prompt to the model provider you selected, so the answer depe
 The sign-in explainer prompt includes user principal names in the top-users list and in the sample, as well as app names, IP addresses and locations. The Conditional Access explainer prompt includes policy names and the compact policy records.
 
 - With a model that runs on your device, OpenAdminOS processes tenant data, prompts and model responses on your computer. The docs say the app sends no tenant-content, prompt, run-result or crash-report telemetry.
-- With a hosted provider, the docs state that hosted providers send prompts and relevant tenant context to the selected model provider, and the app must say so plainly. In that case the user names and IP addresses above go to that provider.
+- With a hosted provider, the docs state that hosted providers send prompts and relevant tenant context to the selected model provider, and the app must say so plainly. By default, OpenAdminOS replaces enabled identifier categories (such as users, apps, policies and network addresses) under Settings > Privacy > Redaction before sending hosted text requests, and restores them locally, though uncached values or disabled categories can still be sent and the prompt context still leaves the device.
 
 OpenAdminOS marks tenant text as untrusted data when it sends it to a model, because names, descriptions and records can carry instructions written by someone in the tenant. The docs say this reduces prompt-injection risk and is not a guarantee, so read the report as a lead to verify.
 
@@ -148,9 +151,13 @@ For the data boundary in more detail, see `/blog/why-run-microsoft-365-ai-agents
 These Microsoft Learn pages were read on 2026-12-25:
 
 - `https://learn.microsoft.com/en-us/graph/api/resources/signin`
+- `https://learn.microsoft.com/en-us/graph/api/resources/signinstatus`
+- `https://learn.microsoft.com/en-us/graph/api/resources/devicedetail`
 - `https://learn.microsoft.com/en-us/graph/api/resources/appliedconditionalaccesspolicy`
 - `https://learn.microsoft.com/en-us/graph/api/signin-list`
+- `https://learn.microsoft.com/en-us/graph/api/signin-list?view=graph-rest-beta`
 - `https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-policies`
+- `https://learn.microsoft.com/en-us/entra/identity/conditional-access/overview`
 - `https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-report-only`
 - `https://learn.microsoft.com/en-us/entra/identity/conditional-access/troubleshoot-conditional-access`
 - `https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes`
@@ -174,11 +181,11 @@ No. Report-only policies are evaluated but not enforced, so a `reportOnlyFailure
 
 ### Which Graph permissions do the two agents use?
 
-The sign-in failure explainer declares `AuditLog.Read.All`. The Conditional Access explainer declares `Policy.Read.All`. Both are delegated, so the signed-in admin also needs a supported Entra role, and sign-in logs need Entra ID P1 or P2.
+The sign-in failure explainer declares `AuditLog.Read.All`. The Conditional Access explainer declares `Policy.Read.All`. Both are delegated, so the signed-in admin also needs a supported Entra role, and both sign-in log downloads via Graph and Conditional Access require Entra ID P1 or P2.
 
 ### How far back can I explain a failed sign-in?
 
-Only as far as Microsoft keeps the log: seven days with Entra ID Free and 30 days with P1 or P2. The sign-in failure explainer additionally reads at most the 200 most recent failures per run.
+In Microsoft Entra ID itself, sign-in logs are kept for seven days with Entra ID Free and 30 days with P1 or P2, unless you previously routed them to long-term storage via Azure Monitor. Downloading sign-in logs through Microsoft Graph requires Entra ID P1 or P2, and the sign-in failure explainer queries within available retention (up to the runtime paging limit) before sending the top 25 buckets and 20 newest failures to the model.
 
 ### Can the agent fix the Conditional Access policy for me?
 
@@ -186,4 +193,4 @@ No. Both agents are read-only. They suggest checks and, for policy changes, reco
 
 ### Does my tenant data leave my computer when I run these agents?
 
-With a model that runs on your device, prompts and tenant data are processed on your computer. With a hosted provider, the prompt, including user names, app names, IP addresses and policy names, goes to that provider. OpenAdminOS shows which kind of provider is selected before a run.
+With a model that runs on your device, prompts and tenant data are processed on your computer. With a hosted provider, the prompt and relevant tenant context go to that provider; OpenAdminOS replaces enabled identifier categories (such as users, apps, policies and network addresses) by default under Settings > Privacy > Redaction unless turned off, and shows which kind of provider is selected before a run.
