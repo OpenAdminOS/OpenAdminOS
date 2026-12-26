@@ -212,6 +212,8 @@ Before installing or running an agent, ask:
 
 If the product cannot answer those questions, the issue is not the AI model. The issue is the runtime contract.
 
+For how OpenAdminOS keeps read scopes, your own roles and write confirmation apart, see `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`. For asking tenant questions without writing Graph requests yourself, see `/blog/ask-intune-entra-questions-plain-language-without-graph-queries`.
+
 ## Related reading
 
 - Agent registry: `/registry`

@@ -39,6 +39,8 @@ License: MIT
 - Does an AI agent for Intune send your tenant data to the cloud?: https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud
 - How to use a local LLM such as Ollama with Microsoft Graph: https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph
 - How to clean up stale guest accounts in Entra ID with an AI agent: https://www.openadminos.com/blog/clean-up-stale-guest-accounts-entra-id-ai-agent
+- How to ask questions about your Intune and Entra tenant in plain language, without writing Graph queries: https://www.openadminos.com/blog/ask-intune-entra-questions-plain-language-without-graph-queries
+- How to give an AI agent read-only access to your tenant and keep write access separate: https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate
 
 ## Product facts
 

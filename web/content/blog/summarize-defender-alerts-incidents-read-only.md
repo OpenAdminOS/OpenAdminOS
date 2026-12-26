@@ -55,6 +55,8 @@ When your selected model runs on this device, OpenAdminOS processes the prompt a
 
 Sign-in uses delegated Microsoft authentication, and OpenAdminOS stores its token cache on the device. See `/trust-model` for the wider data boundary.
 
+For how Tenant Chat answers questions in plain language and how to read its trace, see `/blog/ask-intune-entra-questions-plain-language-without-graph-queries`. For how read scopes and write scopes are kept apart, see `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`.
+
 ## FAQ
 
 ### Can Chat close or reclassify a Defender alert?
