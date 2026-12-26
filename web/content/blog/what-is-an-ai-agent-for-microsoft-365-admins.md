@@ -191,6 +191,8 @@ Use this checklist before giving any AI tool tenant access:
 
 If the answer is no to several of these, the tool may still be useful, but it should not be treated as a safe Microsoft 365 admin runtime.
 
+For how read access and write access are kept separate in practice, see `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`. For asking read-only questions in plain language, see `/blog/ask-intune-entra-questions-plain-language-without-graph-queries`.
+
 ## Related reading
 
 - Trust model: `/trust-model`

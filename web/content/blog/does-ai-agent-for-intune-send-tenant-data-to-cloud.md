@@ -5,9 +5,10 @@ seo_title: "Does an Intune AI agent send tenant data to the cloud?"
 slug: "does-ai-agent-for-intune-send-tenant-data-to-cloud"
 description: "Where tenant data, prompts and run results go when an AI agent works on Intune, which requests the OpenAdminOS desktop app makes on its own, and how to turn them off."
 published_at: "2026-12-25"
-updated_at: "2026-12-25"
+updated_at: "2026-12-26"
 primary_keyword: "AI agent for Intune tenant data cloud"
 secondary_keywords:
+  - "do I need an LLM API to use an AI admin agent"
   - "does an AI agent send my data to the cloud"
   - "local AI agent Intune privacy"
   - "Intune AI agent data residency"
@@ -58,6 +59,24 @@ This choice decides where the prompt goes. The prompt is built from tenant evide
 Two rules from the documentation matter here. First, a hosted provider is never selected for you: the first-run scan puts models on this device first, then lists signed-in tools with a note about where prompts go, and you choose a hosted tool explicitly. Second, when a provider is hosted, the UI must state that tenant prompts leave the device.
 
 If you choose a hosted provider, the data boundary becomes that provider's terms, your account's settings and your organization's policies. OpenAdminOS does not change those.
+
+## Do you need to pay for an LLM API?
+
+Not for the app, and not for a local model. OpenAdminOS is a free, MIT-licensed desktop app. What you may pay for depends on the provider you pick, as of 2026-12-26 according to the project's documentation. This page states no prices, because the app does not set them.
+
+| Provider type | Needs an API key | What costs money |
+| --- | --- | --- |
+| Local: Ollama, LM Studio, Lemonade, Apple Foundation Models on compatible macOS | No | Your own hardware. The model runs on your computer, and Lemonade models that route to a cloud API are not offered |
+| Vendor CLIs: Codex, Claude Code, GitHub Copilot, Gemini | No stored API key. The app reuses your existing vendor sign-in | Whatever plan, quota or usage that vendor account carries. OpenAdminOS does not change it |
+| Azure OpenAI | Yes. One encrypted key, stored locally | Your Azure subscription bills your own deployment |
+
+Three points to keep straight:
+
+- **A local model needs no API key.** There is no model-provider account to pay when a local model answers. Local models do need enough memory for the prompt, which is why the context length matters, as described in [How to use a local LLM such as Ollama with Microsoft Graph](https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph).
+- **A vendor CLI is not free by default.** The documentation says vendor subscriptions, quotas, organization policies and the selected model still apply. If you use Copilot, your account's model catalog and plan decide which models you can select. Check your vendor account before you run an agent that makes many model calls.
+- **Cost and data boundary are separate questions.** Tenant data stays on the device only when a local model is used. With a vendor CLI or Azure OpenAI, the prompt and tenant context go to that provider, as the table above shows.
+
+Microsoft Graph access is a separate matter. The app signs in with your own admin account, and what that account can read depends on the licenses and roles in your tenant. For which scopes are requested and when, see [How to give an AI agent read-only access to your tenant and keep write access separate](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
 
 ## What the app requests on its own
 
@@ -122,10 +141,14 @@ No. It still signs in to Microsoft, calls Microsoft Graph, and by default checks
 
 A local one: Ollama, LM Studio, Lemonade or Apple Foundation Models. See [How to use a local LLM such as Ollama with Microsoft Graph](https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph) for how that setup works.
 
+### Do I need to pay for an LLM API to use an AI admin agent with Intune?
+
+Not for the app, which is free and MIT licensed, and not for a local model. Ollama, LM Studio, Lemonade and Apple Foundation Models (on compatible macOS) need no API key, only your own hardware. Codex, Claude Code, GitHub Copilot and Gemini use your existing vendor sign-in with no stored API key, but the plan or usage your vendor account carries still applies. Azure OpenAI uses your own deployment and one encrypted key stored locally, billed by your Azure subscription. Tenant data stays on the device only when a local model is used.
+
 ### Can my team control this centrally?
 
 A local policy file can control automatic network requests and registry install counts, restrict allowed AI providers (for example local only) and public references, set a default provider and model, pre-seed your own Entra app registration, and lock those settings so they cannot be changed in the app.
 
 ### Where can I read the details?
 
-The trust documentation covers the [local-first guarantee](https://docs.openadminos.com/trust-model/local-first), [network calls](https://docs.openadminos.com/trust-model/network-calls), [hosted providers](https://docs.openadminos.com/trust-model/hosted-providers) and [authentication](https://docs.openadminos.com/trust-model/authentication). For the argument behind the design, see [Why run Microsoft 365 AI agents on your own device?](https://www.openadminos.com/blog/why-run-microsoft-365-ai-agents-on-your-own-device), and for a worked example see [How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent](https://www.openadminos.com/blog/review-conditional-access-policies-coverage-gaps-exclusions).
+The trust documentation covers the [local-first guarantee](https://docs.openadminos.com/trust-model/local-first), [network calls](https://docs.openadminos.com/trust-model/network-calls), [hosted providers](https://docs.openadminos.com/trust-model/hosted-providers) and [authentication](https://docs.openadminos.com/trust-model/authentication). For the argument behind the design, see [Why run Microsoft 365 AI agents on your own device?](https://www.openadminos.com/blog/why-run-microsoft-365-ai-agents-on-your-own-device), for what you can ask in read-only Chat see [How to ask questions about your Intune and Entra tenant in plain language, without writing Graph queries](https://www.openadminos.com/blog/ask-intune-entra-questions-plain-language-without-graph-queries), and for a worked example see [How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent](https://www.openadminos.com/blog/review-conditional-access-policies-coverage-gaps-exclusions).
