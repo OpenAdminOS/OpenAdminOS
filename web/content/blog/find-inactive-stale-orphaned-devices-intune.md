@@ -125,6 +125,8 @@ The separate OpenAdminOS offboarding agent can propose Intune retire actions. Wr
 
 For ordinary Entra stale-device cleanup, follow Microsoft's grace-period guidance and back up any BitLocker keys you might need before deletion. For Autopilot devices, follow Microsoft's separate deregistration procedure.
 
+Stale accounts need the same care as stale devices. For guest users, see `/blog/clean-up-stale-guest-accounts-entra-id-ai-agent`.
+
 ## FAQ
 
 ### How do I identify orphaned devices in Intune?
