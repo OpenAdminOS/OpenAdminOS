@@ -29,7 +29,7 @@ The Microsoft behavior in this guide was checked against Microsoft Learn on 2026
 | --- | --- | --- | --- |
 | Last interactive sign-in | `signInActivity.lastSignInDateTime` | The last time the guest attempted an interactive sign-in | Microsoft says it records the attempt "whether the attempt was successful or not", so a failed attempt also moves it |
 | Last successful sign-in | `signInActivity.lastSuccessfulSignInDateTime` | The most recent successful interactive or non-interactive sign-in | Microsoft says the data is not backfilled before it became available on December 1, 2023 |
-| Last non-interactive sign-in | `signInActivity.lastNonInteractiveSignInDateTime` | A client acting for the guest, for example a background token refresh | A guest can use a client without signing in to the tenant directly, so Microsoft suggests reading it together with `lastSignInDateTime` |
+| Last non-interactive sign-in | `signInActivity.lastNonInteractiveSignInDateTime` | The last time a client attempted (successfully or unsuccessfully) to sign in to the directory on behalf of the guest | Includes failed attempts, and a guest can use a client without signing in to the tenant directly, so Microsoft suggests reading it together with `lastSignInDateTime` |
 | Creation date | `createdDateTime` | How long the account has existed | Says nothing about use |
 | Invitation state | `externalUserState` | `PendingAcceptance` or `Accepted` for invited guests, `null` for all other users | Only describes invitation status, not activity |
 
@@ -40,11 +40,11 @@ Two rules follow from that table.
 
 A note on freshness: Microsoft says the last sign-in date is associated with the user object, is retained until the next sign-in, and might take up to 24 hours to update. Do not act on a guest who signed in this morning because the report has not caught up.
 
-Microsoft also has its own view of this. The inactive guest report on the ID Governance dashboard in the Entra admin center uses a 90 day threshold by default (configurable), calculates inactive days from the last sign-in date when the guest has signed in at least once, and from the creation date for guests who never signed in. That is a sensible way to look at never-signed-in guests by hand, which the agent below does not cover.
+Microsoft also has its own view of this. The inactive guest report on the ID Governance dashboard in the Entra admin center (which requires Microsoft Entra ID Governance or Microsoft Entra Suite licenses and updates once per day) uses a 90 day threshold by default (configurable), calculates inactive days from the last sign-in date when the guest has signed in at least once, and from the creation date for guests who never signed in. That is a sensible way to look at never-signed-in guests by hand, which the agent below does not cover.
 
 ## Disable first, delete later
 
-Disabling a guest sets `accountEnabled` to `false`. Microsoft describes blocking an account as preventing anyone from using it to sign in and access the services and data in the organization. Setting the same property back to `true` unblocks it.
+Disabling a guest sets `accountEnabled` to `false`. Microsoft describes blocking an account as preventing anyone from using it to sign in and access the services and data in the organization. Setting the same property back to `true` unblocks it. Keep token lifetimes in mind if a guest had recent non-interactive activity: Microsoft documents that Entra access tokens last 1 hour by default before authorization policies are reevaluated, and notes that `revokeSignInSessions` does not revoke sign-in sessions for external users because they sign in through their home tenant.
 
 Deletion is a different step with a different recovery story. Microsoft's own access review flow for inactive guests works in two stages: guests who do not sign in for the configured number of days are disabled for 30 days and then deleted, and after deletion you can restore guests for up to 30 days, after which a new invitation is needed. The point to take from this is the order. Disable, wait, and only then decide about deletion.
 
@@ -60,13 +60,13 @@ The agent is a write agent, and every run follows the same pipeline.
 
 1. Load enabled guests. It calls `GET /users` with `$filter=userType eq 'Guest' and accountEnabled eq true` and `$top=500`, selecting the id, display name, user principal name, mail, enabled state, creation date, `signInActivity`, `externalUserState` and `externalUserStateChangeDateTime`. Guests that are already disabled are not loaded, so guests you disabled on an earlier run drop out of the next one.
 2. Filter by age. It keeps guests whose `signInActivity.lastSignInDateTime` is at least `inactiveDays` old. Guests with no sign-in timestamp do not match this filter, and the README says the agent will not disable anyone based on missing evidence.
-3. Count by invitation state. It separates the stale guests into accepted, pending and unknown `externalUserState` values so the report shows how the list splits.
-4. Sort and cap. It sorts by oldest sign-in first and keeps at most 50 candidates. The README calls this a cost and blast-radius cap: 50 disable actions per run, each with a matching rationale. If more than 50 guests qualify, the run result reports the total stale count next to the candidate count, so you can see how many are left for a later run.
-5. Write a rationale for each candidate. For every candidate the model produces one sentence that appears in the confirmation diff. The instructions tell it to be terse and factual, never to invent dates or facts, and to treat stale sign-in as "a cleanup signal, not proof that the guest is safe to remove", mentioning the check to make when a record is ambiguous.
-6. Plan and confirm. The agent builds one disable action per candidate and pauses. You review the diff and type the confirmation phrase.
+3. Count by invitation state. A transform step counts the stale guests by `externalUserState` (such as `Accepted` and `PendingAcceptance`) and logs the breakdown.
+4. Sort and cap. It sorts by oldest sign-in first and keeps at most 50 candidates. The README calls this a cost and blast-radius cap: 50 disable actions per run, each with a matching rationale. If more than 50 guests qualify, the step logs record the total stale count alongside the 50 candidates selected, so you can see how many remain for a later run.
+5. Write a rationale for each candidate. For every candidate the model produces one sentence (temperature 0.1, max 80 tokens) during the planning pipeline. The instructions tell it to be terse and factual, never to invent dates or facts, and to treat stale sign-in as "a cleanup signal, not proof that the guest is safe to remove", mentioning the check to make when a record is ambiguous.
+6. Plan and confirm. The agent builds one disable action per candidate and pauses. You review the proposed changes and type the confirmation phrase.
 7. Apply. Only after you confirm, it sends `PATCH /users/{id}` with `accountEnabled: false`, one request per guest.
 
-The agent loads up to 500 enabled guests per run. The run result reports how many guests it loaded, how many were stale and how many it planned, so in a large tenant compare the loaded count with the number of guests you expect.
+In Graph, `$top=500` is the maximum page size when `$select=signInActivity` is set. OpenAdminOS uses `$top=500` as the page size and follows `@odata.nextLink` across pages up to its runtime paging limit (1,000 pages or 100,000 items), failing instead of acting on partial data if a tenant exceeds that limit. The step logs record how many enabled guests were loaded, how many matched the age filter and how many entered the plan.
 
 ## The permissions it needs, and why
 
@@ -78,11 +78,11 @@ All three are delegated Microsoft Graph permissions, so every call runs as the a
 | `AuditLog.Read.All` | Reading `signInActivity` on each user | Details for `signInActivity` "require a Microsoft Entra ID P1 or P2 license and the `AuditLog.Read.All` permission" |
 | `User.ReadWrite.All` | Applying the disable | Microsoft lists it among the permissions that can update a user |
 
-Two details are worth knowing. First, the agent declares a Microsoft Entra ID P1 requirement, in line with Microsoft's licence note for `signInActivity`. Second, `User.ReadWrite.All` is broader than the task. For the `accountEnabled` property, Microsoft names `User.EnableDisableAccount.All` together with `User.Read.All` as the least privileged combination. If you review the consent request closely, that is a fair question to ask about any write agent: does the scope match the change? The write step is gated by the typed confirmation either way.
+Three details are worth knowing. First, the agent declares a Microsoft Entra ID P1 requirement, in line with Microsoft's license note for `signInActivity`. Second, your own Entra roles still govern what succeeds: Microsoft lists `Reports Reader` as the least privileged role for sign-in activity logs, `User Administrator` for disabling non-admin user accounts, and `Privileged Authentication Administrator` as the least privileged role to update `accountEnabled` for administrator accounts. Third, `User.ReadWrite.All` is broader than the task. For the `accountEnabled` property, Microsoft names `User.EnableDisableAccount.All` together with `User.Read.All` as the least privileged combination. If you review the consent request closely, that is a fair question to ask about any write agent: does the scope match the change? The write step is gated by the typed confirmation either way.
 
 ## What the confirmation shows
 
-When the plan is ready, the app shows a diff before anything is sent. Each action is labeled "Disable" followed by the guest's display name and user principal name, and is marked as destructive. The action carries the guest's user id, user principal name, invitation state and last sign-in date, and the one-sentence rationale sits beside it.
+When the plan is ready, the app shows the proposed changes before anything is sent. Each action is labeled "Disable" followed by the guest's display name and user principal name, is marked as destructive, and includes the `PATCH /users/{id}` request summary and an expandable request preview showing `accountEnabled: false`. Each planned action also records the guest's user id, user principal name, invitation state and last sign-in date in its metadata. If you want to inspect a plan with no Apply button or confirmation phrase, run the agent in Dry run mode first; Graph writes are blocked during a dry run.
 
 To proceed you type `DISABLE N GUESTS`, where N is the number of planned actions. There is no setting that skips this prompt and no way to mark the agent as trusted. The agent does not run unattended: a person approves every run that changes the tenant.
 
@@ -112,9 +112,9 @@ Keep the list of user principal names from the diff when you approve, so you kno
 The rationale step sends a prompt to the model provider you selected, one prompt per candidate. Each prompt contains the guest's display name, user principal name, invitation state, the date that state changed, the last sign-in and the creation date.
 
 - When a local model is used, OpenAdminOS processes the prompts, tenant data and model responses on your computer. The agent's preferred model is a local one.
-- With a hosted provider, the guest names, user principal names and sign-in dates in those prompts go to that provider. OpenAdminOS shows which kind of provider is selected before the run.
+- With a hosted provider, those prompts (including guest names, user principal names, invitation states, creation dates and sign-in dates) go to that provider. OpenAdminOS shows which kind of provider is selected before the run.
 
-Guest names and addresses are personal data about people outside your organization, which is a good reason to consider the local path for this agent.
+Guest names and user principal names are personal data about people outside your organization, which is a good reason to consider the local path for this agent.
 
 ## When Microsoft's own tooling fits better
 
@@ -136,6 +136,8 @@ These Microsoft Learn pages were read on 2026-12-26:
 - `https://learn.microsoft.com/en-us/entra/external-id/redemption-experience`
 - `https://learn.microsoft.com/en-us/entra/external-id/b2b-sponsors`
 - `https://learn.microsoft.com/en-us/microsoft-365/identity/block-user-accounts-with-microsoft-365-powershell`
+- `https://learn.microsoft.com/en-us/entra/identity/users/users-revoke-access`
+- `https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0`
 
 OpenAdminOS is an independent project and is not made or endorsed by Microsoft.
 
@@ -143,7 +145,7 @@ OpenAdminOS is an independent project and is not made or endorsed by Microsoft.
 
 ### How do I clean up stale guest accounts in Entra ID with an AI agent?
 
-Decide what stale means first: a sign-in cutoff, the invitation state and who still depends on the guest. Then let an agent build the list and a rationale per guest, and review it yourself. The OpenAdminOS Stale guest cleanup agent loads enabled guests, keeps those whose last sign-in is older than your cutoff (90 days by default), caps the plan at 50, and disables them only after you type `DISABLE N GUESTS`.
+Decide what stale means first: a sign-in cutoff, the invitation state and who still depends on the guest. Then let an agent build the list and a rationale per guest, and review it yourself. The OpenAdminOS Stale guest cleanup agent loads enabled guests, keeps those whose last sign-in is at least your cutoff old (90 days by default), caps the plan at 50, and disables them only after you type `DISABLE N GUESTS`.
 
 ### How do I find guests who have not signed in for 90 days?
 
@@ -159,4 +161,4 @@ Send the same update the agent sent, with `accountEnabled` set to `true`, for ea
 
 ### Does my tenant data leave my computer when I run the agent?
 
-When a local model is used, prompts and tenant data are processed on your computer. With a hosted provider, the guest names, user principal names and sign-in dates in the prompts go to that provider, and the app labels the provider before the run.
+When a local model is used, prompts and tenant data are processed on your computer. With a hosted provider, the prompts (including guest names, user principal names, invitation states, creation dates and sign-in dates) go to that provider, and the app labels the provider before the run.
