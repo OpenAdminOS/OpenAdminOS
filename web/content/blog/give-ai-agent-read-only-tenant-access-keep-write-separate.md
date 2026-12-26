@@ -3,7 +3,7 @@ status: published
 title: "How to give an AI agent read-only access to your tenant and keep write access separate"
 seo_title: "Give an AI agent read-only tenant access"
 slug: "give-ai-agent-read-only-tenant-access-keep-write-separate"
-description: "How OpenAdminOS keeps read and write access to a Microsoft 365 tenant apart: read scopes at connect, write scopes only when a write agent runs, your own roles as the ceiling, and a typed confirmation for every change."
+description: "How OpenAdminOS keeps read and write access to a Microsoft 365 tenant apart: read scopes at connect, write scopes only when a write agent runs, your own roles as the ceiling, and diff confirmation (with a typed phrase for destructive changes)."
 published_at: "2026-12-26"
 updated_at: "2026-12-26"
 primary_keyword: "AI agent read-only access to tenant"
@@ -17,7 +17,7 @@ secondary_keywords:
 
 # How to give an AI agent read-only access to your tenant and keep write access separate
 
-Connect the tenant with read scopes only, sign in with an account that holds read roles, and run read agents first. In OpenAdminOS, connecting a service requests delegated read scopes. A write agent asks for its own write scope only when it runs, with its own Microsoft consent screen, and then pauses for a diff and a typed confirmation before it changes anything. Disconnecting does not remove consent in the tenant, so plan to review and revoke that in Microsoft Entra.
+Connect the tenant with read scopes only, sign in with an account that holds read roles, and run read agents first. In OpenAdminOS, connecting a service requests delegated read scopes. A write agent asks for its own write scope only when it runs, with its own Microsoft consent screen, and then pauses for diff confirmation (with a typed phrase for destructive operations) before it changes anything. Disconnecting does not remove consent in the tenant, so plan to review and revoke that in Microsoft Entra.
 
 This guide follows the OpenAdminOS documentation as read on 2026-12-26. Permissions, roles and licenses change, so re-check the linked pages before you build a process on them.
 
@@ -29,21 +29,21 @@ There is no single "read-only mode" toggle that does all the work. Access is hel
 | --- | --- | --- |
 | Consented scopes | Which Microsoft Graph permissions the app has been granted in the tenant | The connect dialog and Microsoft's consent screen |
 | Your roles | What the signed-in admin may read or change, regardless of consent | Entra and Intune role assignments |
-| Write confirmation | Whether a write plan is applied at all | A diff and a typed phrase, every run |
+| Write confirmation | Whether a write plan is applied at all | Diff confirmation every run, plus a typed phrase for destructive actions |
 
 The app uses delegated permissions only. It has no application permissions and cannot act without a signed-in admin. Microsoft grants a request only when both the consented scopes and the signed-in user's roles allow it, so the effective access is the intersection of the two.
 
 ## Layer 1: read scopes at connect
 
-When you connect a service, the app requests read scopes for the parts you choose. Connecting Intune requests 10 delegated Microsoft Graph read scopes, and connecting Defender requests 3, each on top of the four sign-in scopes (`openid`, `profile`, `offline_access` and `User.Read`). You can choose all of a service's parts or only some of them, and add the rest later.
+When you connect a service, the app requests read scopes for the parts you choose. Connecting Intune requests 10 delegated Microsoft Graph read scopes, Entra requests 14, and Defender requests 3, each on top of the four sign-in scopes (`openid`, `profile`, `offline_access` and `User.Read`); scopes shared across services are requested once. You can choose all of a service's parts or only some of them, and add the rest later.
 
 Three details are useful when you review the consent request:
 
-- **Nothing preselected.** With the OpenAdminOS app, the connect dialog needs at least one service and preselects none.
+- **Nothing preselected by default.** With the OpenAdminOS app, the connect dialog needs at least one service and preselects none, except when opened from Chat's not-connected card, which selects the service and part the question needs.
 - **Admin consent for the read scopes.** Every service scope needs admin consent, granted once per tenant. A Global Administrator or Privileged Role Administrator can do it, and so can a Cloud Application Administrator or Application Administrator, because the app requests no Graph application permissions.
 - **Your own registration is an option.** If your organization does not allow third-party multi-tenant applications, you can connect with your own app registration and decide the permissions yourself. The app cannot change that registration. It shows the permissions it needs and scripts you can review.
 
-The per-scope reasons are in the generated reference pages for [Intune](https://docs.openadminos.com/services/intune) and [Defender](https://docs.openadminos.com/services/defender), and the full list is in the [Graph scope matrix](https://docs.openadminos.com/agents/graph-scope-matrix).
+The per-scope reasons are in the generated reference pages for [Intune](https://docs.openadminos.com/services/intune), [Entra](https://docs.openadminos.com/services/entra) and [Defender](https://docs.openadminos.com/services/defender), and the full list is in the [Graph scope matrix](https://docs.openadminos.com/agents/graph-scope-matrix).
 
 ## Layer 2: your roles set the ceiling
 
@@ -111,7 +111,7 @@ When a write agent asks for a scope:
 - **Disconnecting does not remove consent.** Disconnecting an organization deletes its local data and tokens, but the app registration and the admin consent stay in the tenant, and tokens already issued stay valid until they expire. Revoke access in Microsoft Entra to remove it.
 - **Revoking affects everyone.** With the published app, the OpenAdminOS enterprise application is shared by every OpenAdminOS user in the tenant. Deleting it or removing its permissions signs out all of them. In the Entra admin center, go to Enterprise applications, select OpenAdminOS, and remove its permissions or delete it. To end sessions that already have tokens, revoke the user's sessions as well.
 - **Consent stays until you remove it.** The documentation says the admin consent stays in the tenant after a disconnect. Review the permissions granted to the app in Entra from time to time, including any scope a write agent asked for.
-- **Read scopes still expose data.** Read-only is not harmless. The agent reads names, policies and sign-in records. With a hosted model, that context goes to the provider. Tenant data stays on the device only when a local model is used. See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud)
+- **Read scopes still expose data.** Read-only is not harmless. The agent reads names, policies and sign-in records. With a hosted model, that context goes to the provider. Tenant data stays on the device only when a local model is used. See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
 - **Confirmation does not replace judgment.** The typed phrase makes a person approve each change. It does not check that the plan is right, and the risk rules do not cover every risk.
 - **Roles are your responsibility.** The app cannot grant itself more than your account has, and it cannot make a broad account safe. If the daily account holds a privileged write role, the ceiling is higher than you may want.
 
@@ -123,11 +123,11 @@ OpenAdminOS is an independent project and is not made or endorsed by Microsoft.
 
 ### How do I give an AI agent read-only access to my tenant and keep write access separate?
 
-Connect with read scopes only, sign in with an account that holds read roles, and run read agents first. In OpenAdminOS, connecting a service requests delegated read scopes. A write agent requests its own write scope only when it runs, and then pauses for a diff and a typed phrase before it changes anything.
+Connect with read scopes only, sign in with an account that holds read roles, and run read agents first. In OpenAdminOS, connecting a service requests delegated read scopes. A write agent requests its own write scope only when it runs, and then pauses for diff confirmation, with a typed phrase for destructive operations, before it changes anything.
 
 ### Does OpenAdminOS ask for write permissions when I connect a tenant?
 
-No. The documentation says there are no write permissions by default. Connecting Intune requests 10 delegated read scopes and Defender 3, on top of four sign-in scopes. Each write agent requests its own scope when it runs, and the run review says so first.
+No. The documentation says there are no write permissions by default. Connecting Intune requests 10 delegated read scopes, Entra 14, and Defender 3, on top of four sign-in scopes (shared scopes are requested once). Each write agent requests its own scope when it runs, and the run review says so first.
 
 ### Can an agent do more than my own account can?
 

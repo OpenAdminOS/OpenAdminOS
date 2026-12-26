@@ -66,14 +66,14 @@ Not for the app, and not for a local model. OpenAdminOS is a free, MIT-licensed 
 
 | Provider type | Needs an API key | What costs money |
 | --- | --- | --- |
-| Local: Ollama, LM Studio, Lemonade, Apple Foundation Models on compatible macOS | No | Your own hardware. The model runs on your computer, and Lemonade models that route to a cloud API are not offered |
+| Local: Ollama, LM Studio, Lemonade, Apple Foundation Models on compatible macOS | No | Your own hardware when you select a model that runs locally on your computer. Lemonade models that route to a cloud API are not offered; Ollama Cloud models on a signed-in Ollama are treated as hosted |
 | Vendor CLIs: Codex, Claude Code, GitHub Copilot, Gemini | No stored API key. The app reuses your existing vendor sign-in | Whatever plan, quota or usage that vendor account carries. OpenAdminOS does not change it |
-| Azure OpenAI | Yes. One encrypted key, stored locally | Your Azure subscription bills your own deployment |
+| Azure OpenAI | Yes. One encrypted key, stored locally | Usage on your own deployment is billed through your Azure subscription |
 
 Three points to keep straight:
 
-- **A local model needs no API key.** There is no model-provider account to pay when a local model answers. Local models do need enough memory for the prompt, which is why the context length matters, as described in [How to use a local LLM such as Ollama with Microsoft Graph](https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph).
-- **A vendor CLI is not free by default.** The documentation says vendor subscriptions, quotas, organization policies and the selected model still apply. If you use Copilot, your account's model catalog and plan decide which models you can select. Check your vendor account before you run an agent that makes many model calls.
+- **A local model needs no API key.** When you pick a model that runs locally on your computer, you do not need an LLM API key or hosted model account. Local models do need enough memory for the prompt, which is why the context length matters, as described in [How to use a local LLM such as Ollama with Microsoft Graph](https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph).
+- **A vendor CLI follows your vendor account's plan.** The documentation says vendor subscriptions, quotas, organization policies and the selected model still apply. With Copilot, your account's model catalog and plan decide which models and Fusion tiers you can select, and Fusion High or Max can bill each model used at that model's rate. Check your vendor account before you run an agent that makes many model calls.
 - **Cost and data boundary are separate questions.** Tenant data stays on the device only when a local model is used. With a vendor CLI or Azure OpenAI, the prompt and tenant context go to that provider, as the table above shows.
 
 Microsoft Graph access is a separate matter. The app signs in with your own admin account, and what that account can read depends on the licenses and roles in your tenant. For which scopes are requested and when, see [How to give an AI agent read-only access to your tenant and keep write access separate](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
@@ -143,7 +143,7 @@ A local one: Ollama, LM Studio, Lemonade or Apple Foundation Models. See [How to
 
 ### Do I need to pay for an LLM API to use an AI admin agent with Intune?
 
-Not for the app, which is free and MIT licensed, and not for a local model. Ollama, LM Studio, Lemonade and Apple Foundation Models (on compatible macOS) need no API key, only your own hardware. Codex, Claude Code, GitHub Copilot and Gemini use your existing vendor sign-in with no stored API key, but the plan or usage your vendor account carries still applies. Azure OpenAI uses your own deployment and one encrypted key stored locally, billed by your Azure subscription. Tenant data stays on the device only when a local model is used.
+Not for the app, which is free and MIT licensed, and not for a local model. Ollama, LM Studio, Lemonade and Apple Foundation Models (on compatible macOS) need no API key when you select a model that runs locally, only your own hardware. Codex, Claude Code, GitHub Copilot and Gemini use your existing vendor sign-in with no stored API key, but the plan or usage your vendor account carries still applies. Azure OpenAI uses your own deployment and one encrypted key stored locally, with usage billed through your Azure subscription. Tenant data stays on the device only when a local model is used.
 
 ### Can my team control this centrally?
 

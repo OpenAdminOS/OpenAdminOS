@@ -25,7 +25,7 @@ This guide follows the OpenAdminOS documentation as read on 2026-12-26. Features
 
 Chat answers against the active tenant, so there are a few preconditions.
 
-- **A connected tenant.** If no tenant is connected, or the session has expired, Chat cannot start a run.
+- **A connected tenant.** For tenant questions, if no tenant is connected or the session has expired, Chat cannot start a run.
 - **The service connected.** Chat reads only from the parts you consented to. If a question needs a service that is not connected, Chat says so, for example "Defender is not connected for this tenant. Add it in Connections.", and does not call Microsoft Graph or ask for consent.
 - **A model.** Chat uses the active provider, which can be a local model or a hosted one. See the data section below.
 
@@ -45,7 +45,7 @@ The service reference pages list example questions for each part of a service. T
 | Entra apps and devices | Which app registrations have credentials that expire this month? Which Entra devices have been inactive for 90 days? |
 | Defender | Which high severity incidents are still open? Which Secure Score actions would raise the score most? |
 
-Questions that imply a change, such as "retire these devices", are answered as questions about current state and are not carried out. To change the tenant you install and run a write agent, which pauses for a diff and a typed confirmation. For how that boundary works, see [How to give an AI agent read-only access to your tenant and keep write access separate](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
+Questions that imply a change, such as "retire these devices", are answered as questions about current state and are not carried out. To change the tenant you install and run a write agent, which pauses for diff confirmation, with a typed phrase for destructive operations. For how that boundary works, see [How to give an AI agent read-only access to your tenant and keep write access separate](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
 
 ## What happens when you press enter
 
@@ -54,7 +54,7 @@ Chat does not write free-form Graph queries. It calls a small set of read-only t
 - **Bounded calls.** The tools are a small fixed set and all of them are read-only. Chat does not free-form Graph queries.
 - **A deterministic fallback.** When the model cannot produce a grounded answer, Chat falls back to a deterministic response instead of guessing.
 
-Chat can also read the tenant drift timeline through a read-only tool, which is how a question like "What changed in the directory yesterday?" can be answered from recorded changes. See [Changes and drift](https://docs.openadminos.com/features/changes) for how that history is recorded.
+Chat can also read the tenant drift timeline through the read-only `query_drift` tool to answer questions about recorded configuration changes computed from local cache snapshots. See [Changes and drift](https://docs.openadminos.com/features/changes) for how that history is recorded.
 
 ## Read the What ran trace
 
@@ -79,7 +79,7 @@ When a question maps to an installed agent, Chat can show a dismissible hint poi
 
 ## Across more than one tenant
 
-The default scope is the active tenant. When a prompt asks for all tenants, every connected tenant, selected tenants or all customers, OpenAdminOS opens a scope review before it refreshes cached Graph data or builds a model prompt. The review shows the resolved tenant list, the planned Graph resources, cache freshness, the provider and model, missing scopes, expired sessions and any tenant that will be skipped. One expired or failed tenant does not fail the whole answer, and failed and skipped tenants stay visible in the result. For details, see [Multi-tenant Chat](https://docs.openadminos.com/features/multi-tenant-intune-chat).
+The default scope is the active tenant. When a prompt asks for all tenants, every connected tenant, selected tenants or all customers, OpenAdminOS opens a scope review before it refreshes cached Graph data or builds a model prompt. The review shows the resolved tenant list, the planned Graph resources, cache freshness, the provider and model, missing scopes, expired sessions and any tenant that will be skipped. One expired or failed tenant does not fail the whole answer, and failed and skipped tenants stay visible in the result. With a hosted provider, OpenAdminOS also requires a fresh batch confirmation naming the selected tenants and provider before retrieved tenant context is sent. For details, see [Multi-tenant Chat](https://docs.openadminos.com/features/multi-tenant-intune-chat).
 
 ## Where your data goes
 
@@ -115,7 +115,7 @@ Connect your tenant in OpenAdminOS, open Tenant Chat and type the question, for 
 
 ### Can Tenant Chat change anything in my tenant?
 
-No. Chat is read-only. It never performs Graph writes and never triggers connector delivery. A question that implies a change is answered as a question about current state. Changes go through a write agent, which pauses for a diff and a typed confirmation.
+No. Chat is read-only. It never performs Graph writes and never triggers connector delivery. A question that implies a change is answered as a question about current state. Changes go through a write agent, which pauses for diff confirmation, with a typed phrase for destructive operations.
 
 ### What does the What ran trace show?
 
