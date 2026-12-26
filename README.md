@@ -240,7 +240,7 @@ npm run qa          # JSON Schema + Graph QA
 npm run build       # production bundle
 ```
 
-On first launch, the app scans your device for models (Ollama, LM Studio, Lemonade, Apple Intelligence and the vendor CLIs), then offers to connect Microsoft 365. Both steps can be skipped, and Chat works with just a model. Questions about your own devices or users, and agents that read a service, need that service connected in the active organization. The app never sends a question or starts an agent on its own after sign-in: you resume explicitly. The Marketplace refreshes the registry in the background. Node 22 or newer is required to build from source.
+On first launch, the app scans your device for models (Ollama, LM Studio, Lemonade, Apple Intelligence and the vendor CLIs), then offers to connect Microsoft 365. Both steps can be skipped, and Chat works with just a model. Questions about your own devices or users, and agents that read a service, need that service connected in the active organization. The app never sends a question or starts an agent on its own after sign-in: you resume explicitly. The Marketplace refreshes the registry in the background. Node 26 or newer is required to build from source.
 
 ## Architecture
 
