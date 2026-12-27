@@ -78,6 +78,32 @@ it("keeps Stop available until the host confirms playback capture ended", async 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("blocks restart while the native helper is stopping and offers a retry if its exit is unconfirmed", async () => {
+  let notify: (view: NovaCallUpdate) => void = () => {};
+  const bridge = makeMockBridge({
+    onNovaCallChanged: listener => { notify = listener; return () => {}; },
+    novaCall: async ({ action }) => ({
+      state: action === "stop" ? "stopping" : "stop-uncertain",
+      canSuggest: false, suggesting: false, revision: action === "stop" ? 2 : 1,
+    }),
+  });
+  vi.stubGlobal("openAdminOS", bridge);
+  render(<NovaCallAssist close={vi.fn()} />);
+  const user = userEvent.setup();
+  expect(await screen.findByText("Capture status unknown")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Start capture" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await screen.findByText("Stopping capture")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
+  act(() => notify({ state: "stop-uncertain", canSuggest: false, suggesting: false, revision: 3 }));
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/);
+  expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  act(() => notify({ state: "stopped", canSuggest: false, suggesting: false, revision: 4 }));
+  expect(screen.getByText("Call assist stopped.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Start again" })).toBeEnabled();
+});
+
 it("resyncs a cleared session after wake even if the stop event was missed", async () => {
   let wake = () => {};
   let view: NovaCallUpdate = { state: "idle", canSuggest: false, suggesting: false, revision: 0 };

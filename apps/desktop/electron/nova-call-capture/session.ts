@@ -89,6 +89,8 @@ function untilAbort<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> 
 export class NovaCallSession {
   private controller?: AbortController;
   private capture?: Capture;
+  private stopTimer?: ReturnType<typeof setTimeout>;
+  private stopReason?: NovaCallState;
   private transcriber?: Transcriber;
   private generation?: Generation;
   private context?: CallContext;
@@ -120,7 +122,7 @@ export class NovaCallSession {
 
   async start(confirmed: boolean) {
     if (!confirmed) throw new Error("Confirm that you can capture the call and have informed participants.");
-    if (this.controller) return;
+    if (this.controller || this.stopReason) return;
     const session = this.controller = new AbortController();
     this.publish("starting");
     try {
@@ -137,10 +139,14 @@ export class NovaCallSession {
         this.stop("context-changed");
         return;
       }
-      this.capture = this.deps.capture(
-        state => { if (!session.signal.aborted) this.captureChanged(state); },
+      const capture: Capture = this.deps.capture(
+        state => {
+          if (!session.signal.aborted) this.captureChanged(state);
+          else if (state === "stopped" && this.capture === capture) this.finishStop();
+        },
         pcm => { if (!session.signal.aborted) this.receive(pcm); },
       );
+      this.capture = capture;
       this.resetSilenceTimer();
       this.deadline = setTimeout(() => this.stop("time-limit"), sessionMs);
       this.retention = setInterval(() => {
@@ -156,12 +162,15 @@ export class NovaCallSession {
   }
 
   stop(reason: NovaCallState = "stopped") {
+    if (this.state === "stop-uncertain") {
+      this.requestStop();
+      return;
+    }
     if (!this.controller) return;
+    this.stopReason = reason;
     this.controller.abort();
     this.controller = undefined;
     this.resetGeneration();
-    this.capture?.stop();
-    this.capture = undefined;
     this.transcriber?.stop();
     this.transcriber = undefined;
     this.context = undefined;
@@ -171,7 +180,24 @@ export class NovaCallSession {
     clearTimeout(this.idle);
     clearTimeout(this.deadline);
     clearInterval(this.retention);
-    this.publish(reason);
+    if (this.capture) this.requestStop();
+    else this.finishStop();
+  }
+
+  private requestStop() {
+    this.publish("stopping");
+    // The helper has a one-second forced termination fallback. If it still
+    // has not closed, keep the session locked and let the admin retry.
+    this.stopTimer = setTimeout(() => this.publish("stop-uncertain"), 2_000);
+    this.capture?.stop();
+  }
+
+  private finishStop() {
+    clearTimeout(this.stopTimer);
+    this.capture = undefined;
+    const reason = this.stopReason;
+    this.stopReason = undefined;
+    this.publish(reason ?? "stopped");
   }
 
   async suggest() {

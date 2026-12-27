@@ -1233,7 +1233,10 @@ It sends mono 16 kHz PCM to Electron main over a bounded pipe. A change in
 the excluded processes, audio route, or capture format discards the partial
 segment and rebuilds the tap. Nova shows **Reconnecting audio** during up to
 three retries and offers **Start again** when recovery runs out. **Stop**
-closes the pipe and cancels pending retries. A permission error ends capture
+clears speech and suggestions immediately, closes the control pipe and cancels
+pending retries. Nova shows **Stopping capture** until the helper exits. If
+termination remains unconfirmed, it offers **Stop** again and prevents a new
+capture until the previous helper has closed. A permission error ends capture
 and offers recovery. A tap that only returns zeros shows that Nova is waiting
 for playback and offers the macOS audio permission settings. Pilot access requires verification of the system
 permission prompt and playback exclusion in a signed, notarized Mac install.

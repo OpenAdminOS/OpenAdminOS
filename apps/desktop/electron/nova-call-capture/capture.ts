@@ -56,13 +56,17 @@ export class CallCapture {
   }
 
   stop() {
-    if (this.stopped) return;
+    if (this.stopped) {
+      // The session permits a retry when the first termination is unconfirmed.
+      this.child?.kill("SIGKILL");
+      return;
+    }
     this.stopped = true;
     clearTimeout(this.retry);
-    const child = this.child;
-    this.child = undefined;
-    if (child) this.close(child);
-    this.options.onState("stopped");
+    // Closing stdin requests shutdown. Only the child's close event proves
+    // the tap is gone, including after the forced termination fallback.
+    if (this.child) this.close(this.child);
+    else this.options.onState("stopped");
   }
 
   private launch(initial: boolean) {
@@ -101,6 +105,10 @@ export class CallCapture {
       clear();
       if (this.child !== child) return;
       this.child = undefined;
+      if (this.stopped) {
+        this.options.onState("stopped");
+        return;
+      }
       if (code === permissionDenied) {
         this.options.onState("permission");
         return;
@@ -168,6 +176,7 @@ export class CallCapture {
   }
 
   private close(child: ChildProcessWithoutNullStreams) {
+    if (child.stdin.writableEnded) return;
     const kill = setTimeout(() => child.kill("SIGKILL"), 1_000);
     kill.unref();
     child.once("close", () => clearTimeout(kill));

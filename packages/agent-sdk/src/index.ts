@@ -2509,6 +2509,7 @@ export const NOVA_SCREEN_QUESTION_BYTES = 600;
 
 export type NovaCallState =
   | "idle" | "starting" | "waiting-audio" | "capturing" | "reconnecting" | "permission"
+  | "stopping" | "stop-uncertain"
   | "failed" | "stopped" | "no-speech" | "time-limit" | "context-changed" | "speech-error";
 
 export interface NovaCallView {

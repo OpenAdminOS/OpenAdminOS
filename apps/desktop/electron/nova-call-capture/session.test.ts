@@ -14,6 +14,8 @@ function fixture(t: { after: (run: () => void) => void }, retrieve?: (query: str
   let onState: (state: CaptureState) => void;
   let onPcm: (pcm: Buffer) => void;
   let starts = 0;
+  let stopping = false;
+  let stops = 0;
   let transcriptions = 0;
   let stopWhisper = 0;
   let context: CallContext | undefined;
@@ -25,7 +27,7 @@ function fixture(t: { after: (run: () => void) => void }, retrieve?: (query: str
     capture: (state, pcm) => {
       onState = state;
       onPcm = pcm;
-      return { start() { starts++; onState("capturing"); }, stop() { onState("stopped"); } };
+      return { start() { starts++; onState("capturing"); }, stop() { stops++; if (!stopping) onState("stopped"); } };
     },
     vad: () => ({ score: async frames => frames.map(frame => frame[0] ? 0.9 : 0.1) }),
     transcriber: async () => ({
@@ -51,6 +53,9 @@ function fixture(t: { after: (run: () => void) => void }, retrieve?: (query: str
   context = local;
   return {
     session, views, prompts,
+    stallStop: () => { stopping = true; },
+    confirmStop: () => onState("stopped"),
+    stopAttempts: () => stops,
     ready: () => onState("capturing"),
     interrupt: () => onState("reconnecting"),
     permission: () => onState("permission"),
@@ -81,6 +86,32 @@ test("requires confirmation and on-device reasoning before capture starts", asyn
   f.setContext();
   await assert.rejects(f.session.start(true), /on-device/);
   assert.equal(f.stats().starts, 0);
+});
+
+test("a delayed stop clears private data immediately and blocks restart until the capture helper exits", async t => {
+  const f = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await f.session.start(true);
+  await f.pcm(8, 25);
+  await f.recognized("Private meeting");
+  await f.session.suggest();
+  assert.ok(f.session.view().answer);
+  f.stallStop();
+  f.session.stop("context-changed");
+  assert.deepEqual(f.session.view(), { state: "stopping", canSuggest: false, suggesting: false });
+  f.ready();
+  t.mock.timers.tick(2_000);
+  assert.equal(f.session.view().state, "stop-uncertain");
+  await f.session.start(true);
+  assert.equal(f.stats().starts, 1);
+  f.session.stop();
+  assert.equal(f.stopAttempts(), 2);
+  assert.equal(f.session.view().state, "stopping");
+  f.confirmStop();
+  assert.equal(f.session.view().state, "context-changed");
+  t.mock.timers.tick(2_000);
+  assert.equal(f.session.view().state, "context-changed");
+  assert.equal(f.stats().stopWhisper, 1);
 });
 
 test("speech produces a private, manual suggestion with local reference passages", async t => {

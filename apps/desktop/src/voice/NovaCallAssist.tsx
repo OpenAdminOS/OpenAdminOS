@@ -36,6 +36,7 @@ export function NovaCallAssist({ close }: { close: () => void }) {
       stopping.current = false;
       setStopState(undefined);
     }
+    if (next.state === "stopping" || next.state === "stop-uncertain") setConfirming(false);
     revision.current = next.revision;
     setView(next);
   }, []);
@@ -80,13 +81,15 @@ export function NovaCallAssist({ close }: { close: () => void }) {
     }
   }
 
-  const active = working || !!stopState || capturing(view);
+  const pendingStop = stopState === "pending" || view.state === "stopping";
+  const uncertainStop = stopState === "uncertain" || view.state === "stop-uncertain";
+  const active = working || pendingStop || uncertainStop || capturing(view);
   useEffect(() => {
     if (confirming) agreement.current?.focus();
     else panel.current?.querySelector<HTMLButtonElement>("[data-call-focus]")?.focus();
   }, [confirming, active]);
   const recovery = view.state in endedMessage ? endedMessage[view.state as keyof typeof endedMessage] : "";
-  const status = stopState === "pending" ? "Stopping capture" : stopState === "uncertain" ? "Capture status unknown"
+  const status = pendingStop ? "Stopping capture" : uncertainStop ? "Capture status unknown"
     : view.state === "reconnecting" ? "Reconnecting audio" : view.state === "capturing"
     ? "Capturing Mac playback" : view.state === "waiting-audio" ? "Waiting for Mac playback" : "Starting call assist";
 
@@ -123,7 +126,7 @@ export function NovaCallAssist({ close }: { close: () => void }) {
               <Button variant="primary" size="sm" disabled={!view.canSuggest || view.suggesting} onClick={() => void action({ action: "suggest" })}>
                 {view.suggesting ? "Preparing answer" : "Suggest answer"}
               </Button>
-              <Button data-call-focus size="sm" variant="secondary" disabled={stopState === "pending"} onClick={() => {
+              <Button data-call-focus size="sm" variant="secondary" disabled={pendingStop} onClick={() => {
                 stopping.current = true;
                 setStopState("pending");
                 setView(idle);
@@ -155,6 +158,6 @@ export function NovaCallAssist({ close }: { close: () => void }) {
         )}
       </>
     )}
-    {(stopState === "uncertain" || error) && <p className="nova-call-error" role="alert">{stopState === "uncertain" ? stopError : error}</p>}
+    {(uncertainStop || error) && <p className="nova-call-error" role="alert">{uncertainStop ? stopError : error}</p>}
   </section>;
 }

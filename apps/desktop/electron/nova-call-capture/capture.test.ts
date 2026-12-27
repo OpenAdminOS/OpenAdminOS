@@ -88,11 +88,30 @@ test("stopping active capture closes its control pipe and ignores subsequent PCM
   const { capture, children, states, samples } = captureFixture(t);
   const child = children[0]!;
   child.stdout.write(ready);
+  const stopped = new Promise<void>(resolve => child.once("close", resolve));
   capture.stop();
   child.stdout.write(pcm);
   assert.equal(child.stdin.writableEnded, true);
+  await stopped;
   assert.deepEqual(states, ["starting", "waiting-audio", "stopped"]);
   assert.deepEqual(samples, []);
+});
+
+test("a stalled control pipe cannot report stopped before the helper actually closes", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { capture, children, states, samples } = captureFixture(t);
+  const child = children[0]!;
+  child.stdin.removeAllListeners("finish");
+  child.stdout.write(ready);
+  capture.stop();
+  child.stdout.write(pcm);
+  assert.deepEqual(samples, []);
+  assert.equal(child.stdin.writableEnded, true);
+  assert.ok(!states.includes("stopped"));
+  t.mock.timers.tick(1000);
+  assert.equal(child.killed, true);
+  assert.deepEqual(states, ["starting", "waiting-audio", "stopped"]);
+  assert.equal(children.length, 1);
 });
 
 test("a permission error releases capture without retrying", async (t) => {
