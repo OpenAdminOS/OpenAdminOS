@@ -18,9 +18,9 @@ linkedin_angle: "Local-first admin agents are not about nostalgia for desktop ap
 
 # Why run Microsoft 365 AI agents on your own device?
 
-## Is there a local-first AI assistant for Intune and Entra that runs on my own computer?
+## A local-first AI assistant for Intune and Entra on your own computer
 
-Yes. OpenAdminOS is a free, MIT-licensed desktop app for Intune and Entra admins. It runs on your own computer, and you choose the model provider. With a local provider (Ollama, LM Studio, Lemonade, or Apple Foundation Models on compatible macOS), tenant data, prompts and model responses are processed on your device. With a hosted provider, prompts and the relevant tenant context go to that provider, and the app says so. This page follows the OpenAdminOS README and trust documentation as read on 2026-12-27.
+Yes. OpenAdminOS is a free, MIT-licensed desktop app for Microsoft 365 admins (covering Intune, Entra and Defender). It runs on your own computer, and you choose the model provider. With a local provider (Ollama, LM Studio, Lemonade, or Apple Foundation Models on compatible macOS), tenant data, prompts and model responses are processed on your device when you select a model that runs locally. Optional features you enable, such as public references or delivery connectors for run reports, still send what you configure them to send. With a hosted provider, prompts and the relevant tenant context go to that provider, and the app says so. This page follows the OpenAdminOS README and trust documentation as read on 2026-12-27.
 
 Running locally does not mean never touching the network. The app still signs in to Microsoft and calls Microsoft Graph to read your tenant. What changes is where the model runs. See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud) for the exact list of requests.
 
@@ -215,11 +215,11 @@ For what a write agent does before it changes anything, see [How to make an AI a
 
 ### Is there a local-first AI assistant for Intune and Entra that runs on my own computer?
 
-Yes. OpenAdminOS is a free, MIT-licensed desktop app. With a local model provider (Ollama, LM Studio, Lemonade, or Apple Foundation Models on compatible macOS), tenant data and prompts stay on the device. With a hosted provider, they go to that provider.
+Yes. OpenAdminOS is a free, MIT-licensed desktop app for Microsoft 365 admins (Intune, Entra and Defender). With a local model provider (Ollama, LM Studio, Lemonade, or Apple Foundation Models on compatible macOS), tenant data and prompts stay on the device when you select a model that runs locally. With a hosted provider, they go to that provider.
 
 ### Does local-first mean the app works offline?
 
-No. The app still signs in to Microsoft and calls Microsoft Graph to read the tenant, and it makes a few other requests, which the network calls documentation lists. Local-first describes where tenant content and prompts are processed when a local model is selected, not whether the network is used.
+No. The app still signs in to Microsoft and calls Microsoft Graph to read the tenant, and by default it makes a few non-tenant requests (update checks, agent registry refreshes, optional documentation index downloads when Ollama is reachable, and opt-out registry install counts in packaged builds), all listed in the [network calls documentation](https://docs.openadminos.com/trust-model/network-calls) and controllable in **Settings > Privacy**. Local-first describes where tenant content and prompts are processed when a local model is selected, not whether the network is used.
 
 ### What happens to my tenant data if I choose a hosted provider?
 

@@ -3,7 +3,7 @@ status: published
 title: "How do I make an AI agent show a diff and ask for confirmation before it changes my tenant?"
 seo_title: "AI agent diff and confirmation before tenant changes"
 slug: "make-ai-agent-show-diff-and-confirm-before-changing-tenant"
-description: "The plan, diff, human confirmation, execute, audit pattern for AI agents that change a Microsoft 365 tenant, and how OpenAdminOS applies it: a diff on every write run, a typed phrase for destructive changes, no skip toggle, plan caps and dry runs."
+description: "The plan, diff, human confirmation, execute and record pattern for AI agents that change a Microsoft 365 tenant, and how OpenAdminOS applies it: a diff on every write run, a typed phrase for destructive changes, no skip toggle, plan caps and dry runs."
 published_at: "2026-12-27"
 updated_at: "2026-12-27"
 primary_keyword: "AI agent diff confirmation before changing tenant"
@@ -21,7 +21,7 @@ Split the work into a plan and an execution, and put a person between them. The 
 
 This guide follows the OpenAdminOS documentation as read on 2026-12-27. Agents, limits and screens change, so re-check the linked pages before you build a process on them.
 
-## The pattern: plan, diff, confirm, execute, audit
+## The pattern: plan, diff, confirm, execute, record
 
 Any agent that can change a tenant should pass through five steps, in this order.
 
@@ -31,7 +31,7 @@ Any agent that can change a tenant should pass through five steps, in this order
 | Diff | The plan is shown as what will change: which objects, from what, to what. | You can read every action, not only a summary. |
 | Confirm | A person approves. For destructive actions, the person types an exact phrase. | There is no setting that skips this step for an agent you trust. |
 | Execute | The approved plan is applied. | What is applied is what was approved, and plans over a limit are refused. |
-| Audit | The run and its decisions are kept. | You can see later what was proposed, flagged and approved. |
+| Record | The run and its decisions are kept in run history. | You can see later what was proposed, flagged and approved or rejected. |
 
 Two properties make the pattern hold up. First, planning and executing are separate, so a bad proposal can be refused before it touches the tenant. Second, the confirmation is a human act that cannot be turned into a habit: a prompt you can switch off for trusted agents will, over time, be switched off.
 
@@ -41,7 +41,7 @@ Confirmation does not check that the plan is right. It makes a person look at it
 
 ### Every write run pauses
 
-Write agents always pause before applying changes. In an agent's pipeline, a `write` step emits one action per source item and pauses for typed-phrase confirmation. Every write operation gets a confirmation step, every run. The write confirmation documentation states that there is no trust-this-agent bypass and no skip toggle.
+Write agents always pause before applying changes. In an agent's pipeline, a `write` step emits one action per source item and pauses for typed-phrase confirmation. Every write operation gets a confirmation step, every run, and a plan can only be applied while its organization is the active organization (there is no confirm-all-tenants shortcut). The write confirmation documentation states that there is no trust-this-agent bypass and no skip toggle. If filters match zero items, the run completes as a no-op with nothing to apply.
 
 ### A typed phrase for destructive operations
 
@@ -55,19 +55,19 @@ Plans above a limit fail before confirmation. The whole plan is checked again be
 
 ### Dry run before the real run
 
-On a write agent started manually, choose **Dry run** beside Run on the agent's detail page, or on its suggestion in Chat. The dry run reads the tenant and prepares the same proposed actions and diff as a normal run. The result is labelled **Dry run: not applied** and states which tenant was left unchanged. There is no Apply button and no phrase to enter, and the host blocks Graph writes, connector changes and notifications, and automatic result delivery while it runs.
+On a write agent started manually, choose **Dry run** beside **Prepare changes** on the agent's detail page, or on its suggestion in Chat. The dry run reads the tenant and prepares the same proposed actions and diff as a normal run. The result is labeled **Dry run: not applied** and states which tenant was left unchanged (an empty dry-run plan keeps the same label). There is no Apply button and no phrase to enter, and the host blocks Graph writes, connector changes and notifications, and automatic result delivery while it runs. Tenant prompts during a dry run still follow the selected local or hosted provider's data handling.
 
-**Run for real** then starts a new run, reads current tenant data and builds a fresh plan for normal review and confirmation. A dry-run plan can never be applied directly. Dry runs are available only for write agents started manually. Schedules and Agent Team assignments continue to use their normal run flow.
+**Run for real** then starts a new run, reads current tenant data and builds a fresh plan for normal review and confirmation. A dry-run plan can never be applied directly. Dry runs are available only for write agents started manually. Schedules and Agent Team assignments continue to use their normal run flow, which still pauses for human diff review and typed confirmation rather than applying changes unattended (Agent Team approval proposals also expire after their configured window, one day by default).
 
 ### Local risk flags and an extra checkbox
 
-Before showing a plan, OpenAdminOS checks the proposed actions locally with a fixed set of rules. A summary appears above the diff, and affected actions carry markers. The check flags Conditional Access and privileged role changes, destructive managed-device actions, deletion of users, groups, applications or service principals, and application credential changes. Warnings identify assignments that target All users or All devices, and plans with more than three times the agent's historical median action count in the same tenant.
+Before showing a plan, OpenAdminOS checks the proposed actions locally with a fixed set of rules. A summary appears above the diff, and affected actions carry markers. The check flags Conditional Access and privileged role changes, destructive managed-device actions, deletion of users, groups, applications or service principals, application credential changes, and requests outside an agent's declared Graph operations. Warnings identify assignments that target All users or All devices, and plans with more than three times the agent's historical confirmed-plan median action count in the same tenant (without confirmed-plan history, there is no size warning).
 
-Danger flags require you to select **I have reviewed the flagged actions** as well as type the exact confirmation phrase before Apply is available. Warnings are informational. Flags remain in the run's history after approval or rejection. If the check cannot run, the screen says **Risk check could not run** and asks you to review every action manually. A plan without flags still needs your review.
+Danger flags require you to select **I have reviewed the flagged actions** as well as type the exact confirmation phrase before Apply is available. Warnings are informational. Flags remain in the run's history after approval or rejection. If the check cannot run, the screen says **Risk check could not run** and asks you to review every action manually; typed confirmation remains available. A plan without flags still needs your review.
 
 ### Write scopes only when a write agent runs
 
-Connecting a tenant requests read scopes only. Write permissions are not part of connecting: each write agent requests its own scope when it runs, with its own Microsoft consent screen, and the run review says so first. Scheduled runs never open a sign-in, so a write scope that has not been granted is not requested in the background. Permissions are delegated, so a write also needs a signed-in admin whose own roles allow it. See [How to give an AI agent read-only access to your tenant and keep write access separate](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
+Connecting a tenant requests the four sign-in scopes (`openid`, `profile`, `offline_access`, `User.Read`) plus read-only Graph scopes for the services and parts you connect, not write permissions. Write permissions are not part of connecting: each write agent requests its own scope when it runs, with its own Microsoft consent screen, and the run review says so first. Scheduled runs never open a sign-in, so a write scope that has not been granted is not requested in the background. Permissions are delegated, so a write also needs a signed-in admin whose own roles allow it. See [How to give an AI agent read-only access to your tenant and keep write access separate](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
 
 ## What a review looks like
 
@@ -96,7 +96,8 @@ If you are putting this pattern around your own scripts or agents, these are the
 - **Confirmation is not correctness.** The typed phrase makes a person approve each change. It does not check that the plan is right, and the risk rules do not cover every risk.
 - **Roles still set the ceiling.** If the signed-in account holds a privileged write role, the ceiling is as high as that role.
 - **Models see tenant data.** Reading the tenant to build a plan still involves a model. Tenant data stays on the device only when a local model is used. With a hosted provider, prompts and the relevant tenant context go to that provider. See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
-- **Dry run is manual only.** Scheduled runs and Agent Team assignments use their normal run flow.
+- **Dry run is manual only.** Scheduled runs and Agent Team assignments use their normal run flow (they still pause for human confirmation before any write is applied).
+- **Run history, not a central audit log.** OpenAdminOS stores the run, proposed plan, risk flags and your approval or rejection in local run history on the device. An activity dashboard and audit log for governance is listed as planned in the README, not shipped yet.
 - **Revoking is separate.** Disconnecting a tenant in the app does not remove consent in the tenant. See the revocation section of [the read-only access guide](https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate).
 
 For the reasoning behind scopes and read and write modes, see [Microsoft Graph and AI agents](https://www.openadminos.com/blog/microsoft-graph-and-ai-agents). A worked example of a write agent is [How to clean up stale guest accounts in Entra ID with an AI agent](https://www.openadminos.com/blog/clean-up-stale-guest-accounts-entra-id-ai-agent). The write confirmation reference is at [docs.openadminos.com/trust-model/write-confirmation](https://docs.openadminos.com/trust-model/write-confirmation), the authentication reference is at [docs.openadminos.com/trust-model/authentication](https://docs.openadminos.com/trust-model/authentication), the write safety matrix is at [docs.openadminos.com/agents/write-safety-matrix](https://docs.openadminos.com/agents/write-safety-matrix), and the installers are at [/download](https://www.openadminos.com/download).
@@ -123,4 +124,4 @@ Up to 100 actions by default. An agent's manifest can declare a different limit,
 
 ### Does the app ask for write permissions when I connect a tenant?
 
-No. Connecting requests read scopes. Each write agent requests its own write scope when it runs, with its own Microsoft consent screen.
+No. Connecting requests sign-in and read scopes only. Each write agent requests its own write scope when it runs, with its own Microsoft consent screen.
