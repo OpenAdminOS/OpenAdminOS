@@ -206,6 +206,24 @@ var tests = new (string Name, Action Run)[]
         Equal("Window captured as PNG.", text["text"]!.GetValue<string>());
         Equal(FakeDesktop.Png, result["structuredContent"]!["png"]!.GetValue<string>());
     }),
+    ("audit appends at the latest end even when two helpers opened the log before dispatch", () =>
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var audit = new AuditLog(path);
+            using (var first = audit.Open())
+            using (var second = audit.Open())
+            {
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                AuditLog.Write(first, "desktop_invoke", started, default, null, "unknown-tool");
+                AuditLog.Write(second, "desktop_find", started, default, null, "unknown-tool");
+            }
+            var records = File.ReadAllLines(path).Select(line => JsonNode.Parse(line)!["tool"]!.GetValue<string>());
+            True(records.SequenceEqual(["desktop_invoke", "desktop_find"]));
+        }
+        finally { File.Delete(path); }
+    }),
     ("standalone audit logs outcomes and capture hashes, and refuses calls when the log cannot open", () =>
     {
         var directory = Directory.CreateTempSubdirectory();

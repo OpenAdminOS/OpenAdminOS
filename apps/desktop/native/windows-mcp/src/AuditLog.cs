@@ -16,11 +16,11 @@ internal sealed class AuditLog(string path)
         var fullPath = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         FileStream file;
-        try { file = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.Read); }
+        try { file = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1); }
         catch (IOException)
         {
             Thread.Sleep(15);
-            file = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+            file = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
         }
         // Reject non-file targets such as the Windows NUL device.
         if (file.CanSeek) return file;
@@ -48,7 +48,23 @@ internal sealed class AuditLog(string path)
             catch (FormatException) { }
         }
         byte[] line = Encoding.UTF8.GetBytes(entry.ToJsonString(WireJson.Default.Options) + "\n");
-        file.Write(line);
-        file.Flush();
+        // Each helper opened its own handle before dispatch. Another process
+        // may have appended since then. Serialize only the final seek and write.
+        long waiting = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            try { file.Lock(0, 1); break; }
+            catch (IOException) when (Stopwatch.GetElapsedTime(waiting) < TimeSpan.FromSeconds(2))
+            {
+                Thread.Sleep(5);
+            }
+        }
+        try
+        {
+            file.Seek(0, SeekOrigin.End);
+            file.Write(line);
+            file.Flush();
+        }
+        finally { file.Unlock(0, 1); }
     }
 }

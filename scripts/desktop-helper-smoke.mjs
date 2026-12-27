@@ -94,6 +94,35 @@ export async function verifyStartup(binary, directory) {
   }
 }
 
+async function verifySharedAudit(binary, directory) {
+  const path = resolve(directory, "shared.jsonl");
+  const args = ["--tools", "desktop_snapshot", "--audit-log", path];
+  const tools = ["desktop_invoke", "desktop_find"];
+  const count = 30;
+  await withHelper(binary, args, async first => {
+    await withHelper(binary, args, async second => {
+      const clients = [first, second];
+      await Promise.all(clients.map(async client => {
+        client.send(initialize);
+        await client.reply(1);
+        client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      }));
+      for (let id = 2; id < 2 + count; id++) {
+        await Promise.all(clients.map(async (client, index) => {
+          client.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tools[index] } });
+          await client.reply(id, "unknown-tool");
+        }));
+      }
+    });
+  });
+  const log = await readFile(path, "utf8");
+  assert.ok(log.endsWith("\n"));
+  const rows = log.trimEnd().split("\n").map(line => JSON.parse(line));
+  assert.equal(rows.length, count * tools.length);
+  assert.ok(rows.every(row => row.mode === "standalone" && row.ok === false && row.code === "unknown-tool"));
+  for (const name of tools) assert.equal(rows.filter(row => row.tool === name).length, count);
+}
+
 export async function smokeStandalone(binary, name, tools = desktopTools) {
   const { stdout } = await promisify(execFile)(resolve(binary), ["--version"], { timeout: 3000, windowsHide: true });
   assert.equal(stdout.trim(), `${name} 0.1.0`);
@@ -106,6 +135,7 @@ export async function smokeStandalone(binary, name, tools = desktopTools) {
   const directory = await mkdtemp(resolve(tmpdir(), "oaos-mcp-smoke-"));
   try {
     await verifyStartup(binary, directory);
+    await verifySharedAudit(binary, directory);
     const audit = resolve(directory, "audit.jsonl");
     const restricted = ["--tools", "desktop_list_windows", "--audit-log", audit];
     const hello = { oaos: "hello", nonce: "A".repeat(43), blockedApps: [], parentPid: process.pid };
