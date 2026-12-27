@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
+
 - Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
 
 - Added a dev screenshot of the trust strip for the Your machines pool.

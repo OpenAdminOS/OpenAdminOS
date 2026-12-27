@@ -173,7 +173,7 @@ export function MarketingShell({
               <Wordmark />
             </Link>
             <p className="mt-4 text-sm leading-6 text-brand-muted">
-              Open-source, local-first agents for IT admins. MIT licensed.
+              Sovereign local AI and agents for IT. Open source, MIT licensed.
             </p>
           </div>
           {FOOTER_GROUPS.map((group) => (
