@@ -389,12 +389,20 @@ async function checkScopeCoverage(
     const key = `${op.method} ${op.path}`;
     const doc = endpointDocs.get(key);
     if (!doc?.permissions) continue;
-    const scopes = [
+    const scopes = new Set([
       ...(doc.permissions.application ?? []),
       ...(doc.permissions.delegatedWork ?? []),
-    ];
-    if (scopes.length > 0) {
-      requiredCandidates.push({ op: key, scopes, ...(op.optionalScopes ? { optionalScopes: op.optionalScopes } : {}) });
+    ]);
+    // The msgraph index lists only the least privileged permission here.
+    // Microsoft also accepts GroupMember.Read.All for both kinds of callers.
+    // https://learn.microsoft.com/graph/api/group-list-members?view=graph-rest-beta#permissions
+    // https://learn.microsoft.com/graph/api/group-list-transitivemembers?view=graph-rest-beta#permissions
+    if (scopes.has("GroupMember.ReadBasic.All") &&
+        (key === "GET /groups/{id}/members" || key === "GET /groups/{id}/transitiveMembers")) {
+      scopes.add("GroupMember.Read.All");
+    }
+    if (scopes.size > 0) {
+      requiredCandidates.push({ op: key, scopes: [...scopes], ...(op.optionalScopes ? { optionalScopes: op.optionalScopes } : {}) });
     }
   }
 
