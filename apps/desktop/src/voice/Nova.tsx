@@ -3,7 +3,7 @@ import { LocalTurns, localPcmWav } from "./local-turns";
 import micWorklet from "./nova-mic.worklet.js?url&no-inline";
 import { novaStopCommand } from "../shared/nova-transcript";
 import { novaScreenQuestion } from "../shared/nova-command";
-import type { NovaScreenResponse } from "@openadminos/agent-sdk";
+import type { NovaConversationTurn, NovaScreenContextSource, NovaScreenResponse } from "@openadminos/agent-sdk";
 import { novaKeyLabel } from "../shared/nova-keyboard";
 import { systemVoices } from "./system-voices";
 import { LocalSpeechSetup } from "./LocalSpeechSetup";
@@ -18,6 +18,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { useAppState } from "../state";
+import { pairedInferenceCopy } from "../copy/trust";
 import { Button } from "../components/Button";
 import {
   resolveProviderDefaultModel,
@@ -56,6 +57,12 @@ const NOVA_ACTION_CONFIRM: Record<NovaActionPreview["kind"], string> = {
   "follow-up": "Confirm follow-up",
 };
 
+const SCREEN_CONTEXT_LABEL: Record<NovaScreenContextSource, string> = {
+  selection: "From selection",
+  accessibility: "From accessibility",
+  ocr: "From on-device text recognition",
+};
+
 export function Nova({
   onHostedChange,
   bubble = false,
@@ -74,6 +81,7 @@ export function Nova({
   const [screenBusy, setScreenBusy] = useState(false);
   const [screenError, setScreenError] = useState("");
   const screenRevision = useRef(0);
+  const elementHistory = useRef<NovaConversationTurn[]>([]);
   const bubbleTalk = useRef<HTMLButtonElement>(null);
   const bubbleConsent = useRef<HTMLInputElement>(null);
   const bubbleTrustId = useId();
@@ -190,21 +198,22 @@ export function Nova({
     state.activeModelByProviderId,
   ).model;
   const reasoning = providerForModel(reasoningEndpoint, reasoningModel);
-  const hostedReasoningDisclosure = reasoning && !reasoning.isLocal
+  const reasoningDisclosure = reasoning?.id === "machines" ? pairedInferenceCopy(reasoning)
+    : reasoning && !reasoning.isLocal
     ? state.activeTenantId
       ? `Your question and relevant tenant context go to ${reasoning.name} for reasoning.`
       : `Your question, recent turns and documentation passages go to ${reasoning.name} for reasoning.`
     : "";
-  const publicHostedDisclosure = ["Audio and Nova’s instructions go to OpenAI.", hostedReasoningDisclosure, "No organization data is shared."].filter(Boolean).join(" ");
+  const publicHostedDisclosure = ["Audio and Nova’s instructions go to OpenAI.", reasoningDisclosure, "No organization data is shared."].filter(Boolean).join(" ");
   const trustDisclosure = mode === "openai"
     ? state.activeTenantId
-      ? ["Hosted voice · Audio, relevant tenant context, public web searches, Nova instructions and confirmed notes go to OpenAI.", hostedReasoningDisclosure].filter(Boolean).join(" ")
+      ? ["Hosted voice · Audio, relevant tenant context, public web searches, Nova instructions and confirmed notes go to OpenAI.", reasoningDisclosure].filter(Boolean).join(" ")
       : `Hosted voice · ${publicHostedDisclosure}`
     : [localSpeech?.source === "servers"
       ? "Local voice · audio goes to your loopback services."
-      : "Local voice · audio stays on this device.", hostedReasoningDisclosure].filter(Boolean).join(" ");
+      : "Local voice · audio stays on this device.", reasoningDisclosure].filter(Boolean).join(" ");
   const consentDisclosure = state.activeTenantId
-    ? `Allow audio, relevant tenant context and public web research queries to the selected hosted providers for this session. Your Nova instructions and this organization's confirmed notes, when set, go to OpenAI too. ${hostedReasoningDisclosure}`.trim()
+    ? `Allow audio, relevant tenant context and public web research queries to the selected hosted providers for this session. Your Nova instructions and this organization's confirmed notes, when set, go to OpenAI too. ${reasoningDisclosure}`.trim()
     : `Allow hosted processing for this session. ${publicHostedDisclosure}`;
   const reasoningReady =
     reasoning?.status === "connected" &&
@@ -440,8 +449,10 @@ export function Nova({
     setConversation(undefined);
     setLinks([]);
     setConversationItems([]);
+    elementHistory.current = [];
     historyClipped.current = false;
   }, [
+    state.activeOrganizationId,
     state.activeTenantId,
     state.activeProviderId,
     reasoningModel,
@@ -549,7 +560,25 @@ export function Nova({
   }, [bubble, stop]);
   useEffect(() => {
     if (!api?.novaWindow || !api.onAppStateChanged) return;
-    const unsubscribe = api.onAppStateChanged(({ reason }) => bubbleAction.current(reason));
+    const unsubscribe = api.onAppStateChanged(({ reason, novaElementPreview }) => {
+      if (bubble && reason === "nova-element-preview" && novaElementPreview) {
+        ++screenRevision.current;
+        elementHistory.current = [];
+        setQuestion("");
+        setError("");
+        setConversationItems([]);
+        setConversation(undefined);
+        setLinks([]);
+        historyClipped.current = false;
+        setScreenQuestion("");
+        setScreenError("");
+        setScreenConsent(false);
+        setScreenBusy(false);
+        setScreenResult(novaElementPreview);
+        return;
+      }
+      bubbleAction.current(reason);
+    });
     void api.novaWindow(bubble ? "ready" : "ready-main").catch(error => setError(voiceErrorMessage(error)));
     return unsubscribe;
   }, [api, bubble]);
@@ -599,9 +628,20 @@ export function Nova({
     setScreenError("");
     setScreenBusy(true);
     try {
-      const { id, text } = screenResult;
+      const { id, text, element } = screenResult;
       const result = await api.novaScreen({ action: "send", id, text, question: screenQuestion, consent: screenConsent });
-      if (revision === screenRevision.current) setScreenResult(result);
+      if (revision !== screenRevision.current) return;
+      if (bubble && element && result.status === "answered") {
+        elementHistory.current = [
+          { role: "user", text: screenQuestion.trim(), source: "screen" },
+          { role: "assistant", text: result.text.slice(0, 1200), source: "screen" },
+        ];
+        appendSpeech("user", screenQuestion.trim());
+        appendSpeech("assistant", result.text);
+        discardScreen();
+      } else {
+        setScreenResult(result);
+      }
     } catch (error) {
       if (revision === screenRevision.current) setScreenError(voiceErrorMessage(error));
     } finally {
@@ -621,15 +661,22 @@ export function Nova({
       <p>Allow OpenAdminOS in Screen Recording, then restart the app. If OpenAdminOS is missing from the list, use the + button to add it.</p>
       <Button size="sm" onClick={() => void api?.novaScreen({ action: "settings" }).catch(error => setScreenError(voiceErrorMessage(error)))}>Open Screen Recording settings</Button>
     </div>}
+    {screenResult?.status === "preview" && screenResult.element && <header className="flex items-center gap-2">
+      {screenResult.element.appIcon && <img className="h-6 w-6 shrink-0" src={screenResult.element.appIcon} alt="" />}
+      <div className="min-w-0">
+        <p className="truncate">{screenResult.element.appName}</p>
+        <p>{SCREEN_CONTEXT_LABEL[screenResult.element.contextSource]}</p>
+      </div>
+    </header>}
     {screenResult?.status === "preview" && screenResult.emptyOcr && <div className="nova-screen-preview">
       <p role="status">No text found in this area.</p>
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => void lookAtScreen(screenQuestion, true)} disabled={screenBusy}>Select again</Button>
+        <Button size="sm" onClick={() => void lookAtScreen(screenQuestion, true)} disabled={screenBusy}>{screenResult.element ? "Select screen area" : "Select again"}</Button>
         <Button size="sm" variant="secondary" onClick={discardScreen}>Discard</Button>
       </div>
     </div>}
     {screenResult?.status === "preview" && !screenResult.emptyOcr && <form className="nova-screen-preview" onSubmit={event => { event.preventDefault(); void sendScreen(); }}>
-      <img src={screenResult.thumbnail} alt="Selected screen area" />
+      {screenResult.thumbnail && <img src={screenResult.thumbnail} alt="Selected screen area" />}
       <fieldset disabled={screenBusy} className="nova-screen-fields">
         <div className="nova-screen-text-label">
           <label htmlFor={`${bubbleTrustId}-screen-text`}>Screen text</label>
@@ -649,7 +696,7 @@ export function Nova({
         <div className="flex gap-2">
           <Button size="sm" type="submit" disabled={!screenQuestion.trim() || screenTextTooLong || screenQuestionTooLong || (Boolean(screenResult.consentProvider) && !screenConsent)}>Send</Button>
           <Button size="sm" type="button" variant="secondary" onClick={discardScreen}>Discard</Button>
-          <Button size="sm" type="button" variant="ghost" onClick={() => void lookAtScreen(screenQuestion, true)}>Select again</Button>
+          <Button size="sm" type="button" variant="ghost" onClick={() => void lookAtScreen(screenQuestion, true)}>{screenResult.element ? "Select screen area" : "Select again"}</Button>
         </div>
       </fieldset>
     </form>}
@@ -675,7 +722,7 @@ export function Nova({
       return;
     }
     if (!api || phaseRef.current !== "idle" || (!typed && waitingForLocalSpeech)) return;
-    const useTypedLocal = Boolean(typed && reasoning?.isLocal && allowedModes.includes("local") && (!bubble || mode === "local"));
+    const useTypedLocal = Boolean(typed && reasoning?.isLocal && allowedModes.includes("local") && (!bubble || mode === "local" || elementHistory.current.length > 0));
     if (!reasoningReady || voiceOff || (!useTypedLocal && mode === "openai" && (!hasKey || !consent))) {
       if (bubble) {
         const needsConsent = reasoningReady && !voiceOff && mode === "openai" && hasKey && !consent;
@@ -747,6 +794,7 @@ export function Nova({
         action: "answer",
         sessionId: sessionId.current,
         text,
+        ...(elementHistory.current.length ? { history: elementHistory.current } : {}),
       }, event => { if (current()) recordActivity(activityId, event); }).catch(error => {
         if (current()) {
           appendSpeech("user", text);
@@ -1257,7 +1305,7 @@ export function Nova({
         deliver(id, activityId, text, history);
       };
       // One request to the app, with its result spoken through the live session.
-      const deliver = (id: string | null, activityId: string, text: string, history: { role: "user" | "assistant"; text: string }[]) => {
+      const deliver = (id: string | null, activityId: string, text: string, history: NovaConversationTurn[]) => {
         if (output.current) output.current.muted = false;
         ++actionRevision.current;
         setActionBusy(false);
@@ -1266,6 +1314,7 @@ export function Nova({
         endActivities("replaced");
         completedResult.current = undefined;
         const revision = ++answerRevision;
+        const context = [...elementHistory.current, ...history.slice(-(6 - elementHistory.current.length))];
         pendingAnswers = 1;
         setPhase("thinking");
         void (async () => {
@@ -1273,7 +1322,7 @@ export function Nova({
             action: "answer",
             sessionId: sessionId.current,
             text,
-            ...(history.length ? { history } : {}),
+            ...(context.length ? { history: context } : {}),
           }, event => {
             if (token !== generation.current || revision !== answerRevision || dc.readyState !== "open") return;
             recordActivity(activityId, event);
@@ -1462,10 +1511,22 @@ export function Nova({
     if (reason === "nova-window-handoff") {
       stop();
       setError("Nova moved to the other window. Start it here to move it back.");
-    } else if (bubble && reason === "nova-context-changed" && phaseRef.current !== "idle") {
-      stop();
-      setError(NOVA_SESSION_CONTEXT_CHANGED);
+    } else if (bubble && reason === "nova-context-changed") {
+      if (elementHistory.current.length || screenResult?.status === "preview" && screenResult.element) {
+        elementHistory.current = [];
+        setConversationItems([]);
+        discardScreen();
+        setScreenError("Nova's organization or provider changed. Pick the element again.");
+      }
+      if (phaseRef.current !== "idle") {
+        stop();
+        setError(NOVA_SESSION_CONTEXT_CHANGED);
+      }
     } else if (bubble && reason === "nova-bubble-hidden") {
+      if (elementHistory.current.length) {
+        elementHistory.current = [];
+        setConversationItems([]);
+      }
       discardScreen();
       startRequested.current = false;
       stop();
@@ -1703,7 +1764,8 @@ export function Nova({
               setScreenError("");
               return;
             }
-            if (!active && (!reasoningReady || voiceOff || (mode === "openai" && (!hasKey || !consent)))) {
+            const localFollowUp = elementHistory.current.length > 0 && reasoning?.isLocal && allowedModes.includes("local");
+            if (!active && (!reasoningReady || voiceOff || (!localFollowUp && mode === "openai" && (!hasKey || !consent)))) {
               void start(text);
               return;
             }

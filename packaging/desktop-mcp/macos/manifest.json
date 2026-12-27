@@ -59,6 +59,14 @@
       "description": "List visible top-level windows."
     },
     {
+      "name": "desktop_element_at_point",
+      "description": "Read the accessibility element at Quartz desktop coordinates."
+    },
+    {
+      "name": "desktop_get_selection",
+      "description": "Read selected text from the focused element."
+    },
+    {
       "name": "desktop_snapshot",
       "description": "Read the accessibility tree of one window."
     },

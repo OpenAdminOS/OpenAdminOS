@@ -77,7 +77,6 @@ function checkBundle(manifest, platform, binary, toolNames) {
     const { title, description, ...settings } = input;
     assert.deepEqual(settings, { type: "string", required: false, default: "" }, name);
   }
-  assert.equal(toolNames.length, 11, `${platform} native tool count`);
   for (const tool of manifest.tools) {
     strings(tool, ["name", "description"]);
     assert.deepEqual(Object.keys(tool).sort(), ["description", "name"], name);

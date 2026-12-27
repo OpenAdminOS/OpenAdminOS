@@ -94,7 +94,7 @@ it("lists the shell destinations and every Settings section", async () => {
   }
 
   expect(screen.getByRole("option", { name: /^Device Offboard/ })).toBeInTheDocument();
-  expect(screen.getByRole("option", { name: /^Run Device Offboard/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /^Prepare changes with Device Offboard/ })).toBeInTheDocument();
   expect(screen.queryByRole("option", { name: /Schedules/ })).not.toBeInTheDocument();
 
   expect(screen.getByRole("option", { name: /^Data/ })).toBeInTheDocument();
@@ -333,7 +333,7 @@ it("opens the agent preflight instead of setup when no organization is active", 
     </>,
     { path: "*", route: "/", bridge },
   );
-  await user.click(await screen.findByRole("option", { name: new RegExp(`^Run ${agent.name}`) }));
+  await user.click(await screen.findByRole("option", { name: new RegExp(`^Prepare changes with ${agent.name}`) }));
   await waitFor(() => expect(screen.getByTestId("palette-location")).toHaveTextContent(`/agents/${agent.slug}/confirm`));
   expect(bridge.startRun).not.toHaveBeenCalled();
   expect(screen.queryByRole("radio", { name: "OpenAdminOS app" })).not.toBeInTheDocument();

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
@@ -72,7 +74,7 @@ export async function withHelper(binary, args, run) {
   }
 }
 
-export async function smokeStandalone(binary, name) {
+export async function smokeStandalone(binary, name, tools = desktopTools) {
   const platform = name === "oaos-macos-mcp" ? "macos" : "windows";
   const version = process.env.OAOS_MCP_EXPECTED_VERSION ?? JSON.parse(readFileSync(
     new URL(`../packaging/desktop-mcp/${platform}/manifest.json`, import.meta.url), "utf8",
@@ -86,7 +88,34 @@ export async function smokeStandalone(binary, name) {
     await reply(1, "hello-required");
   });
 
-  for (const [args, expected] of [[[], desktopTools], [["--tools", "desktop_list_windows"], ["desktop_list_windows"]]]) {
+  const directory = await mkdtemp(resolve(tmpdir(), "oaos-mcp-smoke-"));
+  try {
+    const audit = resolve(directory, "audit.jsonl");
+    const restricted = ["--tools", "desktop_list_windows", "--audit-log", audit];
+    const hello = { oaos: "hello", nonce: "A".repeat(43), blockedApps: [], parentPid: process.pid };
+    await withHelper(binary, restricted, async ({ send, reply }) => {
+      send(hello);
+      await reply(null, "not-initialized");
+    });
+    await withHelper(binary, restricted, async ({ send, reply }) => {
+      send(initialize);
+      await reply(1);
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      send(hello);
+      await reply(null, "invalid-request");
+      send({ jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "desktop_list_apps", arguments: {}, _meta: { oaosNonce: hello.nonce } } });
+      await reply(2, "unknown-tool");
+    });
+    const entry = JSON.parse(await readFile(audit, "utf8"));
+    assert.equal(entry.mode, "standalone");
+    assert.equal(entry.tool, "desktop_list_apps");
+    assert.equal(entry.code, "unknown-tool");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  for (const [args, expected] of [[[], tools], [["--tools", "desktop_list_windows"], ["desktop_list_windows"]]]) {
     await withHelper(binary, args, async ({ send, reply }) => {
       send(initialize);
       const result = await reply(1);

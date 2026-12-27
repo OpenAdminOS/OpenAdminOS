@@ -1,4 +1,5 @@
 import { providerForModel } from "@openadminos/agent-sdk";
+import { pairedInferenceCopy } from "../copy";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type {
@@ -320,7 +321,7 @@ export default function Office() {
                                       : run.status === "running"
                                         ? handoff
                                           ? "Investigating handed-over evidence"
-                                          : "Running assigned workflow"
+                                          : "Running assigned agent"
                                         : run.status === "completed"
                                           ? "Assignment evidence ready"
                                           : run.status === "failed"
@@ -468,7 +469,7 @@ export default function Office() {
                   <dt>Provider</dt>
                   <dd className="office-fact-provider">
                     {selectedProvider?.isLocal ? <IconLock size={12} /> : <IconCloud size={12} />}
-                    {selectedProvider?.name ?? selected.providerId} · {selectedProvider?.isLocal ? "Local, stays on this device" : "Hosted provider"}
+                    {selectedProvider?.name ?? selected.providerId} · {selectedProvider?.id === "machines" ? pairedInferenceCopy(selectedProvider) : selectedProvider?.isLocal ? "Local, stays on this device" : "Hosted provider"}
                   </dd>
                 </div>
                 <div>
@@ -519,7 +520,7 @@ export default function Office() {
                   : ""}
               </p>
               <p className="office-footnote">
-                One team workflow executes at a time.{" "}
+                One team agent executes at a time.{" "}
                 {mission?.status === "queued"
                   ? `Queue position ${
                       office.missions
@@ -625,9 +626,9 @@ export default function Office() {
                 })}
               </ol>
               <p className="office-footnote">
-                Selected workflows run in assignment-plan order. Each next step
-                waits for success and any required approval. Configure each
-                workflow on its agent page.
+                Selected agents run in assignment-plan order. Each next step waits
+                for success and any required approval. Configure each agent
+                on its page.
               </p>
               <Button
                 size="sm"

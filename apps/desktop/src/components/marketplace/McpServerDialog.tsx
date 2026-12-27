@@ -1,5 +1,7 @@
+import { activeModelProvider } from "@openadminos/agent-sdk";
 import { useState, type ReactNode } from "react";
 
+import { pairedInferenceCopy } from "../../copy";
 import type { ChatToolUseStatus, McpServerSummary } from "../../shared/openAdminOS";
 import { useAppState } from "../../state";
 import { IconCheck, IconClose, IconCloud, IconExternal, IconHardDrive, IconLayers, IconLock, IconRefresh, IconShield, IconUsers, IconWarning } from "../icons";
@@ -37,7 +39,8 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
   startWithInstall: boolean;
   onClose: () => void;
 }) {
-  const { refresh } = useAppState();
+  const { state, refresh } = useAppState();
+  const provider = activeModelProvider(state.providers.find(entry => entry.id === state.activeProviderId), state.activeModelByProviderId);
   const restriction = localMcpRestriction(server);
   const desktopAvailable = server.availableOnThisDevice && server.surfaces.desktop === "available"
     && server.desktopMode !== "off" && !server.desktopUnavailableReason;
@@ -90,7 +93,9 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
           ...(server.desktopMode ? [["Desktop mode", <PropertyChip>{({ write: "Write", read: "Read only", off: "Off" })[server.desktopMode]}</PropertyChip>] as const] : []),
           ["Portals", server.portals.map((portal) => <PropertyChip key={portal.id}>{portal.name}</PropertyChip>)],
           ["Data destination", desktopAvailable
-            ? `${server.dataDestination} Window text from allowed apps stays on this device with a local model. With a hosted model it goes to that provider after redaction.`
+            ? provider?.id === "machines"
+              ? `${server.dataDestination} Model requests can include window text from allowed apps. ${pairedInferenceCopy(provider)}`
+              : `${server.dataDestination} Window text from allowed apps stays on this device with a local model. With a hosted model it goes to that provider after redaction.`
             : server.dataDestination],
         ]} />
         <section>

@@ -20,7 +20,7 @@ final class Desktop: WireDesktop {
 
     init(hello: Hello, emit: @escaping (String, String?) -> Void) {
         let ancestors = hello.standalone ? Self.standaloneAncestors() : (pids: Set<pid_t>(), bundles: [String]())
-        let policy = AppPolicy(hello.blockedApps + ancestors.bundles)
+        let policy = AppPolicy(hello.blockedApps + ancestors.bundles, allowBrowserPicks: hello.allowBrowserPicks)
         let windows = Windows(policy: policy, parentPid: hello.parentPid)
         self.windows = windows
         liveCheck = hello.liveCheck
@@ -77,6 +77,12 @@ final class Desktop: WireDesktop {
 
     func reviewPending(_ pending: Bool) { session.setReview(pending) }
 
+    func pick(timeoutMs: Int) async throws -> JSON {
+        try await Picker().run(inspecting: ElementInspector(windows: windows), timeoutMs: timeoutMs) {
+            try self.session.requireInput()
+        }
+    }
+
     func overlay(_ key: String?) throws {
         if let key {
             try session.setOverlay(windows.require(key))
@@ -91,6 +97,13 @@ final class Desktop: WireDesktop {
         switch name {
         case "desktop_list_windows": return ["windows": windows.list()]
         case "desktop_list_apps": return ["apps": applications.list()]
+        case "desktop_element_at_point":
+            guard let x = finiteNumber(args["x"]), let y = finiteNumber(args["y"]) else { throw Refusal.invalid }
+            let inspector = ElementInspector(windows: windows)
+            guard let hit = try inspector.hit(at: CGPoint(x: x, y: y)) else { return [:] }
+            return inspector.payload(hit)
+        case "desktop_get_selection":
+            return try ElementInspector(windows: windows).selection(windowId: args["windowId"] as? String)
         case "desktop_launch":
             guard let id = args["appId"] as? String else { throw Refusal.invalid }
             try session.requireInput()
@@ -110,7 +123,7 @@ final class Desktop: WireDesktop {
         let liveCheckClose = name == "desktop_key" && args["key"] as? String == Catalog.liveCheckClose
         let target: DesktopWindow
         do {
-            target = try windows.require(key)
+            target = try windows.require(key, readOnly: name == "desktop_capture")
         } catch is Refusal where liveCheckClose {
             throw Refusal.invalid
         }
@@ -134,9 +147,9 @@ final class Desktop: WireDesktop {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 outline = try selected(target, id: id, forInput: false).bounds
             }
-            return try await Capture.read(target, element: outline) {
+            return try await Capture.read(target, element: outline, crop: Capture.requestedRect(args["rect"])) {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-                try self.revalidate(target)
+                try self.revalidate(target, readOnly: true)
                 let root = try AX.matchingWindow(AX.app(target.pid), target: target)
                 var check = Snapshot(target: target, root: root, foregroundGeneration: nil)
                 var id = 0
@@ -154,15 +167,15 @@ final class Desktop: WireDesktop {
         return ["ok": true]
     }
 
-    private func revalidate(_ target: DesktopWindow) throws {
-        let live = try windows.require(target.key)
-        guard live.identity == target.identity, live.bounds == target.bounds else { throw Refusal.stale }
+    private func revalidate(_ target: DesktopWindow, readOnly: Bool = false) throws {
+        let live = try windows.require(target.key, readOnly: readOnly)
+        guard live.identity == target.identity, AX.sameGeometry(live.bounds, target.bounds) else { throw Refusal.stale }
     }
 
     private func frontmost(_ target: DesktopWindow, root: AXUIElement, app: AXUIElement) -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
               let focused = AX.element(app, kAXFocusedWindowAttribute) else { return false }
-        return CFEqual(focused, root)
+        return AX.isWindowOrAttachedSheet(focused, of: root, pid: target.pid)
     }
 
     private func focus(_ target: DesktopWindow) async throws {
@@ -211,14 +224,14 @@ final class Desktop: WireDesktop {
         try session.requireInput()
         try revalidate(target)
         guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
-              state.target.bounds == target.bounds, state.foregroundGeneration == session.foregroundGeneration,
+              AX.sameGeometry(state.target.bounds, target.bounds), state.foregroundGeneration == session.foregroundGeneration,
               frontmost(target, root: state.root, app: AX.app(target.pid)) else { throw Refusal.stale }
         return state
     }
 
     private func selected(_ target: DesktopWindow, id: Int, forInput: Bool = true) throws -> SnapshotNode {
         guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
-              state.target.bounds == target.bounds, let selected = state.nodes.first(where: { $0.id == id }),
+              AX.sameGeometry(state.target.bounds, target.bounds), let selected = state.nodes.first(where: { $0.id == id }),
               let bounds = selected.bounds, AX.owned(selected.node, by: target.pid),
               AX.bounds(selected.node) == bounds else { throw Refusal.stale }
         if forInput {
