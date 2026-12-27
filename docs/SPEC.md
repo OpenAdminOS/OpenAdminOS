@@ -3389,6 +3389,53 @@ Agent runs started from chat are recorded as chat tool calls that link back to t
 run id. The agent runtime remains the source of truth for execution, confirmation,
 and audit records.
 
+#### Portable PowerShell skill preview
+
+**Agents → PowerShell skill** opens the bundled Intune device health skill.
+The administrator can inspect all five files, export a clean copy, or add
+one of two read-only entries. The default `device-health-sample` uses six
+fictional records at a fixed time and never opens a Graph session, even
+when an organization is active. The separate `intune-device-health` entry
+requires Intune in the active organization and
+`DeviceManagementManagedDevices.Read.All`. The host requests just the ID,
+name, last sync time and compliance state from all pages of managed devices.
+It refuses incomplete reads, unexpected paging targets, more than 1,000
+pages or more than 100,000 rows.
+
+An installed entry's slash command, a run from Agents and **Run again**
+all open manual review. Show the data source, permission, isolation status,
+on-device model and editable question before starting. Carry the question
+from the slash command into review and keep it with that run. If the host
+refuses to start, keep the question, clear the model and its locality
+assurance, refresh the available models and require a new selection.
+Exclude both entries from schedules, report delivery, Agent
+Team and multi-organization batches. Only an explicitly selected on-device
+model may run the skill. Verify locality again before sending, including
+Ollama aliases. For a `:local` suffix, check both the listed tag and the tag
+the server actually runs. If its version is unavailable, both interpretations
+must be on device. The model uses the reviewed instructions in `SKILL.md` to
+choose one or both checks and a sync threshold in whole days from 1 to
+3,650. Reject invalid selections before reading inventory. Only aggregated
+findings may go back to the model. The report shows the tool counts, a
+local list of matching devices and a suggested next check chosen from
+actions supported by those counts. Keep raw model messages out of history.
+
+The app owns the two permission declarations and pins the exact file list
+and SHA-256 digests in `skills/intune-device-health`. Verify on preview,
+export, installation and execution. Run the verified in-memory scripts
+with bounded JSON input and output, no network, credentials or user files,
+and a 30-second tool deadline. Probe isolation before reading devices.
+Use bubblewrap with PowerShell 7.5 or later on supported Linux systems and
+a locally installed, digest-pinned Microsoft image on Docker Desktop for
+Windows and macOS. Offer the setup command only for a missing image and
+target the same local Docker Desktop engine as execution. If the engine is
+unreachable, ask the administrator to start it. Never pull an image automatically or
+fall back to an unrestricted shell. This reviewed package is independent
+of the experimental MXC path and cannot be replaced by a registry update
+or an imported folder. Export contains only the skill, its two scripts,
+sample fixture and host contract. Other hosts supply their own runtime,
+isolation and authorization.
+
 #### Optional local self-training
 
 Self-training is an optional local feature, disabled by default. The product copy
@@ -4968,7 +5015,7 @@ The status strip uses the newest team status request. If that request fails, it 
 
 This service is off by default. A customer configures it separately for one organization and tenant. The desktop never installs or starts it. Scheduled agents can run in a sandbox on infrastructure the customer runs themselves, with a local model there, so schedules keep running while the admin's computer is off. Tenant data and prompts go to that infrastructure and nowhere else; nothing goes to OpenAdminOS, and the status strip names the sandbox. The one exception is a report the customer sends to a delivery destination they configured on the sandbox (decided 2026-11-14): delivery is off until configured, the destination is fixed in the configuration and never chosen by the model, and the delivered message is built from the run's structured result, not from free model text. The first version is read-only: a sandbox cannot change a service, and every change is still confirmed and applied on the desktop (hard constraint #2). It refuses to run when its identity holds a permission that can change the tenant, a tenant-wide directory role, or a permission no configured agent needs, and when the model is not served on the sandbox itself. The desktop app stays the only user interface (hard constraint #5); the sandbox host is a non-interactive service started with a configuration file. A sandbox does not reuse the desktop sign-in; it has its own identity in the tenant, granted by the customer, with a certificate (the `graph-application` auth source). The host that holds that identity, calls Graph and writes the audit record is open source and free, because paid code never holds tenant tokens; pairing a sandbox with a licensed desktop, assigning schedules to it from the desktop, and bringing results and audit back are paid (decided 2026-11-14). Schedules written in the host's own configuration file stay free; unpairing a sandbox from the desktop stops only the schedules assigned from the desktop, and the desktop says that schedules in the sandbox's own configuration keep running. The pairing protocol and its verifier are public like the host; the paid value is managing sandboxes from the desktop, not a technical lock (decided 2026-11-14).
 
-Run history separates the computer executing the agent from the model destination. Desktop runs save the provider name, locality and selected paired machine names at admission. Earlier paired runs without names show a generic encrypted-link description. Ollama Cloud, off-device servers and sandbox models use their recorded destinations even after a provider change.
+Run history separates the computer executing the agent from the model destination. Failed sandbox and portable skill runs never offer a different desktop provider for model fit recovery. Desktop runs save the provider name, locality and selected paired machine names at admission. Earlier paired runs without names show a generic encrypted-link description. Ollama Cloud, off-device servers and sandbox models use their recorded destinations even after a provider change.
 
 The protocol lives in `packages/pairing`: one desktop per sandbox in the first version, a pairing code the admin types into the desktop that pins the sandbox's TLS key, Ed25519 signatures over canonical JSON, and signed audit checkpoints at the end of every batch, so the desktop accepts sandbox audit rows only as a verified continuation of what it already holds. Its TLS certificates are built with a small encoder in the package rather than a new dependency. After an integrity failure the recovery is pairing again.
 

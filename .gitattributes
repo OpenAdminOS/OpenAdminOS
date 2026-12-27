@@ -1,5 +1,6 @@
 # Preserve registry and manifest digest bytes on Windows checkouts.
 agents/index.json text eol=lf
+skills/intune-device-health/** text eol=lf
 agents/**/manifest.yaml text eol=lf
 
 # Mirror of docs/gitbook written by scripts/generate-gitbook-docs.mjs.

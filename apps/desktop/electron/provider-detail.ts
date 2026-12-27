@@ -1,4 +1,5 @@
 import { isOllamaCloudModel } from "../src/shared/model-fit.js";
+import { fetchLoopback } from "./retrieval/retrieval.js";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -28,6 +29,8 @@ import {
   resolveLemonadeEndpoint,
   resolveLmStudioEndpoint,
   resolveOllamaEndpoint,
+  resolveOllamaModel,
+  ollamaModelName,
   ollamaHostEndpoint,
   type LmStudioEndpointTrust,
   type LmStudioProbeResult,
@@ -111,23 +114,54 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, task: (item:
  * remote-backed, or the list cannot be read: an on-device retry that cannot
  * be confirmed is not sent.
  */
-export async function ollamaModelIsOnDevice(model: string, address = resolveOllamaEndpoint()): Promise<boolean> {
-  return (await readLocalOllamaModelCloud(model, address)) === false;
+export async function ollamaModelIsOnDevice(model: string, address = resolveOllamaEndpoint(), direct = false): Promise<boolean> {
+  return (await readLocalOllamaModelCloud(model, address, direct)) === false;
+}
+
+// Never let an environment proxy answer for Ollama on this device. The
+// PowerShell skill also requires direct verification with custom dispatchers.
+function envProxyEnabled() {
+  return process.env.NODE_USE_ENV_PROXY === "1" || process.execArgv.includes("--use-env-proxy") ||
+    /(?:^|\s)--use-env-proxy(?:\s|$)/.test(process.env.NODE_OPTIONS ?? "");
+}
+
+// On Ollama 0.18+ ":local" can select ":latest" even when both tags exist.
+// Check the literal tag and the runtime's resolved target. When the version
+// is unavailable the runtime assumes the newer interpretation, so both
+// possible targets must be present and local to qualify for on-device use.
+async function ollamaTagIsRemote(
+  endpoint: string,
+  model: string,
+  entries: NonNullable<OllamaTagsResponse["models"]>,
+  signal: AbortSignal,
+): Promise<boolean | undefined> {
+  const entry = entries.find(candidate => (candidate.name ?? candidate.model) === model);
+  if (!entry) return undefined;
+  if (isRemoteOllamaTag(entry, model)) return true;
+  if (!model.trim().toLowerCase().endsWith(":local")) return false;
+  const resolved = await resolveOllamaModel(endpoint, model, signal, async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    return (await fetchLoopback(url, "", init ?? {})).response;
+  });
+  if (signal.aborted) return undefined;
+  const targets = entries.filter(candidate => ollamaModelName(candidate.name ?? candidate.model ?? "") === resolved);
+  return targets.length ? targets.some(target => isRemoteOllamaTag(target, resolved)) : undefined;
 }
 
 /** True for a cloud model, false for an installed local model, undefined if unverifiable. */
-export async function readLocalOllamaModelCloud(model: string, address = resolveOllamaEndpoint()): Promise<boolean | undefined> {
+export async function readLocalOllamaModelCloud(model: string, address = resolveOllamaEndpoint(), direct = false): Promise<boolean | undefined> {
   const endpoint = address.replace(/\/$/, "");
   if (!classifyOllamaEndpoint(endpoint).isLocal) return undefined;
   if (isOllamaCloudModel(model)) return true;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), OLLAMA_TAGS_TIMEOUT_MS);
   try {
-    const response = await fetchLocal(`${endpoint}/api/tags`, { signal: controller.signal });
+    const response = direct || envProxyEnabled()
+      ? (await fetchLoopback(endpoint, "/api/tags", { signal: controller.signal })).response
+      : await fetchLocal(`${endpoint}/api/tags`, { signal: controller.signal });
     if (!response.ok) return undefined;
     const payload = (await response.json()) as OllamaTagsResponse;
-    const entry = payload.models?.find((candidate) => (candidate.name ?? candidate.model) === model);
-    return entry ? isRemoteOllamaTag(entry, model) : undefined;
+    return await ollamaTagIsRemote(endpoint, model, payload.models ?? [], controller.signal);
   } catch {
     return undefined;
   } finally {
@@ -176,7 +210,10 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
   try {
     // Numbered before it is sent, so an adapter's read that starts later wins.
     const modelRead = beginOllamaModelRead();
-    const response = await fetchLocal(tagsUrl, { signal: controller.signal });
+    const direct = endpointTrust.isLocal && envProxyEnabled();
+    const response = direct
+      ? (await fetchLoopback(endpoint, "/api/tags", { signal: controller.signal })).response
+      : await fetchLocal(tagsUrl, { signal: controller.signal });
     httpStatus = response.status;
 
     if (!response.ok) {
@@ -216,19 +253,32 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
     const showController = new AbortController();
     const showTimeout = setTimeout(() => showController.abort(), deadline !== undefined ? Math.max(deadline - Date.now(), 0) : OLLAMA_SHOW_TIMEOUT_MS);
     options.signal?.addEventListener("abort", () => showController.abort(), { once: true });
-    const supported = await mapLimited(installed, OLLAMA_SHOW_CONCURRENCY, async ({ name: model, digest }) => {
+    const remote = new Set<string>();
+    const supported = await mapLimited(installed, OLLAMA_SHOW_CONCURRENCY, async entry => {
+      const { name: model, digest } = entry;
+      const cloud = endpointTrust.isLocal && model.trim().toLowerCase().endsWith(":local")
+        ? await ollamaTagIsRemote(endpoint, model, installed, showController.signal)
+        : isRemoteOllamaTag(entry, model);
+      if (cloud === undefined) {
+        unverified = true;
+        return false;
+      }
+      if (cloud) remote.add(model);
       const key = digest ? `${endpoint}\0${model}\0${digest}` : undefined;
       const known = key ? ollamaCompletionSupport.get(key) : undefined;
       if (known !== undefined) return known;
       try {
-        const details = await fetch(`${endpoint}/api/show`, {
+        const request: RequestInit = {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model }),
           signal: showController.signal,
           // A model server on this device never sends a capability read elsewhere.
           redirect: modelServerRedirect(`${endpoint}/api/show`),
-        });
+        };
+        const details = direct
+          ? (await fetchLoopback(endpoint, "/api/show", request)).response
+          : await fetch(`${endpoint}/api/show`, request);
         if (isRefusedRedirect(details, `${endpoint}/api/show`)) redirectedShow = redirectRefusedDetail("Ollama", `${endpoint}/api/show`);
         if (!details.ok) throw new Error("Model details unavailable");
         const data = await details.json() as { capabilities?: unknown };
@@ -243,9 +293,7 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
     }).finally(() => clearTimeout(showTimeout));
     const models = installedModels.filter((_, i) => supported[i]);
     // A remote-backed model is listed like a local one, but its prompts leave this device.
-    const remoteModels = installed
-      .filter((model) => models.includes(model.name) && isRemoteOllamaTag(model, model.name))
-      .map((model) => model.name);
+    const remoteModels = models.filter(model => remote.has(model));
     const capabilityWarning = models.length > 0 && redirectedShow
       ? `Some model capabilities could not be verified. ${redirectedShow} Check Ollama's endpoint and refresh providers.`
       : undefined;

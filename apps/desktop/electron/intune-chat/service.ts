@@ -20,6 +20,7 @@ import {
   availableScopeSet,
   formatServiceList,
   grantedScopeSet,
+  isPortableSkill,
   missingPartsForScopes,
   missingServiceCopy,
   notConnectedAnswerText,
@@ -1551,6 +1552,7 @@ export class IntuneChatService {
   ): Promise<QueueMultiTenantAgentBatchResult> {
     const agentSlug = input.agentSlug.trim();
     if (!agentSlug) throw new Error("Agent slug is required.");
+    if (isPortableSkill(agentSlug)) throw new Error("Review the PowerShell skill for one organization at a time in Agents.");
     const store = this.host.requireIntelligenceStore();
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find((entry) => entry.slug === agentSlug);

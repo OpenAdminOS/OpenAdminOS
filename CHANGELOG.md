@@ -4,7 +4,11 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Keep the original inference destination in Runs and run details after provider changes or machine renames.
+- Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.
+- Check the model Ollama resolves for a `:local` tag before offering or sending an on-device request.
+- The PowerShell skill distinguishes a stopped Docker engine from a missing image and targets local Docker Desktop for setup.
+- Keep PowerShell skill questions from Chat in review and require a fresh on-device model selection after a refused start.
+- Fixed an intermittent audit test failure when adding Microsoft 365 access during the initial license check.
 
 - Keep sandbox model checks and prompts on loopback despite proxy settings or custom localhost addresses, and refuse ambiguous Ollama `:local` names.
 
@@ -60,12 +64,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
+- Keep the original inference destination in Runs and run details after provider changes or machine renames.
 
 ### Added
 
-- Pairing protocol (`packages/pairing`, public): Ed25519 device identities, self-signed P-256 TLS certificates with an SPKI pin, 28 character pairing codes (16 from the TLS pin, 12 secret, 10 minutes, 5 attempts) with ordered scrypt-keyed HMAC proofs bound to the sandbox's organization and tenant, domain-separated signatures over canonical JSON, signed pairing records and audit checkpoints, and `verifySignedContinuation`, which accepts a sandbox's audit batch only when it ends at a checkpoint signed for the expected pairing. The audit continuation verifier hashes the stored text and refuses rows not stored as canonical JSON.
-- Runs show where each run executed: the list and run detail say This computer or the sandbox name, Filter has a Where option, and a sandbox run's detail says "Ran on <name> · local model <model>" instead of the on-device line.
-- Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
 - Sandbox host (`packages/sandbox-host`): a headless service that runs bundled read-only agents on a schedule on a machine the customer runs, with its own app-only certificate identity and a local Ollama or LM Studio model; it checks the identity, agent, model and files before every run, refuses with a named reason, audits every Graph request before it is sent, keeps run records in its data folder and can send a counts-only report to Slack or Discord.
 - `graph-application` auth source in the runtime: a certificate-based client credentials token provider whose scopes are the token's `roles`, with a deny-by-default classifier that separates read-only application permissions from ones that can change the tenant.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
@@ -105,6 +107,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
 
 - Added the Intune RBAC Hardener to review and confirm custom roles, scope tags, assignments, and approval policies.
+- Pairing protocol (`packages/pairing`, public): Ed25519 device identities, self-signed P-256 TLS certificates with an SPKI pin, 28 character pairing codes (16 from the TLS pin, 12 secret, 10 minutes, 5 attempts) with ordered scrypt-keyed HMAC proofs bound to the sandbox's organization and tenant, domain-separated signatures over canonical JSON, signed pairing records and audit checkpoints, and `verifySignedContinuation`, which accepts a sandbox's audit batch only when it ends at a checkpoint signed for the expected pairing. The audit continuation verifier hashes the stored text and refuses rows not stored as canonical JSON.
+- Runs show where each run executed: the list and run detail say This computer or the sandbox name, Filter has a Where option, and a sandbox run's detail says "Ran on <name> · local model <model>" instead of the on-device line.
+- Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
 
 ### Changed
 
