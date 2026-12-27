@@ -64,7 +64,7 @@ Browsers are blocked. Only the OpenAdminOS host can opt into read-only browser i
 
 ## Standalone MCP mode
 
-Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
+Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. A private hello cannot switch modes or change the launch filters and audit settings. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
 
 In Claude Code, run the following command with the actual binary path.
 

@@ -83,10 +83,11 @@ final class WireProtocol {
     private func handle(_ root: JSON, id: Any?) async throws {
         if hello == nil {
             let connection: Hello
-            if options.requireHost || root["oaos"] as? String == "hello" {
+            if options.requireHost {
                 connection = try Hello(root)
             } else {
-                guard root["jsonrpc"] as? String == "2.0", root["method"] as? String == "initialize", id != nil else {
+                guard root["oaos"] as? String != "hello", root["jsonrpc"] as? String == "2.0",
+                      root["method"] as? String == "initialize", id != nil else {
                     sendError(id, -32600, Refusal("not-initialized", "Send a JSON-RPC 2.0 initialize request first."))
                     closed = true
                     return
@@ -206,8 +207,8 @@ final class WireProtocol {
     }
 
     private func handleStandalone(_ root: JSON, id: Any?, desktop: any WireDesktop) async throws {
-        guard root["jsonrpc"] as? String == "2.0", let method = root["method"] as? String,
-              id != nil || root["id"] == nil else {
+        guard root["oaos"] as? String != "hello", root["jsonrpc"] as? String == "2.0",
+              let method = root["method"] as? String, id != nil || root["id"] == nil else {
             sendError(id, -32600, Refusal("invalid-request", "Send a JSON-RPC 2.0 request or notification."))
             return
         }
@@ -346,7 +347,7 @@ final class WireProtocol {
     }
 
     func event(_ type: String, _ detail: String?) {
-        if hello?.standalone == true {
+        if !options.requireHost {
             guard ready, minLogLevel <= (Self.logLevels["warning"] ?? 3) else { return }
             let message: String
             switch type {

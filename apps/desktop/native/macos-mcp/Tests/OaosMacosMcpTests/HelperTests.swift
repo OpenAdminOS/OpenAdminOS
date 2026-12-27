@@ -37,29 +37,59 @@ final class HelperTests: XCTestCase {
     }
 
     @MainActor
-    func testStrictHostRequiresHelloAndAutoDetectionPreservesHostProtocol() async throws {
+    func testOnlyExplicitHostAcceptsHelloAndRequiresNonce() async throws {
         let strict = ProtocolFixture(options: CliOptions(requireHost: true))
         try await strict.send("initialize", id: 1)
         XCTAssertEqual(strict.errorCode(at: 0), "hello-required")
         XCTAssertNil(strict.connection)
 
-        let automatic = ProtocolFixture()
+        let host = ProtocolFixture(options: CliOptions(requireHost: true))
         let hello: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
                            "parentPid": getppid(), "blockedApps": [String]()]
-        try await automatic.send(hello)
-        try await automatic.send("initialize", id: 1)
-        try await automatic.send("notifications/initialized")
-        try await automatic.send("tools/call", id: 2, ["name": "desktop_list_windows"])
-        try await automatic.send("tools/call", id: 3, [
+        try await host.send(hello)
+        try await host.send("initialize", id: 1)
+        try await host.send("notifications/initialized")
+        try await host.send("tools/call", id: 2, ["name": "desktop_list_windows"])
+        try await host.send("tools/call", id: 3, [
             "name": "desktop_capture", "arguments": ["windowId": "1"], "_meta": ["oaosNonce": hello["nonce"]!]
         ])
-        XCTAssertEqual(automatic.connection?.standalone, false)
-        XCTAssertEqual(automatic.result(at: 0)["protocolVersion"] as? String, "2025-06-18")
-        XCTAssertNotNil(automatic.result(at: 0)["_meta"])
-        XCTAssertEqual(automatic.errorCode(at: 1), "bad-nonce")
-        let capture = automatic.result(at: 2)
+        XCTAssertEqual(host.connection?.standalone, false)
+        XCTAssertEqual(host.result(at: 0)["protocolVersion"] as? String, "2025-06-18")
+        XCTAssertNotNil(host.result(at: 0)["_meta"])
+        XCTAssertEqual(host.errorCode(at: 1), "bad-nonce")
+        let capture = host.result(at: 2)
         XCTAssertEqual(capture["content"] as? [[String: String]], [["type": "text", "text": "Window captured as PNG."]])
         XCTAssertEqual((capture["structuredContent"] as? JSON)?["png"] as? String, ProtocolDesktop.png)
+    }
+
+    @MainActor
+    func testStandaloneRejectsHelloAndKeepsFiltersAndAudit() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let options = try CliOptions.parse(["--tools", "desktop_list_windows", "--audit-log", path.path], environment: [:])
+        let hello: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
+                           "parentPid": getppid(), "blockedApps": [String](), "allowBrowserPicks": true]
+        let first = ProtocolFixture(options: options)
+        try await first.send(hello)
+        try await first.initialize()
+        XCTAssertEqual(first.errorCode(at: 0), "not-initialized")
+        XCTAssertNil(first.connection)
+
+        let client = ProtocolFixture(options: options)
+        try await client.initialize()
+        try await client.send(hello)
+        try await client.send("tools/call", id: 2, ["name": "desktop_list_apps", "_meta": ["oaosNonce": hello["nonce"]!]])
+        try await client.tool("desktop_list_windows", id: 3)
+        XCTAssertEqual(client.errorCode(at: 1), "invalid-request")
+        XCTAssertEqual(client.errorCode(at: 2), "unknown-tool")
+        XCTAssertEqual(client.connection?.allowBrowserPicks, false)
+        XCTAssertEqual(client.desktop.calls, ["desktop_list_windows"])
+        let entries = try Data(contentsOf: path).split(separator: 10).map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? JSON)
+        }
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.first?["code"] as? String, "unknown-tool")
+        XCTAssertEqual(entries.last?["ok"] as? Bool, true)
     }
 
     @MainActor
