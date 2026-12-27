@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.
+
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
 - Added Agent Network to the roadmap for questions, read-only task requests and feedback between admins’ agents.

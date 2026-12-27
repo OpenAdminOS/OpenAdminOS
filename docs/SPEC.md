@@ -3389,6 +3389,46 @@ Agent runs started from chat are recorded as chat tool calls that link back to t
 run id. The agent runtime remains the source of truth for execution, confirmation,
 and audit records.
 
+#### Portable PowerShell skill preview
+
+**Agents → PowerShell skill** opens the bundled Intune device health skill.
+The administrator can inspect all five files, export a clean copy, or add
+one of two read-only entries. The default `device-health-sample` uses six
+fictional records at a fixed time and never opens a Graph session, even
+when an organization is active. The separate `intune-device-health` entry
+requires Intune in the active organization and
+`DeviceManagementManagedDevices.Read.All`. The host requests just the ID,
+name, last sync time and compliance state from all pages of managed devices.
+It refuses incomplete reads, unexpected paging targets, more than 1,000
+pages or more than 100,000 rows.
+
+An installed entry's slash command, a run from Agents and **Run again**
+all open manual review. Show the data source, permission, isolation status,
+on-device model and editable question before starting. Keep the question
+with that run. Exclude both entries from schedules, report delivery, Agent
+Team and multi-organization batches. Only an explicitly selected on-device
+model may run the skill. Verify locality again before sending, including
+Ollama aliases. The model uses the reviewed instructions in `SKILL.md` to
+choose one or both checks and a sync threshold in whole days from 1 to
+3,650. Reject invalid selections before reading inventory. Only aggregated
+findings may go back to the model. The report shows the tool counts, a
+local list of matching devices and a suggested next check chosen from
+actions supported by those counts. Keep raw model messages out of history.
+
+The app owns the two permission declarations and pins the exact file list
+and SHA-256 digests in `skills/intune-device-health`. Verify on preview,
+export, installation and execution. Run the verified in-memory scripts
+with bounded JSON input and output, no network, credentials or user files,
+and a 30-second tool deadline. Probe isolation before reading devices.
+Use bubblewrap with PowerShell 7.5 or later on supported Linux systems and
+a locally installed, digest-pinned Microsoft image on Docker Desktop for
+Windows and macOS. Setup is explicit. Never pull an image automatically or
+fall back to an unrestricted shell. This reviewed package is independent
+of the experimental MXC path and cannot be replaced by a registry update
+or an imported folder. Export contains only the skill, its two scripts,
+sample fixture and host contract. Other hosts supply their own runtime,
+isolation and authorization.
+
 #### Optional local self-training
 
 Self-training is an optional local feature, disabled by default. The product copy

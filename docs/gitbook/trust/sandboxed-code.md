@@ -5,6 +5,8 @@ description: "How OpenAdminOS treats experimental MXC-backed arbitrary-code exec
 
 # Sandboxed code
 
+The built-in [Device health PowerShell skill](../agents/powershell-skill.md) uses a separate isolation check. It requires Docker Desktop on Windows and macOS, or bubblewrap and PowerShell on Linux. Only the two bundled, verified scripts can run. They receive JSON containing the sync times or compliance states needed for the check. OpenAdminOS keeps credentials, device IDs and names outside the scripts.
+
 OpenAdminOS currently runs normal agents as reviewed YAML Agent Templates. Those agents do not require Microsoft eXecution Containers (MXC); they keep using the manifest interpreter, Microsoft Graph preflight, and write-confirmation gates.
 
 MXC is reserved for future arbitrary-code agents. That path fails closed when MXC is disabled, unavailable, or failing its probe. OpenAdminOS does not fall back to running untrusted code in the Electron process.
