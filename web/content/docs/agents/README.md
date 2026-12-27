@@ -19,6 +19,8 @@ The agent catalog is the fastest way to inspect what an agent can do before inst
 
 Start with the agent catalog for the current list.
 
+Try the [Device health PowerShell skill](powershell-skill.md) with a local model and six sample devices. You can then check Intune devices or export the skill for another host.
+
 ## Schedule usage preview
 
 In an agent's Schedule section, choose an interval to preview expected runs per

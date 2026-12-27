@@ -25,7 +25,7 @@ import { formatAgentDisplayName } from "../shared/agent-display";
 import { registerOverlay } from "../shared/overlay-stack";
 import { openNovaPanel, openNovaShortcut } from "../shared/nova-panel";
 import { Kbd } from "./ui";
-import type { IntuneChatConversation, WorkspaceSummary } from "../shared/openAdminOS";
+import { isPortableSkill, type IntuneChatConversation, type WorkspaceSummary } from "../shared/openAdminOS";
 import {
   THEMES,
   setAppearance as applyAppearance,
@@ -100,7 +100,8 @@ export function CommandPalette({
       ...state.installedAgents.map((agent) => ({
         id: `run-agent-${agent.id}`,
         label: agent.mode === "write" ? `Prepare changes with ${formatAgentDisplayName(agent)}` : `Run ${formatAgentDisplayName(agent)}`,
-        hint: agent.mode === "write" ? "Review required before changes" : "Run in the active organization with the current provider",
+        hint: isPortableSkill(agent.slug) ? "Review your question and choose an on-device model"
+          : agent.mode === "write" ? "Review required before changes" : "Run in the active organization with the current provider",
         group: "Actions" as const,
         icon: <IconPlay size={13} className="text-[var(--color-accent)]" />,
         action: go(`/agents/${encodeURIComponent(agent.slug)}/confirm`),

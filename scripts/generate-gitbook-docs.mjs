@@ -698,6 +698,7 @@ function summaryPage(agents) {
 ## Agents
 
 - [Agent docs overview](agents/README.md)
+- [Device health PowerShell skill](agents/powershell-skill.md)
 - [Build your own Agent](agents/build-your-own-agent.md)
 - [Share with community](agents/share-with-community.md)
 - [Agent catalog](generated/agent-catalog.md)

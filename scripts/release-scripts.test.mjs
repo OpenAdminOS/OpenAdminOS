@@ -246,7 +246,7 @@ test("nightly-app-changes lists app paths and skips commits a release already co
   }
 });
 
-test("nightly-app-changes ignores contributor tooling, npm scripts, and linguist attributes", async () => {
+test("nightly-app-changes includes packaged skills and ignores contributor tooling and linguist attributes", async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -294,6 +294,15 @@ test("nightly-app-changes ignores contributor tooling, npm scripts, and linguist
     const eol = commit(".gitattributes", "agents/index.json text eol=crlf\nweb/content/** linguist-generated=true\n");
     assert.equal(changes(eol), ".gitattributes");
     nightly(eol);
+
+    // Each packaged skill file alone must be enough to trigger the next nightly.
+    commit("README.md", "root documentation");
+    for (const file of ["SKILL.md", "references/contract.md", "fixtures/devices.json", "scripts/compliance.ps1", "scripts/stale-sync.ps1"]) {
+      const path = `skills/intune-device-health/${file}`;
+      const skill = commit(path, readFileSync(path, "utf8"));
+      assert.equal(changes(skill), path);
+      nightly(skill);
+    }
 
     const newScript = commit("scripts/build-helper.mjs", "build");
     assert.equal(changes(newScript), "scripts/build-helper.mjs");

@@ -1,4 +1,4 @@
-import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
+import { isPortableSkill, PORTABLE_SKILL_SLUGS, lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
@@ -103,6 +103,8 @@ import {
   withTenantDataOutputFilter,
   wrapConnector,
   findRegistryAgentById,
+  bundledDeviceHealthSkill,
+  portableAgent,
   effectiveAgentManifestIssue,
   listAllRegistryAgentsWithIssues,
   listRegisteredConnectors,
@@ -1930,8 +1932,8 @@ function modelFitProviderEndpoint(providerId: ProviderId, persisted?: Pick<Persi
  */
 // LM Studio and Lemonade are checked on the address they are reached at now,
 // so a change to one outside this device stops the next call too.
-async function verifyOnDeviceModel(providerId: ProviderId, model: string | undefined): Promise<boolean> {
-  if (providerId === "ollama") return model ? ollamaModelIsOnDevice(model) : false;
+async function verifyOnDeviceModel(providerId: ProviderId, model: string | undefined, direct = false): Promise<boolean> {
+  if (providerId === "ollama") return model ? ollamaModelIsOnDevice(model, resolveOllamaEndpoint(), direct) : false;
   if (providerId === "lm-studio") return classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal;
   if (providerId === "lemonade") return classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal;
   return providerId === "apple-foundation";
@@ -2317,12 +2319,12 @@ export class AppStateStore {
       write: (state) => host.write(state as PersistedState),
       serialize: (task) => host.serialize(task),
       listProviders: () => host.listProviders(),
-      verifyOnDeviceModel: (providerId, model) => verifyOnDeviceModel(providerId, model),
+      verifyOnDeviceModel,
       ...(!host.llmFactory ? { verifyLocalOllamaModel: ollamaModelIsOnDevice, readLocalOllamaModelCloud } : {}),
       providerTarget: (providerId) => host.providerTarget(providerId),
       providerCanRun: (provider) => host.providerCanRun(provider),
       validateOfficeApproval: run => host.officeService.validateApproval(run),
-      buildLlm: (providerId, model, binding, redaction) => host.buildLlm(providerId, model, binding, redaction),
+      buildLlm: (providerId, model, binding, redaction, localOnly) => host.buildLlm(providerId, model, binding, redaction, localOnly),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
       readConnectorConfigs: () => host.readConnectorConfigs(),
@@ -2446,7 +2448,9 @@ export class AppStateStore {
       context: async () => {
         const persisted = await this.read();
         const providers = await this.listProviders();
-        return { tenants: persisted.tenants, agents: persisted.installedAgents, runs: persisted.runs, providers,
+        return { tenants: persisted.tenants, providers,
+          agents: persisted.installedAgents.filter(agent => !isPortableSkill(agent.slug)),
+          runs: persisted.runs.filter(run => !isPortableSkill(run.agentSlug)),
           providerConfigKeys: Object.fromEntries(providers.map(provider => [provider.id,
             createHash("sha256").update(JSON.stringify({ config: provider.id === "azure-openai" ? persisted.providerConfigs?.azureOpenAI : undefined,
               endpoint: provider.id === "ollama" ? ollamaEndpointOverride() : provider.id === "lm-studio" ? process.env.OPENADMINOS_LM_STUDIO_URL : provider.id === "lemonade" ? process.env.OPENADMINOS_LEMONADE_URL : undefined })).digest("hex")])) };
@@ -4909,11 +4913,13 @@ export class AppStateStore {
     agents: RegistryAgentSummary[];
     invalid: InvalidAgentManifest[];
   } {
+    const allowed = (agent: RegistryAgentSummary) =>
+      !isPortableSkill(agent.id) && !isPortableSkill(agent.slug) && !isPortableSkill(agent.registryId);
     if (!this.registryCacheEntries) {
       // Before first HTTP fetch: fall back to filesystem scan (dev + cold start).
       const listing = listAllRegistryAgentsWithIssues(this.userAgentsDir);
       return {
-        agents: listing.agents.map((agent) => withAgentCompatibility(agent, this.appVersion)),
+        agents: listing.agents.filter(allowed).map((agent) => withAgentCompatibility(agent, this.appVersion)),
         invalid: listing.invalid,
       };
     }
@@ -4933,7 +4939,7 @@ export class AppStateStore {
     }
     for (const agent of userAgents) bySlug.set(agent.slug, withAgentCompatibility(agent, this.appVersion));
     return {
-      agents: [...bySlug.values()].sort((l, r) => l.name.localeCompare(r.name)),
+      agents: [...bySlug.values()].filter(allowed).sort((l, r) => l.name.localeCompare(r.name)),
       invalid: listing.invalid.filter((entry) => entry.source === "user"),
     };
   }
@@ -4947,6 +4953,7 @@ export class AppStateStore {
   }
 
   async getAgentManifest(slug: string): Promise<AgentManifestPreview | undefined> {
+    if (isPortableSkill(slug)) return undefined;
     // Prefer the on-disk metadata from the registry (it has the correct
     // registryPath) so the preview can label the source location.
     const registryAgent = this.listRegistryAgents().find(
@@ -7205,6 +7212,7 @@ export class AppStateStore {
   ): Promise<AppState> {
     const updatedAt = new Date().toISOString();
     if (schedule !== null) {
+      if (isPortableSkill(slug)) throw new Error("PowerShell skills run manually. Open the skill in Agents to review a question.");
       if (typeof schedule !== "object") {
         throw new Error("updateAgentSchedule: schedule must be an object or null.");
       }
@@ -7936,6 +7944,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (allowedSlug) {
       slugs.delete(allowedSlug);
     }
+    for (const slug of PORTABLE_SKILL_SLUGS) slugs.add(slug);
     return [...slugs].filter(Boolean).sort();
   }
 
@@ -8017,7 +8026,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   private async installAgentNow(agentId: string): Promise<AppState> {
-    const initialCandidate = this.listRegistryAgents().find(
+    // PowerShell tools ship with this app and never come from the remote registry.
+    const skill = isPortableSkill(agentId) ? bundledDeviceHealthSkill() : undefined;
+    const initialCandidate = isPortableSkill(agentId) ? portableAgent(agentId) : this.listRegistryAgents().find(
       (agent) =>
         agent.id === agentId ||
         agent.slug === agentId ||
@@ -8054,7 +8065,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       const countedYear = installedAt.getUTCFullYear();
       const slug = compatibleRegistryAgent.slug;
       const storedYear = persisted.registryInstallCountYears?.[slug];
-      const reportInstall = this.statsApiUrl.length > 0 &&
+      const reportInstall = !skill && this.statsApiUrl.length > 0 &&
         this.privacySettingEnabled("automaticNetworkRequests", persisted.automaticNetworkRequestsEnabled) &&
         this.privacySettingEnabled("registryInstallCounts", persisted.registryInstallCountsEnabled) &&
         !this.isUserAuthoredSlug(slug) &&
@@ -8072,6 +8083,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           : {}),
       });
 
+      if (skill) {
+        installed.services = compatibleRegistryAgent.services;
+        installed.provenance.skillSha256 = skill.digest;
+      }
       const commitState = () =>
         this.write({
           ...persisted,
@@ -8115,6 +8130,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (entry.id !== entry.slug) bySlug.set(entry.id, entry);
     }
     return installed.map((agent) => {
+      if (isPortableSkill(agent.slug)) return agent;
       const candidate = bySlug.get(agent.slug) ?? bySlug.get(agent.id);
       // Whether the installed copy runs depends on the installed manifest.
       // A newer registry entry that needs a newer app only gates its update.
@@ -10530,7 +10546,16 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     model: string | undefined,
     binding?: ProviderEndpointBinding,
     redaction?: RedactionScope,
+    localOnly = false,
   ): Promise<RunLlmApi> {
+    // Direct loopback transport bypasses environment proxies, resolves localhost
+    // to literal loopback addresses and refuses redirects, including tool prompts.
+    const localTransport = localOnly ? {
+      fetchImpl: (async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        return (await fetchLoopback(url, "", init ?? {})).response;
+      }) satisfies typeof fetch,
+    } : {};
     // Chat, agents, Office, voice and drafts all build their model here, so the IT policy file is enforced here.
     this.requireProviderAllowed(providerId);
     const lockedModel = managedLockedModel(this.managedPolicy, providerId);
@@ -10599,8 +10624,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       if (!localOllamaEndpoint) return local ? onDevice : hosted;
       const select = async (options: LlmOptions) => {
         const actual = options.model ?? base.defaultModel;
-        const cloud = actual ? await readLocalOllamaModelCloud(actual, localOllamaEndpoint) : undefined;
-        if (options.images?.length && (cloud === undefined || cloud !== (actual === ollamaCloudModel))) {
+        const cloud = actual ? await readLocalOllamaModelCloud(actual, localOllamaEndpoint, localOnly) : undefined;
+        if ((localOnly && cloud !== false) ||
+            (options.images?.length && (cloud === undefined || cloud !== (actual === ollamaCloudModel)))) {
           throw new Error("OpenAdminOS could not confirm where this Ollama model runs. Review the selected model and try again.");
         }
         if (!actual || cloud !== false) return { llm: hosted, options };
@@ -10610,7 +10636,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
             ...options,
             beforeOllamaSend: async () => {
               await options.beforeOllamaSend?.();
-              if (await readLocalOllamaModelCloud(actual, localOllamaEndpoint) !== false) {
+              if (await readLocalOllamaModelCloud(actual, localOllamaEndpoint, localOnly) !== false) {
                 throw new Error("OpenAdminOS could not confirm that the Ollama model still runs on this device. Review the model and try again.");
               }
             },
@@ -10665,6 +10691,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // each request, so a model replaced under its name gets its own think value.
       const isLocal = classifyOllamaEndpoint(endpoint).isLocal;
       return protect(createOllamaLlm({
+        ...localTransport,
         endpoint,
         ...(defaultModel ? { defaultModel } : {}),
         ...(isLocal ? { imageFetch: directFetch } : {}),
@@ -10679,6 +10706,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       requireBound(endpoint.replace(/\/$/, ""));
       const isLocal = classifyLmStudioEndpoint(endpoint).isLocal;
       return protect(createLmStudioLlm({
+        ...localTransport,
         endpoint,
         ...(defaultModel ? { defaultModel } : {}),
         ...(isLocal ? { imageFetch: directFetch } : {}),
@@ -10692,6 +10720,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         requireBound(endpoint.replace(/\/$/, ""));
       }
       return protect(createLemonadeLlm({
+        ...localTransport,
         endpoint,
         ...(defaultModel ? { defaultModel } : {}),
         ...(local ? {
