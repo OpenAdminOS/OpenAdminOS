@@ -367,7 +367,8 @@ for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] 
     assert.deepEqual(waiting, [DESKTOP_WAITING]);
     assert.match(request.screenshot ?? "", /^data:image\/png;base64,/);
     assert.deepEqual(request.screenshotFocus, { x: 0.5, y: 0.5 });
-    assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company", outline: 2 });
+    const capture = await until(() => f.sent.find(call => call.name === "desktop_capture"));
+    assert.deepEqual(capture.args, { windowId: "company", outline: 2 });
     assert.ok(!f.sent.some(call => call.name === "desktop_invoke"));
     const failure = {
       confirm: undefined, cancel: "confirmation-cancelled", timeout: "confirmation-expired",
@@ -514,6 +515,8 @@ test("window close requires a typed review and revalidates the target", async t 
 
 test("window bounds and restore dispatch only after review and record the operation", async t => {
   const f = await fixture(t);
+  // The helper replies on stdout and records calls over a separate IPC channel.
+  const windowCalls = () => f.sent.filter(call => call.name === "desktop_window");
   const bounds = { windowId: "company", action: "set-bounds", x: -120, y: 0, width: 900, height: 600 };
   const change = f.session.call("desktop_window", bounds);
   const approval = await until(() => f.interaction.approvals.list()[0]);
@@ -521,10 +524,10 @@ test("window bounds and restore dispatch only after review and record the operat
   const action = await until(() => f.interaction.actions.list()[0]);
   assert.match(action.name ?? "", /\(-120, 0\), 900 × 600/);
   assert.equal(action.requiresTypedPhrase, false);
-  assert.ok(!f.sent.some(call => call.name === "desktop_window"));
+  assert.equal(windowCalls().length, 0);
   f.interaction.decideAction(action.id, true);
   assert.deepEqual(await change, { ok: true });
-  assert.deepEqual(f.sent.find(call => call.name === "desktop_window")?.args, bounds);
+  assert.deepEqual((await until(() => windowCalls()[0])).args, bounds);
   assert.ok(f.audit.some(event => event.details?.tool === "desktop_window" && event.details?.outcome === "confirmed" &&
     (event.details?.windowOperation as { action?: string } | undefined)?.action === "set-bounds"));
 
@@ -532,9 +535,10 @@ test("window bounds and restore dispatch only after review and record the operat
   f.clock.advance();
   const restore = f.session.call("desktop_window", { windowId: "company", action: "restore" });
   const restoreAction = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(windowCalls().length, 1);
   f.interaction.decideAction(restoreAction.id, true);
   assert.deepEqual(await restore, { ok: true });
-  assert.equal(f.sent.filter(call => call.name === "desktop_window").at(-1)?.args?.action, "restore");
+  assert.deepEqual((await until(() => windowCalls()[1])).args, { windowId: "company", action: "restore" });
 });
 
 test("displays are available in read-only mode and session disconnect stops control", async t => {
@@ -662,7 +666,8 @@ for (const decision of ["send", "skip", "expiry"] as const) {
     const consent = await until(() => f.interaction.captures.list()[0]);
     assert.deepEqual(consent.provider, hostedProvider);
     assert.deepEqual(images, []);
-    assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company" });
+    const capture = await until(() => f.sent.find(call => call.name === "desktop_capture"));
+    assert.deepEqual(capture.args, { windowId: "company" });
     assert.throws(() => f.interaction.captures.decide(approval.id, true), /capture request expired/);
     await f.message({ event: { type: "real-input", device: "mouse" } });
     assert.equal(f.stopped(), undefined);
