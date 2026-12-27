@@ -20,6 +20,14 @@ function fixtures(context) {
   const inputs = {};
   const args = targets.flatMap((rid) => {
     inputs[rid] = Buffer.from(`synthetic executable for ${rid}\0\xff`, "latin1");
+    if (rid.startsWith("win-")) {
+      const header = Buffer.alloc(128);
+      header.write("MZ");
+      header.writeUInt32LE(80, 60);
+      header.write("PE", 80);
+      header.writeUInt16LE(rid === "win-arm64" ? 0xaa64 : 0x8664, 84);
+      inputs[rid] = Buffer.concat([header, inputs[rid]]);
+    }
     const path = join(temp, rid);
     writeFileSync(path, inputs[rid]);
     return [`--${rid}`, path];
@@ -127,7 +135,12 @@ test("--dry-run builds deterministic archives and references their exact hashes"
     assert.deepEqual(Object.keys(bundle).sort(), ["LICENSE", `bin/${binary}`, "manifest.json"].sort());
     assert.deepEqual(portable[binary].content, inputs[rid]);
     assert.deepEqual(bundle[`bin/${binary}`].content, inputs[rid]);
-    assert.equal(JSON.parse(bundle["manifest.json"].content).version, version);
+    const manifest = JSON.parse(bundle["manifest.json"].content);
+    assert.equal(manifest.version, version);
+    for (const name of ["desktop_element_at_point", "desktop_get_selection"]) {
+      assert.equal(manifest.tools.some((tool) => tool.name === name), mac);
+    }
+    assert.ok(!manifest.tools.some((tool) => tool.name === "oaos/pick"));
 
     if (mac) {
       assert.equal(portable[binary].mode, 0o755);
@@ -170,6 +183,11 @@ test("--dry-run rejects invalid versions and missing or empty binaries", (contex
   const badSigning = run(...args, "--version", version, "--macos-universal-signing", "true");
   assert.notEqual(badSigning.status, 0);
   assert.match(badSigning.stderr, /--macos-universal-signing must be verified, unsigned or unverified/);
+
+  writeFileSync(join(temp, "win-arm64"), readFileSync(join(temp, "win-x64")));
+  const wrongArchitecture = run(...args, "--version", version);
+  assert.notEqual(wrongArchitecture.status, 0);
+  assert.match(wrongArchitecture.stderr, /expected a win-arm64 PE executable/);
 
   rmSync(join(temp, "win-arm64"));
   const missing = run(...args, "--version", version);

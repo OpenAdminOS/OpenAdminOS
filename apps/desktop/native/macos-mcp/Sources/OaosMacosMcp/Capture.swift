@@ -23,10 +23,18 @@ enum Capture {
         return CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 
+    static func requestedRect(_ value: Any?) -> CGRect? {
+        guard let rect = value as? JSON, rect.count == 4,
+              let x = finiteNumber(rect["x"]), let y = finiteNumber(rect["y"]),
+              let width = finiteNumber(rect["width"]), width > 0,
+              let height = finiteNumber(rect["height"]), height > 0 else { return nil }
+        return validRect(CGRect(x: x, y: y, width: width, height: height))
+    }
+
     static func region(_ args: JSON) throws -> CGRect? {
         let keys = ["x", "y", "width", "height"]
         if keys.allSatisfy({ args[$0] == nil }) { return nil }
-        guard let x = integer(args["x"]), let y = integer(args["y"]),
+        guard args["rect"] == nil, let x = integer(args["x"]), let y = integer(args["y"]),
               let width = integer(args["width"]), let height = integer(args["height"]),
               (0...100_000).contains(x), (0...100_000).contains(y),
               (1...100_000).contains(width), (1...100_000).contains(height) else { throw Refusal.invalid }
@@ -34,7 +42,7 @@ enum Capture {
     }
 
     @MainActor
-    static func read(_ target: DesktopWindow, element: CGRect?, region: CGRect? = nil,
+    static func read(_ target: DesktopWindow, element: CGRect?, region: CGRect? = nil, desktopRect: CGRect? = nil,
                      revalidate: () throws -> Void) async throws -> JSON {
         let window = target.bounds
         let absolute = region?.offsetBy(dx: window.minX, dy: window.minY)
@@ -53,6 +61,14 @@ enum Capture {
             guard right > left, bottom > top else { throw Refusal.invalid }
             crop = CGRect(x: left, y: top, width: right - left, height: bottom - top)
             guard let cropped = captured.cropping(to: crop) else { throw Refusal.capture }
+            pixels = cropped
+        } else if let desktopRect {
+            // Nova supplies an absolute Quartz rectangle, which may straddle a window edge.
+            guard let area = outline(desktopRect, in: window, width: captured.width, height: captured.height) else {
+                throw Refusal("capture-outside-window", "Choose a capture rectangle that overlaps the selected window.")
+            }
+            guard let cropped = captured.cropping(to: area) else { throw Refusal.capture }
+            crop = area
             pixels = cropped
         } else {
             crop = CGRect(x: 0, y: 0, width: captured.width, height: captured.height)

@@ -56,16 +56,18 @@ test("screen references go only to the tool-free prompt and never into docs sear
   });
 });
 
-function handlerFixture(local = false) {
+function handlerFixture(local = false, paired = false) {
   const sender = Object.assign(new EventEmitter(), { id: 8, isDestroyed: () => false }) as Electron.WebContents;
   const owner = { webContents: sender, isDestroyed: () => false } as Electron.BrowserWindow;
-  const provider = { id: local ? "ollama" : "openai", name: local ? "Ollama" : "OpenAI", isLocal: local, status: "connected" };
+  const provider = paired ? { id: "machines", name: "Your machines", isLocal: true, status: "connected", remoteMachines: ["Studio PC"] }
+    : { id: local ? "ollama" : "openai", name: local ? "Ollama" : "OpenAI", isLocal: local, status: "connected" };
   const events: string[] = [];
   let organization: string | undefined;
   let time = 0;
   let failAudit = false;
   let failProvider = false;
   let prompt = "";
+  let auditDetails: ReturnType<typeof screenAudit> | undefined;
   const store = {
     getAppState: async () => ({ activeOrganizationId: organization, activeProviderId: provider.id, providers: [provider] }),
     novaProfile: async () => ({ effective: { voiceMode: "openai", capabilities: { screenQuestions: true } } }),
@@ -77,7 +79,8 @@ function handlerFixture(local = false) {
       if (failProvider) throw Error("fixture provider failure");
       return { text: "Example answer" };
     } }),
-    recordNovaScreenShare: () => {
+    recordNovaScreenShare: (_consent: boolean, details: ReturnType<typeof screenAudit>) => {
+      auditDetails = details;
       events.push("audit");
       if (failAudit) throw Error("fixture audit failure");
     },
@@ -96,6 +99,7 @@ function handlerFixture(local = false) {
     auditFails: (value: boolean) => { failAudit = value; },
     providerFails: (value: boolean) => { failProvider = value; },
     getPrompt: () => prompt,
+    getAuditDetails: () => auditDetails,
     async capture() {
       const result = await handler(sender, { action: "capture" });
       assert.equal(result.status, "preview");
@@ -106,6 +110,31 @@ function handlerFixture(local = false) {
     },
   };
 }
+
+test("a host-provided element preview uses the same consent and untrusted text checks", async () => {
+  const f = handlerFixture();
+  const text = "Open the tenant settings";
+  let policyChanged = false;
+  const preview = await f.handler(f.sender, { action: "capture" }, async () => ({
+    status: "captured", text, thumbnail: "",
+    region: { width: 90, height: 30 }, engine: "macos-accessibility",
+    element: { appName: "Notes", contextSource: "selection" },
+  }), async () => { if (policyChanged) throw new Error("The blocked apps policy changed."); });
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.text, text);
+  assert.deepEqual(preview.element, { appName: "Notes", contextSource: "selection" });
+  await assert.rejects(f.send(preview.id, false, text), /Confirm screen sharing/);
+  policyChanged = true;
+  await assert.rejects(f.send(preview.id, true, text), /blocked apps policy changed/);
+  assert.deepEqual(f.events, []);
+  policyChanged = false;
+  assert.equal((await f.send(preview.id, true, text)).status, "answered");
+  assert.deepEqual(f.getAuditDetails(), {
+    destination: "openai", width: 90, height: 30, engine: "macos-accessibility",
+    textLength: Buffer.byteLength(text), contextSource: "selection",
+  });
+  assert.equal(JSON.parse(f.getPrompt()).untrustedScreenText, text);
+});
 
 test("screen handler rejects untrusted senders, wrong IDs, expired previews and changed scope", async () => {
   const f = handlerFixture();
@@ -118,6 +147,18 @@ test("screen handler rejects untrusted senders, wrong IDs, expired previews and 
   await assert.rejects(f.send(preview.id), /expired/);
   await assert.rejects(f.send(preview.id), /unavailable/);
   assert.deepEqual(f.events, []);
+});
+
+test("discarding a hidden or closed owner's preview allows another capture immediately", async () => {
+  const f = handlerFixture(true);
+  const first = await f.capture();
+  f.handler.discardOwner(f.sender.id + 1);
+  await assert.rejects(f.capture(), /Discard or finish/);
+  f.handler.discardOwner(f.sender.id);
+  const next = await f.capture();
+  assert.notEqual(next.id, first.id);
+  await assert.rejects(f.send(first.id), /unavailable/);
+  assert.equal((await f.send(next.id)).status, "answered");
 });
 
 test("screen handler checks consent, exact byte limits and audit before completion, keeping failed previews", async () => {
@@ -150,6 +191,14 @@ test("local reasoning requires no screen consent under hosted voice and distingu
   assert.equal(screenDestination({ ...local, isLocal: false }, "local").audit, "ollama-endpoint");
   assert.equal(screenDestination(local, "model:cloud").audit, "ollama-cloud");
   assert.equal(screenDestination({ ...local, isLocal: false }, "model:cloud").audit, "ollama-cloud");
+});
+
+test("screen previews name the paired machine and record the paired destination", async () => {
+  const f = handlerFixture(true, true);
+  const preview = await f.capture();
+  assert.equal(preview.destination, "Screen text leaves this device for Studio PC over an encrypted link");
+  assert.equal((await f.send(preview.id)).status, "answered");
+  assert.equal(f.getAuditDetails()?.destination, "machines");
 });
 
 test("region is clamped in display-local coordinates and cropped using the selected display's pixel scale", () => {
@@ -199,6 +248,18 @@ function spawnFixture(output: string | Buffer, exit: number | undefined = 0, byt
   }) as unknown as typeof import("node:child_process").spawn;
   return { bytes, result, spawnProcess };
 }
+
+test("normalizes small Vision rounding errors at the crop edges", async () => {
+  const edge = { ...nativeLine, x: -2.1e-10, y: -6.8e-11, width: 0.18, height: 0.06 };
+  const mac = spawnFixture(JSON.stringify([edge]));
+  assert.deepEqual((await recognizeScreen(mac.bytes, "", {
+    platform: "darwin", spawnProcess: mac.spawnProcess,
+  })).lines, [{ ...edge, x: 0, y: 0 }]);
+  const invalid = spawnFixture(JSON.stringify([{ ...edge, x: -0.02 }]));
+  await assert.rejects(recognizeScreen(invalid.bytes, "", {
+    platform: "darwin", spawnProcess: invalid.spawnProcess,
+  }), /Apple Vision could not read/);
+});
 
 test("OCR pipes images to each engine and validates native output", async () => {
   const mac = spawnFixture(JSON.stringify([nativeLine]));

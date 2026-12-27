@@ -12,6 +12,7 @@ export interface DesktopHello {
   nonce: string;
   blockedApps: string[];
   parentPid: number;
+  allowBrowserPicks?: true;
 }
 
 export type DesktopEvent =
@@ -29,6 +30,24 @@ export interface DesktopRpcError {
 export type DesktopParentNotification =
   | { jsonrpc: "2.0"; method: "notifications/initialized" | "notifications/oaos/overlay-clear" | "notifications/oaos/stop" }
   | { jsonrpc: "2.0"; method: "notifications/oaos/overlay"; params: { windowId: string } };
+
+export const MACOS_INSPECTION_TOOLS = ["desktop_element_at_point", "desktop_get_selection"] as const;
+
+export interface DesktopRect { x: number; y: number; width: number; height: number }
+export interface DesktopPickedElement {
+  windowId: string;
+  bounds: DesktopBounds;
+  windowBounds: DesktopBounds;
+  clickPoint: { x: number; y: number };
+  appName: string;
+  appIconPng?: string;
+  parents: { role: string; name: string }[];
+  role: string;
+  secure?: boolean;
+  name?: string;
+  title?: string;
+  value?: string;
+}
 
 export interface DesktopBounds { left: number; top: number; right: number; bottom: number }
 export interface DesktopDisplays {
@@ -64,6 +83,8 @@ export interface DesktopElement {
   states: { enabled: boolean; focused: boolean; selected?: boolean; expanded?: boolean; toggled?: boolean; default?: boolean; scrollHorizontal?: boolean; scrollVertical?: boolean };
   bounds: DesktopBounds;
   secure: boolean;
+  nameClipped?: boolean;
+  valueClipped?: boolean;
   itemPath?: string;
   explorerNavigation?: boolean;
   fileName?: string;
@@ -119,7 +140,7 @@ export interface DesktopToolArgs {
   desktop_wait: WindowArgs & { text?: string; role?: string; condition?: "present" | "absent"; timeoutMs?: number };
   desktop_read: WindowArgs & { parentElementId?: number; source?: "accessibility" | "article" | "ocr" };
   desktop_read_table: ElementArgs;
-  desktop_capture: WindowArgs & { outline?: number; x?: number; y?: number; width?: number; height?: number };
+  desktop_capture: WindowArgs & { outline?: number; rect?: DesktopRect; x?: number; y?: number; width?: number; height?: number };
   desktop_list_processes: Record<string, never>;
   desktop_batch: WindowArgs & { reads: DesktopBatchRead[] };
   desktop_file_dialog: WindowArgs;

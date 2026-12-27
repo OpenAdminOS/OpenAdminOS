@@ -22,7 +22,7 @@ final class Desktop: WireDesktop {
 
     init(hello: Hello, emit: @escaping (String, String?) -> Void) {
         let ancestors = hello.standalone ? Self.standaloneAncestors() : (pids: Set<pid_t>(), bundles: [String]())
-        let policy = AppPolicy(hello.blockedApps + ancestors.bundles)
+        let policy = AppPolicy(hello.blockedApps + ancestors.bundles, allowBrowserPicks: hello.allowBrowserPicks)
         let windows = Windows(policy: policy, parentPid: hello.parentPid)
         self.windows = windows
         liveCheck = hello.liveCheck
@@ -79,6 +79,12 @@ final class Desktop: WireDesktop {
 
     func reviewPending(_ pending: Bool) { session.setReview(pending) }
 
+    func pick(timeoutMs: Int) async throws -> JSON {
+        try await Picker().run(inspecting: ElementInspector(windows: windows), timeoutMs: timeoutMs) {
+            try self.session.requireInput()
+        }
+    }
+
     func overlay(_ key: String?) throws {
         if let key {
             try session.setOverlay(windows.require(key, allowManagedMinimized: true))
@@ -95,6 +101,13 @@ final class Desktop: WireDesktop {
         case "desktop_list_processes": return ["processes": windows.listProcesses()]
         case "desktop_list_displays": return try WindowManagement.displays()
         case "desktop_list_apps": return ["apps": applications.list()]
+        case "desktop_element_at_point":
+            guard let x = finiteNumber(args["x"]), let y = finiteNumber(args["y"]) else { throw Refusal.invalid }
+            let inspector = ElementInspector(windows: windows)
+            guard let hit = try inspector.hit(at: CGPoint(x: x, y: y)) else { return [:] }
+            return inspector.payload(hit)
+        case "desktop_get_selection":
+            return try ElementInspector(windows: windows).selection(windowId: args["windowId"] as? String)
         case "desktop_launch":
             guard let id = args["appId"] as? String else { throw Refusal.invalid }
             try session.requireInput()
@@ -124,7 +137,7 @@ final class Desktop: WireDesktop {
         let liveCheckClose = name == "desktop_key" && args["key"] as? String == Catalog.liveCheckClose
         let target: DesktopWindow
         do {
-            target = try windows.require(key, allowManagedMinimized: restoring)
+            target = try windows.require(key, readOnly: name == "desktop_capture", allowManagedMinimized: restoring)
         } catch is Refusal where liveCheckClose {
             throw Refusal.invalid
         }
@@ -169,7 +182,10 @@ final class Desktop: WireDesktop {
                 guard AXIsProcessTrusted() else { throw Refusal.accessibility }
                 outline = try selected(target, id: id, forInput: false).bounds
             }
-            return try await Capture.read(target, element: outline, region: Capture.region(args)) { try self.checkCapture(target) }
+            return try await Capture.read(target, element: outline, region: Capture.region(args),
+                                          desktopRect: Capture.requestedRect(args["rect"])) {
+                try self.checkCapture(target, readOnly: true)
+            }
         case "desktop_focus":
             try await focus(target)
         case "desktop_window":
@@ -195,9 +211,9 @@ final class Desktop: WireDesktop {
         return ["ok": true]
     }
 
-    private func checkCapture(_ target: DesktopWindow) throws {
+    private func checkCapture(_ target: DesktopWindow, readOnly: Bool = false) throws {
         guard AXIsProcessTrusted() else { throw Refusal.accessibility }
-        try revalidate(target)
+        try revalidate(target, readOnly: readOnly)
         let root = try AX.matchingWindow(AX.app(target.pid), target: target)
         var check = Snapshot(target: target, root: root, foregroundGeneration: nil)
         var id = 0
@@ -225,15 +241,15 @@ final class Desktop: WireDesktop {
         return try WindowReads.text(elements, truncated: truncated, source: source)
     }
 
-    private func revalidate(_ target: DesktopWindow) throws {
-        let live = try windows.require(target.key)
-        guard live.identity == target.identity, live.bounds == target.bounds else { throw Refusal.stale }
+    private func revalidate(_ target: DesktopWindow, readOnly: Bool = false) throws {
+        let live = try windows.require(target.key, readOnly: readOnly)
+        guard live.identity == target.identity, AX.sameGeometry(live.bounds, target.bounds) else { throw Refusal.stale }
     }
 
     private func frontmost(_ target: DesktopWindow, root: AXUIElement, app: AXUIElement) -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
               let focused = AX.element(app, kAXFocusedWindowAttribute) else { return false }
-        return CFEqual(focused, root)
+        return AX.isWindowOrAttachedSheet(focused, of: root, pid: target.pid)
     }
 
     private func focus(_ target: DesktopWindow) async throws {
@@ -298,9 +314,9 @@ final class Desktop: WireDesktop {
         let current = try AX.matchingWindow(app, target: target)
         guard CFEqual(current, root) else { throw Refusal.stale }
         if let parent { try AX.requireWithin(parent, root: root, pid: target.pid) }
-        let rows = try query.select(state.nodes)
+        let (rows, textClipped) = try query.select(state.nodes)
         latest = state
-        var result: JSON = ["windowId": target.key, "elements": rows, "truncated": state.truncated]
+        var result: JSON = ["windowId": target.key, "elements": rows, "truncated": state.truncated || textClipped]
         guard query.incremental else { return result }
 
         let snapshotID = UUID().uuidString.lowercased()
@@ -384,14 +400,14 @@ final class Desktop: WireDesktop {
         try session.requireInput()
         try revalidate(target)
         guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
-              state.target.bounds == target.bounds, state.foregroundGeneration == session.foregroundGeneration,
+              AX.sameGeometry(state.target.bounds, target.bounds), state.foregroundGeneration == session.foregroundGeneration,
               frontmost(target, root: state.root, app: AX.app(target.pid)) else { throw Refusal.stale }
         return state
     }
 
     private func selected(_ target: DesktopWindow, id: Int, forInput: Bool = true) throws -> SnapshotNode {
         guard let state = latest, state.target.id == target.id, state.target.identity == target.identity,
-              state.target.bounds == target.bounds, let selected = state.nodes.first(where: { $0.id == id }),
+              AX.sameGeometry(state.target.bounds, target.bounds), let selected = state.nodes.first(where: { $0.id == id }),
               let bounds = selected.bounds, AX.owned(selected.node, by: target.pid),
               AX.bounds(selected.node) == bounds else { throw Refusal.stale }
         if forInput {
@@ -448,8 +464,9 @@ final class Desktop: WireDesktop {
         var raw: CFArray?
         if AXUIElementCopyActionNames(node.node, &raw) == .success, let actions = raw as? [String] {
             for action in [kAXPressAction, kAXConfirmAction, kAXPickAction] where actions.contains(action) {
-                _ = try requireSnapshot(target)
+                let state = try requireSnapshot(target)
                 _ = try selected(target, id: node.id)
+                try AX.requireWithin(node.node, root: state.root, pid: target.pid, activating: true)
                 if target.isFinder { try requireFinderItem(node) }
                 switch AXUIElementPerformAction(node.node, action as CFString) {
                 case .success: return
@@ -557,12 +574,16 @@ final class Desktop: WireDesktop {
             let currentDefault = AX.element(state.root, kAXDefaultButtonAttribute)
             switch (cachedDefault, currentDefault) {
             case (nil, nil): break
-            case let (cached?, current?) where CFEqual(cached.node, current) && cached.name == AX.name(current): break
+            case let (cached?, current?) where CFEqual(cached.node, current) && cached.name == AX.name(current):
+                try AX.requireWithin(current, root: state.root, pid: target.pid, activating: true)
             default: throw Refusal.stale
             }
         }
         let isActivation = key == "Enter" || key == "Space"
-        if isActivation, node.states["focused"] as? Bool != true { throw Refusal.stale }
+        if isActivation {
+            guard node.states["focused"] as? Bool == true else { throw Refusal.stale }
+            try AX.requireWithin(node.node, root: state.root, pid: target.pid, activating: true)
+        }
         if target.isFinder && isActivation {
             try requireFinderItem(node)
             try requireSingleFinderSelection(node, root: state.root)
