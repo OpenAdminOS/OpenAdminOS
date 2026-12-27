@@ -7,6 +7,8 @@ let listening = false;
 
 function handleKeyDown(event: KeyboardEvent): void {
   if (event.key !== "Escape") return;
+  if (event.target instanceof HTMLElement &&
+      event.target.matches('[role="combobox"][aria-expanded="true"]')) return;
   const top = stack.at(-1);
   if (!top) return;
   event.preventDefault();

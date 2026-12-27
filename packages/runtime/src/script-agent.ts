@@ -1,3 +1,4 @@
+import { HostedRedactionResidueError } from "./redaction.js";
 import { existsSync, realpathSync } from "node:fs";
 import {
   mkdir,
@@ -17,14 +18,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import type {
   AgentRunResult,
   AgentTemplate,
+  AgentModule,
   ReadAgentModule,
+  WriteAgentModule,
+  WritePlan,
   RunContext,
   SandboxBrokerRequest,
   SandboxBrokerResponse,
 } from "@openadminos/agent-sdk";
 import { ContextTooSmallError, contextTooSmallFromError } from "@openadminos/agent-sdk";
 
-import { agentTemplateToRegistrySummary } from "./agent-template.js";
+import { agentTemplateToRegistrySummary, runAgentTemplateApply } from "./agent-template.js";
 import {
   createMxcSandboxRunner,
   type SandboxBrokerEndpoint,
@@ -32,7 +36,7 @@ import {
   type SandboxRunResult,
   type SandboxRunner,
 } from "./sandbox.js";
-import { createSandboxBroker, type ScriptExitRecord } from "./sandbox-broker.js";
+import { createSandboxBroker, validateBrokeredWritePlan, type SandboxBrokerInput, type ScriptExitRecord } from "./sandbox-broker.js";
 
 const SCRIPT_RESULT_FILE = "result.json";
 const BROKER_DIR_ENV = "OPENADMINOS_BROKER_DIR";
@@ -64,7 +68,7 @@ if (isMainThread && target) {
       }
       writeFileSync(target, JSON.stringify(carrier
         ? { message, brokerRequestId: carrier.brokerRequestId, brokerErrorMessage: String(carrier.message) }
-        : { message }));
+        : { message, ...(typeof error?.field === "string" ? { field: error.field } : {}) }));
     } catch {}
   };
   // Node tells monitor listeners, then uncaughtException listeners, through
@@ -108,11 +112,31 @@ export interface ScriptAgentModuleOptions {
   nodePath?: string;
 }
 
+interface BuiltInScriptWritePolicy {
+  validate: NonNullable<SandboxBrokerInput["validateScriptWritePlan"]>;
+  readonlyPaths?: string[];
+  apply?: WriteAgentModule["apply"];
+  precheck?: WriteAgentModule["precheckSettings"];
+  suggest?: WriteAgentModule["suggestSettings"];
+}
+
+export function scriptAgentTemplateToModule(
+  manifest: AgentTemplate,
+  agentDir: string,
+  options?: ScriptAgentModuleOptions,
+): ReadAgentModule;
+export function scriptAgentTemplateToModule(
+  manifest: AgentTemplate,
+  agentDir: string,
+  options: ScriptAgentModuleOptions,
+  writePolicy: BuiltInScriptWritePolicy,
+): AgentModule;
 export function scriptAgentTemplateToModule(
   manifest: AgentTemplate,
   agentDir: string,
   options: ScriptAgentModuleOptions = {},
-): ReadAgentModule {
+  writePolicy?: BuiltInScriptWritePolicy,
+): AgentModule {
   if (manifest.execution?.kind !== "script") {
     throw new Error(
       `Agent "${manifest.descriptor.id}" does not declare script execution.`,
@@ -123,19 +147,25 @@ export function scriptAgentTemplateToModule(
       `Agent "${manifest.descriptor.id}" declares unsupported script sandbox "${manifest.execution.sandbox}".`,
     );
   }
-  if (manifest.descriptor.mode !== "read") {
+  if (manifest.descriptor.mode === "write" && (!writePolicy || !manifest.descriptor.author.verified)) {
     throw new Error(
-      `Script execution currently supports read agents only. Agent "${manifest.descriptor.id}" is ${manifest.descriptor.mode}.`,
+      `Only verified bundled scripts can plan writes. Install the bundled version of "${manifest.descriptor.id}".`,
     );
   }
 
   const summary = agentTemplateToRegistrySummary(manifest);
-  return {
+  const defaultSettings = Object.fromEntries((manifest.definition.settings ?? [])
+    .filter((setting) => setting.default !== undefined)
+    .map((setting) => [setting.id, setting.default]));
+  const withSettings = (ctx: RunContext): RunContext => ({
+    ...ctx,
+    settings: { ...defaultSettings, ...ctx.settings },
+  });
+  const metadata = {
     id: summary.id,
     slug: summary.slug,
     name: summary.name,
     description: summary.description,
-    mode: "read",
     category: summary.category,
     tier: summary.tier,
     requiresEntraTier: summary.requiresEntraTier,
@@ -146,22 +176,63 @@ export function scriptAgentTemplateToModule(
     execution: summary.execution,
     graphOperations: summary.graphOperations,
     connectors: summary.connectors,
-    run: (ctx) => runScriptAgent(manifest, agentDir, ctx, options),
+    services: summary.services,
+    writeLimits: summary.writeLimits,
+  };
+  if (manifest.descriptor.mode === "write" && writePolicy) {
+    const module: WriteAgentModule = {
+      ...metadata,
+      mode: "write",
+      precheckSettings: writePolicy.precheck
+        ? (graph, settings) => writePolicy.precheck!(graph, { ...defaultSettings, ...settings }) : undefined,
+      suggestSettings: writePolicy.suggest
+        ? (graph, settings, related) => writePolicy.suggest!(graph, { ...defaultSettings, ...settings }, related) : undefined,
+      plan: (ctx) => runScriptAgent(manifest, agentDir, withSettings(ctx), options, writePolicy),
+      apply: async (ctx, plan) => {
+        validateBrokeredWritePlan(plan, { ...summary, mode: "write" });
+        const runCtx = withSettings(ctx);
+        await writePolicy.validate(plan, runCtx);
+        return writePolicy.apply ? writePolicy.apply(runCtx, plan) : runAgentTemplateApply(manifest, runCtx, plan);
+      },
+    };
+    return module;
+  }
+  return {
+    ...metadata,
+    mode: "read",
+    run: (ctx) => runScriptAgent(manifest, agentDir, withSettings(ctx), options),
   };
 }
 
+function runScriptAgent(
+  manifest: AgentTemplate,
+  agentDir: string,
+  ctx: RunContext,
+  options: ScriptAgentModuleOptions,
+): Promise<AgentRunResult>;
+function runScriptAgent(
+  manifest: AgentTemplate,
+  agentDir: string,
+  ctx: RunContext,
+  options: ScriptAgentModuleOptions,
+  writePolicy: BuiltInScriptWritePolicy,
+): Promise<WritePlan>;
 async function runScriptAgent(
   manifest: AgentTemplate,
   agentDir: string,
   ctx: RunContext,
   options: ScriptAgentModuleOptions,
-): Promise<AgentRunResult> {
+  writePolicy?: BuiltInScriptWritePolicy,
+): Promise<AgentRunResult | WritePlan> {
   const execution = manifest.execution;
   if (execution?.kind !== "script") {
     throw new Error(`Agent "${manifest.descriptor.id}" is not a script agent.`);
   }
 
   const entrypoint = resolveEntrypoint(agentDir, execution.entrypoint);
+  if (writePolicy && entrypoint !== path.join(agentDir, "agent.mjs")) {
+    throw new Error("The verified bundled script entrypoint is unavailable. Reinstall OpenAdminOS.");
+  }
   if (!existsSync(entrypoint)) {
     throw new Error(
       `Script agent "${manifest.descriptor.id}" is missing entrypoint ${execution.entrypoint}.`,
@@ -192,11 +263,12 @@ async function runScriptAgent(
       connectors: policy.connectors,
     },
     ctx,
+    ...(writePolicy ? { allowWritePlan: true, validateScriptWritePlan: writePolicy.validate } : {}),
   });
 
   try {
     return await ctx.step(
-      "Run MXC sandboxed script",
+      "Read tenant and build plan",
       "Executes the agent entrypoint through the experimental MXC sandbox and brokers host-owned Graph/LLM calls.",
       async () => {
         const nodePath = options.nodePath ?? process.execPath;
@@ -224,6 +296,7 @@ async function runScriptAgent(
             commandLine,
             readonlyPaths: [
               agentDir,
+              ...(writePolicy?.readonlyPaths ?? []),
               ...guestRuntimeReadonlyPaths(nodePath),
             ],
             readwritePaths: [runRoot],
@@ -235,6 +308,7 @@ async function runScriptAgent(
               ...process.env,
               ELECTRON_RUN_AS_NODE: "1",
               [BROKER_DIR_ENV]: brokerDir,
+              OPENADMINOS_AGENT_SETTINGS: JSON.stringify(ctx.settings),
               [EXIT_RECORD_ENV]: exitRecordPath,
             },
           });
@@ -258,6 +332,9 @@ async function runScriptAgent(
           const ended = await readExitRecord(exitRecordPath);
           const reasoning = ended ? broker.llmFailureFor(ended) : undefined;
           const terminal = ended ? broker.failuresEndedWith(ended) : [];
+          const refusal = terminal.at(-1);
+          if (refusal instanceof HostedRedactionResidueError &&
+              terminal.every(error => error instanceof HostedRedactionResidueError)) throw refusal;
           // A script that ended on a refused model request fails with the
           // typed reason, not its stack trace. A script that caught the
           // refusal and failed later keeps its error. The recorded broker
@@ -273,12 +350,19 @@ async function runScriptAgent(
           // on that denial, the typed error is kept as the cause so the run
           // records the Graph denial.
           const cause = reasoning ?? broker.graphDenialFor(detail);
-          throw new Error(
-            `MXC script agent "${manifest.descriptor.id}" failed: ${truncate(detail, 600)}`,
+          const failure = new Error(
+            writePolicy && ended ? ended.message : `MXC script agent "${manifest.descriptor.id}" failed: ${truncate(detail, 600)}`,
             cause ? { cause } : undefined,
           );
+          throw writePolicy && ended?.field && manifest.definition.settings?.some(setting => setting.id === ended.field)
+            ? Object.assign(failure, { field: ended.field }) : failure;
         }
 
+        if (writePolicy) {
+          const plan = broker.getWritePlan();
+          if (!plan) throw new Error("The script did not submit a valid write plan. Review the run log and retry.");
+          return plan;
+        }
         return await readScriptResult(resultPath, manifest.descriptor.id);
       },
     );
@@ -288,12 +372,13 @@ async function runScriptAgent(
 }
 
 /** The error the script ended with, when its process recorded one. */
-async function readExitRecord(recordPath: string): Promise<ScriptExitRecord | undefined> {
+async function readExitRecord(recordPath: string): Promise<(ScriptExitRecord & { field?: string }) | undefined> {
   try {
-    const record = JSON.parse(await readFile(recordPath, "utf8")) as { message?: unknown; brokerRequestId?: unknown; brokerErrorMessage?: unknown };
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as { message?: unknown; field?: unknown; brokerRequestId?: unknown; brokerErrorMessage?: unknown };
     if (typeof record.message !== "string") return undefined;
     return {
       message: record.message,
+      ...(typeof record.field === "string" ? { field: record.field } : {}),
       ...(typeof record.brokerRequestId === "string" ? { brokerRequestId: record.brokerRequestId } : {}),
       ...(typeof record.brokerRequestId === "string" && typeof record.brokerErrorMessage === "string"
         ? { brokerErrorMessage: record.brokerErrorMessage }
@@ -328,10 +413,11 @@ async function processBrokerRequestFiles(
     .filter((file) => file.endsWith(BROKER_REQUEST_SUFFIX))
     .sort();
 
-  for (const file of requestFiles) {
-    const id = file.slice(0, -BROKER_REQUEST_SUFFIX.length);
-    if (!isSafeBrokerFileId(id)) continue;
-    await processBrokerRequestFile(brokerDir, broker, id, file);
+  for (let offset = 0; offset < requestFiles.length; offset += 4) {
+    await Promise.all(requestFiles.slice(offset, offset + 4).map(async (file) => {
+      const id = file.slice(0, -BROKER_REQUEST_SUFFIX.length);
+      if (isSafeBrokerFileId(id)) await processBrokerRequestFile(brokerDir, broker, id, file);
+    }));
   }
 }
 

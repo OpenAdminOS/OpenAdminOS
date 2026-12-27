@@ -383,6 +383,24 @@ describe("Connections services", () => {
     await waitFor(() => expect(addTenantAccess).toHaveBeenCalledWith("tenant-1", ["defender.incidents", "defender.score"]));
   });
 
+  it("keeps PIM out of general consent and offers it as a separate read", async () => {
+    const user = userEvent.setup();
+    const state = createMockAppState({ tenants: [partialTenant] });
+    const addTenantAccess = vi.fn(async () => state);
+    render(state, { addTenantAccess });
+
+    await user.click(await screen.findByRole("button", { name: "Add Entra access" }));
+    let dialog = screen.getByRole("dialog", { name: "Add Entra access" });
+    expect(within(dialog).getByRole("checkbox", { name: "PIM eligibility reads" })).not.toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: "Add Entra PIM eligibility reads" }));
+    dialog = screen.getByRole("dialog", { name: "Add Entra access" });
+    expect(within(dialog).getByRole("checkbox", { name: "PIM eligibility reads" })).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Continue to Microsoft" }));
+    await waitFor(() => expect(addTenantAccess).toHaveBeenCalledWith("tenant-1", ["entra.pim"]));
+  });
+
   it("adds a single missing part from its row", async () => {
     const user = userEvent.setup();
     const tenant = {
@@ -1072,6 +1090,19 @@ describe("hosted voice with a hosted chat model and references (design round rev
     expect(composer).toContain("Prompts and tenant data leave this device through Codex; location set by your account while this model is selected.");
     expect(composer).toContain("learn.microsoft.com and www.kqlsearch.com");
   });
+});
+
+it("names paired inference in the composer during hosted voice", async () => {
+  const { hostedComposerSentence } = await import("./IntuneChat");
+  const provider = {
+    id: "machines" as const, name: "Your machines", description: "", models: ["routed/model"],
+    status: "connected" as const, isLocal: true, remoteMachines: ["Studio PC"],
+  };
+  const strip = deriveDataBoundary(createMockAppState({ activeProviderId: provider.id, providers: [provider] }), true);
+  const composer = hostedComposerSentence(strip, provider, true);
+  expect(composer).toMatch(/Voice audio.*go to OpenAI/);
+  expect(composer).toContain("Prompts leave this device for Studio PC over an encrypted link.");
+  expect(composer).not.toContain("stays on this device");
 });
 
 describe("Disconnect redesign: a partial outcome is a warning (Muse 1)", () => {

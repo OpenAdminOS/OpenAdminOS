@@ -1,3 +1,4 @@
+import { desktopToolDefinitions } from "../device-control/desktop/tools.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -141,8 +142,24 @@ describe("Model fit: classifying a failure", () => {
       classifyModelFitFailure("Error: llm.complete: This request needs about 20,100 tokens of context (20,000 for the prompt and 100 for the answer), but m accepts 16,384.", { providerId: "ollama", model: LOCAL_MODEL, isLocal: true }),
       { reason: "context-too-small", neededTokens: 20100, limitTokens: 16384, providerId: "ollama", model: LOCAL_MODEL },
     );
-    assert.equal(loopFailureIssue({ failureReason: "malformed" }, ollama, LOCAL_MODEL), undefined);
     assert.equal(loopFailureIssue({ failureReason: "context-too-small" }, claude, "claude-sonnet-5-5"), undefined);
+  });
+
+  it("offers a retry for an on-device investigation fallback only for eligible reasons", () => {
+    for (const reason of ["no-evidence", "malformed", "unfinished"] as const) {
+      const result = { failureReason: reason };
+      assert.deepEqual(loopFailureIssue(result, ollama, LOCAL_MODEL), { reason, providerId: "ollama", model: LOCAL_MODEL });
+      assert.equal(loopFailureIssue(result, claude, "claude-sonnet-5-5"), undefined);
+      assert.equal(loopFailureIssue(result, ollama, "name:cloud"), undefined);
+      assert.equal(loopFailureIssue(result, { ...ollama, remoteModels: [LOCAL_MODEL] }, LOCAL_MODEL), undefined);
+      assert.deepEqual(modelFitChoices({
+        issue: { reason, providerId: "ollama", model: LOCAL_MODEL },
+        providers: [{ ...ollama, models: [LOCAL_MODEL, "another-model", "small:3b"] }],
+      }).local.map((choice) => choice.model), ["another-model", "small:3b"]);
+    }
+    for (const failureReason of ["iteration-cap", "empty-answer", "provider-unavailable"]) {
+      assert.equal(loopFailureIssue({ failureReason }, ollama, LOCAL_MODEL), undefined);
+    }
   });
 
   it("reads the LM Studio adapter's messages and the newer Ollama forms, as the runtime words them", () => {
@@ -999,5 +1016,57 @@ it("does not dispatch a Chat request if a previously local Ollama alias cannot b
     const result = await new IntuneChatService(host).streamIntuneChatMessage({ content: QUESTION }, () => undefined);
     assert.match(result.assistantMessage.error ?? "", /still runs on this device/);
     assert.equal(calls, 0);
+  });
+});
+
+it("offers device writes in no-organization Chat and requires hosted send approval", async () => {
+  await withStore(async store => {
+    store.setChatInvestigationMode("always-agentic", new Date().toISOString());
+    const host = chatHost(store, []);
+    host.read = async () => ({ activeProviderId: "anthropic", installedAgents: [], tenants: [] });
+    host.desktopChatMode = async () => "write";
+    const content = "Delete the selected item in this desktop app.";
+    const tool = "mcp__windows__desktop_invoke";
+    let executions = 0;
+    let completions = 0;
+    host.desktopChatContext = async () => ({
+      mode: "write", tools: desktopToolDefinitions("write"),
+      async call(_tool, _params, _signal, waiting) {
+        executions++;
+        waiting?.("Waiting for the admin to confirm this action in OpenAdminOS.");
+        throw new Error("The admin cancelled this action.");
+      },
+    });
+    host.buildLlm = async () => ({
+      available: true,
+      async complete({ prompt, system }) {
+        assert.match(system ?? "", /This question is about this device/);
+        if (completions++ === 0) return { text: JSON.stringify({ tool, params: { windowId: "fixture-window", elementId: 1 } }), model: claude.defaultModel! };
+        assert.match(prompt, /Waiting for the admin to confirm this action in OpenAdminOS/);
+        assert.match(prompt, /The admin cancelled this action/);
+        return { text: JSON.stringify({ final: true, answer: "The action was cancelled." }), model: claude.defaultModel! };
+      },
+      async *stream() {},
+    });
+    const service = new IntuneChatService(host);
+    assert.deepEqual(await service.previewIntuneChatSend({ content }), { reachesModel: true });
+    await assert.rejects(service.streamIntuneChatMessage({ content }, () => {}), /Hosted provider confirmation is required/);
+    const approved = {
+      content,
+      hostedProviderConsent: {
+        noTenant: true as const, providerId: "anthropic" as const, model: claude.defaultModel,
+        acknowledgedAt: new Date().toISOString(),
+      },
+    };
+    const result = await service.streamIntuneChatMessage(approved, () => {});
+    assert.equal(result.assistantMessage.content, "The action was cancelled.");
+    assert.equal(executions, 1);
+    assert.equal(completions, 2);
+    assert.equal(result.assistantMessage.toolTrace?.[0]?.tool, tool);
+
+    const scheduled = await service.streamIntuneChatMessage(approved, () => {}, { scheduledConsent: () => true });
+    assert.match(scheduled.assistantMessage.content, /cannot perform tenant changes/i);
+    assert.equal(executions, 1);
+    assert.equal(completions, 2);
   });
 });

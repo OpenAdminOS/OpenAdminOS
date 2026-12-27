@@ -5,12 +5,16 @@ import type {
   LlmTokenUsage,
   RunLlmApi,
 } from "@openadminos/agent-sdk";
-import { ContextTooSmallError } from "@openadminos/agent-sdk";
+import { ContextTooSmallError, isOllamaCloudModel } from "@openadminos/agent-sdk";
 import { isRefusedRedirect, modelServerRedirect, redirectRefusedDetail } from "./llm-openai-compatible.js";
 import { keepOllamaSize, keptOllamaRevision, ollamaRequestNumCtx, parseOllamaShow, readOllamaContextWindow, type OllamaShowContext } from "./ollama-context.js";
 import { checkPromptFit, DEFAULT_ANSWER_RESERVE_TOKENS } from "./prompt-fit.js";
 
 export interface OllamaProviderOptions {
+  /** Optional direct transport for all requests to a paired machine. */
+  fetchImpl?: typeof fetch;
+  /** Optional direct transport for image-bearing requests to the on-device server. */
+  imageFetch?: typeof fetch;
   endpoint?: string;
   defaultModel?: string;
   timeoutMs?: number;
@@ -22,6 +26,10 @@ export interface OllamaProviderOptions {
    * this adapter gets its own think value. On unless set to false.
    */
   refreshModelFamily?: boolean;
+}
+
+export function isRemoteOllamaTag(entry: { remote_host?: unknown; remote_model?: unknown }, model: string): boolean {
+  return Boolean(entry.remote_host || entry.remote_model || isOllamaCloudModel(model));
 }
 
 interface OllamaChatChunk {
@@ -78,7 +86,9 @@ export interface OllamaEndpointTrust {
 }
 
 export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi {
+  const fetchImpl: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args));
   // The /api/show reading each model's size check got, per adapter (one run).
+  const imageCapabilities = new Map<string, Promise<boolean>>();
   const checkedShows = new Map<string, OllamaShowContext>();
   const endpoint = resolveOllamaEndpoint(options.endpoint);
   const defaultModel = options.defaultModel;
@@ -94,12 +104,36 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
     available: true,
     defaultModel,
     streamsIncrementally: true,
+    async acceptsImages(model = defaultModel) {
+      if (!model) return false;
+      const name = ollamaLookupName(endpoint, model);
+      let capability = imageCapabilities.get(name);
+      if (!capability) {
+        const url = `${endpoint.replace(/\/$/, "")}/api/show`;
+        capability = fetchImpl(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: name }),
+          signal: AbortSignal.timeout(lookupTimeoutMs),
+          redirect: "error",
+        }).then(async response => {
+          if (!response.ok) throw new Error("Ollama capability check failed");
+          const show = await response.json() as { capabilities?: unknown };
+          return Array.isArray(show?.capabilities) && show.capabilities.includes("vision");
+        }).catch(() => {
+          imageCapabilities.delete(name);
+          return false;
+        });
+        imageCapabilities.set(name, capability);
+      }
+      return capability;
+    },
     // The retry below raises num_ctx for a model without a pinned one, so
     // that model's maximum is its limit; a pinned num_ctx is the limit.
     contextWindow: (model) => {
       const name = model ?? defaultModel;
       return readOllamaContextWindow(endpoint, name, {
-        appRaisesNumCtx: true, timeoutMs: lookupTimeoutMs,
+        appRaisesNumCtx: true, timeoutMs: lookupTimeoutMs, fetchImpl,
         // Kept for this adapter's requests: if their own lookup fails, the
         // pin the size check saw still holds.
         onShow: (show) => { if (name) checkedShows.set(name, show); },
@@ -128,11 +162,11 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
       // model is kept under it, while the request sends the name as given.
       // A newer version read that applied while the list was read decides.
       const settleInstalledModel = async (): Promise<string> => {
-        let installed = await resolveOllamaModel(endpoint, model, opts.signal);
+        let installed = await resolveOllamaModel(endpoint, model, opts.signal, fetchImpl);
         for (let pass = 0; pass < 2; pass += 1) {
           if (opts.signal?.aborted) throw new Error("Ollama request stopped by user.");
           if (options.refreshModelFamily !== false) {
-            await refreshOllamaModelFamily(endpoint, installed, undefined, opts.signal);
+            await refreshOllamaModelFamily(endpoint, installed, undefined, opts.signal, fetchImpl);
             if (opts.signal?.aborted) throw new Error("Ollama request stopped by user.");
           }
           const now = ollamaInstalledModelNow(endpoint, model);
@@ -162,11 +196,14 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
       opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
       const url = `${endpoint.replace(/\/$/, "")}/api/chat`;
 
-      const messages: { role: string; content: string }[] = [];
+      const messages: { role: string; content: string; images?: string[] }[] = [];
       if (opts.system) {
         messages.push({ role: "system", content: opts.system });
       }
-      messages.push({ role: "user", content: opts.prompt });
+      messages.push({
+        role: "user", content: opts.prompt,
+        ...(opts.images?.length ? { images: opts.images.map(image => image.base64) } : {}),
+      });
 
       const body: Record<string, unknown> = {
         model,
@@ -229,17 +266,23 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
           const stopped = abortError();
           if (stopped) throw stopped;
         }
+        if (opts.beforeOllamaSend) {
+          await opts.beforeOllamaSend();
+          const stopped = abortError();
+          if (stopped) throw stopped;
+        }
         sentOnce = true;
         lastSentCtx = numCtx;
         const payload = numCtx === undefined ? body : { ...body, options: { ...optionsPayload, num_ctx: numCtx } };
         let response: Response;
         try {
-          response = await fetch(url, {
+          const sendImage = opts.images?.length ? options.imageFetch : undefined;
+          response = await (sendImage ?? fetchImpl)(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(payload),
             signal: controller.signal,
-            redirect: modelServerRedirect(url),
+            redirect: opts.images?.length ? "error" : modelServerRedirect(url),
           });
         } catch (error) {
           throw abortError() ?? new Error(`Ollama not reachable at ${url}: ${describe(error)}`);
@@ -548,7 +591,7 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
           // plus the answer, up to what the model supports, and retry once.
           const readRetryShow = async (): Promise<OllamaShowContext | undefined> => {
             try {
-              return await readOllamaShowForRetry(endpoint, ollamaLookupName(endpoint, model), opts.signal ?? new AbortController().signal, lookupTimeoutMs);
+              return await readOllamaShowForRetry(endpoint, ollamaLookupName(endpoint, model), opts.signal ?? new AbortController().signal, lookupTimeoutMs, fetchImpl);
             } catch (error) {
               if (opts.signal?.aborted) throw stoppedByUser();
               // An agent run does not raise without the lookup, and Ollama's
@@ -1065,7 +1108,7 @@ function recordFamily(key: string, show: unknown): void {
  * The endpoint's Ollama version from /api/version, which loads no model. Read
  * each time it is needed, so a server upgraded while the app runs is seen.
  */
-async function ollamaServerVersion(endpoint: string, signal?: AbortSignal): Promise<string | undefined> {
+async function ollamaServerVersion(endpoint: string, signal: AbortSignal | undefined, fetchImpl: typeof fetch): Promise<string | undefined> {
   const base = endpoint.trim().replace(/\/$/, "");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1500);
@@ -1073,7 +1116,7 @@ async function ollamaServerVersion(endpoint: string, signal?: AbortSignal): Prom
   signal?.addEventListener("abort", stop, { once: true });
   try {
     const url = `${base}/api/version`;
-    const response = await fetch(url, { signal: controller.signal, redirect: modelServerRedirect(url) });
+    const response = await fetchImpl(url, { signal: controller.signal, redirect: modelServerRedirect(url) });
     if (!response.ok || isRefusedRedirect(response, url)) return undefined;
     const version = ((await response.json()) as { version?: unknown }).version;
     if (typeof version !== "string" || version.length === 0) return undefined;
@@ -1102,13 +1145,13 @@ function versionBelow(version: string, than: string): boolean {
  * such a name, before each send; when it cannot be read, current Ollama's
  * reading applies.
  */
-export async function resolveOllamaModel(endpoint: string, model: string, signal?: AbortSignal): Promise<string> {
+export async function resolveOllamaModel(endpoint: string, model: string, signal?: AbortSignal, fetchImpl = fetch): Promise<string> {
   const name = ollamaModelName(model);
   if (!name.endsWith(":local")) return name;
   const read = ++ollamaVersionReadSeq;
   // A failed read is tried once more: an older version known for the endpoint
   // would otherwise decide, and an upgrade since then reads the name another way.
-  const version = await ollamaServerVersion(endpoint, signal) ?? (signal?.aborted ? undefined : await ollamaServerVersion(endpoint, signal));
+  const version = await ollamaServerVersion(endpoint, signal, fetchImpl) ?? (signal?.aborted ? undefined : await ollamaServerVersion(endpoint, signal, fetchImpl));
   const key = ollamaEndpointKey(endpoint);
   const applied = ollamaServerVersions.get(key);
   // A read that started before the newest applied one is outdated: the newer
@@ -1164,7 +1207,7 @@ export function ollamaLookupName(endpoint: string, model: string): string {
  * same name since the provider check gets its own think value. A failed or
  * slow read changes nothing.
  */
-export async function refreshOllamaModelFamily(endpoint: string, model: string, timeoutMs = 1500, signal?: AbortSignal): Promise<void> {
+export async function refreshOllamaModelFamily(endpoint: string, model: string, timeoutMs = 1500, signal?: AbortSignal, fetchImpl = fetch): Promise<void> {
   const url = `${endpoint.trim().replace(/\/$/, "")}/api/tags`;
   const seq = beginOllamaModelRead();
   const controller = new AbortController();
@@ -1173,7 +1216,7 @@ export async function refreshOllamaModelFamily(endpoint: string, model: string, 
   signal?.addEventListener("abort", stop, { once: true });
   try {
     if (signal?.aborted) return;
-    const response = await fetch(url, { signal: controller.signal, redirect: modelServerRedirect(url) });
+    const response = await fetchImpl(url, { signal: controller.signal, redirect: modelServerRedirect(url) });
     if (!response.ok || isRefusedRedirect(response, url)) return;
     const data = (await response.json()) as { models?: Array<{ name?: unknown; model?: unknown }> };
     if (!Array.isArray(data.models)) return;
@@ -1189,7 +1232,7 @@ export async function refreshOllamaModelFamily(endpoint: string, model: string, 
     // is read with /api/show, which also loads no model and reports the
     // family of the model the alias resolves to.
     const showUrl = `${endpoint.trim().replace(/\/$/, "")}/api/show`;
-    const shown = await fetch(showUrl, {
+    const shown = await fetchImpl(showUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: wanted }),
@@ -1220,7 +1263,7 @@ export async function refreshOllamaModelFamily(endpoint: string, model: string, 
     }
     // /api/show does not know server aliases (Ollama 0.17), which Chat
     // resolves: such a name takes the listed entry of the model it points to.
-    const alias = await resolveOllamaServerAlias(endpoint, model, controller.signal);
+    const alias = await resolveOllamaServerAlias(endpoint, model, controller.signal, fetchImpl);
     if (alias.kind === "failed") return;
     if (alias.kind === "alias") {
       const target = alias.target;
@@ -1254,11 +1297,11 @@ export async function refreshOllamaModelFamily(endpoint: string, model: string, 
  */
 type ServerAliasLookup = { kind: "alias"; target: string } | { kind: "none" } | { kind: "failed" };
 
-async function resolveOllamaServerAlias(endpoint: string, model: string, signal: AbortSignal): Promise<ServerAliasLookup> {
+async function resolveOllamaServerAlias(endpoint: string, model: string, signal: AbortSignal, fetchImpl: typeof fetch): Promise<ServerAliasLookup> {
   const url = `${endpoint.trim().replace(/\/$/, "")}/api/experimental/aliases`;
   let entries: Array<{ alias?: unknown; target?: unknown; prefix_matching?: unknown }>;
   try {
-    const response = await fetch(url, { signal, redirect: modelServerRedirect(url) });
+    const response = await fetchImpl(url, { signal, redirect: modelServerRedirect(url) });
     if (isRefusedRedirect(response, url)) return { kind: "failed" };
     // A version without aliases: the name is not one.
     if (response.status === 404 || response.status === 405) return { kind: "none" };
@@ -1531,7 +1574,8 @@ async function readOllamaShowForRetry(
   endpoint: string,
   model: string,
   signal: AbortSignal,
-  timeoutMs = OLLAMA_SHOW_TIMEOUT_MS,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
 ): Promise<OllamaShowContext | undefined> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const url = `${endpoint.replace(/\/$/, "")}/api/show`;
@@ -1542,7 +1586,7 @@ async function readOllamaShowForRetry(
   };
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model }),

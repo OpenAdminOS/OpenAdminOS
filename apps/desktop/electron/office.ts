@@ -1,3 +1,4 @@
+import { HostedRedactionResidueError } from "@openadminos/runtime";
 import { providerForModel } from "@openadminos/agent-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
@@ -240,8 +241,8 @@ export class OfficeService {
       ? "the saved review predates this trust policy"
       : p.reviewed.provider !== current.provider
         ? "the assigned provider destination or data boundary changed"
-        : `changed workflows: ${p.agentSlugs.filter((slug) => p.reviewed!.agents[slug] !== current.agents[slug]).join(", ") || "assignment policy"}`;
-    return `The provider or assigned workflows changed: ${changed}. Review and save this teammate before running it again.`;
+        : `changed agents: ${p.agentSlugs.filter((slug) => p.reviewed!.agents[slug] !== current.agents[slug]).join(", ") || "assignment policy"}`;
+    return `The provider or assigned agents changed: ${changed}. Review and save this teammate before running it again.`;
   }
   private validateReady(
     p: Pick<OfficePersona, "tenantId" | "providerId" | "agentSlugs" | "model">,
@@ -595,6 +596,7 @@ export class OfficeService {
         agentSlugs = parsed.agentSlugs;
         planningReason = parsed.reason.slice(0, 1000);
       } catch (e) {
+        if (e instanceof HostedRedactionResidueError) throw e;
         planningReason = `Planner unavailable or invalid: ${message(e)} Using the approved ordered work list.`;
       }
     }
@@ -1066,7 +1068,7 @@ export class OfficeService {
       this.validateReady(p, c);
       if (p.trustKey !== this.trustKey(p, c))
         throw new Error(
-          "The assigned provider or workflows changed. Review and save the teammate before asking.",
+          "The assigned provider or agents changed. Review and save the teammate before asking.",
         );
       const runs = c.runs
         .filter(
@@ -1178,7 +1180,7 @@ export class OfficeService {
     this.validateReady(m, c);
     if (m.trustKey !== this.trustKey(this.persona(m.personaId), c))
       throw new Error(
-        "The assigned provider or workflow changed. Stop and review this assignment before preparing a new proposal.",
+        "The assigned provider or agent changed. Stop and review this assignment before preparing a new proposal.",
       );
     if (
       c.runs.some(

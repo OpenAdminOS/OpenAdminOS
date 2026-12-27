@@ -201,6 +201,10 @@ async function checkScopesAreKnown(
  * agent and must include only scopes that satisfy that endpoint.
  */
 const WELL_KNOWN_GRAPH_ENDPOINT_DOCS = new Map<string, EndpointDocLite>([
+  // The Beta assign action is documented but absent from the bundled OpenAPI export.
+  // https://learn.microsoft.com/graph/api/intune-rbac-rolescopetag-assign?view=graph-rest-beta
+  ["POST /deviceManagement/roleScopeTags/{createdScopeTagId}/assign",
+    endpointDoc("/deviceManagement/roleScopeTags/{createdScopeTagId}/assign", "POST", ["DeviceManagementRBAC.ReadWrite.All"])],
   [
     "GET /users",
     endpointDoc("/users", "GET", ["User.Read.All", "Directory.Read.All"]),
@@ -210,6 +214,8 @@ const WELL_KNOWN_GRAPH_ENDPOINT_DOCS = new Map<string, EndpointDocLite>([
     endpointDoc("/users/{id}", "PATCH", ["User.ReadWrite.All", "Directory.ReadWrite.All"]),
   ],
   ["GET /applications", endpointDoc("/applications", "GET", ["Application.Read.All"])],
+  ["GET /servicePrincipals", endpointDoc("/servicePrincipals", "GET", ["Application.Read.All"])],
+  ["GET /groups/{id}", endpointDoc("/groups/{id}", "GET", ["GroupMember.Read.All", "Group.Read.All"])],
   ["GET /auditLogs/signIns", endpointDoc("/auditLogs/signIns", "GET", ["AuditLog.Read.All"])],
   [
     "GET /auditLogs/directoryAudits",
@@ -234,6 +240,18 @@ const WELL_KNOWN_GRAPH_ENDPOINT_DOCS = new Map<string, EndpointDocLite>([
   [
     "GET /security/secureScores",
     endpointDoc("/security/secureScores", "GET", ["SecurityEvents.Read.All"]),
+  ],
+  [
+    "GET /deviceManagement/managedDevices/{id}",
+    endpointDoc("/deviceManagement/managedDevices/{id}", "GET", ["DeviceManagementManagedDevices.Read.All"]),
+  ],
+  [
+    "GET /deviceManagement/roleAssignments/{id}",
+    endpointDoc("/deviceManagement/roleAssignments/{id}", "GET", ["DeviceManagementRBAC.Read.All"]),
+  ],
+  [
+    "GET /deviceManagement/roleScopeTags/{id}/assignments",
+    endpointDoc("/deviceManagement/roleScopeTags/{id}/assignments", "GET", ["DeviceManagementRBAC.Read.All"]),
   ],
   ["GET /devices", endpointDoc("/devices", "GET", ["Device.Read.All"])],
 ]);
@@ -366,7 +384,7 @@ async function checkScopeCoverage(
   agent: AgentManifest,
   endpointDocs: Map<string, EndpointDocLite | undefined>,
 ): Promise<CheckResult[]> {
-  const requiredCandidates: { op: string; scopes: string[] }[] = [];
+  const requiredCandidates: { op: string; scopes: string[]; optionalScopes?: string[] }[] = [];
   for (const op of agent.graphOperations) {
     const key = `${op.method} ${op.path}`;
     const doc = endpointDocs.get(key);
@@ -376,7 +394,7 @@ async function checkScopeCoverage(
       ...(doc.permissions.delegatedWork ?? []),
     ];
     if (scopes.length > 0) {
-      requiredCandidates.push({ op: key, scopes });
+      requiredCandidates.push({ op: key, scopes, ...(op.optionalScopes ? { optionalScopes: op.optionalScopes } : {}) });
     }
   }
 
@@ -393,8 +411,8 @@ async function checkScopeCoverage(
   const declared = new Set(agent.scopes);
   const missing: string[] = [];
 
-  for (const { op, scopes } of requiredCandidates) {
-    const intersects = scopes.some((scope) => declared.has(scope));
+  for (const { op, scopes, optionalScopes } of requiredCandidates) {
+    const intersects = scopes.some((scope) => optionalScopes ? optionalScopes.includes(scope) : declared.has(scope));
     if (!intersects) {
       missing.push(`${op} requires one of [${scopes.join(", ")}], none declared.`);
     }
