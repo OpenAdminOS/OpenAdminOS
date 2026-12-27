@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { DesktopMcpSetupClient, DesktopMcpSetupStatus } from "@openadminos/agent-sdk";
 
 const serverName = "oaos-desktop";
@@ -14,10 +15,13 @@ export function desktopMcpSetupPermissions(
   };
 }
 
-export function desktopMcpInstallUrl(client: DesktopMcpSetupClient, helperPath: string): string {
+export function desktopMcpInstallUrl(client: DesktopMcpSetupClient, helperPath: string, userData: string): string {
   const config = {
     command: helperPath,
-    args: ["--tools", "desktop_list_windows,desktop_snapshot,desktop_find"],
+    args: [
+      "--tools", "desktop_list_windows,desktop_snapshot,desktop_find",
+      "--audit-log", join(userData, "logs", `desktop-mcp-${client}.jsonl`),
+    ],
   };
   if (client === "vscode") {
     const install = { name: serverName, type: "stdio", ...config };

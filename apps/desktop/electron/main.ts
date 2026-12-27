@@ -7611,7 +7611,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     const setup = await store.desktopMcpSetupHelper();
     if ("unavailableReason" in setup) return setup;
     const name = client === "cursor" ? "Cursor" : "Visual Studio Code";
-    const url = desktopMcpInstallUrl(client, setup.helperPath);
+    const url = desktopMcpInstallUrl(client, setup.helperPath, app.getPath("userData"));
     try {
       if (!app.getApplicationNameForProtocol(url)) {
         return { unavailableReason: `${name} isn't registered to open setup links. Install it and try again.` };
