@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import { once } from "node:events";
 
 import type { TenantRecord } from "@openadminos/agent-sdk";
 import type { TokenCacheStorage } from "@openadminos/runtime";
@@ -41,7 +42,8 @@ import {
   type LocalResetMarker,
   type LocalResetRequestSteps,
 } from "./local-reset.js";
-import { AppStateStore } from "./state.js";
+import { stubStoppedOllama } from "../tests/provider-cli-fixtures.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { dataFolderSealed, sealDataFolder, unsealDataFolder } from "./data-folder-seal.js";
 
 // A committed reset seals the data folder for the whole process; each test
@@ -628,12 +630,27 @@ describe("local reset: wipe at launch", () => {
     }
   });
 
-  it("stops when the policy file is not a plain file", async () => {
-    const dir = await tempDir();
+  it("stops when the policy file is not a plain file", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "oaos-"));
+    const path = join(dir, "policy.json");
     try {
-      const fifo = spawnSync("mkfifo", [join(dir, "policy.json")]);
-      if (fifo.status !== 0) return;
-      assert.match(localResetPolicyProblem(dir) ?? "", /is not a plain file/);
+      if (process.platform === "win32") {
+        // Windows named pipes have no directory entry for lstat to inspect.
+        await writeFile(path, "");
+        const stats = Object.getPrototypeOf(lstatSync(path));
+        t.mock.method(stats, "isFile", () => false, { times: 1 });
+        assert.match(localResetPolicyProblem(dir) ?? "", /is not a plain file/);
+        return;
+      }
+      // A Unix socket is a real non-regular file and needs no external utility.
+      const server = createServer();
+      server.listen(path);
+      await once(server, "listening");
+      try {
+        assert.match(localResetPolicyProblem(dir) ?? "", /is not a plain file/);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -949,7 +966,7 @@ describe("local reset: wipe at launch", () => {
     try {
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         let committedFolder: ReturnType<typeof localResetFolderIdentity>;
         const { marker } = await requestLocalReset(LOCAL_RESET_PHRASE, {
@@ -1656,7 +1673,7 @@ describe("local reset: end to end with the store", () => {
       writeFileSync(join(dir, "tokens.bin"), "encrypted");
       mkdirSync(join(dir, "providers", "secrets"), { recursive: true });
       writeFileSync(join(dir, "providers", "secrets", "anthropic.bin"), "encrypted");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(tokenCache), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(tokenCache), userDataPath: dir, statsApiUrl: "" });
       await store.recordAuditLogAtStartup();
       await store.exportAuditLog({ format: "json" });
       assert.ok(existsSync(join(dir, "openadminos.db")));
@@ -1686,7 +1703,7 @@ describe("local reset: end to end with the store", () => {
       assert.equal(report?.status, "completed");
       assert.deepEqual(readdirSync(dir), ["policy.json"]);
 
-      const fresh = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const fresh = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         const state = await fresh.getAppState();
         assert.deepEqual(state.tenants, []);
@@ -1710,7 +1727,7 @@ describe("local reset: end to end with the store", () => {
     try {
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [tenant] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       assert.equal(await store.beginLocalReset(), undefined);
       // A folder swapped in after the marker has no state file yet: the
       // reset must not create one there.
@@ -1735,7 +1752,7 @@ describe("local reset: end to end with the store", () => {
     try {
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [tenant] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         assert.equal(await store.beginLocalReset(), undefined);
         // Before the marker, the app still saves: a refused reset loses nothing.
@@ -1774,7 +1791,7 @@ describe("local reset: end to end with the store", () => {
       });
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [] }), "utf8");
-      const store = new AppStateStore({
+      const store = createTestAppStateStore({
         filePath: statePath,
         tokenStore: recording("default"),
         tokenStoreFor: (partition) => recording(partition),
@@ -1822,7 +1839,7 @@ describe("local reset: end to end with the store", () => {
     try {
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         let disposed = 0;
         (store as unknown as { whatsappWebClientInstance: { dispose(): void } }).whatsappWebClientInstance = { dispose: () => { disposed += 1; } };
@@ -1867,7 +1884,7 @@ describe("local reset: end to end with the store", () => {
       // A running app that has read its state, whose file is then moved
       // away (a restore swapping folders) before the reset's checks.
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [tenant] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         assert.equal((await store.getAppState()).tenants.length, 1);
         rmSync(statePath);
@@ -1879,7 +1896,7 @@ describe("local reset: end to end with the store", () => {
         store.close();
       }
       // A store that never read its state creates none during the checks either.
-      const fresh = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const fresh = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         assert.equal(await fresh.beginLocalReset(), undefined);
         assert.ok(!existsSync(statePath));
@@ -1901,7 +1918,7 @@ describe("local reset: end to end with the store", () => {
         tenants: [tenant],
         runs: [{ id: "run-1", agentSlug: "stale-device-cleanup", tenantId: tenant.id, status: "running", queuedAt: "2026-11-19T09:00:00.000Z", confirmedAt: "2026-11-19T09:01:00.000Z" }],
       }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         assert.match((await store.localResetBlocker()) ?? "", /is applying a confirmed change.*Nothing was removed/);
         // A refused reset does not hold back confirmations.
@@ -1941,7 +1958,7 @@ describe("local reset: runs and connector sends", () => {
         tenants: [tenant],
         runs: [{ id: "run-read", agentSlug: "device-report", tenantId: tenant.id, status: "running", queuedAt: "2026-11-19T09:00:00.000Z" }],
       }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       try {
         assert.match((await store.beginLocalReset()) ?? "", /is still running. Wait for it to finish, or cancel it in Runs/);
       } finally {
@@ -1957,7 +1974,7 @@ describe("local reset: runs and connector sends", () => {
     try {
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], tenants: [tenant], runs: [] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       const lifecycle = (store as unknown as { tenantLifecycle: { isWritable(id: string): boolean } }).tenantLifecycle;
       try {
         assert.equal(await store.beginLocalReset(), undefined);
@@ -1978,7 +1995,7 @@ describe("local reset: runs and connector sends", () => {
     try {
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], tenants: [tenant], runs: [] }), "utf8");
-      const store = new AppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
+      const store = createTestAppStateStore({ filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "" });
       const runService = (store as unknown as { runService: { hasActiveDrive(): boolean } }).runService;
       try {
         const original = runService.hasActiveDrive.bind(runService);
@@ -2021,6 +2038,7 @@ describe("local reset: runs and connector sends", () => {
 describe("local reset: confirmations", () => {
   it("waits while a confirmation is in flight and blocks new ones once the reset starts", async () => {
     const dir = await tempDir();
+    stubStoppedOllama();
     let releaseProviders: () => void = () => undefined;
     let providersRequested: () => void = () => undefined;
     const requested = new Promise<void>((resolve) => { providersRequested = resolve; });
@@ -2044,7 +2062,7 @@ describe("local reset: confirmations", () => {
         },
       }],
     }), "utf8");
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath: statePath, tokenStore: memoryTokenStore(new Map()), userDataPath: dir, statsApiUrl: "",
       providerListFactory: async () => { providersRequested(); await gate; return []; },
     });

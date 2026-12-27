@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
+import { allowSandboxPairing } from "../../../../tests/provider-test-guard.mjs";
 
 import type { RunRecord, SecretAccessor } from "@openadminos/agent-sdk";
 import type { EnterpriseOrganization, EnterpriseReadOnlyAgent, EnterpriseResult } from "@openadminos/enterprise";
@@ -17,6 +18,8 @@ import { readOnlyCatalog } from "./catalog.js";
 import { SANDBOX_IDENTITY_SECRET, SandboxService, type SandboxServiceOptions } from "./service.js";
 import { AuditSeqConflictError, SandboxAuditStore } from "./store.js";
 import { SandboxTransportError, tlsSandboxTransport, type SandboxReply, type SandboxRequest, type SandboxTransport } from "./transport.js";
+
+beforeEach(allowSandboxPairing);
 
 const ORG: EnterpriseOrganization = { id: "org-1", name: "Contoso", tenantId: TEST_SANDBOX_TENANT };
 
@@ -192,17 +195,18 @@ async function nextCode(sandbox: TestSandbox, after: string): Promise<string> {
 
 async function paired(options: Parameters<typeof desktop>[0] = {}): Promise<{ sandbox: TestSandbox; desk: Desktop; close(): Promise<void> }> {
   const sandbox = await startTestSandbox();
-  const desk = await desktop(options);
-  const result = await desk.service.pair({ address: sandbox.address, code: sandbox.code(), organizationId: "org-1" });
-  value(result);
-  return {
-    sandbox,
-    desk,
-    async close() {
-      await desk.close();
-      await sandbox.close();
-    },
+  let desk: Desktop | undefined;
+  const close = async () => {
+    try { await desk?.close(); } finally { await sandbox.close(); }
   };
+  try {
+    desk = await desktop(options);
+    value(await desk.service.pair({ address: sandbox.address, code: sandbox.code(), organizationId: "org-1" }));
+    return { sandbox, desk, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 /** Rewrites page sizes so a small log is read in several batches. */

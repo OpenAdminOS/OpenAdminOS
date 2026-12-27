@@ -63,7 +63,7 @@ export class LocalModelManagement {
   private latestRead = 0;
 
   constructor(private readonly host: ModelManagementHost, private readonly readDisk = readOllamaDisk,
-    private readonly runtime: LocalModelRuntime = "ollama") {}
+    private readonly runtime: LocalModelRuntime = "ollama", private readonly readHardware = readModelHardware) {}
 
   private get lmStudio() { return this.runtime === "lm-studio"; }
   private get runtimeName() { return this.lmStudio ? "LM Studio" : "Ollama"; }
@@ -153,7 +153,7 @@ export class LocalModelManagement {
 
   private async runLmStudio(endpoint: string, ref: string, entry: NonNullable<ReturnType<typeof findCatalogQuant>>,
     action: "download" | "measure", signal: AbortSignal) {
-    const hardware = await readModelHardware();
+    const hardware = await this.readHardware();
     if (entry.quant.format === "mlx" && !hardware.appleSilicon) throw new Error("Choose a GGUF model on this device. MLX requires Apple Silicon.");
     let model = installedLmStudioQuant(entry, await this.lmStudioModels(endpoint, signal));
     if (action === "download") {
@@ -197,7 +197,7 @@ export class LocalModelManagement {
   async get(refreshHardware: boolean) {
     const endpoint = await this.endpoint();
     if (!endpoint) return undefined;
-    const probed = await readModelHardware(refreshHardware);
+    const probed = await this.readHardware(refreshHardware);
     const hardware = this.lmStudio ? { ...probed, freeDiskBytes: await this.readDisk() } : probed;
     this.update({ hardware });
     const signal = new AbortController().signal;

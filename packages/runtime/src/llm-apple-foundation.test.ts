@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerProviderFixtureDirectory } from "../../../tests/provider-test-guard.mjs";
 
 import {
   APPLE_FOUNDATION_MODEL_ID,
@@ -96,6 +97,7 @@ describe("createAppleFoundationLlm", () => {
 it("keeps the Apple Foundation helper request text-only", { skip: process.platform === "win32" }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "oaos-apple-text-"));
   try {
+    registerProviderFixtureDirectory(dir);
     const helperPath = join(dir, "helper");
     await writeFile(helperPath, `#!/usr/bin/env node
 const body = require("node:fs").readFileSync(0, "utf8");

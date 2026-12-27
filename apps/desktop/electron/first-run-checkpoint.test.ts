@@ -6,7 +6,8 @@ import { test } from "node:test";
 
 import { organizationIdForTenant } from "@openadminos/agent-sdk";
 
-import { AppStateStore } from "./state.js";
+import type { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const tenant = {
   id: "tenant-1",
@@ -25,7 +26,7 @@ test("first run checkpoints survive a restart and clear on dismissal, completion
   let store: AppStateStore | undefined;
   const open = () => {
     store?.close();
-    store = new AppStateStore({
+    store = createTestAppStateStore({
       filePath,
       userDataPath: directory,
       statsApiUrl: "",

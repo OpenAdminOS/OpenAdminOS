@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { createServer, type ServerResponse } from "node:http";
+import { type ServerResponse } from "node:http";
+import { createDirectHttpFixture as createServer } from "../../../tests/provider-test-guard.mjs";
 import { once } from "node:events";
 import { test, type TestContext } from "node:test";
 import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelSnapshot, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
+import { createHardwareProbe } from "./hardware-probe.js";
 import { LocalModelManagement, currentModelSpeed, lmStudioFingerprint } from "./local-model-management.js";
 
+const fixtureHardware = createHardwareProbe({
+  platform: "linux", run: async () => "", cpuName: () => "Fixture", meminfo: async () => "MemTotal: 33554432 kB",
+  availableDisk: async () => 10e9,
+});
 const ref = "openadminos/openadmin-8b:latest";
 const speed = { digest: "a", decodeTps: 31, prefillTps: 125 };
 
@@ -78,7 +84,7 @@ async function fixture(t: TestContext, diskBytes = 10e9, cancel?: "before-progre
       if (activity?.phase === "paused") pause(snapshot);
       if (!activity || activity.phase === "error") complete(snapshot);
     },
-  }, async () => ({ value: diskBytes, source: "Fixture" }));
+  }, async () => ({ value: diskBytes, source: "Fixture" }), "ollama", fixtureHardware);
 
   return { service, calls, done, paused, completedBytes, latest: () => latest, replaceDigest: (next: string) => { digest = next; } };
 }
@@ -164,7 +170,7 @@ test("LM Studio matches an MLX model listed without its bit suffix when the size
     saveSpeed: async () => {},
     recheckProvider: async () => {},
     changed: () => {},
-  }, async () => ({ value: 10e9, source: "Fixture" }), "lm-studio");
+  }, async () => ({ value: 10e9, source: "Fixture" }), "lm-studio", fixtureHardware);
   assert.equal((await service.get(false))?.installed[ref]?.name, model.key);
   model.size_bytes += 1;
   assert.deepEqual((await service.get(false))?.installed, {});

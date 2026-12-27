@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer, globalAgent as httpGlobalAgent, type Server } from "node:http";
+import { globalAgent as httpGlobalAgent, type Server } from "node:http";
+import { createDirectHttpFixture as createServer } from "../../../../tests/provider-test-guard.mjs";
 import { describe, it } from "node:test";
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
 import { directFetch } from "./direct-fetch.js";
 
-import { AppStateStore } from "../state.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 import { embeddingModelState, pullEmbeddingModel } from "./embedding-model.js";
 import { loopbackTransport } from "./direct-fetch.js";
 import { EMBEDDING_QUERY_TIMEOUT_MS, loopbackEmbedQuery, loopbackEndpoints, ollamaEmbedQuery } from "./retrieval.js";
@@ -57,7 +58,7 @@ describe("local documentation retrieval never follows a redirect from this devic
     });
     const dir = await mkdtemp(join(tmpdir(), "openadminos-embedding-redirect-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath: join(dir, "state.json"),
       statsApiUrl: "",
       tokenStore: { read: async () => "", write: async () => undefined },
@@ -261,6 +262,9 @@ describe("local documentation retrieval never follows a redirect from this devic
         else delete globals[key];
       });
     }
+    // The guard explicitly passes its own dispatcher to Fetch. Catch use of
+    // global Fetch here as well as direct use of either Undici dispatcher.
+    t.mock.method(globalThis, "fetch", async () => dispatcher.dispatch());
     // addRequest is how a request joins an agent; it is not in the typings.
     t.mock.method(httpGlobalAgent as unknown as { addRequest: () => void }, "addRequest", () => {
       proxied += 1;
@@ -344,10 +348,9 @@ describe("local documentation retrieval never follows a redirect from this devic
   });
 
   it("fails a model server that switches protocols instead of staying pending (PR #206 review round 11)", async (t) => {
-    // A raw socket: an HTTP server would not send 101 to a request that did not ask to upgrade.
-    const { createServer: createSocketServer } = await import("node:net");
-    const server = createSocketServer((socket) => {
-      socket.once("data", () => socket.end("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"));
+    // Send the unexpected upgrade directly over the fixture's HTTP socket.
+    const server = createServer((request) => {
+      request.socket.end("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -438,7 +441,7 @@ describe("local documentation retrieval never follows a redirect from this devic
     await writeFile(join(indexDir, "index-meta.json"), JSON.stringify({ dim: 2, embeddingModel: "nomic-embed-text-v1.5", builtAt: "2026-08-29T00:00:00.000Z", chunkCount: 1 }));
     await writeFile(join(indexDir, "chunks.jsonl"), `${JSON.stringify({ file: "a.md", text: "a" })}\n`);
     await writeFile(join(indexDir, "embeddings.f32"), Buffer.from(new Float32Array([1, 0]).buffer));
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath: join(dir, "state.json"),
       userDataPath: dir,
       statsApiUrl: "",

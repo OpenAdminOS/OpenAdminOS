@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createDirectHttpFixture as createServer } from "../../../tests/provider-test-guard.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,7 +9,8 @@ import type { ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { LLAMA_BUILD, LlamaRelease } from "./machines/llama-release.js";
 import { DEFAULT_REGISTRY_SOURCE, readCachedRegistry } from "./registry-client.js";
 import { INDEX_MANIFEST_URL } from "./retrieval/install.js";
-import { AppStateStore, type AppStateStoreOptions } from "./state.js";
+import type { AppStateStore, AppStateStoreOptions } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const slug = "find-inactive-devices";
 const secondSlug = "user-license-overview";
@@ -23,7 +24,7 @@ async function fixture(t: TestContext, preferences: Record<string, unknown> = {}
     activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [],
     ...preferences,
   }));
-  const store = (overrides: Partial<AppStateStoreOptions> = {}) => new AppStateStore({
+  const store = (overrides: Partial<AppStateStoreOptions> = {}) => createTestAppStateStore({
     filePath,
     userDataPath: dir,
     tokenStore: { read: async () => "", write: async () => undefined },
@@ -46,7 +47,7 @@ function policy(values: ManagedPolicyStatus["values"], locked = true): ManagedPo
 }
 
 test("pooled inference downloads honor preference and managed policy before fetching", { skip: !LLAMA_BUILD }, async t => {
-  const { dir, store } = await fixture(t, { automaticNetworkRequestsEnabled: false });
+  const { dir, store } = await fixture(t, { automaticNetworkRequestsEnabled: false, retrievalAutoInstall: false });
   const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
   const app = store();
   const release = new LlamaRelease(dir, () => app.getAutomaticNetworkRequestsEnabled());

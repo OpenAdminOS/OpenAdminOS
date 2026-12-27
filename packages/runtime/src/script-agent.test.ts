@@ -9,7 +9,9 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { registerProviderFixtureDirectory } from "../../../tests/provider-test-guard.mjs";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -662,7 +664,7 @@ definition:
     }
   });
 
-  it("reads the error a real script process ended with from its own exit record", async () => {
+  it("reads the error a real script process ended with from its own exit record", async (t) => {
     const reasoning = Object.assign(
       new Error('Ollama returned only reasoning from "gpt-oss:20b" and no answer. Retry, or pick a model that answers without reasoning.'),
       { name: "OllamaReasoningWithoutAnswerError" },
@@ -716,6 +718,8 @@ definition:
     ];
     for (const testCase of cases) {
       const tempRoot = await mkdtemp(path.join(tmpdir(), "openadminos-script-exit-"));
+      t.after(() => rm(tempRoot, { recursive: true, force: true }));
+      registerProviderFixtureDirectory(tempRoot);
       const agentDir = path.join(tempRoot, "agent");
       await mkdir(agentDir, { recursive: true });
       await writeFile(path.join(agentDir, "agent.mjs"), `${testCase.agent}\n`);
@@ -730,9 +734,16 @@ definition:
           }
           const llm = await requestViaBrokerDir(input.env!.OPENADMINOS_BROKER_DIR!, { id: "llm-1", method: "llm.complete", params: { prompt: "Summarize." } } satisfies SandboxBrokerRequest);
           assert.equal(llm.ok, false);
-          // The command line the app builds, run by a real Node process.
+          // Verify the exact sandbox command, then run its arguments without a shell.
+          assert.ok(input.cwd);
+          const args = [
+            "--import", pathToFileURL(path.join(input.cwd, "exit-record-hook.mjs")).href,
+            path.join(agentDir, "agent.mjs"), "--result", path.join(input.cwd, "result.json"),
+          ];
+          assert.equal(input.commandLine, [process.execPath, ...args].map((arg) =>
+            /^[A-Za-z0-9_/:=.,+\-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" "));
           return await new Promise((resolve) => {
-            exec(input.commandLine, { cwd: input.cwd, env: input.env }, (error, stdout, stderr) => {
+            execFile(process.execPath, args, { cwd: input.cwd, env: input.env }, (error, stdout, stderr) => {
               resolve({ exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0, signal: null, stdout, stderr });
             });
           });

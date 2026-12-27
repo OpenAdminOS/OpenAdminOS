@@ -10,7 +10,8 @@ import type { TokenCacheStorage } from "@openadminos/runtime";
 import { EnterprisePlacementsFullError, checkScheduleTargets, createEnterpriseHost, placementSnapshot, type EnterpriseIpcRegistrar } from "@openadminos/enterprise";
 
 import { MAX_PLACEMENTS, MAX_RELEASED, SchedulePlacementMemory } from "./schedule-placements.js";
-import { AppStateStore, ScheduleMoveInProgressError } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
+import { ScheduleMoveInProgressError } from "./state.js";
 
 const tokenStore: TokenCacheStorage = { read: async () => "", write: async () => undefined };
 
@@ -66,7 +67,7 @@ async function fixture(activeTenantId: string) {
     }),
   );
   const changes: string[] = [];
-  const store = new AppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "", onStateChanged: (info) => changes.push(info.reason) });
+  const store = createTestAppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "", onStateChanged: (info) => changes.push(info.reason) });
   return {
     store,
     changes,

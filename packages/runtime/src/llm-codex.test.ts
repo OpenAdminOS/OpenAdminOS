@@ -1,10 +1,11 @@
-import { mkdtemp, mkdir, readFile, writeFile, chmod, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { REDACTION_CATEGORIES, type RedactionCategories } from "@openadminos/agent-sdk";
 
+import { writeNodeCliFixture } from "../../../tests/node-cli-fixture.mjs";
 import { createCodexProcessEnv, createCodexLlm, probeCodexLlm } from "./llm-codex.js";
 import { CodexCliError } from "./codex-failure.js";
 import { HostedRedactionSession, withHostedRedaction } from "./redaction.js";
@@ -92,8 +93,7 @@ describe("Codex sign-in detection", () => {
     it(label, async () => {
       const root = await mkdtemp(join(tmpdir(), "codex-auth-probe-"));
       try {
-        const binaryPath = await writeFakeCodex(root, `#!/usr/bin/env node
-if (process.argv.includes('--version')) { console.log('codex-cli 0.100.0'); }
+        const binaryPath = await writeFakeCodex(root, `if (process.argv.includes('--version')) { console.log('codex-cli 0.100.0'); }
 else if (process.argv.slice(2).join(' ') === 'login status') {
   console.error(${JSON.stringify(status)});
   process.exitCode = ${exitCode};
@@ -126,8 +126,7 @@ else { process.exit(99); }
     const providerTable = `[model_providers.proxy]\nname = "CLIProxyAPI"\nwire_api = "responses"\nrequires_openai_auth = false\nexperimental_bearer_token = "${token}"\nenv_key = "TEST_CODEX_PROVIDER_KEY"\n`;
     await writeFile(join(root, "config.toml"),
       `profile = "work"\nmodel_provider = "openai"\n[profiles.work]\nmodel_provider = "proxy"\n${providerTable}[mcp_servers.private]\ncommand = "must-not-run"\n`);
-    const binaryPath = await writeFakeCodex(root, `#!/usr/bin/env node
-const fs = require("node:fs");
+    const binaryPath = await writeFakeCodex(root, `const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("codex-cli 0.100.0"); }
@@ -165,8 +164,7 @@ else if (args[0] === "exec") {
 it("reports a failed JSON turn through hosted redaction with empty stderr", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-failure-"));
   try {
-    const script = `#!/usr/bin/env node
-if (process.argv.includes('--version')) {
+    const script = `if (process.argv.includes('--version')) {
   console.log('codex-cli 0.100.0');
 } else {
   process.stdin.resume();
@@ -179,17 +177,7 @@ if (process.argv.includes('--version')) {
   process.exitCode = 1;
 }
 `;
-    let binaryPath = join(root, "codex");
-    if (process.platform === "win32") {
-      binaryPath += ".cmd";
-      const folder = join(root, "node_modules/@openai/codex/bin");
-      await mkdir(folder, { recursive: true });
-      await writeFile(join(folder, "codex.js"), script);
-      await writeFile(binaryPath, "@exit /b 99\r\n");
-    } else {
-      await writeFile(binaryPath, script);
-      await chmod(binaryPath, 0o755);
-    }
+    const binaryPath = await writeFakeCodex(root, script);
     const categories = Object.fromEntries(REDACTION_CATEGORIES.map(category => [category, true])) as RedactionCategories;
     const redaction = new HostedRedactionSession({ categories, redactSecrets: (text) => text });
     const llm = withHostedRedaction(createCodexLlm({ binaryPath, homePath: root }), redaction);
@@ -210,8 +198,7 @@ it("isolates app completions from user hooks and tools while preserving the auth
   const root = await mkdtemp(join(tmpdir(), "codex-isolation-"));
   try {
     const recordedImage = join(root, "image.json");
-    const script = `#!/usr/bin/env node
-const fs = require("node:fs");
+    const script = `const fs = require("node:fs");
 const args = process.argv.slice(2);
 const index = args.indexOf("-i");
 if (index >= 0) {
@@ -226,14 +213,7 @@ const text=JSON.stringify({args,home:process.env.CODEX_HOME});
 console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text}}));
 process.stdout.write(JSON.stringify({type:"turn.completed",usage:{input_tokens:100,cached_input_tokens:40,output_tokens:20}}));
 `;
-    let binaryPath = join(root, "codex");
-    if (process.platform === "win32") {
-      binaryPath += ".cmd";
-      const folder = join(root, "node_modules/@openai/codex/bin");
-      await mkdir(folder, { recursive: true });
-      await writeFile(join(folder, "codex.js"), script);
-      await writeFile(binaryPath, "@exit /b 99\r\n");
-    } else { await writeFile(binaryPath, script); await chmod(binaryPath, 0o755); }
+    const binaryPath = await writeFakeCodex(root, script);
     await writeFile(join(root, "config.toml"), 'cli_auth_credentials_store = "keyring"\n[mcp_servers.private]\ncommand = "must-not-run"\n');
     const llm = createCodexLlm({ binaryPath, homePath: root });
     // codex exec --json sends the reply as one item.completed event, so callers do not stream it live.
@@ -287,8 +267,7 @@ describe("Codex CLI watchdog", () => {
       if (mode === "quiet") process.env.OPENADMINOS_CODEX_IDLE_TIMEOUT_MS = "500";
       try {
         const pidsPath = join(root, "pids.txt");
-        const script = `#!/usr/bin/env node
-const { appendFileSync } = require("node:fs");
+        const script = `const { appendFileSync } = require("node:fs");
 if (process.argv[2] === "--version") { console.log("codex-cli 0.200.0"); process.exit(0); }
 appendFileSync(${JSON.stringify(pidsPath)}, process.pid + "\\n");
 if (${JSON.stringify(mode)} !== "quiet") console.log(JSON.stringify({type: "thread.started"}));
@@ -324,8 +303,7 @@ describe("Codex CLI watchdog and a slow consumer", () => {
     const root = await mkdtemp(join(tmpdir(), "codex-slow-consumer-"));
     try {
       // 100 agent messages 10 ms apart, then a clean exit.
-      const script = `#!/usr/bin/env node
-if (process.argv[2] === "--version") { console.log("codex-cli 0.200.0"); process.exit(0); }
+      const script = `if (process.argv[2] === "--version") { console.log("codex-cli 0.200.0"); process.exit(0); }
 let parts = 0;
 setInterval(() => {
   parts += 1;
@@ -352,13 +330,5 @@ setTimeout(() => process.exit(3), 30_000);
 });
 
 async function writeFakeCodex(root: string, script: string): Promise<string> {
-  let binaryPath = join(root, "codex");
-  if (process.platform === "win32") {
-    binaryPath += ".cmd";
-    const folder = join(root, "node_modules/@openai/codex/bin");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "codex.js"), script);
-    await writeFile(binaryPath, "@exit /b 99\r\n");
-  } else { await writeFile(binaryPath, script); await chmod(binaryPath, 0o755); }
-  return binaryPath;
+  return writeNodeCliFixture(root, "codex", script, "@openai/codex/bin/codex.js");
 }

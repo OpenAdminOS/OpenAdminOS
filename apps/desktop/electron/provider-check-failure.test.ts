@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import { providerCatalog } from "@openadminos/agent-sdk";
+import { assertProviderTestGuardActive, fetchWithoutNetwork } from "../../../tests/provider-test-guard.mjs";
 import { checkLemonade, checkLmStudio, checkOllama } from "./provider-detail.js";
 import { scanProbeFromProvider } from "./model-scan.js";
+
+assertProviderTestGuardActive();
 
 const checks = [
   { id: "ollama", name: "Ollama", check: checkOllama, env: "OPENAGENTS_OLLAMA_URL", port: 11434, path: "", list: "models" },
@@ -57,6 +60,7 @@ for (const { id, name, check, env, port, path, list } of checks) {
     }
 
     it("names the blocked port and the endpoint override using real fetch on port 1", async () => {
+      mock.method(globalThis, "fetch", fetchWithoutNetwork);
       const detail = await expectFailure(/port 1 is blocked/, `http://127.0.0.1:1${path}`);
       assert.ok(detail.includes(`${name}'s default port is ${port}.`));
       assert.ok(detail.includes(env));
@@ -125,6 +129,7 @@ for (const { id, name, check, env, port, path, list } of checks) {
     });
 
     it("describes a stopped check", async () => {
+      mock.method(globalThis, "fetch", fetchWithoutNetwork);
       const controller = new AbortController();
       controller.abort();
       await expectFailure(/was stopped\. Try again/, endpoint, { signal: controller.signal });
@@ -166,6 +171,7 @@ for (const { id, name, check, env, port, path, list } of checks) {
 }
 
 it("points Ollama's blocked port recovery at OLLAMA_HOST when it supplied the endpoint", async () => {
+  mock.method(globalThis, "fetch", fetchWithoutNetwork);
   const previousOverride = process.env.OPENAGENTS_OLLAMA_URL;
   const previousHost = process.env.OLLAMA_HOST;
   delete process.env.OPENAGENTS_OLLAMA_URL;

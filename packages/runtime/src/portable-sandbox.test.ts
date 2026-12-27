@@ -5,7 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
+import { allowPowerShellIsolation } from "../../../tests/provider-test-guard.mjs";
 import { checkPowerShellIsolation, runIsolatedPowerShell } from "./portable-sandbox.js";
 
 describe("isolated PowerShell", () => {
@@ -124,6 +125,7 @@ describe("isolated PowerShell", () => {
 const local = process.platform === "linux" && fs.existsSync("/usr/bin/bwrap") &&
   fs.existsSync("/opt/microsoft/powershell/7/pwsh");
 describe("real bubblewrap and PowerShell", { skip: !local }, () => {
+  beforeEach(allowPowerShellIsolation);
   it("runs the smoke check and isolates the guest's files, environment and network", async () => {
     const status = await checkPowerShellIsolation();
     assert.ok(status.ready, status.detail);

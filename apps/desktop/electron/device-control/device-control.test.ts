@@ -1,5 +1,5 @@
 import { DeviceControlIndicator, PORTAL_STOP_SHORTCUT } from "./indicator.js";
-import { AppStateStore } from "../state.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 import type { ActiveDeviceControlSession, DeviceControlApproval, DeviceControlOrigin } from "@openadminos/agent-sdk";
 import { DeviceControlInteraction, DEVICE_CONTROL_DECISION_MS, deviceControlIpcDecision, deviceControlIpcId } from "./interaction.js";
 import { eligiblePortalMode, VERIFIED_DESKTOP_CONTROL_PLATFORMS, VERIFIED_DEVICE_CONTROL_PLATFORMS, type DeviceControlPlatform } from "./policy.js";
@@ -914,7 +914,7 @@ test("local MCP installs are platform gated, acknowledged and persisted", async 
     filePath: join(appDataDir, "state.json"), deviceControlPlatform: "win32" as const,
     tokenStore: { read: async () => "", write: async () => undefined },
   };
-  const store = new AppStateStore(options);
+  const store = createTestAppStateStore(options);
   t.after(() => store.close());
   const local = (await store.listMcpServers()).filter((item) => item.kind === "local");
   assert.deepEqual(local.map(({ id, platform, availableOnThisDevice, readOnly, host, url, installed }) =>
@@ -934,12 +934,12 @@ test("local MCP installs are platform gated, acknowledged and persisted", async 
   await store.setMcpServerEnabled("windows", false);
   assert.equal((await installed()).enabled, false);
   await store.setDeviceControlIntroSeen();
-  const reopened = new AppStateStore(options);
+  const reopened = createTestAppStateStore(options);
   t.after(() => reopened.close());
   assert.equal(await reopened.getDeviceControlIntroSeen(), true);
   await store.uninstallMcpServer("windows");
   assert.equal((await installed()).installed, false);
-  const blocked = new AppStateStore({
+  const blocked = createTestAppStateStore({
     ...options,
     managedPolicy: { files: [], values: { windowsMcp: { portal: "off", desktop: "off" } }, sources: {}, issues: [], locked: ["windowsMcp"] },
   });
@@ -951,7 +951,7 @@ test("local MCP installs are platform gated, acknowledged and persisted", async 
 
 test("macOS Marketplace lists desktop control and explains the minimum OS version", async t => {
   const appDataDir = await folder(t);
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath: join(appDataDir, "state.json"), deviceControlPlatform: "darwin", macosVersion: "13.6",
     tokenStore: { read: async () => "", write: async () => undefined },
     managedPolicy: { files: [], values: { macosMcp: { desktop: "read" } }, sources: {}, issues: [], locked: ["macosMcp"] },
@@ -979,7 +979,7 @@ test("standalone macOS setup rejects a translocated helper path", async t => {
     const helperPath = join(helperDir, "oaos-macos-mcp");
     await mkdir(helperDir, { recursive: true });
     await writeFile(helperPath, "");
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath: join(appDataDir, translocated ? "translocated.json" : "installed.json"),
       deviceControlPlatform: "darwin", macosVersion: "14.1",
       tokenStore: { read: async () => "", write: async () => undefined },
@@ -1067,7 +1067,7 @@ test("the gateway shares Chat eligibility and refuses cross-origin preemption", 
   await mkdir(nativeFolder, { recursive: true });
   await writeFile(join(nativeFolder, "oaos-windows-mcp.exe"), "");
   let captures: "ask" | "off" = "ask";
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath,
     userDataPath: appDataDir,
     deviceControlPlatform: "win32",

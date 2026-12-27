@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { LlmOptions, RunContext } from "@openadminos/agent-sdk";
+import { allowPowerShellIsolation } from "../../../tests/provider-test-guard.mjs";
 import { checkPowerShellIsolation } from "./portable-sandbox.js";
 import { loadPortableSkill, runPortableSkill } from "./portable-skill.js";
 
@@ -146,6 +147,8 @@ test("unsafe, cyclic and malformed continuations never produce a partial report"
 });
 
 test("built-in skill runs the pinned PowerShell tools in isolation", async t => {
+  allowPowerShellIsolation();
+  t.beforeEach(allowPowerShellIsolation);
   const isolation = await checkPowerShellIsolation();
   if (!isolation.ready) return t.skip(isolation.detail);
 

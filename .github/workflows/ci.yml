@@ -27,6 +27,21 @@ jobs:
       OPENAGENTS_QA_SKILL_REF: main
 
     steps:
+      - name: Allow Electron to create sandbox namespaces on Ubuntu
+        run: |
+          # Like Ubuntu's browser profiles, scope userns to the executable.
+          # Load before checkout, only in this disposable runner's kernel.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            [[ "$GITHUB_WORKSPACE" =~ ^/home/runner/work/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]]
+            sudo apparmor_parser --add <<PROFILE
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile oaos-ci-electron "$GITHUB_WORKSPACE/node_modules/electron/dist/electron" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -94,6 +109,12 @@ jobs:
 
       - name: Build Electron main process for smoke tests
         run: npm run build:electron -w @openadminos/desktop
+
+      - name: Use Chromium's namespace sandbox in Electron
+        run: |
+          # Electron rejects npm's unprivileged helper before trying namespaces.
+          test "$(node -p "require('electron')")" = "$GITHUB_WORKSPACE/node_modules/electron/dist/electron"
+          rm -f node_modules/electron/dist/chrome-sandbox
 
       - name: Intune Chat smoke test
         run: xvfb-run -a node scripts/smoke-intune-chat.mjs
