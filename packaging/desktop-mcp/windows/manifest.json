@@ -29,9 +29,8 @@
     "tools": {
       "type": "string",
       "title": "Tools",
-      "description": "Comma-separated tool names to enable. Leave blank to allow all tools.",
-      "required": false,
-      "default": ""
+      "description": "Enter the tool names to enable, separated by commas. For window listing only, enter desktop_list_windows.",
+      "required": true
     },
     "exclude_tools": {
       "type": "string",
@@ -43,9 +42,8 @@
     "audit_log": {
       "type": "string",
       "title": "Audit log",
-      "description": "Optional path for the local JSONL audit log.",
-      "required": false,
-      "default": ""
+      "description": "Enter a writable local file path for the JSONL audit log.",
+      "required": true
     }
   },
   "compatibility": {

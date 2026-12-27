@@ -9,6 +9,9 @@ const string initialize = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
 const string initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
 const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
+string testAudit = Path.Combine(Path.GetTempPath(), $"oaos-mcp-{Guid.NewGuid():N}.jsonl");
+CliOptions Standalone(string tools) => CliOptions.Parse(["--tools", tools, "--audit-log", testAudit], _ => null);
+
 var tests = new (string Name, Action Run)[]
 {
     ("a single clipped source field marks document text incomplete below the overall limit", () =>
@@ -224,12 +227,21 @@ var tests = new (string Name, Action Run)[]
         }
         catch (Refusal error) { Equal("invalid-arguments", error.Code); }
     }),
-    ("strict host requires hello, default mode accepts standalone initialize", () =>
+    ("strict host requires hello and standalone requires tool and audit settings", () =>
     {
         Equal("hello-required", Error(StandaloneMessages(new CliOptions(RequireHost: true), new FakeDesktop(),
             initialize, hello, initialize).Single()));
-        Equal("not-initialized", Error(StandaloneMessages(new CliOptions(), new FakeDesktop(), list).Single()));
-        Equal("0.1.0", StandaloneMessages(new CliOptions(), new FakeDesktop(), initialize).Single()["result"]?["serverInfo"]?["version"]?.GetValue<string>());
+        foreach (var options in new[] { new CliOptions(), new CliOptions(AuditLogPath: testAudit),
+            new CliOptions(EnabledTools: new HashSet<string> { "desktop_list_windows" }) })
+        {
+            var desktop = new FakeDesktop();
+            Equal("invalid-option", Error(StandaloneMessages(options, desktop, initialize, initialized, list,
+                Call("desktop_list_windows", nonce)).Single()));
+            Equal(0, desktop.Calls);
+        }
+        var standalone = Standalone("desktop_list_windows");
+        Equal("not-initialized", Error(StandaloneMessages(standalone, new FakeDesktop(), list).Single()));
+        Equal("0.1.0", StandaloneMessages(standalone, new FakeDesktop(), initialize).Single()["result"]?["serverInfo"]?["version"]?.GetValue<string>());
     }),
     ("standalone refuses host hello and keeps filters and audit after initialization", () =>
     {
@@ -269,8 +281,9 @@ var tests = new (string Name, Action Run)[]
             "--exclude-tools", "desktop_find", "--audit-log", "other.jsonl"], ReadEnv);
         True(cli.EnabledTools!.SetEquals(["desktop_capture"]));
         Equal("other.jsonl", cli.AuditLogPath);
-        var blank = CliOptions.Parse([], name => name == "OAOS_MCP_TOOLS" ? "   " : null);
-        Equal(ToolCatalog.Names.Count(), blank.EnabledTools!.Count);
+        True(CliOptions.Parse(["--host"], _ => null).RequireHost);
+        True(CliOptions.Parse(["--help"], _ => null).ShowHelp);
+        True(CliOptions.Parse(["--version"], _ => null).ShowVersion);
         True(CliOptions.Usage.Contains("OAOS_MCP_TOOLS"));
         True(CliOptions.Parse(["--host"], ReadEnv).RequireHost);
         True(CliOptions.Parse(["serve", "-v"], ReadEnv).ShowVersion);
@@ -289,11 +302,34 @@ var tests = new (string Name, Action Run)[]
             throw new Exception("Invalid CLI options were accepted.");
         }
     }),
+    ("standalone refuses missing, blank or fully excluded grants and missing audit paths", () =>
+    {
+        void Refused(string[] flags, string expected, string? tools = null, string? path = null)
+        {
+            try
+            {
+                CliOptions.Parse(flags, name => name switch
+                {
+                    "OAOS_MCP_TOOLS" => tools, "OAOS_MCP_AUDIT_LOG" => path, _ => null
+                });
+            }
+            catch (ArgumentException error) { True(error.Message.Contains(expected)); return; }
+            throw new Exception("Standalone configuration was accepted.");
+        }
+        Refused([], "--tools");
+        Refused(["serve", "--audit-log", testAudit], "--tools");
+        Refused(["--exclude-tools", "desktop_capture"], "--tools", path: testAudit);
+        Refused(["--tools", " , , "], "--tools", path: testAudit);
+        Refused([], "--tools", "   ", testAudit);
+        Refused(["--exclude-tools", "desktop_find"], "--tools", "DESKTOP_FIND", testAudit);
+        Refused(["--tools", "desktop_find"], "--audit-log");
+        Refused([], "--audit-log", "desktop_find", "  ");
+    }),
     ("standalone negotiates versions, accepts ping, and lists filtered tools with annotations", () =>
     {
         foreach (string version in new[] { "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "unsupported" })
         {
-            var options = new CliOptions(EnabledTools: new HashSet<string> { "desktop_list_windows" });
+            var options = Standalone("desktop_list_windows");
             string init = $$$"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"{{{version}}}"}}""";
             var replies = StandaloneMessages(options, new FakeDesktop(), init, initialized,
                 """{"jsonrpc":"2.0","method":"notifications/cancelled"}""",
@@ -303,7 +339,7 @@ var tests = new (string Name, Action Run)[]
             var result = replies[0]["result"]!;
             Equal(version == "unsupported" ? "2025-06-18" : version, result["protocolVersion"]!.GetValue<string>());
             True(result["capabilities"]?["logging"] is JsonObject);
-            True(result["instructions"]!.GetValue<string>().Contains("desktop_focus"));
+            True(!result["instructions"]!.GetValue<string>().Contains("desktop_focus"));
             Equal("ping", replies[1]["id"]!.GetValue<string>());
             Equal(0, replies[1]["result"]!.AsObject().Count);
             var tool = replies[2]["result"]!["tools"]!.AsArray().Single()!;
@@ -326,7 +362,7 @@ var tests = new (string Name, Action Run)[]
         const string setErrorLevel = """{"jsonrpc":"2.0","id":10,"method":"logging/setLevel","params":{"level":"error"}}""";
         using var output = new StringWriter();
         var desktop = new FakeDesktop();
-        var options = new CliOptions(EnabledTools: new HashSet<string> { "desktop_capture", "desktop_type" });
+        var options = Standalone("desktop_capture,desktop_type");
         var protocol = new Protocol(new StringReader(string.Join('\n', initialize, initialized, capture, type, invalid, filtered, review, secondInit, setBadLevel) + "\n"),
             output, connection =>
             {
@@ -385,6 +421,24 @@ var tests = new (string Name, Action Run)[]
         Equal("Window captured as PNG.", text["text"]!.GetValue<string>());
         Equal(FakeDesktop.Png, result["structuredContent"]!["png"]!.GetValue<string>());
     }),
+    ("audit appends at the latest end even when two helpers opened the log before dispatch", () =>
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var audit = new AuditLog(path);
+            using (var first = audit.Open())
+            using (var second = audit.Open())
+            {
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                AuditLog.Write(first, "desktop_invoke", started, default, null, "unknown-tool");
+                AuditLog.Write(second, "desktop_find", started, default, null, "unknown-tool");
+            }
+            var records = File.ReadAllLines(path).Select(line => JsonNode.Parse(line)!["tool"]!.GetValue<string>());
+            True(records.SequenceEqual(["desktop_invoke", "desktop_find"]));
+        }
+        finally { File.Delete(path); }
+    }),
     ("standalone audit logs outcomes and capture hashes, and refuses calls when the log cannot open", () =>
     {
         var directory = Directory.CreateTempSubdirectory();
@@ -395,7 +449,7 @@ var tests = new (string Name, Action Run)[]
             const string type = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_type","arguments":{"windowId":"11111111111111111111111111111111","elementId":1,"text":"private-fixture"}}}""";
             const string capture = """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_capture","arguments":{"windowId":"11111111111111111111111111111111"}}}""";
             const string invalid = """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_capture","arguments":{}}}""";
-            StandaloneMessages(new CliOptions(AuditLogPath: path), desktop, initialize, initialized, type, capture, invalid);
+            StandaloneMessages(Standalone("desktop_type,desktop_capture") with { AuditLogPath = path }, desktop, initialize, initialized, type, capture, invalid);
             string audit = File.ReadAllText(path);
             True(audit.EndsWith('\n') && !audit.Contains("private-fixture") && !audit.Contains(FakeDesktop.Png));
             var entries = File.ReadAllLines(path).Select(line => JsonNode.Parse(line)!).ToArray();
@@ -411,9 +465,10 @@ var tests = new (string Name, Action Run)[]
             Equal("invalid-arguments", entries[2]["code"]!.GetValue<string>());
 
             var refused = new FakeDesktop();
-            var replies = StandaloneMessages(new CliOptions(AuditLogPath: directory.FullName), refused,
-                initialize, initialized, capture);
+            var replies = StandaloneMessages(Standalone("desktop_capture") with { AuditLogPath = directory.FullName },
+                refused, initialize, initialized, capture, capture);
             Equal("audit-log-unavailable", Error(replies[1]));
+            Equal("audit-log-unavailable", Error(replies[2]));
             Equal(0, refused.Calls);
         }
         finally { directory.Delete(recursive: true); }
@@ -793,6 +848,7 @@ foreach (var (name, run) in tests)
     }
 }
 Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed.");
+File.Delete(testAudit);
 return failures == 0 ? 0 : 1;
 
 static string Call(string tool, string nonce) =>
