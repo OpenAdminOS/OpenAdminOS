@@ -40,8 +40,8 @@ This reference shows which agents require each Microsoft Graph scope, grouped by
 | `RoleManagement.Read.Directory` | Roles and domains | [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md)<br>[Intune RBAC Hardener](../agents/intune-rbac-hardener.md) |
 | `AdministrativeUnit.Read.All` | Roles and domains | None |
 | `Domain.Read.All` | Roles and domains | None |
-| `Policy.Read.All` | Conditional Access and policies | [Conditional Access explainer](../agents/conditional-access-explainer.md) |
-| `AuditLog.Read.All` | Sign-in logs | [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md)<br>[Sign-in failure explainer](../agents/sign-in-failure-explainer.md)<br>[Stale guest cleanup](../agents/stale-guest-cleanup.md)<br>[Tenant change audit](../agents/tenant-change-audit.md) |
+| `Policy.Read.All` | Conditional Access and policies | [Conditional Access explainer](../agents/conditional-access-explainer.md)<br>[MFA gap audit](../agents/mfa-gap-audit.md) |
+| `AuditLog.Read.All` | Sign-in logs | [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md)<br>[MFA gap audit](../agents/mfa-gap-audit.md)<br>[Sign-in failure explainer](../agents/sign-in-failure-explainer.md)<br>[Stale guest cleanup](../agents/stale-guest-cleanup.md)<br>[Tenant change audit](../agents/tenant-change-audit.md) |
 | `IdentityRiskyUser.Read.All` | Sign-in logs | [Risky user triage](../agents/risky-sign-in-triage.md) |
 | `Directory.Read.All` | Run time only | [Tenant change audit](../agents/tenant-change-audit.md) |
 | `User.ReadWrite.All` | Run time only | [Stale guest cleanup](../agents/stale-guest-cleanup.md) |
