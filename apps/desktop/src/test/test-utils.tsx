@@ -663,6 +663,8 @@ export function makeMockBridge(
     onAppStateChanged: vi.fn(() => () => undefined),
     respondToConnectorConfirm: vi.fn(async () => undefined),
     installAgent: vi.fn(async () => appState),
+    getPortableSkillStatus: vi.fn(async () => ({ ready: true, detail: "PowerShell 7 runs in isolation.", files: [] })),
+    exportPortableSkill: vi.fn(async () => ({ canceled: true })),
     uninstallAgent: vi.fn(async () => appState),
     getAgentUpdateReview: vi.fn(async () => ({
       slug: "device-offboard",

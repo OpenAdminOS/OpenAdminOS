@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 
 import type { TokenCacheStorage } from "@openadminos/runtime";
 
@@ -116,6 +116,13 @@ async function makeFixture(initial: Record<string, unknown> = {}, options: { mcp
   return {
     store,
     statePath,
+    async connectAndWaitForLicenseCheck(t: TestContext) {
+      await store.connectTenant();
+      // Adding access is refused while the connection's background license check runs.
+      await t.waitFor(async () => {
+        assert.equal((await store.getAppState()).tenantChecks, undefined);
+      }, { timeout: 5_000 });
+    },
     async recorded(): Promise<ConfigurationAuditEvent[]> {
       return (JSON.parse(await readFile(statePath, "utf8")) as { configurationAudit?: ConfigurationAuditEvent[] }).configurationAudit ?? [];
     },
@@ -153,10 +160,10 @@ async function prunedFixture() {
 const typesOf = (events: ConfigurationAuditEvent[]) => events.map((event) => event.type);
 
 describe("configuration audit events", () => {
-  it("records Microsoft 365 connect, added access and disconnect with the organization", async () => {
+  it("records Microsoft 365 connect, added access and disconnect with the organization", async (t) => {
     const fixture = await makeFixture();
     try {
-      await fixture.store.connectTenant();
+      await fixture.connectAndWaitForLicenseCheck(t);
       const connected = await fixture.recorded();
       assert.deepEqual(typesOf(connected), ["organization.created", "microsoft365.connected", "organization.switched"]);
       const organizationId = `org-${contoso.id}`;
@@ -198,14 +205,10 @@ describe("configuration audit events", () => {
     }
   });
 
-  it("never records a token or secret value", async () => {
+  it("never records a token or secret value", async (t) => {
     const fixture = await makeFixture();
     try {
-      await fixture.store.connectTenant();
-      // Connect starts a license check nobody waits for; adding access while
-      // it runs is refused as busy, so wait on the check, not on time.
-      for (let index = 0; index < 500 && (await fixture.store.getAppState()).tenantChecks?.length; index += 1)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await fixture.connectAndWaitForLicenseCheck(t);
       await fixture.store.addTenantAccess(contoso.id, ["defender.incidents"]);
       const raw = JSON.stringify(await fixture.recorded());
       assert.ok(raw.length > 2);

@@ -6,9 +6,9 @@
 
 ## 1. What we're building
 
-**OpenAdminOS** is an open-source desktop platform for IT administrators to run AI agents against the services they manage. The first is Microsoft 365, starting with Intune, Entra and Defender. Agents are TypeScript modules contributed by the community, run locally on the admin's machine, and operate against the tenant via Microsoft Graph.
+**OpenAdminOS** is an open-source desktop platform for IT administrators to run AI agents against the services they manage. The first is Microsoft 365, starting with Intune, Entra and Defender. Agents are TypeScript modules contributed by the community, run locally on the admin's machine by default (the alternative is a sandbox on the customer's own infrastructure, §8b), and operate against the tenant via Microsoft Graph.
 
-The product is local-first. Local models process tenant data and prompts on the device, or on other machines the admin paired with it (see Paired machines for local inference). The UI names the destination when a hosted model processes them and discloses configured public references and result destinations. The desktop app also makes limited requests for updates, the agent registry, the docs index, and install counts.
+The product is local-first. Local models process tenant data and prompts on the device, on other machines the admin paired with it (see Paired machines for local inference), or on a separately configured read-only scheduling host (§8b). The UI names the destination when a hosted model processes them and discloses configured public references and result destinations. The desktop app also makes limited requests for updates, the agent registry, the docs index, and install counts.
 
 ### Distribution surface
 
@@ -1768,7 +1768,7 @@ The design goal is to ship the contract once and never break it. Capability vers
 Three classes, each with a distinct trust posture:
 
 - `graph-delegated`: piggybacks on the active tenant's MSAL token; adds Graph scopes (Teams, Outlook, SharePoint, Planner). No new credentials, no second consent dance. Data stays inside the customer's M365 tenant boundary.
-- `graph-application`: app-only consent via Resource-Specific Consent or per-resource installation. Deferred past v1.0; the interface accommodates it so we don't have to break agents to add it later.
+- `graph-application`: app-only access. The certificate token provider exists for sandboxes on the customer's own infrastructure (§8b): `createApplicationTokenProvider` in the runtime signs in with the sandbox's own app registration and reads the granted permissions from the token's `roles` claim. Connectors with this auth source, and Resource-Specific Consent or per-resource installation, stay deferred past v1.0; the interface accommodates them so we don't have to break agents to add them later.
 - `external`: owns credentials in the OS keychain or a local auth session (WhatsApp Web, ServiceNow, Jira, Slack). Data leaves the tenant boundary; trust messaging must say so explicitly. External connectors implement a uniform setup surface where practical, but device-paired flows such as WhatsApp Web can expose a connector-specific QR step.
 
 #### Capability kinds → confirmation tiers
@@ -3443,6 +3443,53 @@ Agent runs started from chat are recorded as chat tool calls that link back to t
 run id. The agent runtime remains the source of truth for execution, confirmation,
 and audit records.
 
+#### Portable PowerShell skill preview
+
+**Agents → PowerShell skill** opens the bundled Intune device health skill.
+The administrator can inspect all five files, export a clean copy, or add
+one of two read-only entries. The default `device-health-sample` uses six
+fictional records at a fixed time and never opens a Graph session, even
+when an organization is active. The separate `intune-device-health` entry
+requires Intune in the active organization and
+`DeviceManagementManagedDevices.Read.All`. The host requests just the ID,
+name, last sync time and compliance state from all pages of managed devices.
+It refuses incomplete reads, unexpected paging targets, more than 1,000
+pages or more than 100,000 rows.
+
+An installed entry's slash command, a run from Agents and **Run again**
+all open manual review. Show the data source, permission, isolation status,
+on-device model and editable question before starting. Carry the question
+from the slash command into review and keep it with that run. If the host
+refuses to start, keep the question, clear the model and its locality
+assurance, refresh the available models and require a new selection.
+Exclude both entries from schedules, report delivery, Agent
+Team and multi-organization batches. Only an explicitly selected on-device
+model may run the skill. Verify locality again before sending, including
+Ollama aliases. For a `:local` suffix, check both the listed tag and the tag
+the server actually runs. If its version is unavailable, both interpretations
+must be on device. The model uses the reviewed instructions in `SKILL.md` to
+choose one or both checks and a sync threshold in whole days from 1 to
+3,650. Reject invalid selections before reading inventory. Only aggregated
+findings may go back to the model. The report shows the tool counts, a
+local list of matching devices and a suggested next check chosen from
+actions supported by those counts. Keep raw model messages out of history.
+
+The app owns the two permission declarations and pins the exact file list
+and SHA-256 digests in `skills/intune-device-health`. Verify on preview,
+export, installation and execution. Run the verified in-memory scripts
+with bounded JSON input and output, no network, credentials or user files,
+and a 30-second tool deadline. Probe isolation before reading devices.
+Use bubblewrap with PowerShell 7.5 or later on supported Linux systems and
+a locally installed, digest-pinned Microsoft image on Docker Desktop for
+Windows and macOS. Offer the setup command only for a missing image and
+target the same local Docker Desktop engine as execution. If the engine is
+unreachable, ask the administrator to start it. Never pull an image automatically or
+fall back to an unrestricted shell. This reviewed package is independent
+of the experimental MXC path and cannot be replaced by a registry update
+or an imported folder. Export contains only the skill, its two scripts,
+sample fixture and host contract. Other hosts supply their own runtime,
+isolation and authorization.
+
 #### Optional local self-training
 
 Self-training is an optional local feature, disabled by default. The product copy
@@ -5007,7 +5054,7 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 
 **Trust rules for paid features.**
 - Dormant paid code makes no network calls. Nothing leaves the device for the team service before an explicit team join, which names the service in its trust messaging.
-- Paid code reaches tenant data only through host APIs, never tenant tokens, provider credentials or the keychain. Tenant tokens never reach the team service; Graph calls and LLM prompts run on the admin's device.
+- Paid code reaches tenant data only through host APIs, never tenant tokens, provider credentials or the keychain. Tenant tokens never reach the team service; Graph calls and LLM prompts run on the admin's device, or in a sandbox the customer runs on their own infrastructure (see below).
 - Every write still goes through diff confirmation (hard constraint #2). Multi-person approval only adds reviewers; the requester's diff review and typed confirmation are never removed, and the final apply runs on a desktop.
 - **Hard constraint #1 exception (decided 2026-11-01).** After an explicit team join, end-to-end encrypted approval and audit payloads may leave the device for the team service, even when a local provider is selected. The service sees only the routing metadata it needs; payload contents are always ciphertext. The status strip then shows "Team service · Frankfurt · end-to-end encrypted". Leaving the team stops all team traffic.
 - Docs state plainly that official builds include closed-source paid modules that stay off without a licence, and that building from this repository gives a fully MIT app.
@@ -5017,6 +5064,10 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 The status strip uses the newest team status request. If that request fails, it displays **Team status unavailable** with instructions to restart the app. A successful refresh clears the notice.
 
 **Mobile companion (hard constraint #5 exception).** iOS and Android apps pair with the admin's own desktop instances. The desktop stays the host for tenant tokens, Graph calls, run history, and every write; typed write confirmation and the final apply stay on the requester's desktop. Tracked in #139.
+
+**Sandboxes on your own infrastructure.** Probes, capability and context lookups, and model prompts use a direct loopback connection without system proxies, DNS for localhost, or redirects. The configured origin stays fixed for the run. The sandbox rejects Ollama model names ending in `:local` because Ollama can route that suffix to a different, cloud-backed `:latest` tag.
+
+This service is off by default. A customer configures it separately for one organization and tenant. The desktop never installs or starts it. Scheduled agents can run in a sandbox on infrastructure the customer runs themselves, with a local model there, so schedules keep running while the admin's computer is off. Tenant data and prompts go to that infrastructure and nowhere else; nothing goes to OpenAdminOS, and the status strip names the sandbox. The one exception is a report the customer sends to a delivery destination they configured on the sandbox (decided 2026-11-14): delivery is off until configured, the destination is fixed in the configuration and never chosen by the model, and the delivered message is built from the run's structured result, not from free model text. The first version is read-only: a sandbox cannot change a service, and every change is still confirmed and applied on the desktop (hard constraint #2). It refuses to run when its identity holds a permission that can change the tenant, a tenant-wide directory role, or a permission no configured agent needs, and when the model is not served on the sandbox itself. The desktop app stays the only user interface (hard constraint #5); the sandbox host is a non-interactive service started with a configuration file. A sandbox does not reuse the desktop sign-in; it has its own identity in the tenant, granted by the customer, with a certificate (the `graph-application` auth source). The host that holds that identity, calls Graph and writes the audit record is open source and free, because paid code never holds tenant tokens; pairing a sandbox with a licensed desktop, assigning schedules to it from the desktop, and bringing results and audit back are paid (decided 2026-11-14). Schedules written in the host's own configuration file stay free; unpairing a sandbox from the desktop stops only the schedules assigned from the desktop, and the desktop says that schedules in the sandbox's own configuration keep running. The pairing protocol and its verifier are public like the host; the paid value is managing sandboxes from the desktop, not a technical lock (decided 2026-11-14).
 
 **Managed configuration (local policy file, #176, 2026-11-09).** Reading a policy file on one device is free core; central distribution, MDM-delivered keys and fleet reporting are team features and not built here. The app reads `policy.json` once per launch from a machine path (macOS `/Library/Application Support/OpenAdminOS/`, Windows `%ProgramData%\OpenAdminOS\`, Linux `/etc/openadminos/`) and a user path (macOS `~/Library/Application Support/OpenAdminOS/`, Windows `%APPDATA%\OpenAdminOS\`, Linux `~/.config/openadminos/`); the machine file wins key by key. Format: `schemas/policy.schema.json` (version 1) with `allowedProviders`, `defaultProvider`, `defaultModel`, `allowedPublicReferences` (empty list allows none), `appRegistration` (`clientId`, optional `tenantId`, `label`), `skipFirstRunScan`, the Nova keys `novaVoiceModes`, `novaInstructions`, `novaCapabilities`, `novaMemory` and `novaScreen` (see the Nova screen questions and profile sections) and `lock` (setting keys; without it every key the file sets is locked, `[]` locks nothing). Enforcement is in the main process: the provider list leaves out what the policy does not allow, and setting, testing or building a model for such a provider is refused (`ManagedPolicyError`), so Chat, agents, schedules, Office, Nova and drafts all follow it; a locked provider is the only provider and a locked model the only model of it; the MCP host never connects to or calls a public reference the policy does not allow, and the Marketplace hides it; a locked registration is the only one sign-in accepts and cannot be removed. An allowlist that includes `ollama` allows Ollama Cloud models and aliases on a signed-in Ollama. Each Chat send to one requires the usual hosted confirmation. To exclude cloud models while keeping Ollama, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. The lock pins the model name. To exclude Ollama entirely, omit `ollama` from `allowedProviders`. Unlocked defaults apply until the admin changes them. Problems never pass silently: every problem names the file, line and reason in Settings, Providers (IT policy panel) and in a one-time notice per set of problems; a file that is not JSON applies nothing, an invalid key is not applied, and an unknown id in an allowed list is dropped from the list (a typo allows less, never more). The configuration audit records `policy.loaded`, `policy.changed`, `policy.removed` and `policy.invalid` once per change, and provider or model changes made by the policy with `setByPolicy`. First run: the scan checks and offers only allowed providers and keeps the policy's provider selected; with `skipFirstRunScan` and a `defaultProvider`, launch runs the scan's bounded check of that one provider, and when it is ready the scan is skipped and the first run opens at Connect Microsoft 365, then Chat. Changes to the file apply at the next launch; there is no file watcher. Unpackaged builds may point the paths elsewhere with `OPENADMINOS_POLICY_MACHINE_PATH` and `OPENADMINOS_POLICY_USER_PATH`; smoke and capture launches ignore policy files. IT admin guide: `docs/gitbook/getting-started/managed-configuration.md`.
 

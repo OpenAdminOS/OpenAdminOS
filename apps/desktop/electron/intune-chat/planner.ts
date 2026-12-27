@@ -1609,10 +1609,12 @@ export function matchAgentsToQuestion(
   // Script write agents depend on explicit settings from their own review flow.
   // Include them only when the admin names the agent, so discovery does not
   // change ranking for general tenant questions.
-  const candidates = agents.filter(agent =>
-    agent.mode !== "write" || agent.execution?.kind !== "script" ||
-    lower.includes(agent.name.toLowerCase()) || lower.includes(agent.slug.toLowerCase()),
-  );
+  const candidates = agents.filter(agent => {
+    // A tenant question must never suggest the fictional inventory as evidence.
+    const named = lower.includes(agent.name.toLowerCase()) || lower.includes(agent.slug.toLowerCase());
+    if (agent.slug === "device-health-sample") return named;
+    return agent.mode !== "write" || agent.execution?.kind !== "script" || named;
+  });
   const writeIntentTerms = [...WRITE_INTENT_TERMS].filter((term) =>
     matchesWriteIntentTerm(lower, term),
   );
@@ -1667,7 +1669,7 @@ export function matchAgentsToQuestion(
       let nameMatches = 0;
       const matchedTerms: string[] = [];
       const matchedConcepts: string[] = [];
-      const matchedResources = resourcesForAgentCategory(agent.category, plan.resources);
+      const matchedResources = agent.slug === "device-health-sample" ? [] : resourcesForAgentCategory(agent.category, plan.resources);
       for (const match of rawMatches[agentIndex] ?? []) {
         if (match.field === "body" && !bodyTermScores(match.term)) continue;
         score += (match.field === "name" ? 2 : 1) * termWeight(match.term);
