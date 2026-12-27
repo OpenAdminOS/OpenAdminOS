@@ -225,8 +225,14 @@ describe("failed HTTP checks are not install results (item 6 and G)", () => {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    assertNotRunning(scanProbeFromProvider(await checkOllama(catalog("ollama"))));
-    assertNotRunning(scanProbeFromProvider(await checkLmStudio(catalog("lm-studio"))));
+    for (const [id, check] of [["ollama", checkOllama], ["lm-studio", checkLmStudio]] as const) {
+      const read = async () => scanProbeFromProvider(await check(catalog(id)));
+      const first = await read();
+      // On Windows a stale pooled connection can reset once before a fresh
+      // connection is refused. Keep the refusal check on the fresh socket.
+      assertNotRunning(process.platform === "win32" && first.state === "could-not-check" &&
+        first.facts[0]?.includes("was interrupted") ? await read() : first);
+    }
   });
 
   // The errors are injected in the shapes Node 22's fetch produces, so the

@@ -204,9 +204,19 @@ it("offers Dry run for write agents through the normal preflight", async () => {
   const user = userEvent.setup();
   const bridge = makeMockBridge();
   renderRoute(<Agents />, { path: "/agents/:slug", route: "/agents/device-offboard", bridge });
-  await user.click(await screen.findByRole("button", { name: "Dry run" }));
+  const drawer = within(await screen.findByRole("dialog", { name: "Device Offboard" }));
+  await user.click(drawer.getByRole("button", { name: "Prepare changes" }));
+  const review = within(await screen.findByRole("dialog", { name: "Review run" }));
+  const [prepare, preview] = review.getAllByRole("button", { name: /^(Prepare changes|Dry run)$/ });
+  expect(prepare).toHaveTextContent("Prepare changes");
+  expect(prepare).toHaveAttribute("data-variant", "primary");
+  expect(preview).toHaveTextContent("Dry run");
+  expect(preview).toHaveAttribute("data-variant", "secondary");
+  await user.click(preview);
+  expect(bridge.startRun).not.toHaveBeenCalled();
+  expect(await screen.findByRole("dialog", { name: "Review dry run" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: "Start dry run" }));
-  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", { dryRun: true }));
+  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", expect.objectContaining({ dryRun: true, expectedOllamaCloud: false })));
 });
 
 

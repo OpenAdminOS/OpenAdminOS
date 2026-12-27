@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
@@ -110,4 +112,53 @@ describe("checkLocalModel", () => {
     assert.equal(await reasonOf(checkLocalModel(local, ollamaFetch({ show: { remote_host: "https://ollama.com" } }))), "model-cloud");
     assert.equal(await reasonOf(checkLocalModel(local, ollamaFetch({ models: [{ name: "llama3.1:8b", remote_model: "x" }] }))), "model-cloud");
   });
+});
+
+it("uses loopback for localhost aliases, model checks and prompts even under inherited proxies", async (t) => {
+  const calls: string[] = [];
+  const server = createServer((request, response) => {
+    request.resume();
+    calls.push(request.url!);
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/api/tags") response.end(JSON.stringify({ models: [{ name: local.model }] }));
+    else if (request.url === "/api/chat") response.end(JSON.stringify({ done: true, message: { content: "local" } }) + "\n");
+    else if (request.url === "/v1/models") response.end(JSON.stringify({ data: [{ id: local.model }] }));
+    else if (request.url === "/v1/chat/completions") response.end(JSON.stringify({ choices: [{ message: { content: "local" } }] }));
+    else response.end("{}");
+  });
+  const proxied: string[] = [];
+  const proxy = createServer((req, res) => {
+    proxied.push(req.url!);
+    res.writeHead(502).end();
+  });
+  for (const listener of [server, proxy]) {
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    t.after(() => listener.close());
+  }
+  const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  // Start with the actual proxy environment and block OS name resolution.
+  const child = `
+    import assert from "node:assert/strict";
+    import dns from "node:dns";
+    import { checkLocalModel, pinnedModelFetch } from "${new URL("./model.ts", import.meta.url).href}";
+    import { createOllamaLlm, createLmStudioLlm } from "@openadminos/runtime";
+    const port = ${(server.address() as AddressInfo).port};
+    assert.equal((await fetch("http://127.0.0.1:" + port + "/control")).status, 502);
+    dns.lookup = () => { throw new Error("unexpected DNS lookup"); };
+    for (const [provider, endpoint, create] of [
+      ["ollama", "http://localhost:" + port, createOllamaLlm],
+      ["lm-studio", "http://LOCALHOST.:" + port + "/v1", createLmStudioLlm],
+    ]) {
+      const check = await checkLocalModel({ provider, endpoint, model: "${local.model}" });
+      const llm = create({ endpoint, defaultModel: check.model, fetchImpl: pinnedModelFetch(endpoint) });
+      assert.equal((await llm.complete({ prompt: "synthetic" })).text, "local");
+    }
+  `;
+  await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", child], {
+    env: { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, NO_PROXY: "", no_proxy: "" },
+    timeout: 15_000,
+  });
+  assert.equal(proxied.length, 1);
+  assert.match(proxied[0]!, /\/control$/);
+  for (const path of ["/api/tags", "/api/show", "/api/chat", "/v1/models", "/v1/chat/completions"]) assert.ok(calls.includes(path), path);
 });

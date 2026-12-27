@@ -120,12 +120,12 @@ definition: {}
     ]);
   });
 
-  it("does not add write operations to bundled script agent policies", () => {
+  it("limits bundled read script policies to read operations", () => {
     const scriptManifests = readdirSync(agentsRoot).flatMap((slug) => {
       const manifestPath = join(agentsRoot, slug, "manifest.yaml");
       if (!existsSync(manifestPath)) return [];
       const manifest = parseAgentTemplate(readFileSync(manifestPath, "utf8"));
-      return manifest.execution?.kind === "script" ? [manifest] : [];
+      return manifest.execution?.kind === "script" && manifest.descriptor.mode === "read" ? [manifest] : [];
     });
     assert.ok(scriptManifests.length > 0, "expected at least one bundled script agent");
     for (const manifest of scriptManifests) {
@@ -205,6 +205,16 @@ definition:
   result:
     summary: Done.
 `;
+
+  it("requires Graph scopes unless a script step declares optional scopes", () => {
+    const empty = manifest("").replace("scopes:\n        - Policy.Read.All", "scopes: []");
+    const optional = empty.replace("scopes: []", "scopes: []\n      optionalScopes: [Policy.Read.All]");
+    const script = "execution:\n  kind: script\n  sandbox: mxc\n  entrypoint: agent.mjs\n";
+    assert.throws(() => parseAgentTemplate(empty), /skills\[0\]\.settings\.scopes/);
+    assert.throws(() => parseAgentTemplate(script + empty), /skills\[0\]\.settings\.scopes/);
+    assert.throws(() => parseAgentTemplate(optional), /skills\[0\]\.settings\.scopes/);
+    assert.doesNotThrow(() => parseAgentTemplate(script + optional));
+  });
 
   it("carries declared services into the registry summary", () => {
     const summary = agentTemplateToRegistrySummary(

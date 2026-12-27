@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  buildMultiTenantDossierMarkdown,
   canonicalClientId,
   graphCacheRequestFromNextLink,
   humanizeMsalError,
+  humanizeScheduledRunError,
   sanitizeSavedAppRegistrations,
   tokenCacheForPartition,
   tokenCachePartition,
 } from "./state-helpers.js";
 import { GRAPH_CLI_CLIENT_ID, OPENADMINOS_CLIENT_ID } from "@openadminos/runtime";
+import { classifyGraphAccessDenied, graphAccessDenialText } from "@openadminos/agent-sdk";
 
 describe("Graph cache nextLink validation", () => {
   it("keeps beta paths, query values, and caller headers", () => {
@@ -49,6 +52,15 @@ it("complete preload passes the old page/row caps and deduplicates IDs", async (
   }} as unknown as RunGraphApi;
   const result = await fetchGraphCachePages(graph, {path:"/users"}, undefined, true);
   assert.equal(requests,12); assert.equal(result.rows.length,1201); assert.equal(result.pageLimitReached,false);
+});
+
+it("keeps @odata.count only when the request asked for it and it covers the received rows", async () => {
+  const page = (count: number) => ({request:async()=>({value:[{id:"a"},{id:"b"}],"@odata.count":count})} as unknown as RunGraphApi);
+  // mobileApps answers with an unsolicited "@odata.count": 0.
+  assert.equal((await fetchGraphCachePages(page(0),{path:"/deviceAppManagement/mobileApps"})).totalCount, undefined);
+  assert.equal((await fetchGraphCachePages(page(5),{path:"/deviceAppManagement/mobileApps"})).totalCount, undefined);
+  assert.equal((await fetchGraphCachePages(page(5),{path:"/users",query:{$count:"true"}})).totalCount, 5);
+  assert.equal((await fetchGraphCachePages(page(1),{path:"/users",query:{$count:"true"}})).totalCount, undefined);
 });
 
 it("exactly reaching the row cap on the last page is complete", async () => {
@@ -475,17 +487,22 @@ describe("sign-in errors name the registration used and the fix", () => {
     assert.match(text, /Enter the Directory \(tenant\) ID/);
   });
 
-  it("AADSTS65001 asks to grant admin consent or use the setup script", () => {
+  it("names the minimum delegated consent role and the own registration recovery", () => {
     const text = humanizeMsalError(
       msal("AADSTS65001: The user or administrator has not consented to use the application."),
       custom,
     );
     assert.match(text, /Admin consent has not been granted for your app registration/);
     assert.match(text, /Grant admin consent/);
+    assert.match(text, /at least the Cloud Application Administrator role/);
     assert.match(text, /setup script/);
     assert.match(
       humanizeMsalError(msal("AADSTS65001: not consented"), openAdminOS),
       /Admin consent is required for the OpenAdminOS app/,
+    );
+    assert.match(
+      humanizeMsalError(msal("AADSTS90094: User blocked"), openAdminOS),
+      /Admin consent is required for the OpenAdminOS app.*at least the Cloud Application Administrator role/,
     );
   });
 
@@ -609,4 +626,135 @@ it("a row-limited collection keeps the rows within the memory budget instead of 
   assert.ok(result.rows.length > 0 && result.rows.length < 64, `kept ${result.rows.length} rows`);
   requests = 0;
   await assert.rejects(fetchGraphCachePages(graph, {path:"/auditLogs/signIns"}, undefined, true), /128 MiB/);
+});
+
+import { withoutMisclassifiedGraphDenial } from "./state-helpers.js";
+import type { RunRecord } from "@openadminos/agent-sdk";
+
+describe("scheduled run failure text", () => {
+  // As earlier versions stored it, before denials carried their source.
+  const { source: _source, ...stored } = classifyGraphAccessDenied({ path: "/users", requiredScopes: ["User.Read.All"], grantedScopes: [] });
+
+  it("keeps the Graph denial for a Graph 403", () => {
+    assert.equal(humanizeScheduledRunError(graphAccessDenialText(stored), stored), graphAccessDenialText(stored));
+    assert.match(humanizeScheduledRunError("Graph responded with HTTP 403 for https://graph.microsoft.com/v1.0/users: {\"error\":{\"code\":\"Forbidden\"}}"), /Graph access|Microsoft Graph denied access/);
+    assert.match(humanizeScheduledRunError("Graph request failed (https://graph.microsoft.com/v1.0/users): fetch failed"), /Check network or VPN connectivity/);
+    // A failure classified from its typed error is not read from its text.
+    const adapterWording = "Graph responded with HTTP 403 for https://graph.microsoft.com/v1.0/users: forbidden";
+    assert.equal(humanizeScheduledRunError(adapterWording, undefined, true), adapterWording);
+  });
+
+  it("ignores a stored Graph denial for a 403 that did not come from Microsoft Graph", () => {
+    for (const error of [
+      "Ollama responded with HTTP 403 at http://127.0.0.1:11434/api/chat: Forbidden",
+      "MCP server \"tickets\" responded with HTTP 403: forbidden",
+      "Ollama responded with HTTP 403: Graph request failed: unauthorized",
+      "Ollama responded with HTTP 403: Graph request failed: fetch failed",
+    ]) {
+      const text = humanizeScheduledRunError(error, stored);
+      assert.equal(text, error);
+      assert.doesNotMatch(text, /Microsoft Graph denied access|consent/i);
+    }
+  });
+});
+
+describe("stored runs with a Graph denial for a non-Graph error", () => {
+  const { source: _source, ...legacy } = classifyGraphAccessDenied({ path: "/users", requiredScopes: ["User.Read.All"], grantedScopes: [] });
+  const base: RunRecord = { id: "run", agentSlug: "test", status: "failed", queuedAt: "2026-11-01T00:00:00Z", trigger: "schedule", steps: [], logs: [] };
+  const ollama = "Ollama responded with HTTP 403 at http://127.0.0.1:11434/api/chat: Forbidden";
+
+  it("drops the denial and the Graph advice saved as the summary", () => {
+    const run = withoutMisclassifiedGraphDenial({ ...base, error: ollama, summary: graphAccessDenialText(legacy), accessDenial: legacy });
+    assert.equal(run.accessDenial, undefined);
+    assert.equal(run.summary, ollama);
+  });
+
+  it("drops a denial stored for a sandboxed provider failure that quotes a Graph error", () => {
+    const error = 'MXC script agent "auditor" failed: Error: llm.complete: Ollama responded with HTTP 403: upstream said\nError: graph.request: Graph responded with HTTP 403 for https://graph.microsoft.com/v1.0/users: {}';
+    const run = withoutMisclassifiedGraphDenial({ ...base, error, summary: graphAccessDenialText(legacy), accessDenial: legacy });
+    assert.equal(run.accessDenial, undefined);
+  });
+
+  it("keeps another summary and every Graph denial", () => {
+    const kept = withoutMisclassifiedGraphDenial({ ...base, error: ollama, summary: "Agent failed: Ollama 403", accessDenial: legacy });
+    assert.equal(kept.accessDenial, undefined);
+    assert.equal(kept.summary, "Agent failed: Ollama 403");
+    const graphRun: RunRecord = { ...base, error: graphAccessDenialText(legacy), summary: graphAccessDenialText(legacy), accessDenial: legacy };
+    assert.equal(withoutMisclassifiedGraphDenial(graphRun), graphRun);
+    const current = classifyGraphAccessDenied({ path: "/users", requiredScopes: ["User.Read.All"], grantedScopes: [] });
+    const wrapped: RunRecord = { ...base, error: "Listing users failed.", accessDenial: current };
+    assert.equal(withoutMisclassifiedGraphDenial(wrapped), wrapped);
+  });
+});
+
+describe("humanizeScheduledRunError", () => {
+  it("keeps an Ollama memory failure that mentions 403 MiB instead of calling it a Graph denial", () => {
+    const message = "Ollama could not load gpt-oss:20b with the 45,056 token context size kept from an earlier request, usually because free memory ran out. Ollama said: cudaMalloc failed: out of memory (403 MiB)";
+    const text = humanizeScheduledRunError(message);
+    assert.match(text, /^Ollama failed with a kept context size\. Rerun the schedule to try without it\./);
+    assert.match(text, /free memory or pick a smaller model/);
+    assert.doesNotMatch(text, /Graph/);
+  });
+
+  for (const wrapper of [
+    "The proposal could not be checked against the tenant before applying, so nothing was applied. ",
+    "Nothing was applied: ",
+  ]) {
+    it(`keeps the Ollama recovery after "${wrapper.trim()}"`, () => {
+      const error = wrapper + "Ollama context size too small: This request did not fit in the 45,056 token context kept from an earlier request.";
+      assert.match(humanizeScheduledRunError(error), /^Ollama failed with a kept context size\. Rerun the schedule to try without it\./);
+    });
+  }
+
+  it("ignores a Graph denial an older build saved from what Ollama said", () => {
+    const message = "Ollama could not load gpt-oss:20b with the 45,056 token context size kept from an earlier request, usually because free memory ran out. Ollama said: cudaMalloc failed: out of memory (403 MiB)";
+    // Older builds stored denials without a source.
+    const { source: _source, ...saved } = classifyGraphAccessDenied({});
+    const text = humanizeScheduledRunError(message, saved);
+    assert.match(text, /Rerun the schedule to try without it/);
+  });
+
+  it("keeps a stored Graph denial for an error that is not Ollama's", () => {
+    const denial = classifyGraphAccessDenied({});
+    assert.equal(humanizeScheduledRunError("Graph responded with HTTP 403 for GET /users", denial), graphAccessDenialText(denial));
+  });
+
+  it("still reads a Graph 403 in the app's own words", () => {
+    assert.match(humanizeScheduledRunError("Graph responded with HTTP 403 for https://graph.microsoft.com/v1.0/users: reconnect to grant scopes"), /Graph/);
+  });
+});
+
+it("localizes generation, cache refresh, and device sync timestamps in the dossier", () => {
+  const locale = "de-DE";
+  const timeZone = "Europe/Berlin";
+  const generatedAt = "2020-04-03T00:30:00.000Z";
+  const lastRefresh = "2020-04-02T23:15:00.000Z";
+  const lastSyncDateTime = "2020-03-31T22:30:00.000Z";
+  const dateOptions = { timeZone, year: "numeric", month: "short", day: "numeric" } as const;
+  const dateTime = new Intl.DateTimeFormat(locale, { ...dateOptions, hour: "2-digit", minute: "2-digit" });
+  const dateOnly = new Intl.DateTimeFormat(locale, dateOptions);
+  const counts = { windowsDevices: 1, compliant: 1, nonCompliant: 0, unknown: 0 };
+  const tenant = { tenantId: "tenant-1", tenantName: "Contoso" };
+
+  const markdown = buildMultiTenantDossierMarkdown({
+    timestampLocale: { locale, timeZone },
+    generatedAt,
+    prompt: "List Windows devices",
+    providerName: "Ollama",
+    summary: { ...counts, tenantsScanned: 1, failedTenants: 0, skippedTenants: 0, staleTenants: 0 },
+    comparisons: [{ ...tenant, ...counts, status: "ready", lastRefresh, warnings: [] }],
+    rows: [{
+      ...tenant,
+      deviceName: "WIN-01",
+      complianceState: "compliant",
+      operatingSystem: "Windows",
+      lastSyncDateTime,
+      stale: false,
+    }],
+  });
+
+  const lines = markdown.split("\n");
+  assert.ok(lines.includes(`Generated: ${dateTime.format(new Date(generatedAt))}`));
+  assert.ok(lines.includes(`| Contoso | ready | 1 | 1 | 0 | 0 | ${dateTime.format(new Date(lastRefresh))} |`));
+  assert.ok(lines.includes(`| Contoso | WIN-01 | compliant | Windows |  | ${dateOnly.format(new Date(lastSyncDateTime))} |  |`));
 });

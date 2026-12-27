@@ -1,3 +1,4 @@
+import { ACTIONS } from "../../../../agents/intune-rbac-auditor/access.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,12 +7,71 @@ import { describe, it } from "node:test";
 
 import {
   DEFAULT_GRAPH_READ_SCOPE_NAMES,
+  GraphAccessDeniedError,
   type GraphCacheResourceKind,
   type RunGraphApi,
 } from "@openadminos/agent-sdk";
 
-import { executeIntuneChatTool } from "./tools.js";
+import { executeIntuneChatTool, type IntuneChatToolContext } from "./tools.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
+
+describe("resolve_intune_access", () => {
+  it("uses the current tenant role cache and returns a deterministic action result with optional coverage gaps", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-rbac-tool-"));
+    const store = seededStore(dir, 0);
+    try {
+      const refreshedAt = new Date().toISOString();
+      store.replaceGraphResources({
+        tenantId: "tenant-1", resource: "intuneRoleDefinitions", label: "Roles",
+        scopeSet: ["DeviceManagementRBAC.Read.All"], refreshedAt,
+        rows: [{ id: "contoso-role", displayName: "Contoso Help Desk", permissions: [{ allowedResourceActions: [ACTIONS.wipe] }] }],
+      });
+      const calls: string[] = [];
+      const ctx = toolContext(store, {
+        graphForScopes: async () => ({
+          async listManagedDevices() { return []; },
+          async retireManagedDevice() { throw new Error("write should not run"); },
+          async request(request) {
+            calls.push(request.path);
+            if (request.path === "/deviceManagement/managedDevices") return { value: [
+              { id: "contoso-server", deviceName: "SRV-SQL01", operatingSystem: "Windows Server", roleScopeTagIds: [] },
+            ] };
+            if (request.path === "/deviceManagement/roleAssignments") return { value: [
+              { id: "contoso-assignment", roleDefinition: null, scopeType: "allDevices", members: ["contoso-group"] },
+            ] };
+            if (request.path === "/deviceManagement/roleAssignments/contoso-assignment") {
+              assert.equal(request.query?.$expand, "roleDefinition");
+              return { id: "contoso-assignment", roleDefinition: { id: "contoso-role", displayName: "Contoso Help Desk",
+                rolePermissions: [{ resourceActions: [{ allowedResourceActions: [ACTIONS.wipe] }] }] } };
+            }
+            if (request.path === "/deviceManagement/managedDevices/contoso-server") {
+              return { id: "contoso-server", roleScopeTagIds: ["0"] };
+            }
+            if (request.path === "/groups/contoso-group") return { id: "contoso-group", displayName: "Contoso operators", isAssignableToRole: true };
+            if (request.path.endsWith("/transitiveMembers")) return { value: [{ id: "contoso-operator", displayName: "Contoso operator" }] };
+            return { value: [] };
+          },
+        }),
+      });
+      const outcome = await executeIntuneChatTool(ctx, "resolve_intune_access", { target: "any-server", action: "wipe" });
+      assert.equal(outcome.trace.error, undefined);
+      const result = outcome.result as {
+        paths: { principal: { id: string }; bucket: string }[];
+        coverageGaps: { source: string }[];
+      };
+      assert.equal(result.paths[0]?.principal.id, "contoso-operator");
+      assert.equal(result.paths[0]?.bucket, "direct-intune");
+      assert(result.coverageGaps.some(gap => gap.source === "PIM eligibility"));
+      assert(!calls.includes("/deviceManagement/roleDefinitions"));
+      assert(!calls.includes("/roleManagement/directory/roleEligibilitySchedules"));
+      const missing = await executeIntuneChatTool({ ...ctx, tenantId: "" }, "resolve_intune_access", { target: "any-server", action: "wipe" });
+      assert.match(missing.trace.error ?? "", /active organization/);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("Intune Chat read-only tools", () => {
   it("lists cache inventory and query_cache enforces row caps", async () => {
@@ -495,7 +555,7 @@ describe("Intune Chat read-only tools", () => {
           async listManagedDevices() { return []; },
           async retireManagedDevice() { throw new Error("write should not run"); },
           async request() {
-            throw new Error('Graph GET /users failed (HTTP 403): {"error":{"code":"Authorization_RequestDenied"}}');
+            throw new GraphAccessDeniedError({ errorCode: "Authorization_RequestDenied" });
           },
         }),
       });
@@ -1164,4 +1224,58 @@ it('rejects invented or malformed filters, preserves optional fields, and handle
     assert.equal((validBoolean.result as { totalCount: number }).totalCount, 1);
 
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+describe("count_cached", () => {
+  it("counts every cached row under filters, with breakdowns and the matching rows", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-count-cached-"));
+    const store = new IntelligenceSqliteStore(join(dir, "openadminos.db"));
+    try {
+      store.replaceGraphResources({
+        tenantId: "tenant-1", resource: "managedDevices", label: "Managed devices", scopeSet: [], refreshedAt: "2026-11-19T10:00:00.000Z",
+        rows: Array.from({ length: 60 }, (_, i) => ({ id: `d-${i}`, deviceName: `DEV-${String(i).padStart(2, "0")}`, operatingSystem: i % 3 ? "Windows" : "macOS", complianceState: i < 6 ? "noncompliant" : "compliant", isEncrypted: i % 2 === 0 })),
+      });
+      const ctx = { tenantId: "tenant-1", store, grantedScopes: new Set(DEFAULT_GRAPH_READ_SCOPE_NAMES) } as unknown as IntuneChatToolContext;
+      const all = await executeIntuneChatTool(ctx, "count_cached", { resource: "managedDevices", groupBy: ["operatingSystem", "isEncrypted"] });
+      const counted = all.result as { totalCount: number; groups: Record<string, Record<string, number>>; returnedRows: number };
+      assert.equal(counted.totalCount, 60);
+      assert.deepEqual(counted.groups.operatingSystem, { Windows: 40, macOS: 20 });
+      assert.deepEqual(counted.groups.isEncrypted, { false: 30, true: 30 });
+      assert.equal(counted.returnedRows, 0);
+      assert.match(all.trace.resultSummary, /^60 matching cached rows counted · by operatingSystem, isEncrypted$/);
+
+      const listed = (await executeIntuneChatTool(ctx, "count_cached", { resource: "managedDevices", where: { complianceState: "noncompliant" }, list: true })).result as { totalCount: number; rows: Array<Record<string, unknown>> };
+      assert.equal(listed.totalCount, 6);
+      assert.deepEqual(listed.rows.map((row) => row.deviceName), ["DEV-00", "DEV-01", "DEV-02", "DEV-03", "DEV-04", "DEV-05"]);
+      assert.deepEqual(Object.keys(listed.rows[0]!).sort(), ["complianceState", "deviceName", "id", "isEncrypted", "operatingSystem"]);
+
+      // Without a chat attachment collector, page through larger lists.
+      const many = (await executeIntuneChatTool(ctx, "count_cached", { resource: "managedDevices", list: true })).result as { totalCount: number; returnedRows: number; note: string };
+      assert.equal(many.totalCount, 60);
+      assert.equal(many.returnedRows, 50);
+      assert.match(many.note, /60 cached rows match.*nextOffset/);
+
+      const invalid = await executeIntuneChatTool(ctx, "count_cached", { resource: "managedDevices", groupBy: ["noSuchField"] });
+      assert.match(invalid.trace.error ?? "", /Unsupported managedDevices field: noSuchField/);
+      // An in list longer than 20 values is refused, not cut and then counted as exact.
+      const long = await executeIntuneChatTool(ctx, "count_cached", { resource: "managedDevices", filters: [{ field: "deviceName", op: "in", value: Array.from({ length: 21 }, (_, index) => `D-${index}`) }] });
+      assert.match(long.trace.error ?? "", /at most 20 values for in/);
+      assert.equal((long.result as { totalCount?: number } | undefined)?.totalCount, undefined);
+
+      // Times compare as times: a sync half a second before the cutoff is before it, whatever the text sorts.
+      store.replaceGraphResources({
+        tenantId: "tenant-1", resource: "entraDevices", label: "Entra devices", scopeSet: [], refreshedAt: "2026-11-19T10:00:00.000Z",
+        rows: [{ id: "e-1", displayName: "E-1", lastSyncDateTime: "2026-11-12T12:00:00Z" }, { id: "e-2", displayName: "E-2", lastSyncDateTime: "2026-11-12T12:00:01.2345678Z" }],
+      });
+      const after = (await executeIntuneChatTool(ctx, "count_cached", { resource: "entraDevices", filters: [{ field: "lastSyncDateTime", op: "gte", value: "2026-11-12T12:00:00.500Z" }], list: true })).result as { totalCount: number; rows: Array<Record<string, unknown>> };
+      assert.equal(after.totalCount, 1);
+      assert.equal(after.rows[0]?.displayName, "E-2");
+
+      // Never refreshed: no count, not a zero that reads as an empty tenant.
+      const uncached = await executeIntuneChatTool(ctx, "count_cached", { resource: "users" });
+      assert.equal((uncached.result as { cached?: boolean }).cached, false);
+      assert.equal((uncached.result as { totalCount?: number }).totalCount, undefined);
+      assert.equal(uncached.trace.resultSummary, "nothing is cached for this resource yet");
+    } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+  });
 });

@@ -46,6 +46,8 @@ export const GEMINI_PROVIDER_SETTINGS = {
 export function createGeminiLlm(options: GeminiProviderOptions = {}): RunLlmApi {
   return {
     available: true, defaultModel: options.defaultModel, streamsIncrementally: true,
+    // Headless Gemini requires workspace trust before expanding @file references in its private working folder.
+    acceptsImages: async () => false,
     async complete(input) {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(input)) last = chunk;
@@ -53,6 +55,9 @@ export function createGeminiLlm(options: GeminiProviderOptions = {}): RunLlmApi 
       return { text: last.accumulated, model: last.model };
     },
     async *stream(input: LlmOptions) {
+      if (input.images?.length) {
+        throw new Error("Image input is unavailable in Gemini CLI with this workspace policy. Select a model with vision support or remove the image.");
+      }
       input.signal?.throwIfAborted();
       const env = cliProviderEnv("gemini");
       const detected = await discoverCli("gemini", env, options.binaryPath);
