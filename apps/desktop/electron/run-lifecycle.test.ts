@@ -427,6 +427,16 @@ it('refuses an Ollama run whose reviewed destination changed and records an acce
   assert.equal(h.state().runs.length, 0);
   const run = await h.service.startRun('docs', { ...options, expectedOllamaCloud: true });
   assert.equal(run.ollamaCloud, true);
+  assert.deepEqual(run.modelLocation, { name: "Ollama Cloud", isLocal: false });
+
+  const workers = ["Office GPU"];
+  Object.assign(h.host, {
+    listProviders: async () => [{ id: "machines", name: "Your machines", isLocal: true, status: "connected",
+      models: ["selected"], remoteMachines: ["Other"], remoteMachinesByModel: { selected: workers } }],
+  });
+  const paired = await h.service.startRun("docs", { providerId: "machines", model: "selected" });
+  workers[0] = "Renamed";
+  assert.deepEqual(paired.modelLocation, { name: "Your machines", isLocal: true, remoteMachines: ["Office GPU"], machinePoolSelected: false });
 });
 
 it('admits a model fit rerun on a model on this device only after a fresh check that it runs here', async () => {

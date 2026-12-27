@@ -1011,6 +1011,16 @@ export class RunService {
         agent = { ...agent, settings: { ...defaults, ...agent.settings } };
       }
       const queuedRun = createQueuedRun({ agent, providerId, model, dryRun: options.dryRun });
+      if (modelProvider) {
+        queuedRun.modelLocation = {
+          name: modelProvider.name,
+          isLocal: modelProvider.isLocal,
+          ...(modelProvider.id === "machines" ? {
+            remoteMachines: [...(modelProvider.remoteMachines ?? [])],
+            machinePoolSelected: modelProvider.machinePoolSelected === true,
+          } : {}),
+        };
+      }
       if (activeProvider?.id === "ollama") {
         if (activeProvider.isLocal || ollamaCloud) queuedRun.ollamaCloud = ollamaCloud;
         else queuedRun.ollamaOffDevice = true;

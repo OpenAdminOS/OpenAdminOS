@@ -1,5 +1,4 @@
-import { pairedInferenceCopy } from "../copy";
-import { OLLAMA_CLOUD_LOCATION, isRemoteBackedModel, providerForModel, type ProviderSummary } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
@@ -16,7 +15,7 @@ import {
   type StatusDotTone,
   type MenuEntry,
 } from "../components/ui";
-import { RUN_LOCATION_COPY, runLocationLabel } from "../copy";
+import { RUN_LOCATION_COPY, historicalRunProvider, pairedInferenceCopy, runLocationLabel } from "../copy";
 import { useAppState } from "../state";
 import type { RunRecord, RunStatus } from "../shared/openAdminOS";
 
@@ -437,15 +436,15 @@ function runDescription(
   // A sandbox run names the model on the sandbox, never a desktop provider
   // that happens to share its id.
   const sandbox = run.executedOn?.kind === "sandbox" ? run.executedOn : undefined;
-  const provider = sandbox ? undefined : providers.find((candidate) => candidate.id === run.providerId);
+  const provider = historicalRunProvider(run, providers);
   const providerName = sandbox
     ? RUN_LOCATION_COPY.sandboxProvider(sandbox.name)
     : provider?.name ?? run.providerId ?? "Provider not recorded";
   const boundary = sandbox
     ? RUN_LOCATION_COPY.sandboxBoundary(sandbox.name)
-    : run.providerId === "machines" ? pairedInferenceCopy(providerForModel(provider, run.model))
-    : run.providerId === "ollama" && (run.ollamaCloud ?? isRemoteBackedModel(provider ?? { id: "ollama" }, run.model)) ? OLLAMA_CLOUD_LOCATION
-    : provider ? ((run.ollamaCloud === false || provider.isLocal) ? "local, stays on this device" : "hosted") : "location not recorded";
+    : run.providerId === "machines" ? pairedInferenceCopy(provider)
+    : run.providerId === "ollama" && provider?.name === OLLAMA_CLOUD_NAME ? OLLAMA_CLOUD_LOCATION
+    : provider ? (provider.isLocal ? "local, stays on this device" : "hosted") : "location not recorded";
   const modelName = sandbox ? sandbox.model : run.model;
   const model = modelName ? ` · ${modelName}` : "";
   return `${runLocationLabel(run.executedOn)} · ${providerName}${model} · ${boundary} · ${tenantNameForRun(run, tenants)} · ${capitalize(triggerForRun(run))}`;

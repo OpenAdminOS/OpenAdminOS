@@ -1,5 +1,4 @@
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
-import { providerForModel } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
@@ -40,7 +39,7 @@ import {
   StatusDot,
   type MenuEntry,
 } from "../components/ui";
-import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, pairedInferenceCopy, runLocationLabel, userFacingErrorReason } from "../copy";
+import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, historicalRunProvider, pairedInferenceCopy, runLocationLabel, userFacingErrorReason } from "../copy";
 import { Modal, ModalHeader } from "../components/Modal";
 import { createPendingIntent } from "../setup/pending-intent";
 import { useSetupFlow } from "../setup/SetupFlowContext";
@@ -49,7 +48,6 @@ import { formatAgentDisplayName } from "../shared/agent-display";
 import {
   activeOrganizationOf,
   deriveTrustState,
-  providerCatalog,
   resolveOrganizations,
   splashtopRegion,
   type ModelFitIssue,
@@ -112,16 +110,8 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const runTenant = run.tenantId
     ? state.tenants.find((tenant) => tenant.id === run.tenantId)
     : undefined;
-  // Fall back to the built-in catalog so a run whose provider entry was
-  // later removed still reports where its data went.
   const currentProvider = state.providers.find((provider) => provider.id === run.providerId);
-  const endpointProvider = currentProvider ?? providerCatalog.find((provider) => provider.id === run.providerId);
-  const runProvider = providerForModel(
-    endpointProvider && run.ollamaCloud !== undefined && run.model
-      ? { ...endpointProvider, isLocal: !run.ollamaCloud, remoteModels: run.ollamaCloud ? [run.model] : [] }
-      : endpointProvider,
-    run.model,
-  );
+  const runProvider = historicalRunProvider(run, state.providers);
   const derivedTrust = deriveTrustState({
     provider: runProvider,
     activeTenant: runTenant,

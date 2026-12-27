@@ -1040,6 +1040,19 @@ describe("RunResult: where the run executed", () => {
     expect(card).toHaveTextContent("Tenant data stays on this device.");
   });
 
+  it.each([
+    [{ providerId: "machines" as const, model: "m", modelLocation: { name: "Your machines", isLocal: true, remoteMachines: ["Office GPU"] as string[] } }, "Prompts leave this device for Office GPU"],
+    [{ providerId: "ollama" as const, model: "alias", ollamaCloud: true }, "sent to ollama.com"],
+    [{ providerId: "ollama" as const, model: "alias", ollamaOffDevice: true as const }, "sent to Ollama (alias)"],
+    [{ providerId: "ollama" as const, model: "alias", ollamaCloud: false }, "Prompts use Ollama (alias) locally."],
+    [{ providerId: "lm-studio" as const, model: "m", modelLocation: { name: "LM Studio", isLocal: false } }, "sent to LM Studio (m)"],
+  ] as const)("keeps the recorded inference destination after a provider change %j", async (destination, detail) => {
+    const run = completedRun(destination);
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run], providers: [] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByRole("region", { name: "Run status" })).toHaveTextContent(detail);
+  });
+
   it("shows this computer for a desktop run", async () => {
     renderRun(completedRun({ executedOn: { kind: "desktop" } }));
     const card = await screen.findByRole("region", { name: "Run status" });

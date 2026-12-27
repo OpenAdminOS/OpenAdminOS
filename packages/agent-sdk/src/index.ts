@@ -1183,6 +1183,8 @@ export interface RunRecord {
   tokens?: LlmTokenUsage;
   /** Per-call totals for local forecasts; missing metrics stay unknown. Older runs have null usage. */
   usage?: RunModelUsage | null;
+  /** Desktop inference destination at admission, without provider settings or credentials. */
+  modelLocation?: Pick<ProviderSummary, "name" | "isLocal" | "remoteMachines" | "machinePoolSelected">;
   /** Where the run executed. Absent means this desktop. */
   executedOn?: RunExecutedOn;
 }
