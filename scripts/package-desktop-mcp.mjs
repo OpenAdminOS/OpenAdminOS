@@ -198,6 +198,15 @@ function readBinary(path, rid) {
     if (!statSync(path).isFile()) throw new Error("expected a regular file");
     const bytes = readFileSync(path);
     if (!bytes.length) throw new Error("file is empty");
+    if (rid === "win-x64" || rid === "win-arm64") {
+      // Windows on ARM can run x64 binaries, so a smoke test alone cannot verify the archive label.
+      const offset = bytes.length >= 64 && bytes.readUInt16LE(0) === 0x5a4d ? bytes.readUInt32LE(60) : 0;
+      const machine = rid === "win-arm64" ? 0xaa64 : 0x8664;
+      if (offset < 64 || offset + 6 > bytes.length || bytes.readUInt32LE(offset) !== 0x4550 ||
+          bytes.readUInt16LE(offset + 4) !== machine) {
+        throw new Error(`expected a ${rid} PE executable`);
+      }
+    }
     return bytes;
   } catch (error) {
     throw new Error(`--${rid} (${path}): ${error.message}`);

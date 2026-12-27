@@ -146,6 +146,34 @@ export default function Marketplace() {
             <h2 className="mb-4 font-serif text-2xl font-normal text-[var(--color-text)]">Results for "{query.trim()}"</h2>
           ) : null}
 
+          {kind !== "mcp" ? (
+            <Shelf
+              title="Agents"
+              note="From the community registry. Reviewed in pull requests on GitHub."
+              hidden={searching && agentMatches === 0}
+            >
+              {registryRefreshError || !isOfficialRegistrySource(registrySource) ? (
+                <div
+                  role="note"
+                  className={`mb-4 flex gap-2.5 rounded-xl px-4 py-3 text-sm ring-1 ${registryRefreshError
+                    ? "bg-[var(--color-warning-soft)] text-[var(--color-warning)] ring-[var(--color-warning)]/25"
+                    : "bg-[var(--color-surface)] text-[var(--color-text-muted)] ring-[var(--color-border-soft)]"
+                  }`}
+                >
+                  {registryRefreshError ? <IconWarning size={16} className="mt-0.5 shrink-0" /> : null}
+                  <span>
+                    {registryRefreshError
+                      ? `The agent catalog could not be refreshed from ${formatRegistrySource(registrySource)}. This list may be out of date. ${registryRefreshError}`
+                      : `Agents come from a custom registry: ${formatRegistrySource(registrySource)}.`}
+                    {" "}
+                    <Link to="/settings/privacy" className="whitespace-nowrap underline underline-offset-2">Change source</Link>
+                  </span>
+                </div>
+              ) : null}
+              <AgentHubList query={query} />
+            </Shelf>
+          ) : null}
+
           {kind !== "agents" ? (
             <Shelf
               title="MCP tools"
@@ -174,34 +202,6 @@ export default function Marketplace() {
               {servers.length === 0 ? (
                 <p role="status" className="text-sm text-[var(--color-text-muted)]">The MCP catalog is not available in this build.</p>
               ) : null}
-            </Shelf>
-          ) : null}
-
-          {kind !== "mcp" ? (
-            <Shelf
-              title="Agents"
-              note="From the community registry. Reviewed in pull requests on GitHub."
-              hidden={searching && agentMatches === 0}
-            >
-              {registryRefreshError || !isOfficialRegistrySource(registrySource) ? (
-                <div
-                  role="note"
-                  className={`mb-4 flex gap-2.5 rounded-xl px-4 py-3 text-sm ring-1 ${registryRefreshError
-                    ? "bg-[var(--color-warning-soft)] text-[var(--color-warning)] ring-[var(--color-warning)]/25"
-                    : "bg-[var(--color-surface)] text-[var(--color-text-muted)] ring-[var(--color-border-soft)]"
-                  }`}
-                >
-                  {registryRefreshError ? <IconWarning size={16} className="mt-0.5 shrink-0" /> : null}
-                  <span>
-                    {registryRefreshError
-                      ? `The agent catalog could not be refreshed from ${formatRegistrySource(registrySource)}. This list may be out of date. ${registryRefreshError}`
-                      : `Agents come from a custom registry: ${formatRegistrySource(registrySource)}.`}
-                    {" "}
-                    <Link to="/settings/privacy" className="whitespace-nowrap underline underline-offset-2">Change source</Link>
-                  </span>
-                </div>
-              ) : null}
-              <AgentHubList query={query} />
             </Shelf>
           ) : null}
 

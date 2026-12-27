@@ -23,6 +23,7 @@ enum WindowReads {
         if source == "article", document == nil {
             throw Refusal("document-unavailable", "This window did not expose a readable accessibility document.")
         }
+        var incomplete = truncated
         var included: Set<Int> = []
         var lines: [String] = []
         var length = 0
@@ -32,14 +33,16 @@ enum WindowReads {
                 guard let parent = integer(row["parentId"]), included.contains(parent) else { continue }
             }
             included.insert(id)
-            guard row["secure"] as? Bool == false,
-                  let line = (row["value"] as? String ?? row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard row["secure"] as? Bool == false else { continue }
+            let value = row["value"] as? String
+            if row[value == nil ? "nameClipped" : "valueClipped"] as? Bool == true { incomplete = true }
+            guard let line = (value ?? row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !line.isEmpty, line != lines.last else { continue }
             length += line.utf16.count + (lines.isEmpty ? 0 : 1)
             if length > textLimit { return textResult(lines.joined(separator: "\n"), source: source, truncated: true) }
             lines.append(line)
         }
-        return textResult(lines.joined(separator: "\n"), source: source, truncated: truncated)
+        return textResult(lines.joined(separator: "\n"), source: source, truncated: incomplete)
     }
 
     static func textResult(_ text: String, source: String, truncated: Bool = false) -> JSON {

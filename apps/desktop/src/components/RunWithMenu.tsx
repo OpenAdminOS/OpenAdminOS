@@ -4,7 +4,8 @@ import { Button } from "./Button";
 import { IconChevronDown, IconCloud, IconHardDrive, IconPlay } from "./icons";
 import { isProviderImplemented } from "../shared/providers";
 import { providerModelLabel, type ProviderId, type ProviderSummary } from "../shared/openAdminOS";
-import { modelTrustNote } from "../copy";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
+import { modelTrustNote, promptsGoTo } from "../copy";
 import { Badge } from "./ui";
 
 interface RunWithChoice {
@@ -29,6 +30,7 @@ export function RunWithMenu({
   onRun,
   disabled = false,
   variant = "primary",
+  label = "Run agent",
 }: {
   providers: ProviderSummary[];
   activeProviderId: ProviderId;
@@ -36,9 +38,11 @@ export function RunWithMenu({
   onRun: (choice?: RunWithChoice) => void;
   disabled?: boolean;
   variant?: "primary" | "secondary";
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const focusMenuTrigger = () => ref.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
 
   useEffect(() => {
     if (!open) return;
@@ -66,7 +70,7 @@ export function RunWithMenu({
         onClick={() => onRun()}
         disabled={disabled}
       >
-        Run agent
+        {label}
       </Button>
     );
   }
@@ -77,7 +81,7 @@ export function RunWithMenu({
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
-        ref.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
+        focusMenuTrigger();
       }
     }}>
       <Button
@@ -88,7 +92,7 @@ export function RunWithMenu({
         disabled={disabled}
         className="!rounded-r-none !pr-3"
       >
-        Run agent
+        {label}
       </Button>
       <Button
         variant={variant}
@@ -110,6 +114,7 @@ export function RunWithMenu({
         >
           <button
             onClick={() => {
+              focusMenuTrigger();
               onRun();
               setOpen(false);
             }}
@@ -155,17 +160,16 @@ export function RunWithMenu({
                       <Badge tone="info">Active</Badge>
                     )}
                     {!enabled && (
-                      <Badge tone="neutral">Soon</Badge>
+                      <Badge tone="neutral">{PROVIDER_STATUS_LABELS.unavailable}</Badge>
                     )}
                   </div>
 
-                  {!enabled ? (
+                  {!headerProvider.isLocal && (
+                    <p className="px-3 pb-1 text-xs text-[var(--color-text-muted)]">{promptsGoTo(headerProvider)}</p>
+                  )}
+                  {!enabled ? null : models.length === 0 && !provider.unavailableModels?.length ? (
                     <div className="px-3 pb-2 text-xs text-[var(--color-text-muted)]">
-                      Coming soon
-                    </div>
-                  ) : models.length === 0 && !(provider.unavailableModels?.length) ? (
-                    <div className="px-3 pb-2 text-xs text-[var(--color-text-muted)]">
-                      No models installed
+                      {PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)]}
                     </div>
                   ) : (
                     <div className="pb-1">
@@ -176,6 +180,7 @@ export function RunWithMenu({
                           <button
                             key={model}
                             onClick={() => {
+                              focusMenuTrigger();
                               onRun({ providerId: provider.id, model });
                               setOpen(false);
                             }}

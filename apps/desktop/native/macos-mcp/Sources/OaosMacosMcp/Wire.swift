@@ -63,6 +63,7 @@ func unicodeChunks(_ text: String) -> [String] {
 struct Hello {
     let nonce: String
     let blockedApps: [String]
+    let allowBrowserPicks: Bool
     let parentPid: Int32
     let liveCheck: Bool
     let standalone: Bool
@@ -74,6 +75,7 @@ struct Hello {
     private init() {
         nonce = ""
         blockedApps = []
+        allowBrowserPicks = false
         parentPid = 0
         liveCheck = false
         standalone = true
@@ -88,6 +90,7 @@ struct Hello {
         }
         self.nonce = nonce
         self.blockedApps = blocked
+        self.allowBrowserPicks = boolean(json["allowBrowserPicks"]) == true
         self.parentPid = Int32(pid)
         self.liveCheck = liveCheckEnvironment == "1" && boolean(json["liveCheck"]) == true
         self.standalone = false
@@ -122,8 +125,17 @@ struct Field {
     var maximum: Int? = nil
     var logical = false
     var listChoices: [String]? = nil
+    var coordinate = false
+    var captureRect = false
 
     var schema: JSON {
+        if captureRect {
+            return ["type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+                    "properties": ["x": ["type": "number"], "y": ["type": "number"],
+                                   "width": ["type": "number", "exclusiveMinimum": 0],
+                                   "height": ["type": "number", "exclusiveMinimum": 0]]]
+        }
+        if coordinate { return ["type": "number", "minimum": -999_999, "maximum": 999_999] }
         if let listChoices {
             return ["type": "array", "items": ["type": "string", "enum": listChoices],
                     "minItems": 1, "maxItems": listChoices.count, "uniqueItems": true]
@@ -142,6 +154,8 @@ struct Field {
             return Set(list).count == list.count && list.allSatisfy(listChoices.contains)
         }
         if logical { return boolean(value) != nil }
+        if captureRect { return Capture.requestedRect(value) != nil }
+        if coordinate { return finiteNumber(value).map { abs($0) <= 999_999 } ?? false }
         if numeric {
             guard let number = integer(value) else { return false }
             return number >= minimum && number <= (maximum ?? Int.max)
@@ -189,6 +203,8 @@ enum Catalog {
                 Field(name: "y", optional: true, numeric: true, minimum: -WindowManagement.coordinateLimit, maximum: WindowManagement.coordinateLimit),
                 Field(name: "width", optional: true, numeric: true, maximum: WindowManagement.coordinateLimit),
                 Field(name: "height", optional: true, numeric: true, maximum: WindowManagement.coordinateLimit)]),
+            ("desktop_element_at_point", "Read the accessibility element at Quartz desktop coordinates.", [Field(name: "x", coordinate: true), Field(name: "y", coordinate: true)]),
+            ("desktop_get_selection", "Read selected text from the focused element.", [Field(name: "windowId", max: 80, optional: true)]),
             ("desktop_snapshot", "Read the accessibility tree of one window, optionally using an earlier snapshot as a diff base.", [window,
                 Field(name: "parentElementId", optional: true, numeric: true),
                 Field(name: "maxDepth", optional: true, numeric: true, maximum: Snapshot.maxDepth),
@@ -208,7 +224,7 @@ enum Catalog {
                 Field(name: "source", optional: true, choices: ["accessibility", "article", "ocr"])]),
             ("desktop_read_table", "Read cells from an accessible table or grid identified in the latest snapshot.", [window, element]),
             ("desktop_capture", "Capture a window or a window-relative region, with an optional element outline.", [window,
-                Field(name: "outline", optional: true, numeric: true),
+                Field(name: "outline", optional: true, numeric: true), Field(name: "rect", optional: true, captureRect: true),
                 Field(name: "x", optional: true, numeric: true, minimum: 0, maximum: 100_000),
                 Field(name: "y", optional: true, numeric: true, minimum: 0, maximum: 100_000),
                 Field(name: "width", optional: true, numeric: true, maximum: 100_000),
@@ -257,7 +273,7 @@ enum Catalog {
             throw Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.")
         }
         let fields = tool.2
-        if fields.isEmpty, args == nil { return (name, [:]) }
+        if fields.allSatisfy(\.optional), args == nil { return (name, [:]) }
         guard let args = args as? JSON,
               args.keys.allSatisfy({ key in fields.contains { $0.name == key } }),
               fields.allSatisfy({ field in
@@ -280,7 +296,18 @@ enum Catalog {
         return (name, args)
     }
 
+    // Apply the same projection to full rows, diff patches and other nested results.
+    private static func publicFields(_ data: JSON) -> JSON {
+        func project(_ value: Any) -> Any {
+            if let object = value as? JSON { return publicFields(object) }
+            if let items = value as? [Any] { return items.map(project) }
+            return value
+        }
+        return data.filter { $0.key != "itemPath" && $0.key != "explorerNavigation" }.mapValues(project)
+    }
+
     static func toolResult(_ name: String, data: JSON, standalone: Bool = false) throws -> JSON {
+        let data = standalone ? publicFields(data) : data
         if standalone, name == "desktop_capture", let png = data["png"] as? String,
            let width = integer(data["width"]), let height = integer(data["height"]) {
             let content = [

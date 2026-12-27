@@ -98,9 +98,9 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
     private bool Handle(JsonElement root, JsonNode? id)
     {
         string? method = root.Get("method").AsString();
-        if (hello is null && !config.RequireHost && root.Get("oaos").AsString() != "hello")
+        if (hello is null && !config.RequireHost)
         {
-            if (method != "initialize" || root.Get("jsonrpc").AsString() != "2.0" || id is null)
+            if (root.Get("oaos").AsString() == "hello" || method != "initialize" || root.Get("jsonrpc").AsString() != "2.0" || id is null)
             {
                 SendError(id, -32600, "not-initialized", "Send a JSON-RPC 2.0 initialize request first.");
                 return true;
@@ -198,7 +198,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
 
     private void HandleStandalone(JsonElement root, JsonNode? id, string? method)
     {
-        if (root.Get("jsonrpc").AsString() != "2.0" || method is null ||
+        if (root.Get("oaos").AsString() == "hello" || root.Get("jsonrpc").AsString() != "2.0" || method is null ||
             (id is null && root.Get("id").ValueKind != JsonValueKind.Undefined))
         {
             SendError(id, -32600, "invalid-request", "Send a JSON-RPC 2.0 request or notification.");
@@ -283,6 +283,19 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
             if (tool == "unknown" || config.EnabledTools?.Contains(tool) == false)
                 throw new Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.");
             ToolCatalog.Validate(tool, toolArgs);
+            if (tool == "desktop_batch" && config.EnabledTools is { } enabled)
+            {
+                foreach (string view in DesktopExtras.Batch(toolArgs))
+                {
+                    string required = view switch
+                    {
+                        "snapshot" => "desktop_snapshot", "text" => "desktop_read", "dialog" => "desktop_file_dialog",
+                        _ => throw Refusal.Invalid(),
+                    };
+                    if (!enabled.Contains(required))
+                        throw new Refusal("unknown-tool", "Choose batch views whose individual tools are enabled.");
+                }
+            }
             validated = true;
             data = desktop!.Call(tool, toolArgs);
             response = ToolResult(tool, data, standalone: true);
@@ -342,8 +355,27 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
         ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = $"{error.Message} ({error.Code})" })
     };
 
-    private static JsonObject ToolResult(string tool, JsonNode? data, bool standalone)
+    // Project the whole response before either MCP encoding, including nested diff patches.
+    // The original rows are still needed by the snapshot baseline and host action review.
+    private static void StripPrivateFields(JsonNode? value)
     {
+        if (value is JsonObject obj)
+        {
+            obj.Remove("itemPath");
+            obj.Remove("explorerNavigation");
+            foreach (var field in obj) StripPrivateFields(field.Value);
+        }
+        else if (value is JsonArray items)
+            foreach (var item in items) StripPrivateFields(item);
+    }
+
+    internal static JsonObject ToolResult(string tool, JsonNode? data, bool standalone)
+    {
+        if (standalone)
+        {
+            data = data?.DeepClone();
+            StripPrivateFields(data);
+        }
         string summary;
         var content = new JsonArray();
         JsonNode? structured = data;
@@ -378,7 +410,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
 
     internal void Event(string type, string? value = null)
     {
-        if (hello?.IsStandalone == true)
+        if (!config.RequireHost)
         {
             if (!ready || Volatile.Read(ref minLogLevel) > LogLevels["warning"]) return;
             string? message = type switch

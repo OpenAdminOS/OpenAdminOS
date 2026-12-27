@@ -408,12 +408,13 @@ export function parsePolicyFile(
         result.values.defaultModel = node.value.trim();
         result.keys.push(key);
         break;
+      case "allowMachineSharing":
       case "skipFirstRunScan":
         if (node.kind !== "boolean") {
-          issue(`"skipFirstRunScan" must be true or false without quotes, not ${kindName(node)}. It is not applied.`, node, key);
+          issue(`"${key}" must be true or false without quotes, not ${kindName(node)}. It is not applied.`, node, key);
           break;
         }
-        result.values.skipFirstRunScan = node.value;
+        result.values[key] = node.value;
         result.keys.push(key);
         break;
       case "automaticNetworkRequests":
@@ -667,6 +668,13 @@ function parseDeviceControlPolicy(
         issue(`"${key}.hostedCaptures" must be "ask" or "off". Hosted captures are off until corrected.`, value);
         policy.hostedCaptures = "off";
       }
+    } else if (key === "macosMcp" && field === "browserElementPicks") {
+      if (value.kind === "boolean") {
+        policy.browserElementPicks = value.value;
+      } else {
+        issue('"macosMcp.browserElementPicks" must be true or false. Browser element picks are off until corrected.', value);
+        policy.browserElementPicks = false;
+      }
     } else if (field === "portals" || field === "blockedApps") {
       const entries: string[] = [];
       let valid = value.kind === "array";
@@ -686,7 +694,10 @@ function parseDeviceControlPolicy(
       policy[field] = field === "portals" || valid ? [...new Set(entries)] : [];
       if (field === "blockedApps" && !valid) invalidApps = true;
     } else {
-      issue(`"${key}" does not read "${field}". Use portal, desktop, blockedApps, hostedCaptures or portals.`, keyPosition);
+      const fields = key === "macosMcp"
+        ? "portal, desktop, blockedApps, hostedCaptures, portals or browserElementPicks"
+        : "portal, desktop, blockedApps, hostedCaptures or portals";
+      issue(`"${key}" does not read "${field}". Use ${fields}.`, keyPosition);
     }
   }
   if (invalidApps) policy.desktop = "off";

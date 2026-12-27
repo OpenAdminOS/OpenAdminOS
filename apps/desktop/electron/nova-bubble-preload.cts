@@ -29,7 +29,7 @@ const api: BubbleApi = {
   novaScreen: request => ipcRenderer.invoke("openadminos:nova-screen", request),
   novaWindow: (action, payload) => ipcRenderer.invoke("openadminos:nova-window", action, payload),
   onAppStateChanged: (listener) => {
-    const handler = (_event: unknown, payload: { reason: string; runId?: string }) => listener(payload);
+    const handler = (_event: unknown, payload: Parameters<typeof listener>[0]) => listener(payload);
     ipcRenderer.on("openadminos:app-state-changed", handler);
     return () => ipcRenderer.removeListener("openadminos:app-state-changed", handler);
   },

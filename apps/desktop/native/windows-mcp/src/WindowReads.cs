@@ -28,7 +28,9 @@ internal static class WindowReads
                 (!row.TryGetPropertyValue("parentId", out var parent) || parent is null || !included.Contains(parent.GetValue<int>()))) continue;
             included.Add(id);
             if (row["secure"]?.GetValue<bool>() != false) continue;
-            string? line = ((string?)row["value"] ?? (string?)row["name"])?.Trim();
+            string? value = (string?)row["value"];
+            if (row[value is null ? "nameClipped" : "valueClipped"]?.GetValue<bool>() == true) truncated = true;
+            string? line = (value ?? (string?)row["name"])?.Trim();
             if (string.IsNullOrEmpty(line) || line == prior) continue;
             if (text.Length + line.Length + (text.Length > 0 ? 1 : 0) > TextLimit)
             {
