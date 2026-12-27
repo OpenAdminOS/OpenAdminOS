@@ -104,6 +104,16 @@ describe("checkLocalModel", () => {
     assert.equal(await reasonOf(checkLocalModel({ provider: "lm-studio", endpoint: "http://127.0.0.1:1234/v1", model: "qwen3-8b" }, stalled, 50)), "model-timeout");
   });
 
+  it("never uses a literal :local tag when Ollama can route it to a cloud-backed :latest", async () => {
+    const listing = ollamaFetch({ models: [{ name: "audit:local" }, { name: "audit:latest", remote_model: "hosted" }] });
+    for (const model of ["audit:local", "registry.example:5000/org/audit:LOCAL "]) {
+      assert.equal(await reasonOf(checkLocalModel({ ...local, model }, listing)), "config-invalid");
+    }
+    assert.equal(await reasonOf(checkLocalModel({ ...local, model: "audit:latest" }, listing)), "model-cloud");
+    const inconsistent = (async () => Response.json({ models: [{ name: "audit:local", model: "audit:8b" }] })) as typeof fetch;
+    assert.equal(await reasonOf(checkLocalModel({ ...local, model: "audit:8b" }, inconsistent)), "model-not-pulled");
+  });
+
   it("refuses Ollama cloud models by name and by what Ollama reports", async () => {
     assert.equal(isCloudModelName("gpt-oss:120b-cloud"), true);
     assert.equal(isCloudModelName("deepseek:cloud"), true);

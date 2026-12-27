@@ -39,6 +39,13 @@ describe("sandbox config", () => {
     assert.equal(config.agents[0]?.delivery, undefined);
   });
 
+  it("refuses ambiguous :local tags for Ollama only", () => {
+    const model = { ...valid.model, model: "audit:local" };
+    assert.match(refusalMessage({ ...valid, model }), /"model.model".*:local.*:latest.*explicit installed tag/);
+    const lmStudio = parseSandboxConfig({ ...valid, model: { ...model, provider: "lm-studio" } }, "/etc/openadminos/sandbox.json");
+    assert.equal(lmStudio.model.model, "audit:local");
+  });
+
   it("names the field of every problem", () => {
     assert.match(refusalMessage({ ...valid, tenantId: "contoso" }), /"tenantId"/);
     assert.match(refusalMessage({ ...valid, organizationId: "" }), /"organizationId"/);
