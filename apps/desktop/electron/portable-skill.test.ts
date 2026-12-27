@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { allowPowerShellIsolation, createDirectHttpFixture } from "../../../tests/provider-test-guard.mjs";
+import { allowPowerShellIsolation, assertProviderTestGuardActive, createDirectHttpFixture } from "../../../tests/provider-test-guard.mjs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -12,6 +12,8 @@ import { exportPortableSkill } from "./portable-skill.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { matchAgentsToQuestion } from "./intune-chat/planner.js";
 import { checkOllama, ollamaModelIsOnDevice } from "./provider-detail.js";
+
+assertProviderTestGuardActive();
 
 const sample = "device-health-sample";
 const live = "intune-device-health";
