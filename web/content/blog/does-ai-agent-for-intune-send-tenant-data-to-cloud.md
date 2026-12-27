@@ -38,7 +38,7 @@ The rest of this page expands each row.
 
 An agent for Intune reads data from your tenant, so the app has to call Microsoft Graph. OpenAdminOS signs in with MSAL using the OAuth 2.0 authorization code flow with PKCE, in your system browser, on Microsoft's own sign-in page. It is a public client with no client secret, and it requests delegated permissions only. Every call runs as the signed-in admin, so the effective access is the intersection of the scopes consented for the app and the admin's own roles.
 
-The Microsoft Graph token cache is stored on your device and encrypted with the operating system's secure storage: Keychain on macOS, DPAPI on Windows and libsecret on Linux.
+The Microsoft Graph token cache is stored on your device and encrypted with the operating system's secure storage: Keychain on macOS, DPAPI on Windows and libsecret on Linux. For a security review of the client type, the two ways to connect and how to revoke consent, see [Does an AI admin app need a client secret or application permissions in your tenant?](https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions).
 
 ## The model: local or hosted
 
