@@ -5,6 +5,21 @@ import XCTest
 @testable import OaosMacosMcp
 
 final class HelperTests: XCTestCase {
+    func testSingleClippedSourceMarksDocumentTextIncompleteBelowOverallLimit() throws {
+        let prefix = String(repeating: "x", count: 256)
+        let fields: [(String, String?, Bool)] = [("", prefix + "x", true), (prefix + "x", nil, true),
+                                                  (prefix + "x", "complete", false), ("", prefix, false)]
+        for source in ["article", "accessibility"] {
+            for (name, value, expected) in fields {
+                let node = SnapshotNode(node: AXUIElementCreateSystemWide(), id: 1, parent: nil, role: "document",
+                                        name: name, value: value, states: [:], bounds: nil, secure: false, item: nil)
+                let result = try WindowReads.text([node.wire], truncated: false, source: source)
+                XCTAssertEqual(result["truncated"] as? Bool, expected)
+                XCTAssertLessThan(try XCTUnwrap(result["text"] as? String).utf16.count, WindowReads.textLimit)
+            }
+        }
+    }
+
     func testArticleReadContainsOnlyUnmaskedDocumentText() throws {
         let rows: [JSON] = [
             ["id": 1, "name": "Toolbar", "secure": false],

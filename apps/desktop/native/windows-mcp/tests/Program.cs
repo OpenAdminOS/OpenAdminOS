@@ -11,6 +11,25 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("a single clipped source field marks document text incomplete below the overall limit", () =>
+    {
+        var node = new Element(1, null, "document", "", null, new States(true, false, null, null, null), default, false, null, null);
+        foreach (var source in new[] { "article", "accessibility" })
+        {
+            foreach (var (row, expected) in new[] {
+                (node.WithText("", new string('x', 513)), true),
+                (node.WithText(new string('x', 257), null), true),
+                (node.WithText(new string('x', 257), "complete"), false),
+                (node.WithText("", new string('x', 512)), false),
+            })
+            {
+                var snapshot = JsonSerializer.SerializeToNode(new Snapshot("window", [row], false), WireJson.Default.Snapshot)!;
+                var result = WindowReads.Text(snapshot["elements"]!.AsArray(), false, source);
+                Equal(expected, result["truncated"]!.GetValue<bool>());
+                True(result["text"]!.GetValue<string>().Length < WindowReads.TextLimit);
+            }
+        }
+    }),
     ("article read contains only its accessible document text and omits secure rows", () =>
     {
         var elements = JsonNode.Parse("""[{"id":1,"name":"Toolbar","secure":false},{"id":2,"role":"document","name":"Article","secure":false},{"id":3,"parentId":2,"name":"Body text","secure":false},{"id":4,"parentId":2,"name":"Masked","value":"Hidden","secure":true},{"id":5,"name":"Other window chrome","secure":false}]""")!.AsArray();
