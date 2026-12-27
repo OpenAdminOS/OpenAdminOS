@@ -3424,7 +3424,9 @@ with bounded JSON input and output, no network, credentials or user files,
 and a 30-second tool deadline. Probe isolation before reading devices.
 Use bubblewrap with PowerShell 7.5 or later on supported Linux systems and
 a locally installed, digest-pinned Microsoft image on Docker Desktop for
-Windows and macOS. Setup is explicit. Never pull an image automatically or
+Windows and macOS. Offer the setup command only for a missing image and
+target the same local Docker Desktop engine as execution. If the engine is
+unreachable, ask the administrator to start it. Never pull an image automatically or
 fall back to an unrestricted shell. This reviewed package is independent
 of the experimental MXC path and cannot be replaced by a registry update
 or an imported folder. Export contains only the skill, its two scripts,

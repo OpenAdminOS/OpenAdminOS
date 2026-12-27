@@ -7,8 +7,10 @@ import { join } from "node:path";
 // Microsoft's .NET 10 SDK (Ubuntu Noble) ships PowerShell 7.6.11 for both
 // linux/amd64 and linux/arm64. Pin the multi-platform index, never a floating tag.
 const image = "mcr.microsoft.com/dotnet/sdk@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60";
-export const portablePowerShellSetupCommand = os.platform() === "win32" || os.platform() === "darwin"
-  ? `docker pull ${image}` : undefined;
+
+function desktopEngine(windows: boolean, home: string) {
+  return windows ? "npipe:////./pipe/dockerDesktopLinuxEngine" : `unix://${home}/.docker/run/docker.sock`;
+}
 
 const pwsh = "/opt/microsoft/powershell/7/pwsh";
 const guestEnv = {
@@ -25,6 +27,7 @@ const needsBubblewrap = "Install bubblewrap and enable unprivileged user namespa
 const timedOut = "The isolated PowerShell tool exceeded 30 seconds. Narrow the request and retry.";
 
 class IsolationError extends Error {}
+class MissingImageError extends IsolationError {}
 
 interface Launcher {
   file: string;
@@ -71,8 +74,7 @@ function dockerLauncher(): Launcher {
   if (!fs.existsSync(file)) throw new IsolationError(needsDocker);
   // Never inherit a Docker context, credential helpers, host proxies or a
   // remote DOCKER_HOST. The Desktop engine must already have the pinned image.
-  const host = windows ? "npipe:////./pipe/dockerDesktopLinuxEngine"
-    : `unix://${os.userInfo().homedir}/.docker/run/docker.sock`;
+  const host = desktopEngine(windows, os.userInfo().homedir);
   const name = `openadminos-pwsh-${randomUUID()}`;
   const config = fs.mkdtempSync(join(os.tmpdir(), "openadminos-docker-"));
   const flags = ["--host", host, "--config", config];
@@ -156,10 +158,15 @@ export async function runIsolatedPowerShell(script: string, input: string, signa
         if (code === 0) return inputFailed ? reject(failure) : resolve(Buffer.concat(output).toString("utf8"));
         // Never propagate child stderr, argv or raw process errors to logs or the UI.
         const stderr = Buffer.concat(diagnostics).toString("utf8");
-        if (docker && code === 125 && /no such image|unable to find image/i.test(stderr)) {
-          return reject(new IsolationError("The pinned PowerShell image is missing. Pull it into Docker Desktop, then retry."));
+        if (docker && (code === 125 || code === 1) && /no such image|unable to find image/i.test(stderr)) {
+          return reject(new MissingImageError("The pinned PowerShell image is missing. Pull it into Docker Desktop, then retry."));
         }
-        if (docker && code === 125) return reject(new IsolationError(needsDocker));
+        // Docker CLI 29 can exit with 1 before a container is created.
+        // Other exit-1 errors may come from the tool itself.
+        if (docker && (code === 125 || (code === 1 &&
+            /failed to connect to the docker|cannot connect to the docker|error during connect|is the docker daemon running/i.test(stderr)))) {
+          return reject(new IsolationError(needsDocker));
+        }
         if (!docker && stderr.startsWith("bwrap:")) return reject(new IsolationError(needsBubblewrap));
         if (code === 70) return reject(new IsolationError(needsPowerShell));
         if (docker && code === 137) return reject(new IsolationError(timedOut));
@@ -191,7 +198,7 @@ export async function runIsolatedPowerShell(script: string, input: string, signa
   }
 }
 
-export async function checkPowerShellIsolation(signal?: AbortSignal): Promise<{ ready: boolean; detail: string }> {
+export async function checkPowerShellIsolation(signal?: AbortSignal): Promise<{ ready: boolean; detail: string; setupCommand?: string }> {
   const trial = `
     if ($PSVersionTable.PSVersion -lt [version]'7.5') { exit 70 }
     $probe = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()) -DateKind String
@@ -202,6 +209,12 @@ export async function checkPowerShellIsolation(signal?: AbortSignal): Promise<{ 
       return { ready: true, detail: `PowerShell is isolated by ${os.platform() === "linux" ? "bubblewrap" : "Docker Desktop"}.` };
     }
   } catch (error) {
+    if (error instanceof MissingImageError) {
+      // The copied command targets the same local engine as execution, even
+      // when the user's terminal defaults to a remote Docker context.
+      const host = desktopEngine(os.platform() === "win32", "$HOME");
+      return { ready: false, detail: error.message, setupCommand: `docker --host "${host}" pull ${image}` };
+    }
     if (error instanceof IsolationError) return { ready: false, detail: error.message };
   }
   return { ready: false, detail: "PowerShell isolation check failed. Verify the local sandbox installation and retry." };

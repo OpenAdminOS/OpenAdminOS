@@ -12,7 +12,7 @@ Ask which devices stopped syncing, how many are in each compliance state, or bot
 1. Start [Ollama](https://ollama.com/download/windows). Use a local chat model you already have or run `ollama pull openadminos/openadmin-8b` in PowerShell.
 2. Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) in its default location. Start it with **Linux containers**.
 3. In OpenAdminOS, open **Agents > PowerShell skill**. Leave **Sample devices** selected. You can inspect the instructions and scripts under **Skill files**.
-4. If the image is missing, choose **Copy setup command**. Run the copied `docker pull` command in PowerShell once to download the pinned Microsoft image. Select **Retry check**.
+4. If the image is missing, choose **Copy setup command**. Run the copied command in PowerShell once to download the pinned Microsoft image. It uses the same local Docker Desktop engine as the skill, even if your terminal normally connects to a different engine. Select **Retry check**.
 5. When you see **PowerShell isolation ready**, choose **Add and review**.
 
 On **macOS**, install Docker Desktop in Applications and use Terminal for the setup command. The image includes PowerShell on both platforms.

@@ -6,6 +6,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.
 - Check the model Ollama resolves for a `:local` tag before offering or sending an on-device request.
+- The PowerShell skill distinguishes a stopped Docker engine from a missing image and targets local Docker Desktop for setup.
 
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 

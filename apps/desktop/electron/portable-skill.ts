@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { PortableSkillStatus } from "@openadminos/agent-sdk";
-import { bundledDeviceHealthSkill, checkPowerShellIsolation, portablePowerShellSetupCommand } from "@openadminos/runtime";
+import { bundledDeviceHealthSkill, checkPowerShellIsolation } from "@openadminos/runtime";
 
 let checking: Promise<PortableSkillStatus> | undefined;
 
@@ -16,7 +16,6 @@ async function inspectSkill(): Promise<PortableSkillStatus> {
   const status = await checkPowerShellIsolation();
   return {
     ...status,
-    ...(!status.ready && portablePowerShellSetupCommand ? { setupCommand: portablePowerShellSetupCommand } : {}),
     files: [...files],
   };
 }

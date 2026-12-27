@@ -37,6 +37,28 @@ describe("isolated PowerShell", () => {
   }
 
   for (const platform of ["win32", "darwin"] as const) {
+    it(`directs ${platform} users to Docker Desktop when the daemon connection exits with code 1`, async t => {
+      t.mock.method(os, "platform", () => platform);
+      t.mock.method(fs, "existsSync", () => true);
+      t.mock.method(childProcess, "spawn", () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        });
+        queueMicrotask(() => {
+          child.stderr.write(platform === "win32"
+            ? "docker: error during connect: open //./pipe/dockerDesktopLinuxEngine: private"
+            : "failed to connect to the docker API at unix:///private/docker.sock: no such file or directory");
+          child.emit("close", 1);
+        });
+        return child;
+      });
+      const status = await checkPowerShellIsolation();
+      assert.equal(status.ready, false);
+      assert.match(status.detail, /start Docker Desktop/);
+      assert.doesNotMatch(status.detail, /private/);
+      assert.ok(!("setupCommand" in status));
+    });
+
     it(`uses only the ${platform} Desktop engine and a fixed offline image, with no mounts`, async (t) => {
       t.mock.method(os, "platform", () => platform);
       const exists = fs.existsSync;
@@ -70,6 +92,9 @@ describe("isolated PowerShell", () => {
       assert.match(file, platform === "win32" ? /^C:\\Program Files\\Docker\\/ : /^\/Applications\/Docker\.app\//);
       assert.equal(args[args.indexOf("--host") + 1], platform === "win32"
         ? "npipe:////./pipe/dockerDesktopLinuxEngine" : `unix://${os.userInfo().homedir}/.docker/run/docker.sock`);
+      const host = platform === "win32" ? "npipe:////./pipe/dockerDesktopLinuxEngine" : "unix://$HOME/.docker/run/docker.sock";
+      const pinned = args.find(arg => arg.startsWith("mcr.microsoft.com/"));
+      assert.equal(status.setupCommand, `docker --host "${host}" pull ${pinned}`);
       assert.ok(args.some((arg) => /^mcr\.microsoft\.com\/dotnet\/sdk@sha256:[a-f0-9]{64}$/.test(arg)));
       for (const flag of ["--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--user=65534:65534", "--log-driver=none", "--rm"]) {

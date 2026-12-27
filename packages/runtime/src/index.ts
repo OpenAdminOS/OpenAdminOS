@@ -34,7 +34,7 @@ export { assertRunCanApply, dryRunGraph, DRY_RUN_APPLY_ERROR, DRY_RUN_WRITE_ERRO
 import { confirmationPhraseProblem } from "./confirmation-phrase.js";
 import { portableAgentModule } from "./portable-agent.js";
 export { bundledDeviceHealthSkill, portableAgent } from "./portable-agent.js";
-export { checkPowerShellIsolation, portablePowerShellSetupCommand } from "./portable-sandbox.js";
+export { checkPowerShellIsolation } from "./portable-sandbox.js";
 import { isPortableSkill, assertWritePlanLimits } from "@openadminos/agent-sdk";
 export { assessWritePlan, assessWritePlanSafely, WRITE_PLAN_SIZE_MEDIAN_MULTIPLE } from "./write-plan-risk.js";
 import { withTenantDataInstructions, withTenantDataOutputFilter } from "./tenant-data.js";
