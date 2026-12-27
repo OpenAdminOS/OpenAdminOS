@@ -153,10 +153,11 @@ export async function runOfficeSmoke(
   await wait(
     `document.querySelector('.office-persona-heading h2')?.textContent === 'Chief of Staff'`,
   );
+  await wait(
+    `document.querySelector('.scene-ball')?.getAnimations().some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity)`,
+  );
   await evaluate(`(() => {
     if (!document.querySelector('.office-interior') || !document.querySelector('.scene-ball')) throw new Error('Office furnishings are missing.');
-    const animated = document.querySelector('.scene-ball').getAnimations();
-    if (!animated.some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity)) throw new Error('Office game animation is not running.');
     Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Pause motion').click();
   })()`);
   await wait(
@@ -191,20 +192,21 @@ export async function runOfficeSmoke(
   await evaluate(
     `Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Edit').click()`,
   );
-  await wait(`Boolean(document.querySelector('.office-editor'))`);
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await wait(`Boolean(document.querySelector('[role="dialog"][aria-label="Edit teammate"] .office-editor button[type="submit"]'))`);
   // Headless Electron can hold CSS animations at their first frame. Use the
   // same finite-animation completion as the existing screenshot harness.
   await evaluate(`(() => {
     for (const animation of document.getAnimations()) {
       if (animation.effect?.getTiming().iterations !== Infinity) animation.finish();
     }
-    const d = document.querySelector('[role="dialog"]');
+    const d = document.querySelector('[role="dialog"][aria-label="Edit teammate"]');
+    const form = d?.querySelector('.office-editor .team-editor-body');
+    const submit = d?.querySelector('.office-editor button[type="submit"]');
+    if (!d || !form || !submit) throw new Error('The teammate editor closed before the layout check.');
     const bounds = d.getBoundingClientRect();
     if (getComputedStyle(d).opacity !== '1' || bounds.top < 0 || bounds.bottom > innerHeight) throw new Error('Persona editor is not visible inside the viewport.');
-    const form = document.querySelector('.office-editor');
     form.scrollTop = form.scrollHeight;
-    const save = form.querySelector('button[type="submit"]').getBoundingClientRect();
+    const save = submit.getBoundingClientRect();
     if (save.bottom > bounds.bottom + 2) throw new Error('Persona save button is clipped: '+JSON.stringify({save:save.toJSON(),dialog:bounds.toJSON(),scroll:form.scrollTop,height:form.clientHeight,full:form.scrollHeight}));
     form.scrollTop = 0;
   })()`);

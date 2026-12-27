@@ -9,6 +9,7 @@ import { test } from "node:test";
 
 import type { MachineHello, MachineRecord } from "@openadminos/agent-sdk";
 
+import { registerProviderFixtureDirectory } from "../../../../tests/provider-test-guard.mjs";
 import { poolArguments, rpcArguments, spawnLlama } from "./llama-process.js";
 import { LLAMA_BUILD, verifyLlamaArchive } from "./llama-release.js";
 import { checkMachinePool, MachinePool } from "./pool.js";
@@ -42,9 +43,14 @@ test("both llama.cpp processes bind to loopback without credentials in their arg
   ]);
 });
 
-test("the server receives the key through LLAMA_API_KEY", async () => {
+test("the server receives the key through LLAMA_API_KEY", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "oaos-llama-env-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  registerProviderFixtureDirectory(dir);
+  const entry = join(dir, "server.cjs");
   const script = 'process.exit(process.env.LLAMA_API_KEY === "test-key" ? 0 : 1)';
-  const child = spawnLlama(process.execPath, tmpdir(), ["-e", script], tmpdir(), AbortSignal.timeout(5_000), "test-key");
+  await writeFile(entry, script);
+  const child = spawnLlama(process.execPath, dir, [entry], dir, AbortSignal.timeout(5_000), "test-key");
   assert.deepEqual(await once(child, "exit"), [0, null]);
 });
 

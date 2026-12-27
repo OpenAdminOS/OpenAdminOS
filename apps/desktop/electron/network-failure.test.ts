@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createDirectHttpFixture as createServer } from "../../../tests/provider-test-guard.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { classifyNetworkFailure, describeNetworkFailure, systemProxyFrom } from "./network-failure.js";
-import { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 /** Design and enterprise round: proxy and offline failures name the host, the proxy and the fix. */
 
@@ -91,7 +91,7 @@ describe("the message names the host, whether a proxy was used and the fix", () 
 describe("Microsoft sign-in in the setup dialog", () => {
   it("names login.microsoftonline.com, the system proxy and the fix when sign-in cannot reach Microsoft", async () => {
     const dir = await mkdtemp(join(tmpdir(), "oaos-network-"));
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "",
       tokenStore: { read: async () => "", write: async () => undefined },
       resolveProxy: async () => "PROXY proxy.contoso.com:8080",
@@ -121,7 +121,7 @@ describe("the local index model download", () => {
       const dir = await mkdtemp(join(tmpdir(), "oaos-pull-"));
       const statePath = join(dir, "state.json");
       await writeFile(statePath, JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
-      const openStore = () => new AppStateStore({ filePath: statePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+      const openStore = () => createTestAppStateStore({ filePath: statePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
       const store = openStore();
       let closed = false;
       let started!: () => void;
@@ -205,7 +205,7 @@ describe("the local index model download", () => {
     process.env.OPENADMINOS_EMBEDDING_ENDPOINT = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const dir = await mkdtemp(join(tmpdir(), "oaos-network-"));
     await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
-    const store = new AppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+    const store = createTestAppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
     try {
       await store.autoInstallEmbeddingModel();
       const status = await store.getRetrievalStatusWithUpdates();
@@ -238,7 +238,7 @@ describe("the local index model download", () => {
     loopbackTransport.idleTimeoutMs = 100;
     const dir = await mkdtemp(join(tmpdir(), "oaos-network-"));
     await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
-    const store = new AppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+    const store = createTestAppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
     try {
       await store.autoInstallEmbeddingModel();
       const status = await store.getRetrievalStatusWithUpdates();

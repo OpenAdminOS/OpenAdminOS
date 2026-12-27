@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { join } from "node:path";
 import { test } from "node:test";
 import { DesktopMcpHelperClient } from "./helper-client.js";
 import { DESKTOP_TOOLS } from "./protocol.js";
@@ -71,12 +69,14 @@ test("rejects a pending call when the helper crashes", async () => {
 
 test("reports unsupported platforms and a missing helper", async () => {
   await assert.rejects(DesktopMcpHelperClient.start(options, { platform: "linux" }), { code: "unsupported-platform" });
-  await assert.rejects(DesktopMcpHelperClient.start(options, {
-    platform: "win32", spawn: () => spawn(join(options.appPath, "absent.exe")),
-  }), {
+  const missing = {
     code: "helper-missing",
     message: "The Windows MCP desktop helper is missing from this install. Reinstall OpenAdminOS.",
-  });
+  };
+  await assert.rejects(start("missing"), missing);
+  await assert.rejects(DesktopMcpHelperClient.start(options, {
+    platform: "win32", spawn: () => { throw Object.assign(new Error("Missing helper"), { code: "ENOENT" }); },
+  }), missing);
 });
 
 test("cancels a private pick without stopping the helper and decodes the next pick", async () => {

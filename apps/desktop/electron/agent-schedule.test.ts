@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { providerCatalog, type ProviderSummary, type RunRecord } from "@openadminos/agent-sdk";
 import type { TokenCacheStorage } from "@openadminos/runtime";
-import { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const tokenStore: TokenCacheStorage = {
   read: async () => "",
@@ -53,7 +53,7 @@ async function makeStore(state: Record<string, unknown>, providers?: ProviderSum
     `${JSON.stringify({ activeProviderId: "ollama", tenants: [], runs: [], installedAgents: [], ...state }, null, 2)}\n`,
     "utf8",
   );
-  const store = new AppStateStore({ filePath, tokenStore, statsApiUrl: "", appVersion: "0.7.2", ...(providers ? { providerListFactory: () => providers } : {}) });
+  const store = createTestAppStateStore({ filePath, tokenStore, statsApiUrl: "", appVersion: "0.7.2", ...(providers ? { providerListFactory: () => providers } : {}) });
   return {
     store,
     filePath,
@@ -108,7 +108,7 @@ describe("agent scheduling", () => {
       }, null, 2)}\n`,
       "utf8",
     );
-    const store = new AppStateStore({ filePath, tokenStore, statsApiUrl: "" });
+    const store = createTestAppStateStore({ filePath, tokenStore, statsApiUrl: "" });
     try {
       const before = Date.now();
       await store.updateAgentSchedule("agent-1", {

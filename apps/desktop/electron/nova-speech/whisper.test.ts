@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import { once } from "node:events";
+import { createDirectHttpFixture, registerProviderFixtureDirectory } from "../../../../tests/provider-test-guard.mjs";
 import { WhisperRuntime, whisperUsesMetal } from "./whisper.js";
 
 test("Whisper retries failed startup, polls health, and idles out by closing the secret pipe", { skip: process.platform === "win32" }, async t => {
@@ -12,9 +14,26 @@ test("Whisper retries failed startup, polls health, and idles out by closing the
   const executable = join(root, "fake.cjs");
   const eof = join(root, "eof");
   const attempted = join(root, "attempted");
+  registerProviderFixtureDirectory(root);
+  const secret = join(root, "secret");
+  let polls = 0;
+  // The parent owns the port. The child still receives the secret exclusively
+  // over stdin and announces the fixture address after reading it.
+  const server = createDirectHttpFixture(async (request, response) => {
+    if (request.url !== await readFile(secret, "utf8") + "/health") {
+      response.writeHead(404).end();
+      return;
+    }
+    polls++;
+    response.writeHead(polls === 1 ? 503 : 200).end(JSON.stringify({ status: "ok" }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
   await writeFile(executable, `#!${process.execPath}
 const fs = require("node:fs");
-const http = require("node:http");
 const lines = require("node:readline").createInterface({ input: process.stdin });
 lines.once("line", prefix => {
   if (!/^\\/[a-f0-9]{48}$/.test(prefix) || process.argv.includes(prefix)) process.exit(2);
@@ -23,15 +42,10 @@ lines.once("line", prefix => {
     fs.writeFileSync(marker, "");
     process.exit(132);
   }
-  let polls = 0;
-  const server = http.createServer((req, res) => {
-    if (req.url !== prefix + "/health") { res.writeHead(404).end(); return; }
-    polls++;
-    res.writeHead(polls === 1 ? 503 : 200).end(JSON.stringify({ status: "ok" }));
-  });
-  server.listen(0, "127.0.0.1", () => console.log("whisper server listening at http://127.0.0.1:" + server.address().port));
+  fs.writeFileSync(${JSON.stringify(secret)}, prefix);
+  console.log("whisper server listening at http://127.0.0.1:${address.port}");
   lines.once("close", () => {
-    fs.writeFileSync(${JSON.stringify(eof)}, String(polls));
+    fs.writeFileSync(${JSON.stringify(eof)}, "closed");
     process.exit(0);
   });
 });
@@ -44,5 +58,6 @@ lines.once("line", prefix => {
   await runtime.check(AbortSignal.timeout(5000));
   const budget = AbortSignal.timeout(5000);
   while (!existsSync(eof)) await delay(20, undefined, { signal: budget });
-  assert.equal(await readFile(eof, "utf8"), "2");
+  assert.equal(await readFile(eof, "utf8"), "closed");
+  assert.equal(polls, 2);
 });

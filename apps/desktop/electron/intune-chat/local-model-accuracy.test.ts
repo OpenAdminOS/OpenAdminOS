@@ -4,17 +4,21 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 
 import type { HostedProviderChatConsent, ProviderSummary, RunLlmApi } from "@openadminos/agent-sdk";
 
-import { AppStateStore } from "../state.js";
+import type { AppStateStore } from "../state.js";
+import { stubStoppedOllama } from "../../tests/provider-cli-fixtures.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 import type { IntelligenceSqliteStore } from "./sqlite-store.js";
 import { LOCAL_FALLBACK_NOTICES } from "./agentic-loop.js";
 import { recordAgenticOutcome } from "./service.js";
 import { chatResultContextFor, computedTraceEntry, computeStructuredResult, deviceComplianceReasonQuery, deviceRowFilters, structuredQueryForQuestion } from "./structured-question.js";
 import { buildAnswerPack, GRAPH_CACHE_RESOURCES, planChatContext } from "./planner.js";
 import { readPlannedChatRows } from "../state-helpers.js";
+
+beforeEach(stubStoppedOllama);
 
 /**
  * The tester's tenant from 2026-11-18, as a seeded cache: 9 Intune managed
@@ -60,20 +64,6 @@ interface Harness {
   reply(next: Reply): void;
 }
 
-const originalProviderUrls = new Map<string, string | undefined>();
-before(() => {
-  for (const key of ["OPENAGENTS_OLLAMA_URL", "OPENADMINOS_LM_STUDIO_URL", "OPENADMINOS_LEMONADE_URL"]) {
-    originalProviderUrls.set(key, process.env[key]);
-    process.env[key] = "http://127.0.0.1:9";
-  }
-});
-after(() => {
-  for (const [key, value] of originalProviderUrls) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-});
-
 async function withHarness(run: (harness: Harness) => Promise<void>, options: { model?: string; timestampLocale?: ChatDateTimeLocale; providers?: ProviderSummary[] } = {}): Promise<void> {
   const model = options.model ?? "openadminos/openadmin-8b";
   const dir = await mkdtemp(join(tmpdir(), "openadminos-local-accuracy-"));
@@ -104,7 +94,7 @@ async function withHarness(run: (harness: Harness) => Promise<void>, options: { 
   };
   // The failure memory is per process; each test starts with the model's slate clean.
   recordAgenticOutcome("ollama", "openadminos/openadmin-8b", true);
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath: statePath, userDataPath: dir, statsApiUrl: "", chatDateTimeLocale: options.timestampLocale,
     tokenStore: { read: async () => "", write: async () => undefined },
     graphFactory: () => ({

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AppStateStore } from "../state.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 import { it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { validateCacheDetail, validateCachePage } from "./cache-page.js";
@@ -74,7 +74,7 @@ it("rejects cache browsing for another connected organization", async () => {
         addedAt: "2026-11-24T08:00:00.000Z",
       })),
     }));
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath,
       userDataPath: dir,
       statsApiUrl: "",

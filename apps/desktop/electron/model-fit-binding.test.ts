@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import type { RunLlmApi } from "@openadminos/agent-sdk";
 import type { TokenCacheStorage } from "@openadminos/runtime";
 
-import { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const tokenStore: TokenCacheStorage = { read: async () => "", write: async () => undefined };
 const llm: RunLlmApi = {
@@ -21,7 +21,7 @@ async function store(extra: Record<string, unknown> = {}) {
   const filePath = join(dir, "state.json");
   await writeFile(filePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [], ...extra }), "utf8");
   // No provider is contacted: models come from the factory, and only the endpoint is read.
-  const state = new AppStateStore({ filePath, tokenStore, tokenStoreFor: () => tokenStore, userDataPath: dir, statsApiUrl: "", appVersion: "0.8.0", llmFactory: async () => llm });
+  const state = createTestAppStateStore({ filePath, tokenStore, tokenStoreFor: () => tokenStore, userDataPath: dir, statsApiUrl: "", appVersion: "0.8.0", llmFactory: async () => llm });
   return { state, dir };
 }
 

@@ -37,6 +37,7 @@ import { supportedChatLocale, type ChatDateTimeLocale } from "../src/shared/chat
 import { NovaService } from "./nova.js";
 import { NOVA_SESSION_CONTEXT_ENDED_REASON, NOVA_SESSION_ENDED_REASON } from "../src/shared/nova-session.js";
 import { SafeStorageProviderSecretStore } from "./provider-secret-store.js";
+import { SchedulePlacementMemory } from "./schedule-placements.js";
 import { createSandboxCapabilities } from "./sandboxes/capabilities.js";
 import { readOnlyCatalog } from "./sandboxes/catalog.js";
 import { SandboxService } from "./sandboxes/service.js";
@@ -288,6 +289,8 @@ const isReportIssueSmokeLaunch =
 const reportIssueSmokeUserData = process.env.OPENADMINOS_REPORT_ISSUE_SMOKE_USER_DATA;
 const isScreenshotCaptureLaunch =
   !app.isPackaged && process.env.OPENADMINOS_SCREENSHOT_CAPTURE === "1";
+const isOfficeSmokeLaunch = isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1";
+const isSmokeLaunch = isIntuneChatSmokeLaunch || isReportIssueSmokeLaunch || isOfficeSmokeLaunch;
 const isDeviceControlCapture = isScreenshotCaptureLaunch && process.env.OPENADMINOS_DEVICE_CONTROL_CAPTURE === "1";
 const machinesCapture = isScreenshotCaptureLaunch ? process.env.OPENADMINOS_MACHINES_CAPTURE : undefined;
 const machinesFixture = machinesCapture === "after" ? createMachinesCapture() : undefined;
@@ -431,6 +434,8 @@ let menuBarTray: Tray | null = null;
 let store: AppStateStore;
 // Team features stay off until a valid licence is found; see enterprise.ts.
 let enterprise: EnterpriseService | undefined;
+/** The last schedule placements a team features module reported; set when the app starts. */
+let schedulePlacements: SchedulePlacementMemory | undefined;
 
 const openDeviceControlPermissionSettings = deviceControlPermissionSettings(
   process.platform, prompt => systemPreferences.isTrustedAccessibilityClient(prompt), url => shell.openExternal(url),
@@ -693,6 +698,7 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
         ],
         activeTenantId: "smoke-tenant",
         registryInstallCountsEnabled: false,
+        retrievalAutoInstall: false,
       },
       null,
       2,
@@ -769,6 +775,7 @@ function seedReportIssueSmokeState(userDataDir: string): void {
         ],
         activeTenantId: "report-smoke-tenant",
         registryInstallCountsEnabled: false,
+        retrievalAutoInstall: false,
       },
       null,
       2,
@@ -925,6 +932,7 @@ async function seedScreenshotCaptureState(userDataDir: string): Promise<void> {
         ],
         activeTenantId: isWebsiteCapture ? "contoso-tenant" : "contoso-demo-tenant",
         registryInstallCountsEnabled: false,
+        retrievalAutoInstall: false,
       },
       null,
       2,
@@ -1202,7 +1210,7 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     async complete(options) {
       if (isModelFitCapture) return { text: modelFitCaptureAnswer, model: smokeModelName };
       if (isRedactionCapture) return { text: redactionAnswer(options.prompt), model: redactionCaptureModel };
-      if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
+      if (isOfficeSmokeLaunch) return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
       return {
         text: "WIN-01 is stale based on cached Intune and Entra device evidence.",
         model: smokeModelName,
@@ -1218,7 +1226,7 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
         yield { delta: text, accumulated: text, done: true, model: redactionCaptureModel };
         return;
       }
-      if (isScreenshotCaptureLaunch && process.env.OPENADMINOS_OFFICE_SMOKE === "1") {
+      if (isOfficeSmokeLaunch) {
         const text=officeRehearsalAnswer(options.prompt);
         yield {delta:text,accumulated:text,done:true,model:smokeModelName};return;
       }
@@ -1229,13 +1237,14 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
           done: false,
           model: smokeModelName,
         };
-        const started = Date.now();
-        while (!options.signal?.aborted && Date.now() - started < 5000) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
+        const { signal } = options;
+        if (!signal) throw new Error("The smoke stream requires a cancellation signal.");
+        if (!signal.aborted) {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
         }
-        if (options.signal?.aborted) {
-          throw new Error("Smoke stream stopped by user.");
-        }
+        throw new Error("Smoke stream stopped by user.");
       }
       yield {
         delta: "WIN-01 is stale",
@@ -1253,7 +1262,7 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
   };
 }
 
-function createIntuneChatSmokeProviders(): ProviderSummary[] {
+function createSmokeProviders(model = isRedactionCapture ? redactionCaptureModel : smokeModelName): ProviderSummary[] {
   const pool = machinesFixture?.getMachinePoolStatus();
   const poolModel = pool?.state === "running" && pool.model ? `pool/${pool.model}` : undefined;
   return providerCatalog.map((provider) =>
@@ -1266,8 +1275,8 @@ function createIntuneChatSmokeProviders(): ProviderSummary[] {
             ? "Running on http://localhost:11434"
             : isRedactionCapture ? "Hosted provider fixture for screenshot capture."
             : "Deterministic local provider fixture for Electron smoke tests.",
-          models: isModelFitCapture ? [smokeModelName, "qwen3:4b"] : [isRedactionCapture ? redactionCaptureModel : smokeModelName],
-          defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
+          models: isModelFitCapture ? [model, "qwen3:4b"] : [model],
+          defaultModel: model,
         }
       : isModelFitCapture && provider.id === "anthropic"
         ? { ...provider, status: "connected", models: ["contoso-hosted-fixture"], defaultModel: "contoso-hosted-fixture", cli: { state: "ready" } }
@@ -2482,13 +2491,13 @@ async function runScreenshotCapture(): Promise<void> {
     app.exit(0);
     return;
   }
-  if (process.env.OPENADMINOS_OFFICE_SMOKE === "1") {
-    await withOfficeSmokeOllama(smokeModelName, async () => {
-      await runOfficeSmoke(window, screenshotCaptureOutDir);
-      await runOfficeRehearsal(window, screenshotCaptureOutDir, async () => {
-        officeRehearsalRevision = 1;
-        await store.tickOffice();
-      });
+  if (isOfficeSmokeLaunch) {
+    // The launcher owns the model-list server and keeps its port reserved for the whole run.
+    if (!process.env.OPENAGENTS_OLLAMA_URL) throw new Error("Launch the Office fixture with npm run smoke:office.");
+    await runOfficeSmoke(window, screenshotCaptureOutDir);
+    await runOfficeRehearsal(window, screenshotCaptureOutDir, async () => {
+      officeRehearsalRevision = 1;
+      await store.tickOffice();
     });
     app.exit(0);
     return;
@@ -3090,7 +3099,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
       ?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   };
   const newChatReady = () => {
-    const textarea = document.querySelector("textarea");
+    const textarea = document.getElementById("intune-chat-composer-home");
     const send = findNamedButton("Send");
     return (
       location.hash === "#/chat" &&
@@ -3100,6 +3109,14 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
       Boolean(findNamedButton("Switch organization, Smoke Tenant")) &&
       Boolean(document.querySelector('summary[aria-label="Scope: Smoke Tenant"]'))
     );
+  };
+  const openNewChat = async (label: string) => {
+    await clickButton("New chat");
+    await waitFor(newChatReady, label);
+    // The home composer mounts before React restores the new chat's draft.
+    // Let it paint and check again so the reset cannot erase our first input.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    await waitFor(newChatReady, `${label} settled`);
   };
   const setTextarea = async (value: string) => {
     await waitFor(() => Boolean(document.querySelector("textarea")), "chat input");
@@ -3296,12 +3313,14 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   await waitFor(() => bodyText().includes("Created") && bodyText().includes("evidence"), "split workspace evidence");
   const sawSplitToWorkspaces = bodyText().includes("workspace evidence");
   await clickModalButton("Close");
-  await clickButton("New chat");
-  await waitFor(newChatReady, "new chat after multi-tenant result");
+  await openNewChat("new chat after multi-tenant result");
 
   await setTextarea("Hold response for cancellation smoke.");
   await pressEnterInTextarea();
-  await waitFor(() => Boolean(findButton("Stop")), "chat stop action", 2500);
+  await waitFor(
+    () => Boolean(findButton("Stop")) && bodyText().includes("Partial response"),
+    "chat stream ready to stop",
+  );
   await clickButton("Stop");
   await waitFor(
     () => bodyText().includes("Response stopped by user"),
@@ -3309,8 +3328,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   );
   await waitFor(() => !bodyText().includes("Thinking"), "stopped chat send settled");
   const sawStopGeneration = bodyText().includes("Response stopped by user");
-  await clickButton("New chat");
-  await waitFor(newChatReady, "new chat after stopped response");
+  await openNewChat("new chat after stopped response");
 
   const testPrompts = [
     "Always retire stale Windows devices that have not synced.",
@@ -3334,8 +3352,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   const writeBlockedAnswer = "I cannot perform tenant changes directly from chat.";
   for (const [index, prompt] of testPrompts.entries()) {
     if (index === 1) {
-      await clickButton("New chat");
-      await waitFor(newChatReady, "visible new chat draft");
+      await openNewChat("visible new chat draft");
       responseCount = 0;
     }
     const expectedResponseCount = responseCount + 1;
@@ -3437,8 +3454,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   await clickModalButton("Pin answer");
   await waitFor(() => bodyText().includes("Pinned evidence to"), "pinned answer evidence");
   const sawWorkspacePin = bodyText().includes("Pinned evidence to");
-  await clickButton("New chat");
-  await waitFor(newChatReady, "new chat for workspace context");
+  await openNewChat("new chat for workspace context");
   await clickSummary("Scope: Smoke Tenant");
   await selectFirstOption("Workspace context");
   await waitFor(() => bodyText().includes("Chat answer"), "workspace evidence option");
@@ -4744,6 +4760,8 @@ async function refreshRegistryInBackground(
 ): Promise<void> {
   // No background refresh while a reset is requested: it writes the cache.
   if (localResetRequested) return;
+  // CI smoke runs use local agents and the seeded Office registry cache.
+  if (isSmokeLaunch) return;
   lastBackgroundRefreshAt = Date.now();
   try {
     const result = await store.initRegistry("automatic");
@@ -4796,10 +4814,27 @@ function isAllowedAppNavigation(url: string): boolean {
 }
 
 /**
+ * Loads the kept schedule placements and installs the store's check: a
+ * schedule a team features place runs, or ran when last known, does not
+ * run here as well.
+ */
+function installSchedulePlacements(userDataDir: string): SchedulePlacementMemory {
+  const placements = new SchedulePlacementMemory(join(userDataDir, "enterprise", "placements.json"), undefined, () => store.installedAgentIdsNow());
+  schedulePlacements = placements;
+  store.setScheduleRunsElsewhere((agentId) => {
+    const placement = placements.placementFor(agentId);
+    if (!placement) return undefined;
+    return { ...placement, teamFeaturesOff: enterprise?.status().active !== true };
+  });
+  return placements;
+}
+
+/**
  * Checks the licence and, only when it is valid, loads the team features
  * module. Without a valid licence this reads one file and does nothing else.
  */
 async function startEnterprise(userDataDir: string): Promise<void> {
+  const placements = schedulePlacements ?? installSchedulePlacements(userDataDir);
   const files = enterpriseFiles(userDataDir);
   const notify = () => mainWindow?.webContents.send("openadminos:enterprise-status-changed");
   const log = (level: "info" | "warn" | "error", message: string, fields?: Readonly<Record<string, string | number | boolean>>) =>
@@ -4835,7 +4870,22 @@ async function startEnterprise(userDataDir: string): Promise<void> {
         storage: files.storage,
         log,
         onChange: notify,
-        capabilities: sandboxes.capabilities,
+        capabilities: {
+          ...sandboxes.capabilities,
+          placements: {
+            publish: (update) => placements.publish(update),
+            begin: (agentId, placement) => placements.begin(agentId, placement),
+            settle: (agentId, outcome) => placements.settle(agentId, outcome),
+          },
+          // The host turns the schedule here off or on after a module moved it; the module never reaches this.
+          localSchedules: {
+            intervalOf: (agentId) => store.agentScheduleInterval(agentId),
+            organizationOf: (agentId) => store.agentScheduleOrganization(agentId),
+            setEnabled: (agentId, enabled) => store.setAgentScheduleEnabled(agentId, enabled),
+            beginMove: (agentId) => store.beginScheduleMove(agentId),
+            endMove: (agentId) => store.endScheduleMove(agentId),
+          },
+        },
       }),
     notify,
     log,
@@ -7692,6 +7742,25 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     handleTrusted(() => enterprise?.status() ?? { active: false }),
   );
   ipcMain.handle(
+    "openadminos:get-schedule-placements",
+    handleTrusted(() => schedulePlacements?.view() ?? { placements: {} }),
+  );
+  ipcMain.handle(
+    "openadminos:clear-schedule-placement",
+    handleTrusted((_event: unknown, agentId: unknown) => {
+      if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(agentId)) throw new Error("Run it here needs an agent id.");
+      // While a module is on and still offers that place, the move back goes through Where it runs.
+      const kept = schedulePlacements?.get(agentId);
+      const status = enterprise?.status();
+      if (kept && status?.active && status.scheduleTargets?.targets.some((target) => target.id === kept.targetId)) {
+        throw new Error(`${kept.label} is still offered by team features. Choose This computer in Where it runs instead.`);
+      }
+      schedulePlacements?.clear(agentId);
+      mainWindow?.webContents.send("openadminos:enterprise-status-changed");
+      return schedulePlacements?.view() ?? { placements: {} };
+    }),
+  );
+  ipcMain.handle(
     "openadminos:get-release-diagnostics",
     handleTrusted(() => getReleaseDiagnostics()),
   );
@@ -7911,7 +7980,9 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
   const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
-    endpoint: () => store.localModelManagementEndpoint(runtime),
+    // The smoke provider list is synthetic. Avoid hardware discovery and model
+    // downloads when the renderer asks for local recommendations on startup.
+    endpoint: async () => isSmokeLaunch ? undefined : store.localModelManagementEndpoint(runtime),
     readSpeeds: () => store.getLocalModelSpeeds(runtime),
     saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
     recheckProvider: async () => {
@@ -9897,7 +9968,7 @@ if (!gotLock) {
     });
     const managedPolicy =
       isDeviceControlCapture ? deviceControlCapturePolicy
-        : isFirstRunCapture || isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch
+        : isFirstRunCapture || isIntuneChatSmokeLaunch || isReportIssueSmokeLaunch || isScreenshotCaptureLaunch
         ? undefined
         : await readDevicePolicy().catch((error: unknown) => {
             console.error("[policy] the IT policy file could not be read", error);
@@ -9945,7 +10016,7 @@ if (!gotLock) {
       desktopControlEnvironment: {
         appPath: app.getAppPath(), isPackaged: app.isPackaged,
         isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
-        ...(!(isIntuneChatSmokeLaunch || isScreenshotCaptureLaunch) ? {
+        ...(!(isIntuneChatSmokeLaunch || isReportIssueSmokeLaunch || isScreenshotCaptureLaunch) ? {
           async readPolicy() {
             const status = await readDevicePolicy();
             // The desktop cannot tell whether an unreadable file adds a restriction.
@@ -9994,10 +10065,14 @@ if (!gotLock) {
         ? {
             graphFactory: () => settingsCaptureGraph ?? createIntuneChatSmokeGraph(),
             llmFactory: () => createIntuneChatSmokeLlm(),
-            providerListFactory: () => createIntuneChatSmokeProviders(),
+            providerListFactory: () => createSmokeProviders(),
           }
+        : isReportIssueSmokeLaunch
+        ? { providerListFactory: () => createSmokeProviders("report-smoke-model") }
         : {}),
     });
+    // Installed before any await, so no scheduler signal can fire a schedule kept as running elsewhere.
+    installSchedulePlacements(userDataDir);
     await store.removeLegacyTelemetryState().catch((error) =>
       console.warn("[upgrade] removing legacy telemetry state failed", error),
     );

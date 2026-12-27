@@ -9,7 +9,8 @@ import { fenceTenantData, HostedRedactionResidueError } from "@openadminos/runti
 import { writeMcpQuery, McpQueryWriterError } from "./intune-chat/mcp-query-writer.js";
 import { mcpChatToolName } from "./intune-chat/tools.js";
 import { loadManagedPolicy } from "./managed-policy.js";
-import { AppStateStore } from "./state.js";
+import type { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const tenant = {
   id: "c172ec9d-a47c-466f-895b-7756f2eaa5e2", displayName: "Contoso Endpoint Operations",
@@ -48,7 +49,7 @@ async function withStore(run: (fixture: {
     return { text: scripted ? scripted(input) : `Reviewed ${input.prompt.match(/\bUSER_\d+\b/)?.[0] ?? email}.`, model };
   };
   const open = (managedPolicy?: ManagedPolicyStatus) => {
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath, userDataPath: dir, statsApiUrl: "",
       tokenStore: { read: async () => "", write: async () => {} },
       graphFactory: () => ({

@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerProviderFixtureDirectory } from "../../../../../tests/provider-test-guard.mjs";
 import { DesktopMcpHelperClient } from "./helper-client.js";
 import { DESKTOP_TOOLS, MACOS_INSPECTION_TOOLS } from "./protocol.js";
 
 const fakeHelper = String.raw`
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
-const tools = JSON.parse(process.argv[1]);
-const mode = process.argv[2];
-const macos = process.argv[3] === "darwin";
+const tools = JSON.parse(process.argv[2]);
+const mode = process.argv[3];
+const macos = process.argv[4] === "darwin";
 const permissions = () => ({ oaosPermissions: scenario.permissions ?? { accessibility: "granted", screenRecording: "granted" } });
 let phase = 0;
 let nonce;
@@ -30,7 +33,7 @@ lines.on("line", (line) => {
   if (phase++ === 0) {
     assert.equal(request.oaos, "hello");
     assert.equal(Object.hasOwn(request, "liveCheck"), false);
-    assert.deepEqual(request.allowBrowserPicks, process.argv[4] === "allow-browser-picks" ? true : undefined);
+    assert.deepEqual(request.allowBrowserPicks, process.argv[5] === "allow-browser-picks" ? true : undefined);
     assert.equal(Object.keys(process.env).some((key) => key.toUpperCase() === "OAOS_LIVE_CHECK"), false);
     assert.deepEqual(request.blockedApps, [macos ? "com.example.Blocked" : "sample.exe"]);
     assert.equal(request.parentPid, process.ppid);
@@ -197,6 +200,8 @@ export async function startFakeDesktopHelper(
   mode: string, packaged = false, platform: "win32" | "darwin" = "win32",
   browserPicks?: { picker: boolean; value?: boolean },
 ) {
+  const directory = await mkdtemp(join(tmpdir(), "oaos-desktop-helper-"));
+  const entry = join(directory, "helper.mjs");
   let child!: ChildProcessWithoutNullStreams;
   const macos = platform === "darwin";
   const binary = macos ? "macos-mcp/oaos-macos-mcp" : "windows-mcp/oaos-windows-mcp.exe";
@@ -209,8 +214,11 @@ export async function startFakeDesktopHelper(
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));
-      const args = ["--input-type=module", "-e", fakeHelper, JSON.stringify(mode === "picker" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS), mode, platform];
+      const args = [entry, JSON.stringify(mode === "picker" ? [...DESKTOP_TOOLS, ...MACOS_INSPECTION_TOOLS] : DESKTOP_TOOLS), mode, platform];
       if (browserPicks?.picker && browserPicks.value === true) args.push("allow-browser-picks");
+      // A nonexistent working directory produces Node's asynchronous ENOENT
+      // without trying to launch a real helper from the installation.
+      if (mode === "missing") return spawn(process.execPath, args, { env, cwd: join(directory, "missing") });
       child = mode === "session"
         ? spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as ChildProcessWithoutNullStreams
         : spawn(process.execPath, args, { env });
@@ -218,8 +226,14 @@ export async function startFakeDesktopHelper(
     },
   };
   const policy = { blockedApps: options.blockedApps, browserElementPicks: browserPicks?.value };
-  const helper = await (browserPicks?.picker
-    ? DesktopMcpHelperClient.startPicker(options, policy, environment)
-    : DesktopMcpHelperClient.start({ ...options, ...policy }, environment));
-  return { helper, child };
+  try {
+    registerProviderFixtureDirectory(directory);
+    await writeFile(entry, fakeHelper);
+    const helper = await (browserPicks?.picker
+      ? DesktopMcpHelperClient.startPicker(options, policy, environment)
+      : DesktopMcpHelperClient.start({ ...options, ...policy }, environment));
+    return { helper, child };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }

@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { TenantRecord } from "@openadminos/agent-sdk";
 
 import type { SophosChatContext } from "../intune-chat/tools.js";
-import { AppStateStore } from "../state.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 
 const tenant: TenantRecord = {
   id: "11111111-1111-1111-1111-111111111111",
@@ -39,7 +39,7 @@ test("Sophos tools and confirmed writes stay in their organization and records n
   let includeSecondEndpoint = false;
   let writeSignal: AbortSignal | null | undefined;
   let blockedRead: { started: () => void; resume: Promise<void> } | undefined;
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath,
     tokenStore: { read: async () => "", write: async () => undefined },
     statsApiUrl: "",

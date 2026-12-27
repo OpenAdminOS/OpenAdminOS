@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { allowPowerShellIsolation, assertProviderTestGuardActive, createDirectHttpFixture } from "../../../tests/provider-test-guard.mjs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,9 +9,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { DeviceHealthResult, ProviderSummary } from "@openadminos/agent-sdk";
 import { bundledDeviceHealthSkill, checkPowerShellIsolation, loadAgentModule } from "@openadminos/runtime";
 import { exportPortableSkill } from "./portable-skill.js";
-import { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { matchAgentsToQuestion } from "./intune-chat/planner.js";
 import { checkOllama, ollamaModelIsOnDevice } from "./provider-detail.js";
+
+assertProviderTestGuardActive();
 
 const sample = "device-health-sample";
 const live = "intune-device-health";
@@ -31,7 +33,7 @@ async function fixture(t: TestContext, localModel = model) {
       models: [localModel, "cloud-alias"], remoteModels: ["cloud-alias"] },
     { id: "openai", name: "OpenAI", description: "", status: "connected", isLocal: false, models: ["hosted"] },
   ];
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath, appVersion: "0.8.1", userDataPath: dir, statsApiUrl: "http://127.0.0.1:1",
     tokenStore: { read: async () => "", write: async () => undefined },
     providerListFactory: () => providers,
@@ -101,12 +103,13 @@ test("export includes only verified files, preserves edits and never overwrites 
 });
 
 test("a real isolated sample run keeps protocol messages private, rejects redirects and never needs Graph", async t => {
+  allowPowerShellIsolation();
   const isolation = await checkPowerShellIsolation();
   if (!isolation.ready) return t.skip(isolation.detail);
   const { store } = await fixture(t);
   const requests: string[] = [];
   let redirect = false;
-  const server = createServer((req, res) => {
+  const server = createDirectHttpFixture((req, res) => {
     req.resume();
     requests.push(req.url!);
     if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: model }] }));
@@ -179,7 +182,7 @@ test("Ollama's :local suffix cannot select a remote default tag for a device che
   let includeDefault = true;
   let remote = true;
   const chats: string[] = [];
-  const server = createServer((req, res) => {
+  const server = createDirectHttpFixture((req, res) => {
     req.resume();
     if (req.url === "/api/version") return res.end(JSON.stringify({ version }));
     if (req.url === "/api/show") return res.end(JSON.stringify({ capabilities: ["completion"] }));
