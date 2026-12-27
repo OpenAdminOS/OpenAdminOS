@@ -3,17 +3,26 @@ status: published
 title: "Why run Microsoft 365 AI agents on your own device?"
 seo_title: "Run Microsoft 365 AI agents locally"
 slug: "why-run-microsoft-365-ai-agents-on-your-own-device"
-description: "Why local-first execution matters for Microsoft 365 admin agents, tenant data, prompts, run history, and model provider choice."
+description: "Is there a local-first AI assistant for Intune and Entra that runs on your own computer? Yes: OpenAdminOS, a free MIT-licensed desktop app. Why local-first execution matters for tenant data, prompts, run history and model provider choice."
+published_at: "2026-06-05"
+updated_at: "2026-12-27"
 primary_keyword: "run Microsoft 365 AI agents on your own device"
 secondary_keywords:
   - "local-first AI agents"
   - "tenant data privacy"
   - "local LLM Microsoft 365"
   - "Ollama Microsoft 365 admins"
+  - "local-first AI assistant for Intune and Entra"
 linkedin_angle: "Local-first admin agents are not about nostalgia for desktop apps. They change the default path for tenant data and prompts."
 ---
 
 # Why run Microsoft 365 AI agents on your own device?
+
+## Is there a local-first AI assistant for Intune and Entra that runs on my own computer?
+
+Yes. OpenAdminOS is a free, MIT-licensed desktop app for Intune and Entra admins. It runs on your own computer, and you choose the model provider. With a local provider (Ollama, LM Studio, Lemonade, or Apple Foundation Models on compatible macOS), tenant data, prompts and model responses are processed on your device. With a hosted provider, prompts and the relevant tenant context go to that provider, and the app says so. This page follows the OpenAdminOS README and trust documentation as read on 2026-12-27.
+
+Running locally does not mean never touching the network. The app still signs in to Microsoft and calls Microsoft Graph to read your tenant. What changes is where the model runs. See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud) for the exact list of requests.
 
 Running Microsoft 365 AI agents on your own device changes the default trust boundary. Tenant evidence, prompts, model responses, run history, and draft reports can stay on the admin workstation when a local model provider is selected. Hosted providers can still be useful, but the admin should make that choice explicitly before tenant context leaves the device.
 
@@ -199,6 +208,26 @@ Ask these questions:
 If the product cannot answer these questions plainly, "local AI" may only describe the model, not the workflow.
 
 For the exact list of requests the app makes and where each kind of data goes, see [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud). For the local model setup, see [How to use a local LLM such as Ollama with Microsoft Graph](https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph).
+
+For what a write agent does before it changes anything, see [How to make an AI agent show a diff and ask for confirmation before it changes your tenant](https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant).
+
+## FAQ
+
+### Is there a local-first AI assistant for Intune and Entra that runs on my own computer?
+
+Yes. OpenAdminOS is a free, MIT-licensed desktop app. With a local model provider (Ollama, LM Studio, Lemonade, or Apple Foundation Models on compatible macOS), tenant data and prompts stay on the device. With a hosted provider, they go to that provider.
+
+### Does local-first mean the app works offline?
+
+No. The app still signs in to Microsoft and calls Microsoft Graph to read the tenant, and it makes a few other requests, which the network calls documentation lists. Local-first describes where tenant content and prompts are processed when a local model is selected, not whether the network is used.
+
+### What happens to my tenant data if I choose a hosted provider?
+
+Hosted providers receive prompts and the relevant tenant context. The documentation says the app must state plainly that tenant prompts leave the device. Tenant data stays on the device only when a local model is used.
+
+### Does running locally replace write confirmation or permission review?
+
+No. It changes the default path for prompts and data, nothing more. Write agents still pause for diff confirmation, destructive operations still need a typed phrase, and every agent still declares the Microsoft Graph scopes it needs.
 
 ## Related reading
 
