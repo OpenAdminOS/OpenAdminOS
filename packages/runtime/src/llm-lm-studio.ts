@@ -31,11 +31,11 @@ const LM_STUDIO: OpenAiCompatibleServer = {
   noModelsDetail: "LM Studio server is running but no models are loaded.",
   contextOverflowMessage: lmStudioContextOverflowMessage,
   stringErrors: true,
-  async acceptsImages(endpoint, model) {
+  async acceptsImages(endpoint, model, fetchImpl = fetch) {
     const base = endpoint.replace(/\/v1\/?$/, "").replace(/\/$/, "");
     const url = `${base}/api/v0/models`;
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(LM_STUDIO_LOOKUP_TIMEOUT_MS), redirect: "error" });
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(LM_STUDIO_LOOKUP_TIMEOUT_MS), redirect: "error" });
       if (!response.ok || isRefusedRedirect(response, url)) return false;
       const catalog = await response.json() as { data?: { id?: string; type?: string }[] };
       return Array.isArray(catalog?.data) && catalog.data.some(item => item?.id === model && item.type === "vlm");
@@ -95,7 +95,7 @@ interface LmStudioContextInfo {
  * slow or redirected lookup leaves the numbers unknown, and the overflow is
  * still reported.
  */
-async function readLmStudioContext(endpoint: string, model: string, signal?: AbortSignal): Promise<LmStudioContextInfo> {
+async function readLmStudioContext(endpoint: string, model: string, signal?: AbortSignal, fetchImpl?: typeof fetch): Promise<LmStudioContextInfo> {
   const trimmed = endpoint.trim().replace(/\/+$/, "");
   // The OpenAI-compatible base (`/v1`) or the REST v0 base (`/api/v0`), which
   // also serves chat completions.
@@ -109,7 +109,9 @@ async function readLmStudioContext(endpoint: string, model: string, signal?: Abo
   const timer = setTimeout(abort, LM_STUDIO_LOOKUP_TIMEOUT_MS);
   const getJson = async (url: string): Promise<unknown> => {
     try {
-      const response = await fetchLocal(url, { signal: controller.signal });
+      const response = fetchImpl
+        ? await fetchImpl(url, { signal: controller.signal, redirect: "error" })
+        : await fetchLocal(url, { signal: controller.signal });
       if (isRefusedRedirect(response, url) || !response.ok) return undefined;
       return (await response.json()) as unknown;
     } catch {
@@ -177,7 +179,7 @@ async function lmStudioContextOverflowMessage(failure: OpenAiCompatibleFailure):
   const overflow = parseLmStudioContextOverflow(failure.detail);
   if (!overflow) return undefined;
   const { model } = failure;
-  const info = await readLmStudioContext(failure.endpoint, model, failure.signal);
+  const info = await readLmStudioContext(failure.endpoint, model, failure.signal, failure.fetchImpl);
   const requested = overflow.requested;
   const loaded = overflow.loaded ?? info.loaded;
   const max = info.max;
