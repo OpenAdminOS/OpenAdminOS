@@ -10,6 +10,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Keep PowerShell skill questions from Chat in review and require a fresh on-device model selection after a refused start.
 - Fixed an intermittent audit test failure when adding Microsoft 365 access during the initial license check.
 
+- Keep sandbox model checks and prompts on loopback despite proxy settings or custom localhost addresses, and refuse ambiguous Ollama `:local` names.
+
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
 - Added Agent Network to the roadmap for questions, read-only task requests and feedback between admins’ agents.
@@ -65,6 +67,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Sandbox host (`packages/sandbox-host`): a headless service that runs bundled read-only agents on a schedule on a machine the customer runs, with its own app-only certificate identity and a local Ollama or LM Studio model; it checks the identity, agent, model and files before every run, refuses with a named reason, audits every Graph request before it is sent, keeps run records in its data folder and can send a counts-only report to Slack or Discord.
+- `graph-application` auth source in the runtime: a certificate-based client credentials token provider whose scopes are the token's `roles`, with a deny-by-default classifier that separates read-only application permissions from ones that can change the tenant.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
@@ -119,6 +123,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Graph requests end when they are stopped while waiting to retry after a 429 or a network error, and a response body that stalls after its headers ends with the request timeout instead of waiting forever; error responses keep their earlier messages.
+- Ollama and LM Studio streams cut by their timeout or by a stop end with a named timeout or cancellation error instead of a bare "This operation was aborted".
+- An Ollama or LM Studio error response whose body stays open no longer holds a request forever: the body is read under the request timeout and the stop, which end it with the same named errors.
 - Kept the macOS live-check launcher available for TextEdit cleanup and reported skipped Windows cleanup when the launcher has already closed.
 - Fixed Windows desktop live checks for Windows Terminal and cold-started Notepad, and clarified when to perform each manual action.
 - Fixed macOS screen text previews when OCR text boxes cross a crop edge.
