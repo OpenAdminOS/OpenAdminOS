@@ -265,9 +265,9 @@ final class Desktop: WireDesktop {
         let current = try AX.matchingWindow(app, target: target)
         guard CFEqual(current, root) else { throw Refusal.stale }
         if let parent { try AX.requireWithin(parent, root: root, pid: target.pid) }
-        let rows = try query.select(state.nodes)
+        let (rows, textClipped) = try query.select(state.nodes)
         latest = state
-        var result: JSON = ["windowId": target.key, "elements": rows, "truncated": state.truncated]
+        var result: JSON = ["windowId": target.key, "elements": rows, "truncated": state.truncated || textClipped]
         guard query.incremental else { return result }
 
         let snapshotID = UUID().uuidString.lowercased()

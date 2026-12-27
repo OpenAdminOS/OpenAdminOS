@@ -60,7 +60,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
-- Added bounded desktop waits, native selection and verified text replacement on Windows and macOS.
+- Added desktop waits, native selection and verified text replacement on Windows and macOS. Text waits cannot confirm absence from clipped fields.
 - Added incremental desktop MCP snapshots and scoped searches while keeping resolved item paths and private navigation flags out of standalone results.
 - Added display inventory and reviewed window operations to Windows and macOS MCP, with native close controls reserved for the dedicated window action.
 - Added standalone stdio support to both desktop helpers with tool filters, optional local audit logging and the existing browser blocks.

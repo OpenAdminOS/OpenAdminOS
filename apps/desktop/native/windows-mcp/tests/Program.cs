@@ -11,6 +11,28 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("clipped text cannot confirm absence or match an artificial end of field", () =>
+    {
+        var node = new Element(1, null, "document", "", null, new States(true, false, null, null, null), default, false, null, null);
+        using var args = JsonDocument.Parse("""{"windowId":"window","text":"needle","condition":"absent"}""");
+        var query = new SnapshotQuery(args.RootElement, find: true, wait: true);
+        foreach (var clipped in new[] { node.WithText("", new string('a', 512) + "needle"), node.WithText(new string('a', 256) + "needle", null) })
+        {
+            var (rows, incomplete) = query.Select([clipped]);
+            Equal(0, rows.Length);
+            True(incomplete);
+            int retries = 0;
+            ExpectRefusal("wait-timeout", () => SnapshotQuery.WaitFor(true,
+                () => { if (retries > 0) throw new Refusal("wait-timeout", "test deadline"); },
+                () => new JsonObject { ["elements"] = new JsonArray(), ["truncated"] = incomplete }, () => retries++));
+            Equal(1, retries);
+            using var regex = JsonDocument.Parse("""{"text":"a$","match":"regex"}""");
+            Equal(0, new SnapshotQuery(regex.RootElement, true).Select([clipped]).Rows.Length);
+        }
+        True(!query.Select([node.WithText(new string('a', 256), new string('a', 512))]).TextClipped);
+        using var role = JsonDocument.Parse("""{"role":"button","text":"needle"}""");
+        True(!new SnapshotQuery(role.RootElement, true).Select([node.WithText("", new string('a', 513))]).TextClipped);
+    }),
     ("wait tolerates stale reads and checks its deadline before retrying incomplete absence", () =>
     {
         var partial = JsonNode.Parse("""{"elements":[],"truncated":true}""")!.AsObject();
@@ -108,7 +130,7 @@ var tests = new (string Name, Action Run)[]
         var query = new SnapshotQuery(args.RootElement, true);
         var states = new States(true, false, null, null, null);
         var button = new Element(41, null, "button", "Save changes", null, states, default, false, null, null);
-        Equal(41, query.Select([button, button with { Id = 42, Name = "Save" }]).Single().Id);
+        Equal(41, query.Select([button, button with { Id = 42, Name = "Save" }]).Rows.Single().Id);
         using var incompatible = JsonDocument.Parse("""{"windowId":"window","mode":"auto","maxDepth":2}""");
         try
         {

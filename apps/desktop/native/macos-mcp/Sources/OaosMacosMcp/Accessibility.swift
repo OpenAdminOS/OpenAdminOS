@@ -137,10 +137,12 @@ enum AX {
         }
     }
 
-    static func name(_ node: AXUIElement) -> String {
-        if let title = string(node, kAXTitleAttribute), title.isEmpty == false { return cap(title) }
-        return cap(string(node, kAXDescriptionAttribute))
+    static func rawName(_ node: AXUIElement) -> String {
+        if let title = string(node, kAXTitleAttribute), title.isEmpty == false { return title }
+        return string(node, kAXDescriptionAttribute) ?? ""
     }
+
+    static func name(_ node: AXUIElement) -> String { cap(rawName(node)) }
 
     static func finderItem(_ node: AXUIElement) -> FinderItem? {
         let rawURL = attribute(node, kAXURLAttribute)
@@ -177,6 +179,24 @@ struct SnapshotNode {
     let bounds: CGRect?
     let secure: Bool
     let item: FinderItem?
+    let nameClipped: Bool
+    let valueClipped: Bool
+
+    init(node: AXUIElement, id: Int, parent: Int?, role: String, name: String, value: String?,
+         states: JSON, bounds: CGRect?, secure: Bool, item: FinderItem?) {
+        self.node = node
+        self.id = id
+        self.parent = parent
+        self.role = role
+        self.name = secure ? "" : cap(name)
+        self.value = secure ? nil : value.map { cap($0) }
+        nameClipped = !secure && name.utf16.prefix(257).count > 256
+        valueClipped = !secure && (value?.utf16.prefix(257).count ?? 0) > 256
+        self.states = states
+        self.bounds = bounds
+        self.secure = secure
+        self.item = item
+    }
 
     var wire: JSON {
         var result: JSON = [
@@ -185,6 +205,8 @@ struct SnapshotNode {
         ]
         result["parentId"] = parent
         result["value"] = value
+        if nameClipped { result["nameClipped"] = true }
+        if valueClipped { result["valueClipped"] = true }
         result["itemPath"] = item?.url.absoluteString
         result["fileName"] = item.map { cap($0.fileName) }
         result["extension"] = item?.fileExtension
@@ -248,8 +270,8 @@ struct Snapshot: @unchecked Sendable {
         let id = nextID()
         let item = target.isFinder && secure == false && !CFEqual(node, root) ? AX.finderItem(node) : nil
         let wireRole = item == nil || role == "data-item" ? role : "list-item"
-        nodes.append(SnapshotNode(node: node, id: id, parent: parent, role: wireRole, name: secure ? "" : AX.name(node),
-                                  value: value.map { cap($0) }, states: states, bounds: AX.bounds(node), secure: secure, item: item))
+        nodes.append(SnapshotNode(node: node, id: id, parent: parent, role: wireRole, name: secure ? "" : AX.rawName(node),
+                                  value: value, states: states, bounds: AX.bounds(node), secure: secure, item: item))
         guard secure == false else { return }
 
         var count: CFIndex = 0

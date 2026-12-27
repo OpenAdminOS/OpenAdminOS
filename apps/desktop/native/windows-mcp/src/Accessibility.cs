@@ -254,9 +254,8 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
         if (password == 0)
         {
             node.GetName(out nint nameBstr);
-            string rawName = Com.TakeBstr(nameBstr);
-            name = Limits.Cap(rawName);
-            if (name == rawName) explorerName = rawName;
+            name = Com.TakeBstr(nameBstr);
+            if (name.Length <= 256) explorerName = name;
             var pattern = Automation.Pattern<IValuePattern>(node, 10002);
             if (pattern is not null)
             {
@@ -264,7 +263,7 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
                 if (password == 0)
                 {
                     pattern.GetCurrentValue(out nint valueBstr);
-                    value = Limits.Cap(Com.TakeBstr(valueBstr), 512);
+                    value = Com.TakeBstr(valueBstr);
                 }
             }
         }
@@ -284,7 +283,7 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
         int horizontal = 0, vertical = 0;
         scroll?.GetHorizontallyScrollable(out horizontal);
         scroll?.GetVerticallyScrollable(out vertical);
-        return new(id, parentId, role, secure ? "" : name, secure ? null : value,
+        return new Element(id, parentId, role, "", null,
             new States(enabled != 0, focused != 0, secure ? null : Automation.Selected(node),
                 secure ? null : Automation.Expanded(node), secure ? null : Automation.Toggle(node),
                 !secure && IsDefault(node, role) ? true : null, horizontal != 0 ? true : null, vertical != 0 ? true : null),
@@ -292,7 +291,7 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
                 ExplorerItem = item, ItemType = itemType,
                 ExplorerNavigation = !secure && explorer is not null && item is null &&
                     IsExplorerNavigation(automation, node, target, role) ? true : null,
-            };
+            }.WithText(name, value);
     }
 
     public IElement? Child(IElement node)

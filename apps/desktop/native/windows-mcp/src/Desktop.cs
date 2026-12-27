@@ -190,9 +190,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Windows.Require(target.Id);
         if (!Win32.GetWindowRect(target.Hwnd, out var bounds) || bounds != before) throw Refusal.Stale();
         if (parent is not null) Uia.RequireNonSecure(parent, target);
-        var elements = query.Select(nodes.Select(node => node.Element).ToArray());
+        var (elements, textClipped) = query.Select(nodes.Select(node => node.Element).ToArray());
         latest = new SnapshotState(target, bounds, foreground, foregroundChanges, nodes);
-        var output = JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated), WireJson.Default.Snapshot)!.AsObject();
+        var output = JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated || textClipped), WireJson.Default.Snapshot)!.AsObject();
         if (!query.Incremental) return output;
 
         string snapshotId = Guid.NewGuid().ToString("N");

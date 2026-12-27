@@ -6,6 +6,37 @@ import XCTest
 
 final class HelperTests: XCTestCase {
     @MainActor
+    func testClippedTextCannotConfirmAbsenceOrMatchAnArtificialEnd() async throws {
+        let prefix = String(repeating: "a", count: 256)
+        func row(_ name: String, _ value: String) -> SnapshotNode {
+            SnapshotNode(node: AXUIElementCreateSystemWide(), id: 1, parent: nil, role: "document", name: name,
+                         value: value, states: [:], bounds: nil, secure: false, item: nil)
+        }
+        let query = try SnapshotQuery(["text": "needle", "condition": "absent"], find: true, wait: true)
+        for node in [row("", prefix + "needle"), row(prefix + "needle", "")] {
+            let (rows, incomplete) = try query.select([node])
+            XCTAssertTrue(rows.isEmpty)
+            XCTAssertTrue(incomplete)
+            var retried = false
+            do {
+                _ = try await SnapshotQuery.waitFor(absent: true, checkTime: {
+                    if retried { throw Refusal("wait-timeout", "test deadline") }
+                }) {
+                    ["elements": rows, "truncated": incomplete]
+                } pause: { retried = true }
+                XCTFail("Clipped absence succeeded")
+            } catch let refusal as Refusal {
+                XCTAssertEqual(refusal.code, "wait-timeout")
+            }
+            let regex = try SnapshotQuery(["text": "a$", "match": "regex"], find: true)
+            XCTAssertTrue(try regex.select([node]).rows.isEmpty)
+        }
+        XCTAssertFalse(try query.select([row(prefix, prefix)]).textClipped)
+        let scoped = try SnapshotQuery(["role": "button", "text": "needle"], find: true)
+        XCTAssertFalse(try scoped.select([row("", prefix + "needle")]).textClipped)
+    }
+
+    @MainActor
     func testWaitToleratesStaleAndRequiresCompleteAbsence() async throws {
         var reads = 0
         var pauses = 0

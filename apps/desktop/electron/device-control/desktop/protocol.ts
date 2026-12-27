@@ -81,6 +81,8 @@ export interface DesktopElement {
   states: { enabled: boolean; focused: boolean; selected?: boolean; expanded?: boolean; toggled?: boolean; default?: boolean; scrollHorizontal?: boolean; scrollVertical?: boolean };
   bounds: DesktopBounds;
   secure: boolean;
+  nameClipped?: boolean;
+  valueClipped?: boolean;
   itemPath?: string;
   explorerNavigation?: boolean;
   fileName?: string;
