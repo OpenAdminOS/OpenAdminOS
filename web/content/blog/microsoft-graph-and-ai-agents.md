@@ -10,6 +10,7 @@ secondary_keywords:
   - "Microsoft 365 admin agents"
   - "Graph scopes"
   - "Intune automation"
+updated_at: "2026-12-25"
 linkedin_angle: "Microsoft Graph gives agents the tenant evidence. The runtime decides whether that evidence becomes a safe admin workflow or a black box."
 ---
 
@@ -34,6 +35,8 @@ Microsoft Graph changes that. It lets a workflow read the objects and events tha
 - App registrations
 - License assignments
 - Device compliance state
+
+For a read-only Defender example in Tenant Chat, see `/blog/summarize-defender-alerts-incidents-read-only`.
 
 That evidence is what makes agent output specific. "Several devices are stale" is vague. "These 12 corporate-owned Windows devices have not synced in 120 days, have no pending retire action, and have matching inactive Entra device records" is useful.
 
@@ -100,6 +103,8 @@ The useful output is not just a list of failures. The admin needs clustering:
 This is a good agent task because the value comes from correlation and explanation.
 
 It is also a task where the permissions should be clear. The workflow may need audit and policy data. That should be declared before install or run.
+
+For the evidence a failed sign-in explanation needs, how to read each Conditional Access result, and the two read-only OpenAdminOS agents that cover it, see `/blog/explain-failed-entra-sign-ins-conditional-access`.
 
 ## Mini-case: app registration review
 
@@ -206,6 +211,8 @@ Before installing or running an agent, ask:
 - Can the agent send output to a connector?
 
 If the product cannot answer those questions, the issue is not the AI model. The issue is the runtime contract.
+
+For how OpenAdminOS keeps read scopes, your own roles and write confirmation apart, see `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`. For asking tenant questions without writing Graph requests yourself, see `/blog/ask-intune-entra-questions-plain-language-without-graph-queries`.
 
 ## Related reading
 

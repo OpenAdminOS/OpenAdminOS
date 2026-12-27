@@ -115,7 +115,7 @@ internal sealed class Automation
         return false;
     }
 
-    internal void RequireNonSecure(IElement element, Target target)
+    internal void RequireNonSecure(IElement element, Target target, bool activating = false)
     {
         var walker = Walker(true);
         var root = Root(target.Hwnd);
@@ -126,10 +126,27 @@ internal sealed class Automation
             node.GetIsPassword(out int password);
             if (password != 0) throw Refusal.Secure();
             if (Same(node, root)) return;
+            if (activating)
+            {
+                node.GetAutomationId(out nint id);
+                string identifier = Com.TakeBstr(id);
+                node.GetName(out nint name);
+                RequireGenericActivation(AutomationTree.ReadRole(node), identifier, Com.TakeBstr(name));
+            }
             walker.GetParentElement(node, out nint parent);
             node = Com.Wrap<IElement>(parent);
         }
         throw Refusal.Stale();
+    }
+
+    internal static void RequireGenericActivation(string role, string identifier, string name)
+    {
+        // Caption controls can have localized names and a child icon can receive the click.
+        if (role == "title-bar" ||
+            identifier.ToLowerInvariant() is "close" or "closebutton" or "windowclosebutton" or "systemclosebutton" or "buttonclose" ||
+            (role is "button" or "split-button" or "menu-item" or "custom" &&
+             name.Trim().Replace("&", "").ToLowerInvariant() is "close" or "close window" or "close button" or "×"))
+            throw new Refusal("not-allowed", "Use desktop_window for window controls. Closing a window requires separate approval.");
     }
 
     internal static T? Pattern<T>(IElement element, int pattern) where T : class

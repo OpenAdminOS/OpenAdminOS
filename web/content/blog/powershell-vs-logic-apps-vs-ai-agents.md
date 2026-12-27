@@ -3,6 +3,7 @@ status: published
 title: "PowerShell vs Logic Apps vs AI agents: what should Microsoft 365 admins use?"
 seo_title: "PowerShell vs Logic Apps vs AI agents"
 slug: "powershell-vs-logic-apps-vs-ai-agents"
+updated_at: "2026-12-24"
 description: "A practical comparison of PowerShell scripts, Azure Logic Apps, and AI agents for Microsoft 365 automation and Intune workflows."
 primary_keyword: "PowerShell vs Logic Apps vs AI agents"
 secondary_keywords:
@@ -123,6 +124,8 @@ Then it can produce a report:
 
 If that agent is write-capable, the runtime should show the exact diff before Graph writes are sent.
 
+For a step-by-step version of this scenario, including how inactive, stale, orphaned and unmanaged devices differ across Intune, Entra and Autopilot, see `/blog/find-inactive-stale-orphaned-devices-intune`.
+
 ## The decision framework
 
 Ask these questions before choosing the tool:
@@ -219,6 +222,7 @@ Use an AI agent when:
 - Microsoft Graph agent model: `/blog/microsoft-graph-and-ai-agents-a-practical-model-for-admins`
 - LLM providers: `/llm-providers`
 - Agent registry: `/registry`
+- Finding inactive, stale and orphaned Intune devices: `/blog/find-inactive-stale-orphaned-devices-intune`
 
 ## LinkedIn draft
 

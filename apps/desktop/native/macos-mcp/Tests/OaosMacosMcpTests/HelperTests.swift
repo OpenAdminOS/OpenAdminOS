@@ -37,29 +37,59 @@ final class HelperTests: XCTestCase {
     }
 
     @MainActor
-    func testStrictHostRequiresHelloAndAutoDetectionPreservesHostProtocol() async throws {
+    func testOnlyExplicitHostAcceptsHelloAndRequiresNonce() async throws {
         let strict = ProtocolFixture(options: CliOptions(requireHost: true))
         try await strict.send("initialize", id: 1)
         XCTAssertEqual(strict.errorCode(at: 0), "hello-required")
         XCTAssertNil(strict.connection)
 
-        let automatic = ProtocolFixture()
+        let host = ProtocolFixture(options: CliOptions(requireHost: true))
         let hello: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
                            "parentPid": getppid(), "blockedApps": [String]()]
-        try await automatic.send(hello)
-        try await automatic.send("initialize", id: 1)
-        try await automatic.send("notifications/initialized")
-        try await automatic.send("tools/call", id: 2, ["name": "desktop_list_windows"])
-        try await automatic.send("tools/call", id: 3, [
+        try await host.send(hello)
+        try await host.send("initialize", id: 1)
+        try await host.send("notifications/initialized")
+        try await host.send("tools/call", id: 2, ["name": "desktop_list_windows"])
+        try await host.send("tools/call", id: 3, [
             "name": "desktop_capture", "arguments": ["windowId": "1"], "_meta": ["oaosNonce": hello["nonce"]!]
         ])
-        XCTAssertEqual(automatic.connection?.standalone, false)
-        XCTAssertEqual(automatic.result(at: 0)["protocolVersion"] as? String, "2025-06-18")
-        XCTAssertNotNil(automatic.result(at: 0)["_meta"])
-        XCTAssertEqual(automatic.errorCode(at: 1), "bad-nonce")
-        let capture = automatic.result(at: 2)
+        XCTAssertEqual(host.connection?.standalone, false)
+        XCTAssertEqual(host.result(at: 0)["protocolVersion"] as? String, "2025-06-18")
+        XCTAssertNotNil(host.result(at: 0)["_meta"])
+        XCTAssertEqual(host.errorCode(at: 1), "bad-nonce")
+        let capture = host.result(at: 2)
         XCTAssertEqual(capture["content"] as? [[String: String]], [["type": "text", "text": "Window captured as PNG."]])
         XCTAssertEqual((capture["structuredContent"] as? JSON)?["png"] as? String, ProtocolDesktop.png)
+    }
+
+    @MainActor
+    func testStandaloneRejectsHelloAndKeepsFiltersAndAudit() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let options = try CliOptions.parse(["--tools", "desktop_list_windows", "--audit-log", path.path], environment: [:])
+        let hello: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
+                           "parentPid": getppid(), "blockedApps": [String](), "allowBrowserPicks": true]
+        let first = ProtocolFixture(options: options)
+        try await first.send(hello)
+        try await first.initialize()
+        XCTAssertEqual(first.errorCode(at: 0), "not-initialized")
+        XCTAssertNil(first.connection)
+
+        let client = ProtocolFixture(options: options)
+        try await client.initialize()
+        try await client.send(hello)
+        try await client.send("tools/call", id: 2, ["name": "desktop_list_apps", "_meta": ["oaosNonce": hello["nonce"]!]])
+        try await client.tool("desktop_list_windows", id: 3)
+        XCTAssertEqual(client.errorCode(at: 1), "invalid-request")
+        XCTAssertEqual(client.errorCode(at: 2), "unknown-tool")
+        XCTAssertEqual(client.connection?.allowBrowserPicks, false)
+        XCTAssertEqual(client.desktop.calls, ["desktop_list_windows"])
+        let entries = try Data(contentsOf: path).split(separator: 10).map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? JSON)
+        }
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.first?["code"] as? String, "unknown-tool")
+        XCTAssertEqual(entries.last?["ok"] as? Bool, true)
     }
 
     @MainActor
@@ -190,6 +220,45 @@ final class HelperTests: XCTestCase {
         XCTAssertTrue(refused.desktop.calls.isEmpty)
     }
 
+    func testTopWindowIgnoresNonNormalLayerOverlays() {
+        let point = CGPoint(x: 50, y: 50)
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        func row(_ id: Int, layer: Int?, pid: Int, bounds: CGRect) -> JSON {
+            var row: JSON = [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+                             kCGWindowBounds as String: bounds.dictionaryRepresentation]
+            row[kCGWindowLayer as String] = layer
+            return row
+        }
+
+        let target = row(1, layer: 0, pid: 10, bounds: CGRect(x: 20, y: 20, width: 200, height: 200))
+        let overlays = [row(2, layer: 23, pid: 11, bounds: screen), row(3, layer: 20, pid: 12, bounds: screen),
+                        row(4, layer: 0, pid: 42, bounds: screen), row(5, layer: nil, pid: 13, bounds: screen),
+                        row(6, layer: -1, pid: 13, bounds: screen),
+                        row(7, layer: 0, pid: 14, bounds: CGRect(x: 100, y: 100, width: 200, height: 200))]
+        XCTAssertEqual(Windows.topWindowID(in: overlays + [target], at: point, ignoringPID: 42), 1)
+        let covering = row(8, layer: 0, pid: 14, bounds: screen)
+        XCTAssertEqual(Windows.topWindowID(in: overlays + [covering, target], at: point, ignoringPID: 42), 8)
+    }
+
+    func testWindowListingMatchesAccessibilityGeometryAndTitle() {
+        let frame = CGRect(x: 213, y: 77, width: 603, height: 505)
+        let nearbyFrame = CGRect(x: 215, y: 76, width: 602, height: 507)
+        let strip = CGRect(x: 0, y: 0, width: 1920, height: 30)
+        let axWindows: [(bounds: CGRect, title: String?)] = [(frame, "Untitled")]
+
+        XCTAssertTrue(AX.sameGeometry(frame, CGRect(x: 212, y: 76, width: 605, height: 507)))
+        XCTAssertFalse(AX.sameGeometry(frame, CGRect(x: 210, y: 76, width: 605, height: 507)))
+        XCTAssertFalse(Windows.isAppWindow(bounds: strip, title: "", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: strip, title: "", axWindows: nil))
+        XCTAssertFalse(Windows.isAppWindow(bounds: CGRect(x: 0, y: 0, width: 720, height: 64),
+                                           title: "Save Panel Accessory View", axWindows: axWindows))
+        XCTAssertFalse(Windows.isAppWindow(bounds: CGRect(x: 320, y: 170, width: 390, height: 318),
+                                           title: "Save", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: nearbyFrame, title: "Untitled", axWindows: axWindows))
+        XCTAssertTrue(Windows.isAppWindow(bounds: frame, title: "", axWindows: axWindows))
+        XCTAssertFalse(Windows.isAppWindow(bounds: frame, title: "Open", axWindows: axWindows))
+    }
+
     func testTextEndRangeUsesUTF16Offsets() {
         for (text, length) in [("abc", 3), ("😀", 2), ("", 0)] {
             let range = textEndRange(text)
@@ -251,8 +320,16 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(lines.append(10), Data([65]))
     }
 
+    func testGenericActivationRefusesWindowCloseButtons() throws {
+        XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: true, subrole: nil, role: "button", name: ""))
+        XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: false, subrole: "AXCloseButton", role: "button", name: "Fermer"))
+        XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: false, subrole: nil, role: "button", name: "Close Window"))
+        XCTAssertNoThrow(try AX.requireGenericActivation(isCloseButton: false, subrole: nil, role: "edit", name: "Close"))
+        XCTAssertNoThrow(try AX.requireGenericActivation(isCloseButton: false, subrole: nil, role: "button", name: "Open"))
+    }
+
     func testToolSchemaAndArguments() throws {
-        XCTAssertEqual(Catalog.tools.count, 13)
+        XCTAssertEqual(Catalog.tools.count, 15)
         XCTAssertEqual(Catalog.keys.count, 15)
         XCTAssertEqual(Catalog.keys["Delete"], 117)
         XCTAssertEqual(Catalog.keys["Backspace"], 51)
@@ -305,10 +382,53 @@ final class HelperTests: XCTestCase {
         for browser in ["com.apple.safari", "com.apple.safaritechnologypreview", "com.google.chrome", "com.microsoft.edgemac",
                         "org.mozilla.firefox", "company.thebrowser.browser", "com.brave.browser", "com.operasoftware.opera",
                         "com.vivaldi.vivaldi", "org.chromium.chromium"] {
-            XCTAssertFalse(policy.blocks(browser, "Browser"))
+            XCTAssertTrue(policy.blocks(browser, "Browser"))
             XCTAssertTrue(AppPolicy([browser.uppercased()]).blocks(browser, "Browser"))
         }
         XCTAssertFalse(policy.blocks("com.example.editor", "Other"))
+    }
+
+    func testBrowserOptInOnlyAllowsReadOnlyInspection() throws {
+        let chrome = "com.google.Chrome"
+        let name = "Google Chrome"
+        let fields: JSON = ["oaos": "hello", "nonce": String(repeating: "A", count: 43),
+                            "parentPid": 1234, "blockedApps": [String]()]
+        for value in [nil, false, 1, "true"] as [Any?] {
+            var hello = fields
+            hello["allowBrowserPicks"] = value
+            let policy = AppPolicy([], allowBrowserPicks: try Hello(hello).allowBrowserPicks)
+            XCTAssertTrue(policy.blocks(chrome, name, readOnly: true))
+            XCTAssertTrue(policy.blocks(chrome, name))
+        }
+        let hello = try Hello(fields.merging(["allowBrowserPicks": true]) { _, new in new })
+        let policy = AppPolicy([], allowBrowserPicks: hello.allowBrowserPicks)
+        XCTAssertFalse(policy.blocks(chrome, name, readOnly: true))
+        XCTAssertTrue(policy.blocks(chrome, name))
+        XCTAssertTrue(policy.blocks("com.apple.Terminal", "Terminal", readOnly: true))
+        for addition in [chrome, name] {
+            XCTAssertTrue(AppPolicy([addition], allowBrowserPicks: true).blocks(chrome, name, readOnly: true))
+        }
+    }
+
+    func testBrowserChannelOptInOnlyAllowsReadOnlyInspection() {
+        let bundleIDs = [
+            "com.google.Chrome.canary",
+            "com.microsoft.edgemac.Beta",
+            "org.mozilla.firefoxdeveloperedition",
+            "com.brave.Browser.nightly",
+            "com.operasoftware.OperaNext",
+            "com.vivaldi.Vivaldi.snapshot",
+            "com.google.chrome.for.testing",
+        ]
+        let name = "Renamed"
+        let defaultPolicy = AppPolicy([])
+        let optedInPolicy = AppPolicy([], allowBrowserPicks: true)
+        for bundleID in bundleIDs {
+            XCTAssertTrue(defaultPolicy.blocks(bundleID, name, readOnly: true), bundleID)
+            XCTAssertTrue(defaultPolicy.blocks(bundleID, name), bundleID)
+            XCTAssertFalse(optedInPolicy.blocks(bundleID, name, readOnly: true), bundleID)
+            XCTAssertTrue(optedInPolicy.blocks(bundleID, name), bundleID)
+        }
     }
 
     func testFinderRefusesScriptsAndSymlinks() throws {
@@ -452,6 +572,7 @@ private final class ProtocolDesktop: WireDesktop {
     let permissions: JSON = ["accessibility": "denied"]
     func reviewPending(_ pending: Bool) {}
     func overlay(_ key: String?) throws {}
+    func pick(timeoutMs: Int) async throws -> JSON { throw Refusal.invalid }
 
     func call(_ name: String, args: JSON, expectedImage: String?) async throws -> JSON {
         calls.append(name)

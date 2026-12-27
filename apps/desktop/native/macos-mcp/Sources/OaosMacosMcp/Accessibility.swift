@@ -53,6 +53,13 @@ enum AX {
         return window
     }
 
+    static func isWindowOrAttachedSheet(_ focused: AXUIElement, of root: AXUIElement, pid: pid_t) -> Bool {
+        if CFEqual(focused, root) { return true }
+        guard owned(focused, by: pid), string(focused, kAXRoleAttribute) == kAXSheetRole,
+              let parent = element(focused, kAXParentAttribute) else { return false }
+        return CFEqual(parent, root)
+    }
+
     static func sameGeometry(_ a: CGRect, _ b: CGRect) -> Bool {
         [(a.minX, b.minX), (a.minY, b.minY), (a.width, b.width), (a.height, b.height)]
             .allSatisfy { abs($0 - $1) <= 2 }
@@ -63,13 +70,26 @@ enum AX {
             string(node, kAXRoleAttribute) == kAXSecureTextFieldSubrole
     }
 
+    static func requireGenericActivation(isCloseButton: Bool, subrole: String?, role: String, name: String) throws {
+        if isCloseButton || subrole == kAXCloseButtonSubrole ||
+            (["button", "menu-item", "custom"].contains(role) &&
+             ["close", "close window", "close button", "×"].contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())) {
+            throw Refusal("not-allowed", "Use desktop_window to close the window with separate approval.")
+        }
+    }
+
     // Follow live containment and refuse cross-app, detached and secure descendants.
-    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t) throws {
+    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t, activating: Bool = false) throws {
+        let close = activating ? element(root, kAXCloseButtonAttribute) : nil
         var current = node
         for _ in 0...64 {
             guard owned(current, by: pid) else { break }
             if secure(current) { throw Refusal.secure }
             if CFEqual(current, root) { return }
+            if activating {
+                try requireGenericActivation(isCloseButton: close.map { CFEqual($0, current) } ?? false,
+                                             subrole: string(current, kAXSubroleAttribute), role: role(current), name: name(current))
+            }
             if let parent = element(current, kAXParentAttribute), CFEqual(parent, current) == false {
                 current = parent
             } else {

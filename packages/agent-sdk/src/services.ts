@@ -895,10 +895,13 @@ export function adminConsentUrl(input: {
   partIds: readonly string[];
   tenant?: string;
   redirectUri?: string;
+  useConfiguredPermissions?: boolean;
 }): string {
-  const scopes = requestedScopes(input.partIds).map((scope) =>
-    OIDC_SCOPES.has(scope.name) ? scope.name : `${GRAPH_RESOURCE_PREFIX}${scope.name}`,
-  );
+  const scopes = input.useConfiguredPermissions
+    ? [`${GRAPH_RESOURCE_PREFIX}.default`]
+    : requestedScopes(input.partIds).map((scope) =>
+        OIDC_SCOPES.has(scope.name) ? scope.name : `${GRAPH_RESOURCE_PREFIX}${scope.name}`,
+      );
   const params = new URLSearchParams({
     client_id: input.clientId,
     scope: scopes.join(" "),

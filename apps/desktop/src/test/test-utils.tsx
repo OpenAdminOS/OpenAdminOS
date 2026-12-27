@@ -698,6 +698,10 @@ export function makeMockBridge(
           : appState,
       ),
     ),
+    getLocalModelRecommendations: vi.fn(async () => undefined),
+    startLocalModelAction: vi.fn(async () => undefined),
+    cancelLocalModelAction: vi.fn(async () => undefined),
+    onLocalModelChange: vi.fn(() => () => {}),
     getModelFitContextWindow: vi.fn(async () => undefined),
     getProviderDestination: vi.fn(async (providerId: ProviderId) => `dest-${providerId}`),
     setActiveModel: vi.fn(async (providerId: ProviderId, model: string | null) =>

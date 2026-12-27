@@ -5,6 +5,7 @@ import { desktopTools, initialize, smokeStandalone, withHelper } from "./desktop
 const [binary, ...args] = process.argv.slice(2);
 if (!binary) throw new Error("Pass the path to the published macOS MCP helper.");
 
+const macTools = [...desktopTools, "desktop_element_at_point", "desktop_get_selection"].sort();
 let permissions;
 await withHelper(binary, ["--host", ...args], async ({ send, reply }) => {
   const nonce = randomBytes(32).toString("base64url");
@@ -19,7 +20,9 @@ await withHelper(binary, ["--host", ...args], async ({ send, reply }) => {
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   const result = await reply(2);
-  assert.deepEqual(result.tools.map(({ name }) => name).sort(), desktopTools);
+  const toolNames = result.tools.map(({ name }) => name).sort();
+  assert.ok(!toolNames.some(name => name.startsWith("oaos/pick")), "The host-only picker must stay out of tools/list.");
+  assert.deepEqual(toolNames, macTools);
   async function tool(id, name, args, suppliedNonce, refusal) {
     send({ jsonrpc: "2.0", id, method: "tools/call", params: {
       name, arguments: args, _meta: { oaosNonce: suppliedNonce },
@@ -46,6 +49,11 @@ await withHelper(binary, ["--host", ...args], async ({ send, reply }) => {
   if (permissions.screenRecording === "denied") {
     await tool(6, "desktop_capture", { windowId: "1" }, nonce, "screen-recording-denied");
   }
+
+  send({ jsonrpc: "2.0", id: 7, method: "oaos/pick", params: { _meta: { oaosNonce: "bad-nonce" } } });
+  await reply(7, "bad-nonce");
+  send({ jsonrpc: "2.0", id: 8, method: "oaos/pick", params: { timeoutMs: 0, _meta: { oaosNonce: nonce } } });
+  await reply(8, "invalid-arguments");
 });
-console.log(`macOS MCP helper initialized, announced ${desktopTools.length} tools, enforced the nonce, listed apps and exited on stdin close. Permissions ${JSON.stringify(permissions)}.`);
-await smokeStandalone(binary, "oaos-macos-mcp");
+console.log(`macOS MCP helper initialized, announced ${macTools.length} tools, enforced the nonce, listed apps and exited on stdin close. Permissions ${JSON.stringify(permissions)}.`);
+await smokeStandalone(binary, "oaos-macos-mcp", macTools);
