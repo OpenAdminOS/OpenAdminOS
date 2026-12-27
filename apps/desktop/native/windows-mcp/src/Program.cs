@@ -27,6 +27,16 @@ internal static class Program
             return 0;
         }
 
+        if (!options.RequireHost)
+        {
+            try { new AuditLog(options.AuditLogPath!).Open().Dispose(); }
+            catch (Exception)
+            {
+                Console.Error.WriteLine(AuditLog.Unavailable().Message);
+                return 2;
+            }
+        }
+
         int com = Com.CoInitializeEx(0, 0);
         if (com < 0)
         {
