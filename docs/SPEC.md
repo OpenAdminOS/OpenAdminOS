@@ -1255,6 +1255,10 @@ permission, or switching the organization or provider ends the session and
 clears its data. Capture also stops after five minutes without speech or one
 hour total. Start a fresh session to capture again after any of these events.
 
+The host requests Stop before hiding the bubble. Reopening it with the
+shortcut can suppress the macOS hide event, but cannot keep the old session
+active or start a new one before the helper closes.
+
 On quit, Electron clears the session and blocks new capture immediately.
 Repeated quit requests share the same wait for the helper to close, including
 when the bubble already requested Stop. Electron forces termination after one

@@ -6824,6 +6824,8 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 }
 
 function hideNovaBubble() {
+  // macOS can omit the hide event if the shortcut immediately reopens the panel.
+  stopNovaCall();
   novaBubbleTogglePending = false;
   if (novaBubble && !novaBubble.isDestroyed()) discardNovaScreenOwner?.(novaBubble.webContents.id);
   novaElementPreview = undefined;

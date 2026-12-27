@@ -180,6 +180,21 @@ test("quit during setup aborts the pending start without waiting for a helper th
   assert.equal(f.stats().starts, 0);
 });
 
+test("immediately reopening the bubble cannot restart capture before the previous helper closes", async t => {
+  const f = fixture(t);
+  await f.session.start(true);
+  f.stallStop();
+  f.session.stop();
+  await f.session.start(true);
+  assert.equal(f.stats().starts, 1);
+  assert.equal(f.session.view().state, "stopping");
+  f.confirmStop();
+  await f.session.start(true);
+  assert.equal(f.stats().starts, 2);
+  f.session.stop();
+  f.confirmStop();
+});
+
 test("speech produces a private, manual suggestion with local reference passages", async t => {
   const f = fixture(t);
   await f.session.start(true);
