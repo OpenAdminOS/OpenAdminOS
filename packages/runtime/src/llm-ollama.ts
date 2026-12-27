@@ -417,7 +417,7 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
         ...(cachedCtx !== undefined ? { currentNumCtx: cachedCtx, ...(cachedRevision !== undefined ? { currentRevision: cachedRevision } : {}) } : {}),
         ...(opts.enforceContextWindow ? { enforce: true } : {}),
         ...(checkedShows.has(model) ? { fallbackShow: checkedShows.get(model)! } : {}),
-        timeoutMs: lookupTimeoutMs, signal,
+        timeoutMs: lookupTimeoutMs, signal, fetchImpl,
       });
       // What the request's sizing lookup saw: the first one, or the one for
       // a model that replaced it before a resend. Retries and limits use it.
