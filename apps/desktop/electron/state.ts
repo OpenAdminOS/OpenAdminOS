@@ -6734,14 +6734,16 @@ export class AppStateStore {
     const model = resolveProviderDefaultModel(provider, state.activeModelByProviderId).model;
     if (provider?.status !== "connected" || !model || !isOnDeviceModel(provider, model)) return;
     const endpoint = modelFitProviderEndpoint(provider.id);
-    if (!await verifyOnDeviceModel(provider.id, model)) return;
+    if (!await verifyOnDeviceModel(provider.id, model, true)) return;
     return {
       key: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint]),
       model: async () => {
-        const llm = await this.buildLlm(provider.id, model, { endpoint, scope: "model-fit" });
+        // Call transcripts must go directly to the reviewed local endpoint,
+        // even when a proxy or a custom global dispatcher is configured.
+        const llm = await this.buildLlm(provider.id, model, { endpoint, scope: "model-fit" }, undefined, true);
         return {
           complete: async input => {
-            if (provider.id === "ollama" && !await ollamaModelIsOnDevice(model, endpoint)) {
+            if (provider.id === "ollama" && !await ollamaModelIsOnDevice(model, endpoint, true)) {
               throw new Error("Select an on-device model before using call assist.");
             }
             input.signal?.throwIfAborted();
@@ -6758,7 +6760,7 @@ export class AppStateStore {
     const endpoint = embeddingEndpoint();
     const model = DEFAULT_INDEX_EMBEDDING_MODEL + ":latest";
     // The loopback embedding route must serve an installed, non-cloud model.
-    if (!await ollamaModelIsOnDevice(model, endpoint)) return [];
+    if (!await ollamaModelIsOnDevice(model, endpoint, true)) return [];
     signal.throwIfAborted();
     return index.retrieve(query, ollamaEmbedQuery(endpoint, model, signal), { k: 4 });
   }

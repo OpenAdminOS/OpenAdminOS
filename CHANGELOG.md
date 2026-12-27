@@ -112,6 +112,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Closing the Nova bubble stops call capture even if the shortcut immediately reopens it.
 - Quitting OpenAdminOS now stops Nova call capture even when the Mac audio helper stalls.
 - Nova waits for the Mac audio helper to exit before confirming that call capture stopped.
+- Nova call assist bypasses network proxies for local model checks and suggestions and refuses redirects.
 - On supported Macs, enable Nova call assist in Settings to start or stop playback capture and request private suggestions from the floating bubble.
 - Nova call assist can transcribe playback locally and suggest text answers from recent speech on demand.
 - Added the Apple Silicon playback capture and recovery helper for Nova call assist.
