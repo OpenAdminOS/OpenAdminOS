@@ -208,3 +208,22 @@ test("manual apt backfill requires an already published stable release", (t) => 
   assert.equal(unpublished.status, 1);
   assert.match(unpublished.stdout, /only published stable releases go into the apt repository/);
 });
+
+test("release verification uses the same Ubuntu Electron sandbox setup as CI", () => {
+  const ci = parseYaml(readFileSync(".github/workflows/ci.yml", "utf8"));
+  function sandboxSetup({ steps }) {
+    const profile = steps.findIndex((step) => step.run?.includes("apparmor_parser"));
+    const checkout = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+    const build = steps.findIndex((step) => step.run?.includes("npm run build:electron"));
+    const setup = steps.findIndex((step) => step.run?.includes("node_modules/electron/dist/chrome-sandbox"));
+    assert.ok(profile >= 0 && profile < checkout, "Load the Electron AppArmor profile before checkout.");
+    assert.ok(build >= 0 && setup > build, "Select Chromium's namespace sandbox after building Electron.");
+    for (const script of ["smoke-intune-chat.mjs", "smoke-report-issue.mjs"]) {
+      const smoke = steps.findIndex((step) => step.run?.includes(script));
+      assert.ok(smoke > setup, `Run ${script} after sandbox setup.`);
+    }
+    return [steps[profile].run, steps[setup].run];
+  }
+
+  assert.deepEqual(sandboxSetup(release.jobs["release-gate"]), sandboxSetup(ci.jobs.verify));
+});

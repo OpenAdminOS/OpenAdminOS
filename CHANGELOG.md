@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Added a read-only MFA gap audit that flags admins and guests, distinguishes missing registration from unusable methods and reviews Conditional Access policies.
+
 - Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.
 - Check the model Ollama resolves for a `:local` tag before offering or sending an on-device request.
 - The PowerShell skill distinguishes a stopped Docker engine from a missing image and targets local Docker Desktop for setup.
@@ -140,6 +142,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Electron and runtime tests now isolate provider CLIs and network requests, and desktop smoke tests fail on any attempt to contact a service outside their fixtures.
 - Sandbox pairing tests verify the local HTTPS listener and connected TLS socket before sending requests.
 - Run Electron smoke tests in Chromium's namespace sandbox without depending on the runner's Chrome installation.
+- Use the same Electron sandbox for stable and manual release checks as for pull requests.
 - Wait for the new Chat draft to finish resetting before typing in the Electron smoke test.
 - Stabilize provider tests for changing Ollama models and variable prompt sizes.
 - Closing the Nova bubble stops call capture even if the shortcut immediately reopens it.

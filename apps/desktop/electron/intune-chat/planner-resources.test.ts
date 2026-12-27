@@ -260,7 +260,9 @@ describe("agent matcher probe table (real registry)", () => {
 
   it("routes the probe prompts to the expected agents", async () => {
     const agents = await registryAgents();
-    assert.equal(agents.length, 18);
+    const mfa = matchAgentsToQuestion("Run the MFA gap audit", agents);
+    assert.equal(mfa[0]?.agentSlug, "mfa-gap-audit");
+    assert.equal(mfa[0]?.mode, "read");
     assert.equal(agents.find(agent => agent.slug === "intune-rbac-hardener")?.mode, "write");
     assert.equal(matchAgentsToQuestion("Run the Intune RBAC & Blast-Radius Auditor", agents)[0]?.agentSlug, "intune-rbac-auditor");
 

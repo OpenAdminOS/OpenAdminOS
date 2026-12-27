@@ -8,7 +8,7 @@ description: "Catalog of OpenAdminOS agents and dashboards."
 
 This catalog lists the current OpenAdminOS agents and dashboards. Mode, scopes, tenant data access, and write behavior are taken from each agent's reviewed metadata.
 
-Last updated: 2026-12-08 · `49c1efcb`.
+Last updated: 2026-12-27 · `3b46f9ca`.
 
 | Agent | Mode | Tier | Category | Required Entra tier | Scopes |
 | --- | --- | --- | --- | --- | --- |
@@ -19,6 +19,7 @@ Last updated: 2026-12-08 · `49c1efcb`.
 | [Intune Device Posture Auditor](agents/intune-device-posture-auditor.md) | `read` | `agent` | `devices` | `free` | `DeviceManagementManagedDevices.Read.All` |
 | [Intune RBAC & Blast-Radius Auditor](agents/intune-rbac-auditor.md) | `read` | `agent` | `devices` | `free` | `DeviceManagementManagedDevices.Read.All`<br>`DeviceManagementRBAC.Read.All`<br>`DeviceManagementScripts.Read.All`<br>`DeviceManagementApps.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`AuditLog.Read.All`<br>`DeviceManagementConfiguration.Read.All`<br>`GroupMember.Read.All`<br>`Application.Read.All` |
 | [Intune RBAC Hardener](agents/intune-rbac-hardener.md) | `write` | `agent` | `devices` | `free` | `DeviceManagementRBAC.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`GroupMember.Read.All`<br>`DeviceManagementRBAC.ReadWrite.All` |
+| [MFA gap audit](agents/mfa-gap-audit.md) | `read` | `agent` | `policies` | `p1` | `AuditLog.Read.All`<br>`Policy.Read.All` |
 | [Offboarding agent](agents/offboarding-agent.md) | `write` | `agent` | `devices` | `free` | `DeviceManagementManagedDevices.Read.All`<br>`Device.Read.All`<br>`DeviceManagementManagedDevices.PrivilegedOperations.All` |
 | [OS update posture](agents/os-update-posture.md) | `read` | `dashboard` | `updates` | `free` | `DeviceManagementManagedDevices.Read.All` |
 | [Risky user triage](agents/risky-sign-in-triage.md) | `read` | `agent` | `policies` | `p2` | `IdentityRiskyUser.Read.All` |

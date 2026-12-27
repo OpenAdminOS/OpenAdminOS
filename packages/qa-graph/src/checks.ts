@@ -579,6 +579,7 @@ const SELECT_RESOURCE_OVERRIDES = new Map<string, string>([
   ["/auditLogs/signIns", "signIn"],
   ["/devices", "device"],
   ["/identity/conditionalAccess/policies", "conditionalAccessPolicy"],
+  ["/reports/authenticationMethods/userRegistrationDetails", "userRegistrationDetails"],
   ["/users", "user"],
 ]);
 

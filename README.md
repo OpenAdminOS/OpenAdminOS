@@ -214,6 +214,7 @@ See [Network calls](docs/gitbook/trust/network-calls.md) for requests that depen
 | `tenant-health-report` | compliance | read | Summarizes Intune tenant health for scheduled or manual review. |
 | `sign-in-failure-explainer` | policies | read | Clusters recent failed sign-ins by error, app, user, client app, Conditional Access status and location. |
 | `conditional-access-explainer` | policies | read | Reviews Conditional Access policies for coverage, exclusions, report-only controls, overlaps and Zero Trust gaps. |
+| `mfa-gap-audit` | policies | read | Lists accounts without a usable MFA method, prioritizes admins and reviews Conditional Access requirements. |
 | `risky-sign-in-triage` | policies | read | Classifies recent Entra risky users by risk level, state, detail and processing status. |
 | `secure-score-prioritizer` | policies | read | Prioritizes Microsoft Secure Score control profiles by category, effort, user impact and score upside. |
 | `tenant-change-audit` | policies | read | Reviews recent directory audit entries by activity, result, actor and target to flag changes worth checking. |
@@ -223,7 +224,7 @@ See [Network calls](docs/gitbook/trust/network-calls.md) for requests that depen
 | `team-evidence-review` | compliance | read | Investigates evidence handed to an Agent Team teammate without collecting tenant data again. |
 | `team-script-draft` | devices | read | Prepares a PowerShell script for review from an Agent Team task and its evidence. |
 
-The repo currently indexes 18 agent and dashboard manifests under `agents/<slug>/manifest.yaml`. Read them: they are the documentation of what the runtime can do. The generated [agent catalog](docs/gitbook/generated/agent-catalog.md) lists scopes and write behavior for each.
+The repo indexes 19 agent and dashboard manifests under `agents/<slug>/manifest.yaml`. The generated [agent catalog](docs/gitbook/generated/agent-catalog.md) lists scopes and write behavior for each.
 
 ## Quickstart
 
