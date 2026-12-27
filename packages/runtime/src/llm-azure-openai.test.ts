@@ -10,10 +10,12 @@ describe("createAzureOpenAiLlm", () => {
   it("posts chat completions to the Azure deployment URL with api-key auth", async () => {
     let capturedUrl = "";
     let capturedBody: Record<string, unknown> | undefined;
+    const bodies: string[] = [];
     let capturedApiKey: string | null = null;
 
     await withFetch(async (input, init) => {
       capturedUrl = String(input);
+      bodies.push(String(init?.body));
       capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       capturedApiKey = new Headers(init?.headers).get("api-key");
       return jsonResponse({
@@ -28,12 +30,16 @@ describe("createAzureOpenAiLlm", () => {
         apiKey: "secret-key",
       });
 
-      const completion = await llm.complete({
+      const options = {
         system: "System text",
         prompt: "User text",
         temperature: 0.2,
         maxTokens: 12,
-      });
+      };
+      const completion = await llm.complete(options);
+      await llm.complete({ ...options, images: [] });
+      assert.equal(await llm.acceptsImages?.(), false);
+      assert.equal(bodies[0], bodies[1]);
 
       assert.equal(
         capturedUrl,
@@ -102,6 +108,71 @@ describe("createAzureOpenAiLlm", () => {
         completionTokens: 1,
         totalTokens: 3,
       });
+    });
+  });
+
+  it("sends images as user content parts for a known deployment model", async () => {
+    const config = {
+      endpoint: "https://example.openai.azure.com",
+      deployment: "gpt-4o-mini",
+      apiVersion: "2024-10-21",
+      apiKey: "test-key",
+    };
+    const bodies: Record<string, unknown>[] = [];
+    await withFetch(async (_url, init) => {
+      assert.equal(init?.redirect, "error");
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return body.stream
+        ? new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+        : jsonResponse({ choices: [{ message: { content: "OK" } }] });
+    }, async () => {
+      const input = {
+        system: "Only supplied evidence.",
+        prompt: "Describe the images.",
+        images: [
+          { mimeType: "image/png", base64: "c2FtcGxl" },
+          { mimeType: "image/png", base64: "c2Vjb25k" },
+        ] as const,
+        maxTokens: 64,
+        temperature: 0.2,
+      };
+      const llm = createAzureOpenAiLlm(config);
+      assert.equal(await llm.acceptsImages?.(), true);
+      assert.equal(await llm.acceptsImages?.("gpt-4.1"), false);
+      assert.equal((await llm.complete(input)).text, "OK");
+      const reasoning = createAzureOpenAiLlm({ ...config, deployment: "o4-mini-2025-04-16" });
+      assert.equal(await reasoning.acceptsImages?.(), true);
+      for await (const _chunk of reasoning.stream(input)) {}
+      const messages = [
+        { role: "system", content: input.system },
+        { role: "user", content: [
+          { type: "text", text: input.prompt },
+          { type: "image_url", image_url: { url: "data:image/png;base64,c2FtcGxl" } },
+          { type: "image_url", image_url: { url: "data:image/png;base64,c2Vjb25k" } },
+        ] },
+      ];
+      assert.deepEqual(bodies, [
+        { messages, stream: false, temperature: 0.2, max_tokens: 64 },
+        { messages, stream: true, max_completion_tokens: 64 },
+      ]);
+    });
+  });
+
+  it("learns an alias's actual base model from the deployment response", async () => {
+    await withFetch(async () => jsonResponse({
+      model: "gpt-4.1-2025-04-14", choices: [{ message: { content: "OK" } }],
+    }), async () => {
+      const llm = createAzureOpenAiLlm({
+        endpoint: "https://example.openai.azure.com", deployment: "custom-alias",
+        apiVersion: "2024-10-21", apiKey: "test-key",
+      });
+      assert.equal(await llm.acceptsImages?.(), false);
+      await assert.rejects(llm.complete({
+        prompt: "Describe the image.", images: [{ mimeType: "image/png", base64: "c2FtcGxl" }],
+      }), /image input is unavailable/i);
+      await llm.complete({ prompt: "Hello" });
+      assert.equal(await llm.acceptsImages?.(), true);
     });
   });
 

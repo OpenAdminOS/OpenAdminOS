@@ -184,8 +184,7 @@ export class NovaCallSession {
     const context = async () => {
       const current = await untilAbort(signal, () => this.deps.context());
       signal.throwIfAborted();
-      if (!current) throw new Error();
-      if (current.key !== key) {
+      if (!current || current.key !== key) {
         this.stop("context-changed");
         return;
       }

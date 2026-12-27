@@ -36,6 +36,7 @@ const LEMONADE: OpenAiCompatibleServer = {
         "The server requires an API key. To connect from OpenAdminOS, unset LEMONADE_API_KEY, restart the server, then try again."
       : undefined,
   chatModelIds: lemonadeChatModelIds,
+  listedModelAcceptsImages: (model) => Array.isArray(model.labels) && model.labels.includes("vision"),
   unlistedModelMessage: lemonadeUnlistedModelMessage,
   streamNamesModel: false,
 };

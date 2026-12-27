@@ -49,6 +49,7 @@ export interface RegistryIndexEntry {
   slug: string;
   name: string;
   description: string;
+  changes?: string;
   version: string;
   mode: "read" | "write";
   category: string;

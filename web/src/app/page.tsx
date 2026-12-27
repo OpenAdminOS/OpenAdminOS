@@ -50,13 +50,14 @@ const benchmarkLead = leadOverHosted();
 
 // Hover tints use each company's brand color. Black-and-white brands use the
 // page ink so they tint neutrally in light and dark.
-// Each item must stay literally true: local providers are the only automatic
-// choice, write agents always pause for approval, and runs are kept in local
-// history.
+// Only local providers are auto-selected. The app sends no tenant telemetry,
+// OS-backed encryption protects tokens, writes require approval,
+// and the source is MIT licensed.
 const HERO_GUARANTEES = [
   "Local models by default",
+  "No tenant telemetry",
+  "Keychain-encrypted tokens",
   "Every change approved",
-  "Every run logged",
   "Open source, MIT",
 ] as const;
 
@@ -205,7 +206,7 @@ const COMMON_QUESTIONS = [
   {
     question: "What is OpenAdminOS?",
     answer:
-      "OpenAdminOS is a local-first agent runtime and open-source desktop app for IT administrators. It is not tied to one vendor: each service it works with is a separate connector behind a common interface. Microsoft 365, Intune, and Entra are supported today. For those, the app connects to a tenant through MSAL, reads data through Microsoft Graph, and runs declared agent workflows from the admin's machine. Local LLM providers keep prompts and tenant context on-device; hosted providers remain optional and are labeled before data leaves the workstation.",
+      "OpenAdminOS is an open-source desktop app that gives IT administrators sovereign local AI and agents. It is not tied to one vendor: each service it works with is a separate connector behind a common interface. Microsoft 365, Intune, and Entra are supported today. For those, the app connects to a tenant through MSAL, reads data through Microsoft Graph, and runs declared agent workflows from the admin's machine. Local LLM providers keep prompts and tenant context on-device; hosted providers remain optional and are labeled before data leaves the workstation.",
   },
   {
     question: "Does OpenAdminOS send company data to the cloud?",
@@ -372,14 +373,15 @@ export default async function HomePage() {
       <section className="mx-auto w-full max-w-7xl px-6 pt-14 sm:px-10 sm:pt-20">
         <div className="grid gap-8 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:items-end lg:gap-16">
           <h1 className="font-display text-balance text-[2.9rem] leading-[1.02] sm:text-[4.4rem] lg:text-[4.9rem]">
-            Your admin backlog, handled by agents you can trust.
+            Sovereign local AI and agents for IT.
           </h1>
           <div className="lg:pb-3">
             <p className="text-pretty text-lg leading-8 text-brand-muted">
               Stale devices, forgotten guest accounts, access policies nobody
               has reviewed in a year. OpenAdminOS agents find them on a
-              schedule and prepare the fix, using a model that runs on your own
-              machine. Nothing changes until you approve it.
+              schedule and prepare the fix. The model runs on your own machine
+              unless you pick a clearly labeled hosted one. Nothing changes
+              until you approve it.
             </p>
             <DownloadCta urls={downloadUrls} className="mt-7">
               <a
@@ -477,9 +479,9 @@ export default async function HomePage() {
           data-reveal
           className="font-display lead-two-tone max-w-5xl text-balance text-[1.9rem] leading-[1.2] sm:text-[2.6rem]"
         >
-          <strong>Local-first agents for IT administration.</strong> Questions,
-          scheduled checks, and reviewed changes, run from the admin&apos;s own
-          machine.
+          <strong>Sovereign means it runs on your machine.</strong> The agents,
+          the run history, and the tenant tokens live there. So does the model,
+          by default.
         </p>
         <div className="mt-16 grid gap-px overflow-hidden rounded-[18px] border border-brand-line bg-brand-line md:grid-cols-3">
           {FIGURES.map(({ fig, title, text, Figure }) => (

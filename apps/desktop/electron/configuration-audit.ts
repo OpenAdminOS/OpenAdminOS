@@ -488,6 +488,7 @@ function policyDetails(record: ManagedPolicyRecord): Record<string, Configuratio
     ...(values.novaCapabilities?.connectorSends !== undefined
       ? { novaConnectorSends: Array.isArray(values.novaCapabilities.connectorSends) ? [...values.novaCapabilities.connectorSends] : values.novaCapabilities.connectorSends }
       : {}),
+    ...(values.macosMcp?.browserElementPicks !== undefined ? { macosBrowserElementPicks: values.macosMcp.browserElementPicks } : {}),
     ...(values.novaScreen ? { novaScreen: values.novaScreen } : {}),
     ...(values.novaCapabilities?.screenQuestions !== undefined ? { novaScreenQuestions: values.novaCapabilities.screenQuestions } : {}),
     ...(values.novaMemory ? { novaMemory: values.novaMemory } : {}),
@@ -552,6 +553,7 @@ function novaSeeds(
   if ((previous?.greetingName ?? "") !== (next?.greetingName ?? "")) changed.push("greetingName");
   if (previous?.globalShortcut !== next?.globalShortcut) changed.push("globalShortcut");
   if (Boolean(previous?.callAssist) !== Boolean(next?.callAssist)) changed.push("callAssist");
+  if (previous?.elementPickerShortcut !== next?.elementPickerShortcut) changed.push("elementPickerShortcut");
   if (changed.length > 0) {
     seeds.push({
       type: "nova.settings-changed",
@@ -658,6 +660,7 @@ const POLICY_DETAIL_KEYS = [
   "novaNavigation",
   "novaConnectorSends",
   "novaMemory",
+  "macosBrowserElementPicks",
   "novaScreen",
   "novaScreenQuestions",
 ] as const;
