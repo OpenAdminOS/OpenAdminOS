@@ -307,8 +307,9 @@ final class Desktop: WireDesktop {
         var raw: CFArray?
         if AXUIElementCopyActionNames(node.node, &raw) == .success, let actions = raw as? [String] {
             for action in [kAXPressAction, kAXConfirmAction, kAXPickAction] where actions.contains(action) {
-                _ = try requireSnapshot(target)
+                let state = try requireSnapshot(target)
                 _ = try selected(target, id: node.id)
+                try AX.requireWithin(node.node, root: state.root, pid: target.pid, activating: true)
                 if target.isFinder { try requireFinderItem(node) }
                 switch AXUIElementPerformAction(node.node, action as CFString) {
                 case .success: return
@@ -384,12 +385,16 @@ final class Desktop: WireDesktop {
             let currentDefault = AX.element(state.root, kAXDefaultButtonAttribute)
             switch (cachedDefault, currentDefault) {
             case (nil, nil): break
-            case let (cached?, current?) where CFEqual(cached.node, current) && cached.name == AX.name(current): break
+            case let (cached?, current?) where CFEqual(cached.node, current) && cached.name == AX.name(current):
+                try AX.requireWithin(current, root: state.root, pid: target.pid, activating: true)
             default: throw Refusal.stale
             }
         }
         let isActivation = key == "Enter" || key == "Space"
-        if isActivation, node.states["focused"] as? Bool != true { throw Refusal.stale }
+        if isActivation {
+            guard node.states["focused"] as? Bool == true else { throw Refusal.stale }
+            try AX.requireWithin(node.node, root: state.root, pid: target.pid, activating: true)
+        }
         if target.isFinder && isActivation {
             try requireFinderItem(node)
             try requireSingleFinderSelection(node, root: state.root)

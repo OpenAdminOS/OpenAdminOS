@@ -320,6 +320,14 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(lines.append(10), Data([65]))
     }
 
+    func testGenericActivationRefusesWindowCloseButtons() throws {
+        XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: true, subrole: nil, role: "button", name: ""))
+        XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: false, subrole: "AXCloseButton", role: "button", name: "Fermer"))
+        XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: false, subrole: nil, role: "button", name: "Close Window"))
+        XCTAssertNoThrow(try AX.requireGenericActivation(isCloseButton: false, subrole: nil, role: "edit", name: "Close"))
+        XCTAssertNoThrow(try AX.requireGenericActivation(isCloseButton: false, subrole: nil, role: "button", name: "Open"))
+    }
+
     func testToolSchemaAndArguments() throws {
         XCTAssertEqual(Catalog.tools.count, 15)
         XCTAssertEqual(Catalog.keys.count, 15)

@@ -19,6 +19,15 @@ var tests = new (string Name, Action Run)[]
         True(Automation.IsTimeout(new COMException("Win32", unchecked((int)0x800705B4))));
         True(!Automation.IsTimeout(new COMException("stale", unchecked((int)0x80040201))));
     }),
+    ("generic activation refuses localized caption controls, close IDs and fallback labels", () =>
+    {
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("button", "Close", "Schließen"));
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("custom", "CloseButton", ""));
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("title-bar", "", "Document"));
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("menu-item", "", "&Close Window"));
+        Automation.RequireGenericActivation("edit", "", "Close");
+        Automation.RequireGenericActivation("button", "OpenButton", "Open");
+    }),
     ("window bounds accept negative display coordinates and reject incomplete geometry", () =>
     {
         using var valid = JsonDocument.Parse("""{"windowId":"window","action":"set-bounds","x":-1280,"y":0,"width":1000,"height":700}""");

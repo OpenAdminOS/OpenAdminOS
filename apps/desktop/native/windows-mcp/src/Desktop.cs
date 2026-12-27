@@ -208,7 +208,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             rect != expected.Bounds || Win32.IsIconic(target.Hwnd)) throw Refusal.Stale();
     }
 
-    private SnapshotNode<IElement> RequireElement(Target target, int id, bool forInput)
+    private SnapshotNode<IElement> RequireElement(Target target, int id, bool forInput, bool activating = false)
     {
         if (latest is not { } expected || expected.Window != target ||
             expected.Nodes.FirstOrDefault(node => node.Element.Id == id) is not { } selected)
@@ -221,7 +221,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         if (forInput)
         {
             if (selected.Element.Secure) throw Refusal.Secure();
-            Uia.RequireNonSecure(node, target);
+            Uia.RequireNonSecure(node, target, activating);
             node.GetIsEnabled(out int enabled);
             node.GetIsOffscreen(out int offscreen);
             if (enabled == 0 || offscreen != 0 || !bounds.Visible || !window.Contains(bounds.Center)) throw Refusal.Stale();
@@ -232,9 +232,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         return selected;
     }
 
-    private void BeforeElementInput(Target target, SnapshotNode<IElement> selected)
+    private void BeforeElementInput(Target target, SnapshotNode<IElement> selected, bool activating = false)
     {
-        RequireElement(target, selected.Element.Id, true);
+        RequireElement(target, selected.Element.Id, true, activating);
         RequireSnapshot(target);
     }
 
@@ -255,7 +255,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         int expandState = 3;
         expand?.GetState(out expandState);
         if (item) RequireExplorerItem(target, selected, forKey: false);
-        BeforeElementInput(target, selected);
+        BeforeElementInput(target, selected, activating: true);
         if (invoke is not null) invoke.Invoke();
         else if (toggle is not null) toggle.Toggle();
         else if (selection is not null) selection.Select();
@@ -266,7 +266,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             var point = selected.Element.Bounds.Center;
             RequirePointer(target, point, selected.Node);
             if (item) RequireExplorerItem(target, selected, forKey: false);
-            BeforeElementInput(target, selected);
+            BeforeElementInput(target, selected, activating: true);
             DesktopInput.Click(target.Hwnd, point);
         }
     }
@@ -351,6 +351,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 if (wasDefault)
                 {
                     RequireElement(target, button.Element.Id, false);
+                    Uia.RequireNonSecure(button.Node, target, activating: true);
                     button.Node.GetName(out nint name);
                     if (Limits.Cap(Com.TakeBstr(name)) != button.Element.Name) throw Refusal.Stale();
                 }
@@ -362,7 +363,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             RequireExplorerItem(target, selected, forKey: true);
         }
         if (Uia.Focused() is not { } current || !Uia.Same(current, focused)) throw Refusal.Stale();
-        BeforeElementInput(target, selected);
+        BeforeElementInput(target, selected, activating: key is "Enter" or "Space");
         if (explorer && key is ("Enter" or "Space") && selected.Element.ExplorerItem is { IsZip: true })
             return BrowseArchive(target, selected, forKey: true);
         if (liveCheckClose) DesktopInput.CloseLiveCheckWindow(Uia, target.Hwnd);

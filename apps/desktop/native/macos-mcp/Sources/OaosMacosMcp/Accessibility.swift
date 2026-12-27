@@ -70,13 +70,26 @@ enum AX {
             string(node, kAXRoleAttribute) == kAXSecureTextFieldSubrole
     }
 
+    static func requireGenericActivation(isCloseButton: Bool, subrole: String?, role: String, name: String) throws {
+        if isCloseButton || subrole == kAXCloseButtonSubrole ||
+            (["button", "menu-item", "custom"].contains(role) &&
+             ["close", "close window", "close button", "×"].contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())) {
+            throw Refusal("not-allowed", "Use desktop_window to close the window with separate approval.")
+        }
+    }
+
     // Follow live containment and refuse cross-app, detached and secure descendants.
-    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t) throws {
+    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t, activating: Bool = false) throws {
+        let close = activating ? element(root, kAXCloseButtonAttribute) : nil
         var current = node
         for _ in 0...24 {
             guard owned(current, by: pid) else { break }
             if secure(current) { throw Refusal.secure }
             if CFEqual(current, root) { return }
+            if activating {
+                try requireGenericActivation(isCloseButton: close.map { CFEqual($0, current) } ?? false,
+                                             subrole: string(current, kAXSubroleAttribute), role: role(current), name: name(current))
+            }
             if let parent = element(current, kAXParentAttribute), CFEqual(parent, current) == false {
                 current = parent
             } else {
