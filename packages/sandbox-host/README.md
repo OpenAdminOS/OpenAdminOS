@@ -223,7 +223,7 @@ Each organization, tenant and sandbox ID has a separate folder in `dataDir/histo
 Each history folder contains
 
 - `runs/<agent>/`: one JSON run record per run, the last 200 per agent, written atomically. Each record says where it ran (`executedOn`: sandbox id and name, organization, model and model digest; LM Studio reports no digest, so it is recorded as `unknown`).
-- `openadminos.db`: the hash-chained audit log, the same format as the desktop's.
+- `openadminos.db`: the hash-chained audit log, the same format as the desktop's. `sandbox.run.finished` and `sandbox.run.rewritten` carry the digest of the run record as written (`runRecordDigest` in `packages/pairing`), so the paired desktop can tell a record that changed after its event.
 - `health.json`: the last run, last refusal and last delivery per agent.
 - `runs/cursor.json` and its high-water mark number run writes for `GET /v1/runs`.
 
@@ -233,6 +233,8 @@ The root of `dataDir` contains
 - With pairing: `device-identity.pem`, `tls-key.pem`, `tls-certificate.pem`, `pairing.json` and `assignments.json`, all mode 0600.
 
 The log on stdout carries ids, reason codes and counts. It never carries tokens, secrets or tenant data.
+
+`@openadminos/sandbox-host/testing` starts an in-process host with fake sign-in, Graph and model for tests in this repository, such as the desktop's. It is left out of the package files and is not for production use.
 
 ## Certificate rotation and revocation
 

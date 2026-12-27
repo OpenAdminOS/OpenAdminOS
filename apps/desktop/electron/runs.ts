@@ -6,6 +6,7 @@ import { guardModelFitLlm } from "./intune-chat/model-fit.js";
 import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
 import { classifyModelFitFailure, isListedHostedModel, isOnDeviceModel, isPlaceholderModel, SELF_HOSTED_PROVIDER_IDS } from "../src/shared/model-fit.js";
 import { TENANT_CLOSED_COPY } from "./tenant-lifecycle.js";
+import { ranOnThisDesktop } from "./sandbox-runs.js";
 import { createHash, randomUUID } from "node:crypto";
 
 import {
@@ -2383,7 +2384,8 @@ export class RunService {
         candidate.tenantId === run.tenantId &&
         candidate.assessmentKey === run.assessmentKey &&
         candidate.trigger === "schedule" &&
-        candidate.status === "completed",
+        candidate.status === "completed" &&
+        ranOnThisDesktop(candidate),
     );
     if (!previous) return { ...run, changeState: "new" };
     return {

@@ -14,6 +14,24 @@ function run(index: number, status: RunRecord["status"] = "completed"): RunRecor
 }
 
 describe("RunStore", () => {
+  it("advances past an individually oversize run with a named problem and keeps the remaining runs", () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const store = new RunStore(join(dir, "runs"));
+      store.write({ ...run(1), result: { text: "桜".repeat(1024) } });
+      store.write(run(2));
+      const page = store.listAfter(0, 10, 1024);
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 1024);
+      assert.equal(page.problems[0]?.runId, "run_0001");
+      assert.equal(page.problems[0]?.reason, "run-too-large");
+      assert.equal(page.runs[0]?.run.id, "run_0002");
+      assert.equal(page.next, store.latestCursor());
+      assert.equal(store.listAfter(page.next, 10, 1024).problems.length, 0);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("pages runs by a cursor that grows with every write", () => {
     const { dir, cleanup } = tempDir();
     try {

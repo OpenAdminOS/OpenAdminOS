@@ -66,6 +66,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
 - Keep the original inference destination in Runs and run details after provider changes or machine renames.
 - Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.
+- Reject mismatched sandbox audit batches before saving them and split large sync replies by encoded size.
 
 ### Added
 
@@ -125,6 +126,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
 - Sandbox pairing API (`packages/sandbox-host`): with a `pairing.listen` address on loopback, a private network, link-local, a tailnet or fd00::/8, the host serves TLS 1.3 with its own pinned certificate, shows a pairing code every 10 minutes while unpaired, pairs one desktop bound to the config's organization and tenant, and then answers only that desktop's client certificate with status, health, runs by cursor, audit rows with signed batch-end checkpoints, and unpairing; `--unpair` does the same on a stopped service.
 - Schedule assignments: a paired desktop can assign read-only schedules signed with its device key; the sandbox refuses replays, another organization or tenant, a manifest that differs from its bundled one and agents that fail the sandbox checks, runs them next to the config schedules without a restart (the config wins on a clash), and unpairing removes only the assigned ones.
+- Sandbox pairing on the desktop (public): the desktop pairs with a sandbox on a private address for a connected organization, checks the code against the sandbox's TLS key, verifies the signed pairing record, keeps its device key and TLS client certificate in the system keychain, verifies every audit batch against signed checkpoints, keeps those rows apart from its own audit log with one audit event per accepted batch, imports runs from an allowlist of fields, signs schedule assignments for read-only agents, and stops sync with a named reason on a chain gap, fork or rollback, an invalid checkpoint signature, a binding mismatch or a changed TLS key until the sandbox is paired again. It makes no connection on its own.
+- Run detail says "Verified against <sandbox>'s audit chain" only when the newest verified finished or rewritten event for the run names the digest of the record as received, and "Reported by <sandbox>, not verified" otherwise; the sandbox host records `sandbox.run.rewritten` with the new digest whenever it changes a finished run.
+- The team features extension point lends an active module connected organizations, the bundled read-only agents and the sandbox calls, with bounded JSON and named errors, and Settings shows the sections a module registers.
 
 ### Changed
 
