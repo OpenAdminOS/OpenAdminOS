@@ -91,6 +91,10 @@
     ],
     "extraResources": [
       {
+        "from": "../../skills/intune-device-health",
+        "to": "skills/intune-device-health"
+      },
+      {
         "from": "../../agents",
         "to": "agents"
       },

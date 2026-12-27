@@ -1,7 +1,7 @@
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
-import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, machineTrustLabel, providerForModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isPortableSkill, machineTrustLabel, providerForModel } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -712,7 +712,7 @@ function IntuneChatContent() {
         ? conversationIdOverride
         : activeConversationId;
     const requestedAgentMatch = matchComposerAgent(content, state.installedAgents);
-    if (requestedAgentMatch?.extraInstructions) {
+    if (requestedAgentMatch?.extraInstructions && !isPortableSkill(requestedAgentMatch.agent.slug)) {
       writeChatDraft(targetConversationId, content);
       setInput(content);
       setError(null);
@@ -725,7 +725,9 @@ function IntuneChatContent() {
       const requestedAgent = requestedAgentMatch.agent;
       clearChatDraft(targetConversationId);
       setInput("");
-      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
+      const question = requestedAgentMatch.extraInstructions;
+      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`,
+        question ? { state: { runChoice: { skillQuestion: question } } } : undefined);
       return;
     }
     // With a tenant the setup flow gates the send as before. With nothing
@@ -1610,9 +1612,14 @@ function IntuneChatContent() {
     }
   };
 
-  const handleRunAgent = (slug: string, conversationId: string, messageId: string, dryRun = false) => {
+  const handleRunAgent = (slug: string, message: IntuneChatMessage, dryRun = false) => {
+    const question = isPortableSkill(slug) ? previousUserPromptForMessage(displayedMessages, message) : null;
     navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
-      state: { runChoice: { dryRun, source: { type: "intune-chat", conversationId, messageId } } },
+      state: { runChoice: {
+        dryRun,
+        source: { type: "intune-chat", conversationId: message.conversationId, messageId: message.id },
+        ...(question ? { skillQuestion: question } : {}),
+      } },
     });
   };
 
@@ -2268,7 +2275,7 @@ function IntuneChatContent() {
                   }}
                   onRun={() => void runMultiTenantQuery()}
                   running={runningMultiTenant}
-                  installedAgents={state.installedAgents}
+                  installedAgents={state.installedAgents.filter(agent => !isPortableSkill(agent.slug))}
                   selectedBatchAgentSlug={selectedBatchAgentSlug}
                   onSelectedBatchAgentSlugChange={setSelectedBatchAgentSlug}
                   onQueueBatch={() => void queueMultiTenantAgentBatch()}
@@ -2339,7 +2346,7 @@ function IntuneChatContent() {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
-                          onRun={(slug, dryRun) => void handleRunAgent(slug, message.conversationId, message.id, dryRun)}
+                          onRun={(slug, dryRun) => void handleRunAgent(slug, message, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
                           }}

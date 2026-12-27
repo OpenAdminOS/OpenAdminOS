@@ -1,4 +1,5 @@
 import { isOllamaCloudModel } from "../src/shared/model-fit.js";
+import { fetchLoopback } from "./retrieval/retrieval.js";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -111,19 +112,28 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, task: (item:
  * remote-backed, or the list cannot be read: an on-device retry that cannot
  * be confirmed is not sent.
  */
-export async function ollamaModelIsOnDevice(model: string, address = resolveOllamaEndpoint()): Promise<boolean> {
-  return (await readLocalOllamaModelCloud(model, address)) === false;
+export async function ollamaModelIsOnDevice(model: string, address = resolveOllamaEndpoint(), direct = false): Promise<boolean> {
+  return (await readLocalOllamaModelCloud(model, address, direct)) === false;
+}
+
+// Never let an environment proxy answer for Ollama on this device. The
+// PowerShell skill also requires direct verification with custom dispatchers.
+function envProxyEnabled() {
+  return process.env.NODE_USE_ENV_PROXY === "1" || process.execArgv.includes("--use-env-proxy") ||
+    /(?:^|\s)--use-env-proxy(?:\s|$)/.test(process.env.NODE_OPTIONS ?? "");
 }
 
 /** True for a cloud model, false for an installed local model, undefined if unverifiable. */
-export async function readLocalOllamaModelCloud(model: string, address = resolveOllamaEndpoint()): Promise<boolean | undefined> {
+export async function readLocalOllamaModelCloud(model: string, address = resolveOllamaEndpoint(), direct = false): Promise<boolean | undefined> {
   const endpoint = address.replace(/\/$/, "");
   if (!classifyOllamaEndpoint(endpoint).isLocal) return undefined;
   if (isOllamaCloudModel(model)) return true;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), OLLAMA_TAGS_TIMEOUT_MS);
   try {
-    const response = await fetchLocal(`${endpoint}/api/tags`, { signal: controller.signal });
+    const response = direct || envProxyEnabled()
+      ? (await fetchLoopback(endpoint, "/api/tags", { signal: controller.signal })).response
+      : await fetchLocal(`${endpoint}/api/tags`, { signal: controller.signal });
     if (!response.ok) return undefined;
     const payload = (await response.json()) as OllamaTagsResponse;
     const entry = payload.models?.find((candidate) => (candidate.name ?? candidate.model) === model);
@@ -176,7 +186,10 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
   try {
     // Numbered before it is sent, so an adapter's read that starts later wins.
     const modelRead = beginOllamaModelRead();
-    const response = await fetchLocal(tagsUrl, { signal: controller.signal });
+    const direct = endpointTrust.isLocal && envProxyEnabled();
+    const response = direct
+      ? (await fetchLoopback(endpoint, "/api/tags", { signal: controller.signal })).response
+      : await fetchLocal(tagsUrl, { signal: controller.signal });
     httpStatus = response.status;
 
     if (!response.ok) {
@@ -221,14 +234,17 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
       const known = key ? ollamaCompletionSupport.get(key) : undefined;
       if (known !== undefined) return known;
       try {
-        const details = await fetch(`${endpoint}/api/show`, {
+        const request: RequestInit = {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model }),
           signal: showController.signal,
           // A model server on this device never sends a capability read elsewhere.
           redirect: modelServerRedirect(`${endpoint}/api/show`),
-        });
+        };
+        const details = direct
+          ? (await fetchLoopback(endpoint, "/api/show", request)).response
+          : await fetch(`${endpoint}/api/show`, request);
         if (isRefusedRedirect(details, `${endpoint}/api/show`)) redirectedShow = redirectRefusedDetail("Ollama", `${endpoint}/api/show`);
         if (!details.ok) throw new Error("Model details unavailable");
         const data = await details.json() as { capabilities?: unknown };

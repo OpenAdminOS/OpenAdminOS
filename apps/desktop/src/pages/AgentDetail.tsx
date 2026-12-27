@@ -1,4 +1,4 @@
-import { agentSettingError, isRemoteBackedModel, providerForModel, settingValues, type AgentSettingsPrecheck } from "@openadminos/agent-sdk";
+import { agentSettingError, isPortableSkill, isRemoteBackedModel, providerForModel, settingValues, type AgentSettingsPrecheck } from "@openadminos/agent-sdk";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ServiceMark } from "../components/ServiceMark";
 import { ProviderLogo } from "../components/ProviderLogo";
@@ -23,6 +23,17 @@ import { Modal, ModalHeader } from "../components/Modal";
 import { AgentSettingsSummary } from "../components/AgentSettingsSummary";
 import { ConfigureAgentModal } from "../components/ConfigureAgentModal";
 import { RunWithMenu } from "../components/RunWithMenu";
+import {
+  PortableSkillModal,
+  SkillIsolation,
+  SkillModelPicker,
+  SkillQuestion,
+  STALE_QUESTION,
+  skillModelOptions,
+  useSkillStatus,
+  validSkillQuestion,
+  type SkillReview,
+} from "../components/PortableSkill";
 import { useToast } from "../components/Toast";
 import {
   ServiceAccessDialog,
@@ -153,6 +164,8 @@ export default function AgentDetail({
 }) {
   const params = useParams();
   const slug = guidedRun?.slug ?? params.slug;
+  const skillSlug = slug && isPortableSkill(slug) ? slug : undefined;
+  const [skillOpen, setSkillOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -265,7 +278,7 @@ export default function AgentDetail({
   const onDeviceRerun = pendingFitLike && (pendingRunChoice?.safeguards?.onDevice === true || pendingEndpoint?.isLocal === true);
   const onDeviceProvider = onDeviceRerun && pendingEndpoint ? onDeviceRerunProvider(pendingEndpoint) : undefined;
   const pendingModel =
-    pendingFitLike && pendingRunChoice?.model
+    (pendingFitLike || skillSlug) && pendingRunChoice?.model
       ? pendingRunChoice.model
       : pendingFitLike && pendingEndpoint && !onDeviceRerun
       ? hostedModelFitModel(pendingEndpoint, state.activeModelByProviderId)
@@ -295,13 +308,16 @@ export default function AgentDetail({
     }
   };
 
-  const providerReady = isRunProviderReady(pendingProvider);
+  const skillModels = skillSlug ? skillModelOptions(state) : [];
+  const providerReady = isRunProviderReady(pendingProvider) && (!skillSlug ||
+    skillModels.some(item => item.providerId === pendingProviderId && item.model === pendingModel));
   const blockedProvider = state.providers.find(provider => provider.id === providerFix?.blockedProviderId);
   useEffect(() => {
     if (isRunProviderReady(blockedProvider)) setProviderFix(null);
   }, [blockedProvider]);
 
   const applyProviderSelection = (providerId: ProviderId, model?: string | null) => {
+    if (skillSlug) setRunError(null);
     setPendingRun(current => current && !current.runForRealOfRunId ? {
       ...current,
       providerId,
@@ -315,6 +331,7 @@ export default function AgentDetail({
     if (!agent || (guidedRun && agent.mode !== "read")) return;
     const reviewed: PendingRun = {
       ...choice,
+      ...(isPortableSkill(agent.slug) ? { skillQuestion: choice.skillQuestion ?? STALE_QUESTION } : {}),
       slug: agent.slug,
       organizationId,
       settings: state.runs.find(run => run.id === choice.runForRealOfRunId)?.inputSettings ?? agent.settings ?? null,
@@ -456,6 +473,8 @@ export default function AgentDetail({
   const handleStartRun = async () => {
     const choice = pendingRunChoice;
     if (!agent || !choice || onDeviceModelMissing || (guidedRun && agent.mode !== "read")) return;
+    const skillQuestion = choice.skillQuestion ?? "";
+    if (skillSlug && (!providerReady || !validSkillQuestion(skillQuestion))) return;
     // One start per click: a second activation while admission is pending (a double click, a slow
     // provider check) does nothing, so one review never queues two runs.
     if (startingRunRef.current) return;
@@ -478,7 +497,8 @@ export default function AgentDetail({
         ...(choice.undoRunId ? { undoRunId: choice.undoRunId } : {}),
         ...pinTenant,
         ...(choice.source ? { source: choice.source } : {}),
-        ...(onDeviceRerun ? { requireOnDeviceModel: true } : {}),
+        ...(onDeviceRerun || skillSlug ? { requireOnDeviceModel: true } : {}),
+        ...(skillSlug ? { skillQuestion: skillQuestion.trim() } : {}),
         ...(fitLike ? { bindProviderEndpoint: true, expectedProviderDestination: choice.expectedProviderDestination } : {}),
         providerId: pendingProviderId,
         ...(pendingModel ? { model: pendingModel } : {}),
@@ -509,7 +529,7 @@ export default function AgentDetail({
     // Wait for the installed agents, because an invalid manifest has its
     // own notice and loading it again would only repeat the same error.
     if (appStateLoading) return;
-    if (!api || manifestError) {
+    if (!api || manifestError || isPortableSkill(slug)) {
       setPreview(null);
       setPreviewLoading(false);
       return;
@@ -575,6 +595,7 @@ export default function AgentDetail({
       if (action === "install") setHubInstallConfirm(true);
       return;
     }
+    if (isPortableSkill(slug) && action !== "uninstall") return;
     if (action === "configure") {
       if (!preview) return;
       setHardeningStep(slug === "intune-rbac-hardener" ? searchParams.get("step") ?? undefined : undefined);
@@ -703,7 +724,11 @@ export default function AgentDetail({
         widthClassName={agent.mode === "write" ? "w-full sm:w-[clamp(520px,45vw,560px)]" : undefined}
         actions={
           <>
-            <RunWithMenu
+            {skillSlug ? (
+              <Button variant="primary" size="sm" disabled={Boolean(agent.manifestError)} onClick={() => queueRunPreflight()}>
+                Review run
+              </Button>
+            ) : <RunWithMenu
               label={agent.mode === "write" ? "Prepare changes" : reviewAfterInstall ? "Review and run" : needs.action.kind === "run" ? "Start run" : needs.action.label}
               providers={state.providers}
               activeProviderId={state.activeProviderId}
@@ -713,7 +738,7 @@ export default function AgentDetail({
                 setInstalledFromReview(undefined);
                 queueRunPreflight(choice);
               }}
-            />
+            />}
             {agent.mode === "write" ? (
               <Button
                 variant="secondary"
@@ -736,7 +761,10 @@ export default function AgentDetail({
                   size="sm"
                 />
               }
-              items={[
+              items={skillSlug ? [
+                { id: "skill", label: "View PowerShell skill", onSelect: () => setSkillOpen(true) },
+                { id: "uninstall", label: "Uninstall", danger: true, onSelect: () => setUninstallOpen(true) },
+              ] : [
                 {
                   id: "configure",
                   label: "Configure",
@@ -871,7 +899,7 @@ export default function AgentDetail({
             )}
           </div>
         )}
-        {settings?.length ? <AgentSettingsSummary agent={agent} fields={settings} tenantId={state.activeTenantId ?? null}
+        {!skillSlug && settings?.length ? <AgentSettingsSummary agent={agent} fields={settings} tenantId={state.activeTenantId ?? null}
           onEdit={() => setConfigureOpen(true)} /> : null}
         {/* While the run review is open, it shows the error itself. */}
         {runError && pendingRunChoice === null && (
@@ -893,6 +921,9 @@ export default function AgentDetail({
             <p className="text-base leading-relaxed text-[var(--color-text-soft)]">
               {agent.description}
             </p>
+            {skillSlug && (
+              <Button size="sm" className="mt-3" onClick={() => setSkillOpen(true)}>View skill files and setup</Button>
+            )}
           </Section>
 
           {previewLoading ? (
@@ -916,13 +947,14 @@ export default function AgentDetail({
             />
           ) : null}
 
-          {!previewLoading && !preview ? (
+          {!previewLoading && !preview && skillSlug !== "device-health-sample" ? (
             <FallbackScopesCard
               scopes={agent.scopes}
               consentNote={agentConsentNote(activeTenant, agent)}
             />
           ) : null}
 
+          {!skillSlug && <>
           <Section id="agent-schedule" title="Schedule" className="scroll-mt-4">
             <AgentScheduleCard
               key={agent.slug}
@@ -1026,6 +1058,7 @@ export default function AgentDetail({
               }}
             />
           </DeliveryDisclosure>
+          </>}
 
           {preview ? (
             <ManifestSections
@@ -1074,16 +1107,19 @@ export default function AgentDetail({
           {preview ? <ManifestSections preview={preview} sections={["pipeline"]} /> : null}
 
           <Section title="Model">
-            <ModelCardBody
+            {skillSlug ? (
+              <p className="text-sm text-[var(--color-text-soft)]">Choose an on-device model when you review the run. This skill runs manually and keeps results in Runs.</p>
+            ) : <ModelCardBody
               agent={agent}
               providers={state.providers}
               activeProviderId={state.activeProviderId}
               activeModelByProviderId={state.activeModelByProviderId}
-            />
+            />}
           </Section>
         </div>
       </div>
       </Drawer>
+      {skillOpen && skillSlug && <PortableSkillModal initialSlug={skillSlug} onClose={() => setSkillOpen(false)} />}
       <Modal open={manifestOpen} onClose={() => setManifestOpen(false)} size="lg">
         <ModalHeader
           title={`${agent.name} manifest`}
@@ -1252,6 +1288,15 @@ export default function AgentDetail({
           dryRun={pendingRunChoice?.dryRun === true}
           agent={agent}
           settingsCheckSlug={preview?.settingsPrecheck && !pendingRunChoice?.undoRunId ? agent.slug : undefined}
+          skill={skillSlug && pendingRunChoice ? {
+            question: pendingRunChoice.skillQuestion ?? STALE_QUESTION,
+            onQuestion: skillQuestion => {
+              setRunError(null);
+              setPendingRun(current => current ? { ...current, skillQuestion } : current);
+            },
+            models: skillModels,
+            onSelectModel: applyProviderSelection,
+          } : undefined}
           settingsCheckLoading={!pendingRunChoice?.undoRunId && agent.mode === "write" && agent.execution?.kind === "script" && previewLoading}
           settingsCheckValues={pendingRunChoice?.settings}
           onFixSettings={field => {
@@ -1292,7 +1337,7 @@ export default function AgentDetail({
           startError={runError}
           onOpenProviderSettings={() => {
             setRunError(null);
-            setProviderFix(providerReady ? {} : { blockedProviderId: pendingProviderId });
+            setProviderFix(providerReady || skillSlug ? {} : { blockedProviderId: pendingProviderId });
           }}
           onConnect={fixServiceAccess}
           onChooseOrganization={() => setChoosingOrganization(true)}
@@ -3079,6 +3124,7 @@ function noOrganizationReportLine(destinations: { mayGo: string[]; skipped: stri
 
 /** What Run again keeps from the original run when it opens the preflight. */
 export interface RerunChoice {
+  skillQuestion?: string;
   source?: StartRunOptions["source"];
   undoRunId?: string;
   tenantId?: string;
@@ -3100,6 +3146,7 @@ function isRunProviderReady(provider: ProviderSummary | undefined): boolean {
 function RunPreflightModal({
   dryRun,
   open,
+  skill,
   returnFocusTo,
   agent,
   activeTenant,
@@ -3136,6 +3183,7 @@ function RunPreflightModal({
   onFixSettings,
 }: {
   returnFocusTo: RefObject<HTMLElement | null>;
+  skill?: SkillReview;
   settingsCheckSlug?: string;
   settingsCheckLoading?: boolean;
   settingsCheckValues?: Record<string, unknown> | null;
@@ -3181,6 +3229,8 @@ function RunPreflightModal({
   onChooseDryRun?: (() => void) | undefined;
 }) {
   const needs = agentNeeds(agent, activeTenant, hasOrganizations);
+  const isSkill = Boolean(skill);
+  const isolation = useSkillStatus(open && isSkill);
   const accessAction = needs.action.kind === "connect-service" || needs.action.kind === "add-part" ? needs.action : null;
   // Scopes the services cannot account for block the run, as in preflight.
   const scopeBlockCopy = unmappedScopesCopy(agent.scopes) ?? uncoveredScopesCopy(agent);
@@ -3189,7 +3239,7 @@ function RunPreflightModal({
   // load is never treated as "nothing is set up".
   const [connectors, setConnectors] = useState<ConnectorSummary[] | null | "failed">(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open || isSkill) return;
     let cancelled = false;
     setConnectors(null);
     void Promise.resolve(window.openAdminOS?.listConnectors?.() ?? [])
@@ -3202,11 +3252,12 @@ function RunPreflightModal({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, isSkill]);
   // Only an agent that calls no service API runs without an organization.
   const serviceFree = needs.serviceFree;
   const neededTitles = agentServiceIds(agent).map((id) => serviceById(id).title);
   const canStart =
+    (!skill || (isolation.status?.ready === true && validSkillQuestion(skill.question))) &&
     (Boolean(activeTenant) || serviceFree) &&
     providerReady &&
     !organizationInactive &&
@@ -3279,6 +3330,16 @@ function RunPreflightModal({
             ...(onChooseOrganization ? { primary: { label: "Choose an organization", onClick: onChooseOrganization } } : {}),
             hint: `Switch to ${organizationName ?? activeTenant?.displayName ?? "the original organization"} to start this run.`,
           }
+        : skill && !providerReady
+          ? {
+              tone: "neutral",
+              title: "Choose an on-device model",
+              body: skill.models.length
+                ? "The selected model cannot run this skill on this device. Choose a local model below."
+                : "Set up a local model, then refresh providers and return to the review. Hosted models and paired computers cannot run this skill.",
+              ...(onOpenProviderSettings && !skill.models.length ? { primary: { label: "Open provider settings", onClick: onOpenProviderSettings } } : {}),
+              hint: "Choose an on-device model to start.",
+            }
         : !providerReady
           ? {
               tone: "neutral",
@@ -3327,6 +3388,26 @@ function RunPreflightModal({
     : agent.mode === "write"
       ? "Pauses for a diff and typed confirmation before anything is applied."
       : "None. This agent cannot change tenant state.";
+  const actions = (
+    <div className={`flex flex-wrap items-center justify-end gap-2 ${skill ? "border-t border-[var(--color-border-soft)] px-6 py-4" : "pt-1"}`}>
+      {hint && !canStart ? <p className="mr-auto text-sm text-[var(--color-text-muted)]">{hint}</p> : null}
+      {onFinishLater ? <Button variant="ghost" disabled={starting} onClick={onFinishLater}>Finish later</Button> : null}
+      <Button variant="ghost" onClick={onClose}>
+        Cancel
+      </Button>
+      <Button variant={canStart && settingsCanStart ? "primary" : "secondary"} disabled={!canStart || !settingsCanStart || starting} data-autofocus={canStart && settingsCanStart ? true : undefined} onClick={onConfirm}>
+        {deliverySaving ? "Saving delivery…" : dryRun ? "Start dry run" : agent.mode === "write" ? "Prepare changes" : "Start run"}
+      </Button>
+      {onChooseDryRun ? (
+        <Button variant="secondary" disabled={starting} onClick={() => {
+          const focusTarget = reviewBody.current?.querySelector<HTMLButtonElement>("[data-autofocus]:not([disabled])")
+            ?? reviewBody.current?.closest("[role=dialog]")?.querySelector<HTMLButtonElement>(`button[aria-label="${COMMON_COPY.actions.close}"]`);
+          focusTarget?.focus();
+          onChooseDryRun();
+        }}>Dry run</Button>
+      ) : null}
+    </div>
+  );
   return (
     <Modal open={open} onClose={onClose} size="md" returnFocusTo={returnFocusTo} {...(blocker ? { ariaDescribedBy: PREFLIGHT_BLOCKER_ID } : {})}>
       <ModalHeader
@@ -3335,7 +3416,7 @@ function RunPreflightModal({
         subtitle={agent.name}
         onClose={onClose}
       />
-      <div ref={reviewBody} className="min-h-0 space-y-4 overflow-y-auto px-6 pb-6 pt-4">
+      <div ref={reviewBody} className={`min-h-0 space-y-4 overflow-y-auto px-6 pt-4 ${skill ? "" : "pb-6"}`}>
         {reviewedPermissions && canStart && !blocker ? <p role="status">Required permissions are granted.</p> : null}
         {!blocker && settingsCheckSlug && <p role="status" className="rounded-lg bg-[var(--color-surface)] px-3 py-2 text-base">
           {check?.ok
@@ -3343,6 +3424,7 @@ function RunPreflightModal({
             : `Checking settings against ${organizationName ?? activeTenant?.displayName ?? "the active organization"}…`}
         </p>}
         {blocker ? <PreflightBlockerBlock blocker={blocker} /> : null}
+        {skill && <SkillQuestion value={skill.question} onChange={skill.onQuestion} disabled={starting} />}
         {modelFit && (modelFit.providerId !== providerId || modelFit.model !== model) ? (
           <p data-model-fit-reason="" className="rounded-lg bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text-soft)] ring-1 ring-[var(--color-border)]">
             {MODEL_FIT_COPY.runReason(modelFit, modelFitModelName(modelFit), providerIsLocal ? (modelLabel ?? model ?? providerName) : PROVIDER_TOOL_NAMES[providerId] ?? providerName)}
@@ -3350,7 +3432,7 @@ function RunPreflightModal({
         ) : null}
         <dl className="preflight-facts" aria-label="What this run uses">
           <PreflightFact label="Organization">
-            {activeTenant ? organizationName ?? activeTenant.displayName : serviceFree ? "None needed" : "None active"}
+            {activeTenant && !(skill && serviceFree) ? organizationName ?? activeTenant.displayName : serviceFree ? "None needed" : "None active"}
           </PreflightFact>
           <PreflightFact label="Reads">
             {serviceFree ? null : (
@@ -3360,11 +3442,17 @@ function RunPreflightModal({
                 ))}
               </span>
             )}
-            {serviceFree
+            {skill
+              ? serviceFree ? "Built-in sample devices only. No Intune data is read." : "Intune device IDs, names, last sync times and compliance states."
+              : serviceFree
               ? "Nothing. It reads no service data."
               : `${neededTitles.length > 0 ? formatServiceList(neededTitles) : "Microsoft 365 sign-in"}, ${agent.mode === "write" && !dryRun ? "read and write" : "read-only"}`}
           </PreflightFact>
+          {skill && <PreflightFact label="Isolation"><SkillIsolation {...isolation} /></PreflightFact>}
           <PreflightFact label="Model">
+            {skill ? (
+              <SkillModelPicker skill={skill} providerId={providerId} model={model} disabled={starting} />
+            ) : <>
             <span className="inline-flex items-center gap-1.5">
               <ProviderLogo provider={providerId} size={14} />
               {modelLabel ?? model ?? (onDeviceModelMissing ? "No on-device model available" : "Provider default")}
@@ -3386,6 +3474,7 @@ function RunPreflightModal({
                 {locationDetail ? <span className="mt-0.5 block text-xs text-[var(--color-text-muted)]">{locationDetail}</span> : null}
               </>
             )}
+            </>}
           </PreflightFact>
           {agent.scopes.length > 0 && !onFinishLater ? (
             <PreflightFact label="Permissions">
@@ -3396,7 +3485,7 @@ function RunPreflightModal({
               </span>
             </PreflightFact>
           ) : null}
-          {!activeTenant && serviceFree ? (
+          {!skill && !activeTenant && serviceFree ? (
             <PreflightFact label="Report">
               {connectors === "failed"
                 ? "Where its report goes could not be checked: saved delivery rules may still send it. Review them in Connections, under Results go to."
@@ -3407,25 +3496,9 @@ function RunPreflightModal({
           ) : null}
           <PreflightFact label="Changes">{changes}</PreflightFact>
         </dl>
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          {hint && !canStart ? <p className="mr-auto text-sm text-[var(--color-text-muted)]">{hint}</p> : null}
-          {onFinishLater ? <Button variant="ghost" disabled={starting} onClick={onFinishLater}>Finish later</Button> : null}
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant={canStart && settingsCanStart ? "primary" : "secondary"} disabled={!canStart || !settingsCanStart || starting} data-autofocus={canStart && settingsCanStart ? true : undefined} onClick={onConfirm}>
-            {deliverySaving ? "Saving delivery…" : dryRun ? "Start dry run" : agent.mode === "write" ? "Prepare changes" : "Start run"}
-          </Button>
-          {onChooseDryRun ? (
-            <Button variant="secondary" disabled={starting} onClick={() => {
-              const focusTarget = reviewBody.current?.querySelector<HTMLButtonElement>("[data-autofocus]:not([disabled])")
-                ?? reviewBody.current?.closest("[role=dialog]")?.querySelector<HTMLButtonElement>(`button[aria-label="${COMMON_COPY.actions.close}"]`);
-              focusTarget?.focus();
-              onChooseDryRun();
-            }}>Dry run</Button>
-          ) : null}
-        </div>
+        {!skill && actions}
       </div>
+      {skill && actions}
     </Modal>
   );
 }
