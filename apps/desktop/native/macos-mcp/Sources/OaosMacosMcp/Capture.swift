@@ -31,12 +31,68 @@ enum Capture {
         return validRect(CGRect(x: x, y: y, width: width, height: height))
     }
 
+    static func region(_ args: JSON) throws -> CGRect? {
+        let keys = ["x", "y", "width", "height"]
+        if keys.allSatisfy({ args[$0] == nil }) { return nil }
+        guard args["rect"] == nil, let x = integer(args["x"]), let y = integer(args["y"]),
+              let width = integer(args["width"]), let height = integer(args["height"]),
+              (0...100_000).contains(x), (0...100_000).contains(y),
+              (1...100_000).contains(width), (1...100_000).contains(height) else { throw Refusal.invalid }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     @MainActor
-    static func read(_ target: DesktopWindow, element: CGRect?, crop: CGRect? = nil, revalidate: () throws -> Void) async throws -> JSON {
-        let area = crop.map { $0.intersection(target.bounds) } ?? target.bounds
-        guard validRect(area) != nil else {
-            throw Refusal("capture-outside-window", "Choose a capture rectangle that overlaps the selected window.")
+    static func read(_ target: DesktopWindow, element: CGRect?, region: CGRect? = nil, desktopRect: CGRect? = nil,
+                     revalidate: () throws -> Void) async throws -> JSON {
+        let window = target.bounds
+        let absolute = region?.offsetBy(dx: window.minX, dy: window.minY)
+        if let absolute, !window.contains(absolute) { throw Refusal.invalid }
+
+        let captured = try await windowImage(target, revalidate: revalidate)
+        let crop: CGRect
+        let pixels: CGImage
+        if let absolute {
+            let x = CGFloat(captured.width) / window.width
+            let y = CGFloat(captured.height) / window.height
+            let left = ceil((absolute.minX - window.minX) * x)
+            let top = ceil((absolute.minY - window.minY) * y)
+            let right = floor((absolute.maxX - window.minX) * x)
+            let bottom = floor((absolute.maxY - window.minY) * y)
+            guard right > left, bottom > top else { throw Refusal.invalid }
+            crop = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+            guard let cropped = captured.cropping(to: crop) else { throw Refusal.capture }
+            pixels = cropped
+        } else if let desktopRect {
+            // Nova supplies an absolute Quartz rectangle, which may straddle a window edge.
+            guard let area = outline(desktopRect, in: window, width: captured.width, height: captured.height) else {
+                throw Refusal("capture-outside-window", "Choose a capture rectangle that overlaps the selected window.")
+            }
+            guard let cropped = captured.cropping(to: area) else { throw Refusal.capture }
+            crop = area
+            pixels = cropped
+        } else {
+            crop = CGRect(x: 0, y: 0, width: captured.width, height: captured.height)
+            pixels = captured
         }
+        let rect: CGRect? = element.flatMap {
+            outline($0, in: window, width: captured.width, height: captured.height)
+        }.map { $0.intersection(crop) }.flatMap { rect in
+            rect.isNull || rect.isEmpty ? nil : rect.offsetBy(dx: -crop.minX, dy: -crop.minY)
+        }
+        let image = try rect.map { try draw($0, on: pixels) } ?? pixels
+        let png = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+            throw Refusal.capture
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw Refusal.capture }
+        var result: JSON = ["mimeType": "image/png", "png": png.base64EncodedString(), "width": image.width, "height": image.height]
+        if let rect { result["outline"] = wireBounds(rect) }
+        return result
+    }
+
+    @MainActor
+    static func windowImage(_ target: DesktopWindow, revalidate: () throws -> Void) async throws -> CGImage {
         let filtered: SCContentFilter
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -66,30 +122,7 @@ enum Capture {
         }
         try revalidate()
         guard captured.width <= 1600, captured.height <= 1600 else { throw Refusal.capture }
-        guard let pixelArea = outline(area, in: target.bounds, width: captured.width, height: captured.height) else {
-            throw Refusal.capture
-        }
-        let cropped: CGImage
-        if crop != nil {
-            guard let image = captured.cropping(to: pixelArea) else { throw Refusal.capture }
-            cropped = image
-        } else {
-            cropped = captured
-        }
-        let rect = element.flatMap {
-            outline($0.intersection(area), in: target.bounds, width: captured.width, height: captured.height)?
-                .offsetBy(dx: -pixelArea.minX, dy: -pixelArea.minY)
-        }
-        let image = try rect.map { try draw($0, on: cropped) } ?? cropped
-        let png = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
-            throw Refusal.capture
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw Refusal.capture }
-        var result: JSON = ["mimeType": "image/png", "png": png.base64EncodedString(), "width": image.width, "height": image.height]
-        if let rect { result["outline"] = wireBounds(rect) }
-        return result
+        return captured
     }
 
     private static func draw(_ outline: CGRect, on image: CGImage) throws -> CGImage {

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -14,6 +15,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
     private Automation? automation;
     private ShellApps? apps;
     private SnapshotState? latest;
+    private SnapshotBaseline? baseline;
     private string? overlayTarget;
     private int elementSequence;
 
@@ -24,8 +26,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         get
         {
             if (windows is not null) return windows;
-            var policy = new WindowPolicy(blocked, hello.ParentPid, launchHistory);
-            events = new WindowEvents(emit, policy.TrackDestroyed, hello.ParentPid);
+            var ancestors = hello.IsStandalone ? WindowPolicy.CollectStandaloneAncestors() : null;
+            var policy = new WindowPolicy(blocked, hello.ParentPid, launchHistory, ancestors);
+            events = new WindowEvents(emit, policy.TrackDestroyed, hello.ParentPid, hello.IsStandalone, ancestors);
             events.WaitUntilStarted();
             windows = policy;
             return policy;
@@ -46,13 +49,22 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             latest = null;
             throw Refusal.Stale();
         }
+        catch (Exception e) when (Automation.IsTimeout(e))
+        {
+            latest = null;
+            throw new Refusal("accessibility-timeout", "The target did not answer Windows Accessibility. Check the window and take a fresh snapshot before trying again.");
+        }
     }
 
     private JsonNode? Dispatch(string name, JsonElement args, string? expectedImage)
     {
+        events?.RequireConnected();
+        if (events is null && WindowEvents.IsDisconnected()) throw WindowEvents.Disconnected();
         switch (name)
         {
             case "desktop_list_windows": return new JsonObject { ["windows"] = JsonSerializer.SerializeToNode(Windows.List(), WireJson.Default.WindowArray) };
+            case "desktop_list_displays": return WindowManagement.Displays();
+            case "desktop_list_processes": return new JsonObject { ["processes"] = Windows.ListProcesses() };
             case "desktop_list_apps": return new JsonObject { ["apps"] = JsonSerializer.SerializeToNode(Apps.List(), WireJson.Default.AppArray) };
             case "desktop_launch":
                 _ = Windows;
@@ -62,26 +74,75 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
 
         string id = args.Text("windowId", 80)!;
+        if (name == "desktop_clipboard" && hello.IsStandalone && Environment.GetEnvironmentVariable("OAOS_MCP_ALLOW_CLIPBOARD") != "1")
+            throw new Refusal("clipboard-disabled", "Enable clipboard access explicitly for this standalone client before using the tool.");
+        if (name == "desktop_window" && hello.IsStandalone && args.Text("action", 32) == "close" &&
+            Environment.GetEnvironmentVariable("OAOS_MCP_ALLOW_WINDOW_CLOSE") != "1")
+            throw new Refusal("not-allowed", "Close the window yourself or enable OAOS_MCP_ALLOW_WINDOW_CLOSE for this standalone client.");
+        var policy = Windows;
+        bool attachOverlay = hello.IsStandalone && ToolCatalog.IsWindowMutation(name);
+        if (attachOverlay && name != "desktop_focus") events!.RequireInput();
         bool liveCheckClose = name == "desktop_key" && args.Get("key").AsString() == KeyRules.LiveCheckClose;
         Target target;
-        try { target = Windows.Require(id); }
+        try { target = policy.Require(id); }
         catch (Refusal) when (liveCheckClose) { throw Refusal.Invalid(); }
+        if (name is ("desktop_window" or "desktop_shortcut" or "desktop_clipboard") &&
+            !hello.IsStandalone && !string.Equals(expectedImage, target.Image, StringComparison.OrdinalIgnoreCase))
+            throw Refusal.Stale();
         if (liveCheckClose && !KeyRules.AllowsLiveCheckClose(hello.LiveCheck, KeyRules.LiveCheckClose, target.Image,
             liveCheckLaunches.Contains((target.Pid, target.ProcessCreated)))) throw Refusal.Invalid();
+        if (attachOverlay)
+        {
+            if (name == "desktop_focus") events!.ResumeStandalone();
+            events!.SetOverlay(target);
+            overlayTarget = target.Id;
+        }
         switch (name)
         {
             case "desktop_snapshot":
             case "desktop_find":
-                return Snapshot(target, name == "desktop_find" ? args.Text("text", 256, true) : null,
-                    name == "desktop_find" ? args.Text("role", 80, true) : null);
+                return Snapshot(target, new SnapshotQuery(args, name == "desktop_find"));
+            case "desktop_wait":
+                return Wait(target, new SnapshotQuery(args, find: true, wait: true), args.Text("condition", 16, true) == "absent");
+            case "desktop_read":
+                return ReadText(target, args);
+            case "desktop_read_table":
+                try { return ReadTable(target, args.Number("elementId")!.Value); }
+                finally { latest = null; }
+            case "desktop_file_dialog":
+            case "desktop_batch":
+                return ReadViews(target, args, name == "desktop_batch");
             case "desktop_capture":
                 var outline = args.Number("outline", true) is int outlineId
                     ? RequireElement(target, outlineId, false).Element.Bounds : (Rect?)null;
                 CheckCapture(target);
-                var capture = WindowCapture.Read(target, outline, () => CheckCapture(target));
+                var capture = WindowCapture.Read(target, outline, () => CheckCapture(target), DesktopExtras.Region(args));
                 return JsonSerializer.SerializeToNode(capture, WireJson.Default.Capture);
             case "desktop_focus":
                 Focus(target);
+                return Done();
+            case "desktop_shortcut":
+            case "desktop_clipboard":
+                if (ExplorerView.IsExplorer(target)) throw Refusal.Unavailable();
+                RequireSnapshot(target);
+                if (Uia.Focused() is not { } focused) throw Refusal.Stale();
+                Uia.RequireNonSecure(focused, target);
+                RequireSnapshot(target);
+                if (Uia.Focused() is not { } currentFocus || !Uia.Same(focused, currentFocus)) throw Refusal.Stale();
+                Uia.RequireNonSecure(currentFocus, target);
+                events!.RequireInput();
+                latest = null;
+                if (name == "desktop_clipboard")
+                    return DesktopExtras.Clipboard(events!.ClipboardOwner, args.Text("text", DesktopExtras.ClipboardLimit, true));
+                DesktopInput.Shortcut(target.Hwnd, args.Text("action", 16)!);
+                return Done();
+            case "desktop_window":
+                string action = args.Text("action", 32)!;
+                latest = null;
+                var bounds = WindowManagement.Bounds(args, action);
+                var current = Windows.Require(target.Id);
+                events!.RequireInput();
+                WindowManagement.Apply(current, action, bounds);
                 return Done();
         }
 
@@ -90,7 +151,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         {
             // Refuse a blocked item from the snapshot before checking whether input can be posted.
             var row = RequireElement(target, invokeId, false).Element;
-            if (ExplorerRules.IsItem(row.Role) && row.ExplorerItem is not null) ExplorerRules.RequireOpenable(row);
+            if (ExplorerRules.IsItem(row.Role) && row.ExplorerItem is not null) RequireExplorerOpenable(row);
             else if (row.ExplorerNavigation != true) throw ExplorerRules.InvokeRefusal();
         }
         RequireSnapshot(target);
@@ -102,7 +163,10 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 if (selected!.Element.ExplorerItem is { IsZip: true }) return BrowseArchive(target, selected, forKey: false);
                 Invoke(target, selected);
                 break;
-            case "desktop_type": result = Type(target, selected!, args.Text("text", Limits.TextLength)!); break;
+            case "desktop_select": Select(target, selected!); break;
+            case "desktop_type":
+                result = Type(target, selected!, args.Text("text", Limits.TextLength)!, args.Get("clearFirst").ValueKind == JsonValueKind.True);
+                break;
             case "desktop_key":
                 var key = args.Text("key", 32)!;
                 var archive = Key(target, key, args.Number("confirmedElementId", true), liveCheckClose);
@@ -118,22 +182,59 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private static JsonObject Done() => new() { ["ok"] = true };
 
-    private JsonNode? Snapshot(Target target, string? text, string? role)
+    private JsonObject Wait(Target target, SnapshotQuery query, bool absent)
     {
         latest = null;
+        return SnapshotQuery.WaitFor(absent, query.CheckTime, () =>
+        {
+            events!.RequireConnected();
+            return Snapshot(Windows.Require(target.Id), query);
+        }, () =>
+        {
+            latest = null;
+            Thread.Sleep(100);
+        });
+    }
+
+    private JsonObject Snapshot(Target target, SnapshotQuery query)
+    {
+        var previous = latest;
+        latest = null;
+        IElement? parent = null;
+        if (query.Parent is int parentId)
+        {
+            if (previous?.Window != target ||
+                previous.Nodes.FirstOrDefault(node => node.Element.Id == parentId && !node.Element.Secure) is not { } entry)
+                throw Refusal.Stale();
+            parent = entry.Node;
+        }
         if (!Win32.GetWindowRect(target.Hwnd, out var before) || Win32.IsIconic(target.Hwnd)) throw Refusal.Stale();
         long foregroundChanges = events!.ForegroundChanges;
         nint foreground = Win32.GetForegroundWindow();
         var tree = new AutomationTree(Uia, target);
-        var (nodes, truncated) = SnapshotCompactor.Read(tree, Uia.Root(target.Hwnd), () => checked(++elementSequence));
+        if (parent is not null) Uia.RequireNonSecure(parent, target);
+        var (nodes, truncated) = SnapshotCompactor.Read(tree, parent ?? Uia.Root(target.Hwnd), () => checked(++elementSequence),
+            maxDepth: query.Depth ?? Limits.ElementDepth, checkTime: query.CheckTime);
         Windows.Require(target.Id);
         if (!Win32.GetWindowRect(target.Hwnd, out var bounds) || bounds != before) throw Refusal.Stale();
+        if (parent is not null) Uia.RequireNonSecure(parent, target);
+        var (elements, textClipped) = query.Select(nodes.Select(node => node.Element).ToArray());
         latest = new SnapshotState(target, bounds, foreground, foregroundChanges, nodes);
-        var elements = nodes.Select(node => node.Element).Where(element =>
-            (role is null || element.Role.Equals(role, StringComparison.OrdinalIgnoreCase)) &&
-            (text is null || element.Name.Contains(text, StringComparison.OrdinalIgnoreCase) ||
-                element.Value?.Contains(text, StringComparison.OrdinalIgnoreCase) == true)).ToArray();
-        return JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated), WireJson.Default.Snapshot);
+        var output = JsonSerializer.SerializeToNode(new Snapshot(target.Id, elements, truncated || textClipped), WireJson.Default.Snapshot)!.AsObject();
+        if (!query.Incremental) return output;
+
+        string snapshotId = Guid.NewGuid().ToString("N");
+        var rows = output["elements"]!.AsArray();
+        var diff = baseline is { } prior && prior.WindowId == target.Id && query.BaseId is { } baseId
+            ? prior.Diff(baseId, rows) : null;
+        baseline = new SnapshotBaseline(target.Id, snapshotId, rows);
+        output["snapshotId"] = snapshotId;
+        if (diff is not null && (query.Mode == "diff" || diff.ToJsonString().Length < rows.ToJsonString().Length))
+        {
+            output["diff"] = diff;
+            if (hello.IsStandalone) output.Remove("elements");
+        }
+        return output;
     }
 
     private void CheckCapture(Target target)
@@ -142,6 +243,109 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         int sequence = 0;
         var (nodes, truncated) = SnapshotCompactor.Read(new AutomationTree(Uia, target), Uia.Root(target.Hwnd), () => ++sequence);
         DesktopInputPolicy.RequireCaptureSafe(nodes.Any(node => node.Element.Secure), truncated);
+    }
+
+    private JsonObject ReadText(Target target, JsonElement args)
+    {
+        string source = args.Text("source", 16, true) ?? "accessibility";
+        if (source == "ocr")
+        {
+            CheckCapture(target);
+            var capture = WindowCapture.Read(target, null, () => CheckCapture(target));
+            string text;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { text = WindowOcr.Read(capture.Png, timeout.Token).GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is not Refusal)
+            {
+                throw WindowOcr.Unavailable();
+            }
+            events!.RequireConnected();
+            Windows.Require(target.Id);
+            return WindowReads.TextResult(text, source);
+        }
+
+        try
+        {
+            var snapshot = Snapshot(target, new SnapshotQuery(args, find: false));
+            return WindowReads.Text(snapshot["elements"]!.AsArray(), snapshot["truncated"]!.GetValue<bool>(), source);
+        }
+        finally { latest = null; }
+    }
+
+    private JsonObject ReadViews(Target target, JsonElement args, bool batch)
+    {
+        var snapshot = Snapshot(target, new SnapshotQuery(args, find: false));
+        var elements = snapshot["elements"]!.AsArray();
+        var result = new JsonObject { ["windowId"] = target.Id };
+        foreach (var view in batch ? DesktopExtras.Batch(args) : new[] { "dialog" })
+        {
+            switch (view)
+            {
+                case "text":
+                    result[view] = WindowReads.Text(elements, snapshot["truncated"]!.GetValue<bool>(), "accessibility");
+                    break;
+                case "dialog":
+                    var windowClass = new System.Text.StringBuilder(64);
+                    Win32.GetClassName(target.Hwnd, windowClass, windowClass.Capacity);
+                    result[view] = new JsonObject { ["truncated"] = snapshot["truncated"]!.GetValue<bool>(), ["present"] = windowClass.ToString() == "#32770" &&
+                        latest!.Nodes.Any(node =>
+                        {
+                            if (node.Element.Secure) return false;
+                            node.Node.GetAutomationId(out nint value);
+                            return Com.TakeBstr(value) is "FileNameControlHost" or "1148" or "1152";
+                        }) };
+                    break;
+                case "snapshot":
+                    result[view] = snapshot;
+                    break;
+            }
+        }
+        Windows.Require(target.Id);
+        return result;
+    }
+
+    private JsonObject ReadTable(Target target, int id)
+    {
+        var table = RequireTable();
+        var grid = Automation.Pattern<IGridPattern>(table, 10006) ??
+            throw new Refusal("table-unavailable", "Choose a table or grid that exposes its cells through Windows Accessibility.");
+        grid.GetRowCount(out int rows);
+        grid.GetColumnCount(out int columns);
+        long start = Stopwatch.GetTimestamp();
+        var result = WindowReads.Grid(rows, columns, (row, column) =>
+        {
+            if (Stopwatch.GetElapsedTime(start).TotalSeconds >= 3)
+                throw new Refusal("table-timeout", "The table read timed out. Use an accessibility snapshot or try again.");
+            grid.GetItem(row, column, out nint pointer);
+            if (Com.Wrap<IElement>(pointer) is not { } cell) return null;
+            try
+            {
+                Uia.RequireNonSecure(cell, target);
+                cell.GetName(out nint name);
+                string text = Com.TakeBstr(name);
+                if (Automation.Pattern<IValuePattern>(cell, 10002) is { } pattern)
+                {
+                    Uia.RequireNonSecure(cell, target);
+                    pattern.GetCurrentValue(out nint value);
+                    if (value != 0) text = Com.TakeBstr(value);
+                }
+                Uia.RequireNonSecure(cell, target);
+                return text;
+            }
+            catch (Refusal error) when (error.Code == "secure-field") { return null; }
+        });
+        RequireTable();
+        return result;
+
+        IElement RequireTable()
+        {
+            var selected = RequireElement(target, id, forInput: false);
+            Uia.RequireNonSecure(selected.Node, target);
+            selected.Node.GetName(out nint name);
+            if (Limits.Cap(Com.TakeBstr(name)) != selected.Element.Name ||
+                AutomationTree.ReadRole(selected.Node) != selected.Element.Role) throw Refusal.Stale();
+            return selected.Node;
+        }
     }
 
     private void Focus(Target target)
@@ -177,7 +381,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             rect != expected.Bounds || Win32.IsIconic(target.Hwnd)) throw Refusal.Stale();
     }
 
-    private SnapshotNode<IElement> RequireElement(Target target, int id, bool forInput)
+    private SnapshotNode<IElement> RequireElement(Target target, int id, bool forInput, bool activating = false)
     {
         if (latest is not { } expected || expected.Window != target ||
             expected.Nodes.FirstOrDefault(node => node.Element.Id == id) is not { } selected)
@@ -190,7 +394,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         if (forInput)
         {
             if (selected.Element.Secure) throw Refusal.Secure();
-            Uia.RequireNonSecure(node, target);
+            Uia.RequireNonSecure(node, target, activating);
             node.GetIsEnabled(out int enabled);
             node.GetIsOffscreen(out int offscreen);
             if (enabled == 0 || offscreen != 0 || !bounds.Visible || !window.Contains(bounds.Center)) throw Refusal.Stale();
@@ -201,9 +405,9 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         return selected;
     }
 
-    private void BeforeElementInput(Target target, SnapshotNode<IElement> selected)
+    private void BeforeElementInput(Target target, SnapshotNode<IElement> selected, bool activating = false)
     {
-        RequireElement(target, selected.Element.Id, true);
+        RequireElement(target, selected.Element.Id, true, activating);
         RequireSnapshot(target);
     }
 
@@ -215,7 +419,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             (selected.Element.ExplorerNavigation != true ||
              !AutomationTree.IsExplorerNavigation(Uia, selected.Node, target, selected.Element.Role)))
             throw ExplorerRules.InvokeRefusal();
-        if (item) ExplorerRules.RequireOpenable(selected.Element);
+        if (item) RequireExplorerOpenable(selected.Element);
         IElement node = selected.Node;
         var invoke = Automation.Pattern<IInvokePattern>(node, 10000);
         var toggle = Automation.Pattern<ITogglePattern>(node, 10015);
@@ -224,7 +428,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         int expandState = 3;
         expand?.GetState(out expandState);
         if (item) RequireExplorerItem(target, selected, forKey: false);
-        BeforeElementInput(target, selected);
+        BeforeElementInput(target, selected, activating: true);
         if (invoke is not null) invoke.Invoke();
         else if (toggle is not null) toggle.Toggle();
         else if (selection is not null) selection.Select();
@@ -235,17 +439,42 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             var point = selected.Element.Bounds.Center;
             RequirePointer(target, point, selected.Node);
             if (item) RequireExplorerItem(target, selected, forKey: false);
-            BeforeElementInput(target, selected);
+            BeforeElementInput(target, selected, activating: true);
             DesktopInput.Click(target.Hwnd, point);
         }
     }
 
-    private JsonObject Type(Target target, SnapshotNode<IElement> selected, string text)
+    private void Select(Target target, SnapshotNode<IElement> selected)
+    {
+        if (ExplorerView.IsExplorer(target) ||
+            Automation.Pattern<ISelectionPattern>(selected.Node, 10010) is not { } choice)
+            throw new Refusal("selection-unsupported", "Choose an enabled item with an accessibility selection control outside File Explorer.");
+        BeforeElementInput(target, selected);
+        latest = null;
+        choice.Select();
+        choice.GetIsSelected(out int isSelected);
+        VerifySelection(isSelected != 0);
+    }
+
+    internal static void VerifySelection(bool selected)
+    {
+        if (!selected) throw new Refusal("selection-unverified", "The app did not confirm the selection. Take a fresh snapshot before trying again.");
+    }
+
+    internal static void VerifyReplacement(string? actual, string expected)
+    {
+        if (!string.Equals(actual, expected, StringComparison.Ordinal))
+            throw new Refusal("replacement-unverified", "The app did not confirm the replacement text. Check the field before trying again.");
+    }
+
+    private JsonObject Type(Target target, SnapshotNode<IElement> selected, string text, bool clearFirst)
     {
         if (ExplorerView.IsExplorer(target))
             throw new Refusal("not-allowed", "Enter paths and text yourself in File Explorer.");
         if (text.Any(char.IsControl))
             throw new Refusal("not-allowed", "Use plain text without control characters. Use desktop_key for a supported key.");
+        if (clearFirst && selected.Element.Role is not ("edit" or "document" or "combobox"))
+            throw new Refusal("replacement-unsupported", "Choose a field with a writable accessibility value to replace its text.");
         IElement node = selected.Node;
         var value = Automation.Pattern<IValuePattern>(node, 10002);
         int readOnly = 1;
@@ -256,12 +485,21 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
             try
             {
                 BeforeElementInput(target, selected);
+                if (clearFirst) latest = null;
                 value.SetValue(input);
             }
             finally { Marshal.FreeCoTaskMem(input); }
+            if (clearFirst)
+            {
+                Uia.RequireNonSecure(node, target);
+                value.GetCurrentValue(out nint current);
+                VerifyReplacement(Com.TakeBstr(current), text);
+                return new JsonObject { ["ok"] = true, ["replaced"] = true };
+            }
             return ValueSetResult(() => GetDocumentRange(node), () => BeforeElementInput(target, selected));
         }
 
+        if (clearFirst) throw new Refusal("replacement-unsupported", "Choose a field with a writable accessibility value to replace its text.");
         node.GetIsKeyboardFocusable(out int focusable);
         if (focusable == 0 || selected.Element.Role is not ("edit" or "document" or "combobox"))
             throw new Refusal("not-allowed", "Select an enabled text field from a fresh snapshot.");
@@ -320,6 +558,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                 if (wasDefault)
                 {
                     RequireElement(target, button.Element.Id, false);
+                    Uia.RequireNonSecure(button.Node, target, activating: true);
                     button.Node.GetName(out nint name);
                     if (Limits.Cap(Com.TakeBstr(name)) != button.Element.Name) throw Refusal.Stale();
                 }
@@ -327,11 +566,11 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         }
         if (explorer && key is ("Enter" or "Space"))
         {
-            ExplorerRules.RequireOpenable(selected.Element);
+            RequireExplorerOpenable(selected.Element);
             RequireExplorerItem(target, selected, forKey: true);
         }
         if (Uia.Focused() is not { } current || !Uia.Same(current, focused)) throw Refusal.Stale();
-        BeforeElementInput(target, selected);
+        BeforeElementInput(target, selected, activating: key is "Enter" or "Space");
         if (explorer && key is ("Enter" or "Space") && selected.Element.ExplorerItem is { IsZip: true })
             return BrowseArchive(target, selected, forKey: true);
         if (liveCheckClose) DesktopInput.CloseLiveCheckWindow(Uia, target.Hwnd);
@@ -341,7 +580,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
 
     private JsonObject BrowseArchive(Target target, SnapshotNode<IElement> selected, bool forKey)
     {
-        var item = ExplorerRules.RequireOpenable(selected.Element);
+        var item = RequireExplorerOpenable(selected.Element);
         RequireExplorerItem(target, selected, forKey);
         BeforeElementInput(target, selected);
         latest = null;
@@ -395,6 +634,15 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
         Uia.RequireNonSecure(hit, target);
         if (expected is not null && !Uia.Same(hit, expected)) throw Refusal.Stale();
         return hit;
+    }
+
+    private ExplorerItem RequireExplorerOpenable(Element element)
+    {
+        var item = ExplorerRules.RequireOpenable(element);
+        if (hello.IsStandalone && !item.Folder && item.Extension is { } extension &&
+            ExplorerRules.ExecutableExtensions.Contains(extension))
+            throw new Refusal("confirmation-required", "Open executable files and installers yourself in File Explorer.");
+        return item;
     }
 
     private void RequireExplorerItem(Target target, SnapshotNode<IElement> selected, bool forKey)

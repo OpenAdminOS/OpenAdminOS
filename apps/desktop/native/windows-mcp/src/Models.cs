@@ -21,6 +21,17 @@ internal sealed record States(bool Enabled, bool Focused, bool? Selected, bool? 
 internal sealed record Element(int Id, int? ParentId, string Role, string Name, string? Value, States States,
     Rect Bounds, bool Secure, string? FileName, string? Extension)
 {
+    public bool? NameClipped { get; init; }
+    public bool? ValueClipped { get; init; }
+
+    internal Element WithText(string name, string? value) => this with
+    {
+        Name = Secure ? "" : Limits.Cap(name),
+        Value = Secure || value is null ? null : Limits.Cap(value, 512),
+        NameClipped = !Secure && name.Length > 256 ? true : null,
+        ValueClipped = !Secure && value?.Length > 512 ? true : null,
+    };
+
     public string? ItemType { get; init; }
     public string? FileKind => ExplorerItem is { } item ? item.Shortcut ? "shortcut" : item.Folder ? "folder" : "file" : null;
     public string? ItemPath => ExplorerItem?.Identity;
@@ -34,6 +45,7 @@ internal sealed record App(string AppId, string Name, string? Image, bool? Short
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(Window[]))]
+[JsonSerializable(typeof(Rect))]
 [JsonSerializable(typeof(Snapshot))]
 [JsonSerializable(typeof(Capture))]
 [JsonSerializable(typeof(App[]))]

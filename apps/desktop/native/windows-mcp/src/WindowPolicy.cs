@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -47,8 +48,10 @@ internal sealed class BlockList(IEnumerable<string> additions)
 
 internal sealed record Target(string Id, nint Hwnd, uint Pid, string Image, long ProcessCreated);
 
-internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHistory launchHistory)
+internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHistory launchHistory,
+    IReadOnlySet<uint>? blockedAncestors = null)
 {
+    private readonly IReadOnlySet<uint> ancestors = blockedAncestors ?? new HashSet<uint>();
     private readonly Dictionary<string, Target> targets = new(StringComparer.Ordinal);
     private readonly Dictionary<nint, Target> byHandle = new();
     private const int TargetLimit = 1024;
@@ -89,6 +92,20 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHisto
         return result.ToArray();
     }
 
+    internal JsonArray ListProcesses()
+    {
+        var result = new JsonArray();
+        foreach (var group in List().Where(window => window.Available && targets.ContainsKey(window.Id)).GroupBy(window => targets[window.Id].Pid))
+        {
+            var first = group.First();
+            result.Add((JsonNode)new JsonObject
+            {
+                ["pid"] = group.Key, ["image"] = Path.GetFileName(first.ProcessImage), ["windowCount"] = group.Count(),
+            });
+        }
+        return result;
+    }
+
     internal Target Require(string id)
     {
         DrainDestroyed();
@@ -117,7 +134,7 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHisto
         string? location = explorer && windowClass == "CabinetWClass" ? ExplorerView.ReadLocation(hwnd) : null;
         bool available = !elevated && image.Length > 0 && !blocked.Window(image, windowClass, location) &&
             !IsBlockedByAncestry(pid, processes, static pid => ShellApps.ReadProcessIdentity(pid)?.Created,
-                (uint)Environment.ProcessId, (uint)parentPid, launchHistory.Identities);
+                (uint)Environment.ProcessId, (uint)parentPid, launchHistory.Identities, ancestors);
 
         if (!byHandle.TryGetValue(hwnd, out var target) || target.Pid != pid || target.Image != image || target.ProcessCreated != created)
         {
@@ -197,18 +214,61 @@ internal sealed class WindowPolicy(BlockList blocked, int parentPid, LaunchHisto
 
     internal static bool IsBlockedByAncestry(uint pid, IReadOnlyDictionary<uint, uint> processes,
         Func<uint, long?> creationTime, uint helperPid, uint parentPid,
-        IReadOnlyCollection<(uint Pid, long Created)> launches)
+        IReadOnlyCollection<(uint Pid, long Created)> launches,
+        IReadOnlySet<uint>? blockedAncestors = null)
     {
         uint previous = 0;
         for (int step = 0; pid != 0 && step < 128; step++)
         {
-            if (pid == parentPid) return true;
             if (pid == helperPid)
                 return previous == 0 || creationTime(previous) is not long created || !launches.Contains((previous, created));
+            if ((parentPid != 0 && pid == parentPid) || blockedAncestors?.Contains(pid) == true) return true;
             previous = pid;
             if (!processes.TryGetValue(pid, out pid)) return false;
         }
         return pid != 0;
+    }
+
+    internal static HashSet<uint> StandaloneAncestors(uint startPid, IReadOnlyDictionary<uint, uint> processes,
+        Func<uint, string>? readImage = null)
+    {
+        var result = new HashSet<uint>();
+        uint current = startPid;
+        for (int step = 0; step < 128 && processes.TryGetValue(current, out uint parent) && parent != 0; step++)
+        {
+            if (result.Contains(parent) || parent == startPid) break;
+            string? image = readImage?.Invoke(parent);
+            if (image is not null && BlockList.IsExplorer(image)) break;
+            result.Add(parent);
+            current = parent;
+        }
+        return result;
+    }
+
+    internal static HashSet<uint> CollectStandaloneAncestors()
+    {
+        try
+        {
+            return StandaloneAncestors((uint)Environment.ProcessId, ParentMap(), ReadImageName);
+        }
+        catch (Refusal)
+        {
+            return [];
+        }
+    }
+
+    private static string ReadImageName(uint pid)
+    {
+        nint process = Win32.OpenProcess(0x1000, false, pid);
+        if (process == 0) return "";
+        try
+        {
+            var path = new StringBuilder(32768);
+            int length = path.Capacity;
+            return Win32.QueryFullProcessImageName(process, 0, path, ref length)
+                ? Path.GetFileName(path.ToString()) : "";
+        }
+        finally { Win32.CloseHandle(process); }
     }
 
     private static Dictionary<uint, uint> ParentMap()

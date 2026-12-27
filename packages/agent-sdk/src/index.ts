@@ -1221,6 +1221,8 @@ export interface RunRecord {
   tokens?: LlmTokenUsage;
   /** Per-call totals for local forecasts; missing metrics stay unknown. Older runs have null usage. */
   usage?: RunModelUsage | null;
+  /** Desktop inference destination at admission, without provider settings or credentials. */
+  modelLocation?: Pick<ProviderSummary, "name" | "isLocal" | "remoteMachines" | "machinePoolSelected">;
   /** Where the run executed. Absent means this desktop. */
   executedOn?: RunExecutedOn;
 }
@@ -3796,6 +3798,17 @@ export interface SupportIssueSubmissionResult {
   issueNumber: number;
 }
 
+export type DesktopMcpSetupClient = "cursor" | "vscode";
+
+export interface DesktopMcpSetupStatus {
+  unavailableReason?: string;
+  permissions?: {
+    screenRecording: "granted" | "not-granted";
+    accessibility: "granted" | "not-granted";
+    holder: string;
+  };
+}
+
 export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   /**
    * The host operating system, normalized to a small union for
@@ -3995,6 +4008,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   startBaselineRollback?(input: StartBaselineRollbackInput): Promise<RunRecord>;
   getFleetDriftStatus?(input: FleetDriftStatusInput): Promise<FleetDriftStatusResult>;
   getGatewayStatus?(): Promise<GatewayPublicStatus>;
+  getDesktopMcpSetupStatus?(): Promise<DesktopMcpSetupStatus>;
+  openDesktopMcpClientSetup?(client: DesktopMcpSetupClient): Promise<{ unavailableReason?: string }>;
   enableGateway?(input: {
     boundTenantId: string;
     port?: number;

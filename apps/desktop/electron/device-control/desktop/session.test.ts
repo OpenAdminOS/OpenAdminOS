@@ -136,10 +136,12 @@ test("desktop eligibility requires Windows, install, helper, policy and release 
   const mode = eligibleDesktopMode({ ...input, policy: { windowsMcp: { desktop: "read" } } });
   assert.equal(mode, "read");
   assert.deepEqual(desktopToolDefinitions(mode!).map(tool => tool.name), [
-    "mcp__windows__desktop_list_windows", "mcp__windows__desktop_snapshot",
-    "mcp__windows__desktop_find", "mcp__windows__desktop_list_apps",
+    "mcp__windows__desktop_list_windows", "mcp__windows__desktop_list_displays", "mcp__windows__desktop_snapshot",
+    "mcp__windows__desktop_find", "mcp__windows__desktop_wait", "mcp__windows__desktop_read",
+    "mcp__windows__desktop_read_table", "mcp__windows__desktop_list_apps",
+    "mcp__windows__desktop_list_processes", "mcp__windows__desktop_batch", "mcp__windows__desktop_file_dialog",
   ]);
-  assert.equal(desktopToolDefinitions("write").length, 10);
+  assert.equal(desktopToolDefinitions("write").length, 21);
   assert.ok(desktopToolDefinitions("write").every(tool => !tool.name.endsWith("capture")));
 });
 
@@ -173,10 +175,181 @@ test("desktop list requires no Allow and target apps need individual Allow decis
   }
 });
 
+test("desktop snapshot diffs omit private paths and rich find forwards its scope", async t => {
+  const f = await fixture(t);
+  const first = f.session.call("desktop_snapshot", { windowId: "company", mode: "auto" });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  assert.equal((await first as { snapshotId: string }).snapshotId, "snapshot-1");
+
+  f.clock.advance();
+  const diff = await f.session.call("desktop_snapshot", { windowId: "company", mode: "auto", baseSnapshotId: "snapshot-1" });
+  assert.deepEqual(Object.keys(diff as object).sort(), ["diff", "snapshotId", "truncated", "windowId"]);
+  assert.doesNotMatch(JSON.stringify(diff), /fixture-private-path|explorerNavigation|itemPath/);
+  assert.match(JSON.stringify(diff), /"id":2/);
+
+  f.clock.advance();
+  const filter = { windowId: "company", parentElementId: 2, maxDepth: 3, text: "^Sync", match: "regex", timeoutMs: 1200 };
+  await f.session.call("desktop_find", filter);
+  assert.deepEqual((await until(() => f.sent.find(call => call.name === "desktop_find"))).args, filter);
+
+  await f.message({ scenario: { diffWithoutElements: true } });
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_snapshot", { windowId: "company", mode: "diff", baseSnapshotId: "snapshot-2" }),
+    { code: "helper-protocol" });
+});
+
 test("desktop read mode refuses writes in the core", async t => {
   const f = await fixture(t, "read");
   await assert.rejects(f.session.call("desktop_focus", { windowId: "company" }), { code: "read-only" });
+  await assert.rejects(f.session.call("desktop_select", { windowId: "company", elementId: 1 }), { code: "read-only" });
   assert.deepEqual(f.sent, []);
+});
+
+test("native table reads require a visible snapshot ID and return only cells", async t => {
+  const f = await fixture(t, "read");
+  await f.message({ scenario: { role: "table" } });
+  await f.snapshot();
+  f.clock.advance();
+  assert.deepEqual(await f.session.call("desktop_read_table", { windowId: "company", elementId: 1 }),
+    { rows: [["First", null]], truncated: false });
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_read", { windowId: "company", parentElementId: 1 }), { code: "stale-snapshot" });
+  const second = await f.snapshot("company", false) as { elements: { id: number }[] };
+  f.clock.advance();
+  assert.deepEqual(await f.session.call("desktop_read", { windowId: "company", parentElementId: second.elements[0]!.id, source: "article" }),
+    { source: "article", text: "Sample text", truncated: false });
+  f.clock.advance();
+  await assert.rejects(f.session.call("desktop_read_table", { windowId: "company", elementId: second.elements[0]!.id }), { code: "stale-snapshot" });
+});
+
+test("OCR requires local Chat and returns text without image data", async t => {
+  const hosted = await fixture(t, "read");
+  await assert.rejects(hosted.session.call("desktop_read", { windowId: "company", source: "ocr" }), { code: "ocr-local-only" });
+  assert.deepEqual(hosted.sent, []);
+
+  const local = await fixture(t, "read", { kind: "local", name: "Fixture model" });
+  const read = local.session.call("desktop_read", { windowId: "company", source: "ocr" });
+  const approval = await until(() => local.interaction.approvals.list()[0]);
+  local.interaction.approvals.decide(approval.id, true);
+  assert.deepEqual(await read, { source: "ocr", text: "Sample text", truncated: false });
+  assert.ok(local.audit.some(event => event.details.tool === "desktop_read" && event.details.source === "ocr"));
+  assert.doesNotMatch(JSON.stringify(local.audit), /fixture-private-pixels|Sample text/);
+  local.clock.advance();
+  await assert.rejects(local.session.call("desktop_capture", { windowId: "company" }, undefined, () => {}), { code: "capture-rate" });
+  const readSchema = (captures: boolean, localOcr: boolean) => desktopToolDefinitions("read", captures, "windows", localOcr)
+    .find(tool => tool.name.endsWith("__desktop_read"))?.inputSchema;
+  assert.doesNotMatch(JSON.stringify(readSchema(true, false)), /"ocr"/);
+  assert.doesNotMatch(JSON.stringify(readSchema(false, true)), /"ocr"/);
+  assert.match(JSON.stringify(readSchema(true, true)), /"ocr"/);
+});
+
+test("batch reads validate every view and redact nested window paths", async t => {
+  const f = await fixture(t, "read");
+  await assert.rejects(f.session.call("desktop_batch", { windowId: "company", reads: ["text", "text"] }), { code: "invalid-arguments" });
+  await assert.rejects(f.session.call("desktop_batch", { windowId: "company", reads: ["text", "invoke"] }), { code: "invalid-arguments" });
+  await assert.rejects(f.session.call("desktop_shortcut", { windowId: "company", action: "find" }), { code: "read-only" });
+  await f.message({ scenario: { file: { itemPath: "fixture-private-path", explorerNavigation: true } } });
+  const result = f.session.call("desktop_batch", { windowId: "company", reads: ["snapshot", "text", "dialog"] });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const batch = await result;
+  assert.match(JSON.stringify(batch), /Sample text/);
+  assert.doesNotMatch(JSON.stringify(batch), /itemPath|explorerNavigation|fixture-private-path/);
+  f.clock.advance();
+  assert.deepEqual(await f.session.call("desktop_file_dialog", { windowId: "company" }),
+    { windowId: "company", dialog: { present: false, truncated: false } });
+  f.clock.advance();
+  assert.deepEqual(await f.session.call("desktop_list_processes", {}),
+    { processes: [{ pid: 123, image: "CompanyPortal.exe", windowCount: 2 }] });
+});
+
+test("capture forwards complete region coordinates through the existing consent path", async t => {
+  const f = await fixture(t, "read", { kind: "local", name: "Fixture model" });
+  await assert.rejects(f.session.call("desktop_capture", { windowId: "company", x: 1 }, undefined, () => {}),
+    { code: "invalid-arguments" });
+  const result = await f.snapshot() as { elements: DesktopElement[] };
+  f.clock.advance();
+  const request = { windowId: "company", outline: result.elements[0]!.id, x: 0, y: 1, width: 10, height: 15 };
+  const attached: LlmImage[] = [];
+  await f.session.call("desktop_capture", request, undefined, image => attached.push(image));
+  assert.deepEqual((await until(() => f.sent.find(call => call.name === "desktop_capture"))).args, request);
+  assert.equal(attached.length, 1);
+});
+
+test("clipboard reads stay in local Chat and clipboard replacement requires a typed phrase", async t => {
+  const hosted = await fixture(t);
+  await assert.rejects(hosted.session.call("desktop_clipboard", { windowId: "company", action: "read" }),
+    { code: "clipboard-local-only" });
+  assert.deepEqual(hosted.sent, []);
+  const local = await fixture(t, "write", { kind: "local", name: "Fixture model" });
+  await local.snapshot();
+  local.clock.advance();
+  const read = local.session.call("desktop_clipboard", { windowId: "company", action: "read" });
+  const consent = await until(() => local.interaction.actions.list()[0]);
+  assert.ok(!local.sent.some(call => call.name === "desktop_clipboard"));
+  local.interaction.decideAction(consent.id, true);
+  assert.deepEqual(await read, { text: "Fixture clipboard text", truncated: false });
+  await until(() => local.sent.find(call => call.name === "desktop_clipboard"));
+  const calls = local.sent.filter(call => call.name).map(call => call.name);
+  assert.deepEqual(calls.slice(-3), ["desktop_focus", "desktop_snapshot", "desktop_clipboard"]);
+  local.clock.advance();
+  const request = { windowId: "company", action: "write", text: "Fixture replacement" };
+  const write = local.session.call("desktop_clipboard", request);
+  const confirmation = await until(() => local.interaction.actions.list()[0]);
+  assert.equal(confirmation.typedPhrase, "REPLACE CLIPBOARD");
+  local.interaction.decideAction(confirmation.id, true, "REPLACE CLIPBOARD");
+  assert.deepEqual(await write, { ok: true });
+  assert.doesNotMatch(JSON.stringify(local.audit), /Fixture clipboard text|Fixture replacement/);
+});
+
+test("a confirmed shortcut stops if the approved window cannot regain focus", async t => {
+  const f = await fixture(t);
+  await f.snapshot();
+  await f.message({ scenario: { focusFails: true } });
+  f.clock.advance();
+  const shortcut = f.session.call("desktop_shortcut", { windowId: "company", action: "find" });
+  const refused = assert.rejects(shortcut, { code: "focus-failed" });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.name, "Find");
+  f.interaction.decideAction(action.id, true);
+  await refused;
+  assert.ok(!f.sent.some(call => call.name === "desktop_shortcut"));
+});
+
+test("wait returns actionable fresh IDs and selection still requires a review", async t => {
+  const f = await fixture(t);
+  const query = { windowId: "company", text: "Choice", role: "list-item", timeoutMs: 1800 };
+  await f.message({ scenario: { role: "list-item", name: "Choice" } });
+  const wait = f.session.call("desktop_wait", query);
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  assert.equal((await wait as { elements: { id: number }[] }).elements[0]?.id, 1);
+  assert.deepEqual((await until(() => f.sent.find(call => call.name === "desktop_wait"))).args, query);
+  f.clock.advance();
+  const select = f.session.call("desktop_select", { windowId: "company", elementId: 1 });
+  const pending = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(pending.name, "Select Choice");
+  assert.ok(!f.sent.some(call => call.name === "desktop_select"));
+  f.interaction.decideAction(pending.id, true);
+  assert.deepEqual(await select, { ok: true });
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_select"))).args?.elementId, 3);
+  assert.ok(f.audit.some(event => event.details.tool === "desktop_select" && event.details.outcome === "confirmed"));
+});
+
+test("clearFirst asks for replacement and requires confirmation from the native helper", async t => {
+  const f = await fixture(t);
+  await f.message({ scenario: { role: "edit", replacementUnverified: true } });
+  await f.snapshot();
+  f.clock.advance();
+  const type = f.session.call("desktop_type", { windowId: "company", elementId: 1, text: "Replacement", clearFirst: true });
+  const refused = assert.rejects(type, { code: "replacement-unverified" });
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.match(action.name ?? "", /replace existing text/);
+  assert.ok(!f.sent.some(call => call.name === "desktop_type"));
+  f.interaction.decideAction(action.id, true);
+  await refused;
+  assert.equal((await until(() => f.sent.find(call => call.name === "desktop_type"))).args?.clearFirst, true);
 });
 
 for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] as const) {
@@ -194,7 +367,8 @@ for (const outcome of ["confirm", "cancel", "timeout", "moved", "focus-failed"] 
     assert.deepEqual(waiting, [DESKTOP_WAITING]);
     assert.match(request.screenshot ?? "", /^data:image\/png;base64,/);
     assert.deepEqual(request.screenshotFocus, { x: 0.5, y: 0.5 });
-    assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company", outline: 2 });
+    const capture = await until(() => f.sent.find(call => call.name === "desktop_capture"));
+    assert.deepEqual(capture.args, { windowId: "company", outline: 2 });
     assert.ok(!f.sent.some(call => call.name === "desktop_invoke"));
     const failure = {
       confirm: undefined, cancel: "confirmation-cancelled", timeout: "confirmation-expired",
@@ -323,6 +497,59 @@ test("desktop launch confirms the app identity and has no window capture", async
   assert.ok(!f.sent.some(call => call.name === "desktop_capture"));
 });
 
+test("window close requires a typed review and revalidates the target", async t => {
+  const f = await fixture(t);
+  const result = f.session.call("desktop_window", { windowId: "company", action: "close" });
+  const refusal = assert.rejects(result, { code: "window-changed" });
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(action.name, "Close Synthetic window title");
+  assert.equal(action.typedPhrase, "CLOSE WINDOW");
+  assert.equal(f.sent.some(call => call.name === "desktop_window"), false);
+  await f.message({ scenario: { title: "Different synthetic title" } });
+  f.interaction.decideAction(action.id, true, "CLOSE WINDOW");
+  await refusal;
+  assert.equal(f.sent.some(call => call.name === "desktop_window"), false);
+});
+
+test("window bounds and restore dispatch only after review and record the operation", async t => {
+  const f = await fixture(t);
+  // The helper replies on stdout and records calls over a separate IPC channel.
+  const windowCalls = () => f.sent.filter(call => call.name === "desktop_window");
+  const bounds = { windowId: "company", action: "set-bounds", x: -120, y: 0, width: 900, height: 600 };
+  const change = f.session.call("desktop_window", bounds);
+  const approval = await until(() => f.interaction.approvals.list()[0]);
+  f.interaction.approvals.decide(approval.id, true);
+  const action = await until(() => f.interaction.actions.list()[0]);
+  assert.match(action.name ?? "", /\(-120, 0\), 900 × 600/);
+  assert.equal(action.requiresTypedPhrase, false);
+  assert.equal(windowCalls().length, 0);
+  f.interaction.decideAction(action.id, true);
+  assert.deepEqual(await change, { ok: true });
+  assert.deepEqual((await until(() => windowCalls()[0])).args, bounds);
+  assert.ok(f.audit.some(event => event.details?.tool === "desktop_window" && event.details?.outcome === "confirmed" &&
+    (event.details?.windowOperation as { action?: string } | undefined)?.action === "set-bounds"));
+
+  await f.message({ scenario: { restorable: true } });
+  f.clock.advance();
+  const restore = f.session.call("desktop_window", { windowId: "company", action: "restore" });
+  const restoreAction = await until(() => f.interaction.actions.list()[0]);
+  assert.equal(windowCalls().length, 1);
+  f.interaction.decideAction(restoreAction.id, true);
+  assert.deepEqual(await restore, { ok: true });
+  assert.deepEqual((await until(() => windowCalls()[1])).args, { windowId: "company", action: "restore" });
+});
+
+test("displays are available in read-only mode and session disconnect stops control", async t => {
+  const f = await fixture(t, "read");
+  await assert.rejects(f.session.call("desktop_window", { windowId: "company", action: "minimize" }), { code: "read-only" });
+  assert.deepEqual(await f.session.call("desktop_list_displays", {}), { coordinateSpace: "pixels", displays: [] });
+  await f.message({ event: { type: "session-disconnected" } });
+  await until(f.stopped);
+  assert.ok(f.audit.some(event => event.type === "device-control.session-stop" && event.details?.outcome === "session-disconnected"));
+});
+
 test("physical input stops a session unless OpenAdminOS is focused or a confirmation is pending", async t => {
   const f = await fixture(t);
   await f.snapshot();
@@ -425,7 +652,7 @@ test("hosted capture policy preserves local reads and rejects undisclosed destin
   assert.equal(permitsDesktopCapture({ ...hostedProvider, destination: undefined }, undefined), false);
   assert.equal(permitsDesktopCapture({ kind: "local", name: "Local model" }, policy), true);
   const tool = desktopToolDefinitions("read", true).find(tool => tool.name === "mcp__windows__desktop_capture");
-  assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), ["windowId"]);
+  assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), ["windowId", "outline", "x", "y", "width", "height"]);
 });
 
 for (const decision of ["send", "skip", "expiry"] as const) {
@@ -439,7 +666,8 @@ for (const decision of ["send", "skip", "expiry"] as const) {
     const consent = await until(() => f.interaction.captures.list()[0]);
     assert.deepEqual(consent.provider, hostedProvider);
     assert.deepEqual(images, []);
-    assert.deepEqual(f.sent.find(call => call.name === "desktop_capture")?.args, { windowId: "company" });
+    const capture = await until(() => f.sent.find(call => call.name === "desktop_capture"));
+    assert.deepEqual(capture.args, { windowId: "company" });
     assert.throws(() => f.interaction.captures.decide(approval.id, true), /capture request expired/);
     await f.message({ event: { type: "real-input", device: "mouse" } });
     assert.equal(f.stopped(), undefined);
@@ -476,7 +704,8 @@ test("local captures need only Allow and respect both capture limits", async t =
   const images: LlmImage[] = [];
   const capture = () => f.session.call("desktop_capture", { windowId: "company" }, undefined, image => images.push(image));
   f.clock.advance();
-  await assert.rejects(f.session.call("desktop_capture", { windowId: "company", outline: 2 }, undefined, () => undefined), /tool parameters/);
+  await assert.rejects(f.session.call("desktop_capture", { windowId: "company", outline: 2 }, undefined, () => undefined), { code: "stale-snapshot" });
+  f.clock.advance();
   await capture();
   f.clock.advance(1000);
   await assert.rejects(capture(), /every 10 seconds/);
@@ -511,8 +740,10 @@ test("macOS eligibility checks its version, install, helper, policy and release 
   assert.equal(eligibleDesktopMode({ ...input, verified: [], capture: true, macosVersion: "13.6" }), undefined);
   assert.equal(eligibleDesktopMode({ ...input, policy: { macosMcp: { desktop: "read" } } }), "read");
   assert.deepEqual(desktopToolDefinitions("read", true, "macos").map(tool => tool.name), [
-    "mcp__macos__desktop_list_windows", "mcp__macos__desktop_capture", "mcp__macos__desktop_snapshot",
-    "mcp__macos__desktop_find", "mcp__macos__desktop_list_apps",
+    "mcp__macos__desktop_list_windows", "mcp__macos__desktop_list_displays", "mcp__macos__desktop_capture", "mcp__macos__desktop_snapshot",
+    "mcp__macos__desktop_find", "mcp__macos__desktop_wait", "mcp__macos__desktop_read",
+    "mcp__macos__desktop_read_table", "mcp__macos__desktop_list_apps",
+    "mcp__macos__desktop_list_processes", "mcp__macos__desktop_batch", "mcp__macos__desktop_file_dialog",
   ]);
   assert.equal(permitsDesktopCapture(hostedProvider, { macosMcp: { hostedCaptures: "off" } }, "macos"), false);
   assert.equal(permitsDesktopCapture(hostedProvider, { windowsMcp: { hostedCaptures: "off" } }, "macos"), true);

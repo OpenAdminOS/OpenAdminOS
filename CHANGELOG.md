@@ -64,12 +64,25 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
+- Keep the original inference destination in Runs and run details after provider changes or machine renames.
 
 ### Added
 
 - Sandbox host (`packages/sandbox-host`): a headless service that runs bundled read-only agents on a schedule on a machine the customer runs, with its own app-only certificate identity and a local Ollama or LM Studio model; it checks the identity, agent, model and files before every run, refuses with a named reason, audits every Graph request before it is sent, keeps run records in its data folder and can send a counts-only report to Slack or Discord.
 - `graph-application` auth source in the runtime: a certificate-based client credentials token provider whose scopes are the token's `roles`, with a deny-by-default classifier that separates read-only application permissions from ones that can change the tenant.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
+
+- Added macOS Screen Recording and Accessibility status to desktop MCP client setup in Settings.
+- Cursor and Visual Studio Code setup in Settings pins the three read-only desktop tools and a separate local audit log for each client.
+- Added window-region captures, permission-checked batch reads, file-dialog and process inspection, clipboard controls and shortcuts that check the active macOS keyboard layout.
+
+- Added desktop MCP text, table and local OCR reads with truncation reporting for clipped source fields on both platforms.
+- Added desktop waits, native selection and verified text replacement on Windows and macOS. Text waits cannot confirm absence from clipped fields.
+- Added incremental desktop MCP snapshots and scoped searches while keeping resolved item paths and private navigation flags out of standalone results.
+- Added display inventory and reviewed window operations to Windows and macOS MCP, with native close controls reserved for the dedicated window action.
+- Both standalone desktop helpers now require an explicit tool allowlist and a writable local audit log. Concurrent helpers preserve each record, and audit failures withhold results and block further calls.
+- Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
+- Validate standalone MCP versions, tool catalogs, required permissions and audit settings, Windows PE architecture and each macOS slice before packaging.
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
 
@@ -106,6 +119,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
 
 - Added the Intune RBAC Hardener to review and confirm custom roles, scope tags, assignments, and approval policies.
+- Pairing protocol (`packages/pairing`, public): Ed25519 device identities, self-signed P-256 TLS certificates with an SPKI pin, 28 character pairing codes (16 from the TLS pin, 12 secret, 10 minutes, 5 attempts) with ordered scrypt-keyed HMAC proofs bound to the sandbox's organization and tenant, domain-separated signatures over canonical JSON, signed pairing records and audit checkpoints, and `verifySignedContinuation`, which accepts a sandbox's audit batch only when it ends at a checkpoint signed for the expected pairing. The audit continuation verifier hashes the stored text and refuses rows not stored as canonical JSON.
+- Runs show where each run executed: the list and run detail say This computer or the sandbox name, Filter has a Where option, and a sandbox run's detail says "Ran on <name> · local model <model>" instead of the on-device line.
+- Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
 
 ### Changed
 
@@ -131,6 +147,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
+- Fixed intermittent desktop MCP tests that checked window and capture calls before the helper reported them.
+- Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
 - Graph requests end when they are stopped while waiting to retry after a 429 or a network error, and a response body that stalls after its headers ends with the request timeout instead of waiting forever; error responses keep their earlier messages.
 - Ollama and LM Studio streams cut by their timeout or by a stop end with a named timeout or cancellation error instead of a bare "This operation was aborted".
 - An Ollama or LM Studio error response whose body stays open no longer holds a request forever: the body is read under the request timeout and the stop, which end it with the same named errors.

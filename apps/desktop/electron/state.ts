@@ -63,7 +63,7 @@ import {
   registrationKey,
   sanitizeManagedPolicyRecord,
 } from "./managed-policy-state.js";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import {
   acquireTokenSilent,
   auditGraphWritesFetch,
@@ -3015,6 +3015,35 @@ export class AppStateStore {
     return [...remote, ...local];
   }
 
+  async desktopMcpSetupHelper(): Promise<{ helperPath: string } | { unavailableReason: string }> {
+    const platform = desktopPlatform(this.deviceControlPlatform);
+    const environment = this.desktopControlEnvironment;
+    if (!platform || !environment) {
+      return { unavailableReason: "Desktop MCP setup is available on Windows and macOS." };
+    }
+    if (platform === "macos" && !macosDesktopSupported(this.macosVersion)) {
+      return { unavailableReason: MACOS_DESKTOP_MINIMUM_REASON };
+    }
+    let policy: ManagedPolicyValues | undefined;
+    try {
+      policy = environment.readPolicy ? await environment.readPolicy() : this.managedPolicy?.values;
+    } catch {
+      return { unavailableReason: "IT policy could not be checked. Reopen Settings and try again." };
+    }
+    const devicePolicy = platform === "windows" ? policy?.windowsMcp : policy?.macosMcp;
+    if (effectiveDesktopMode(platform, policy) === "off" || devicePolicy?.blockedApps?.length) {
+      return { unavailableReason: "IT policy restricts standalone desktop MCP setup on this device." };
+    }
+    const helperPath = desktopHelperPath({ ...environment, platform: this.deviceControlPlatform });
+    if (platform === "macos" && helperPath.split(sep).includes("AppTranslocation")) {
+      return { unavailableReason: "Move OpenAdminOS to Applications, then reopen it and try again." };
+    }
+    if (!existsSync(helperPath)) {
+      return { unavailableReason: "The bundled desktop helper is missing. Install an OpenAdminOS build that includes it." };
+    }
+    return { helperPath };
+  }
+
   private permittedDesktop(persisted: PersistedState, policy = this.managedPolicy?.values) {
     if (this.deviceControlQuitting) return undefined;
     const platform = desktopPlatform(this.deviceControlPlatform);
@@ -3063,7 +3092,8 @@ export class AppStateStore {
     const expectedPolicy = policyKey(policy);
     const tenantId = state.activeTenantId;
     const key = JSON.stringify([tenantId, originKey(origin), provider, expectedPolicy]);
-    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform);
+    const definitions = desktopToolDefinitions(mode, permitsDesktopCapture(provider, policy, platform), platform,
+      provider.kind === "local" && origin.kind === "chat");
     const tools = definitions.filter(tool => !isDesktopCaptureTool(tool.name));
     const captureTool = definitions.find(tool => isDesktopCaptureTool(tool.name));
     const eligible = (latest = this.lastReadSnapshot) =>
