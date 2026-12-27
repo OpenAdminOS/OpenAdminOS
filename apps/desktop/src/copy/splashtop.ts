@@ -1,3 +1,5 @@
+import type { ProviderSummary } from "@openadminos/agent-sdk";
+import { pairedInferenceCopy } from "./trust";
 import type { SplashtopChangeKind } from "../shared/openAdminOS";
 
 /** Copy for the Splashtop service on Connections, the connect step and Plan a change. */
@@ -19,9 +21,11 @@ export const SPLASHTOP_COPY = {
   tokenLabel: "API token",
   tokenPlaceholder: "Paste the token",
   goesHeading: "Where it goes",
-  goes: (host: string, organization: string) => [
+  goes: (host: string, organization: string, provider?: ProviderSummary) => [
     `The token is kept in this device's secure storage for ${organization} only, and sent only to ${host} over HTTPS. No other host and no MCP server sees it.`,
-    "Splashtop data that Chat reads stays on this device and goes to the model like other organization data. With a hosted model it leaves the device to that provider.",
+    provider?.id === "machines"
+      ? `Model requests can include Splashtop data that Chat reads. ${pairedInferenceCopy(provider)}`
+      : "Splashtop data that Chat reads stays on this device and goes to the model like other organization data. With a hosted model it leaves the device to that provider.",
     "Changes such as reboot or delete are never made from Chat. Plan a change prepares them, and each one waits in Runs for your typed confirmation.",
   ],
   checking: (host: string) => `Checking the token at ${host}`,

@@ -1,13 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, Section } from "./ui";
-import { effectiveAgentSettings, matchesSetting, settingValues, type AgentSummary, type RunRecord, type TemplateSetting } from "../shared/openAdminOS";
-
-export function hasCurrentDryRun(runs: RunRecord[], agent: AgentSummary, fields: TemplateSetting[], tenantId?: string) {
-  const values = JSON.stringify(effectiveAgentSettings(fields, agent.settings));
-  return runs.some(run => run.agentSlug === agent.slug && run.tenantId === tenantId &&
-    run.dryRun && (run.status === "planned" || run.status === "completed") && !!run.inputSettings &&
-    JSON.stringify(effectiveAgentSettings(fields, run.inputSettings)) === values);
-}
+import { effectiveAgentSettings, matchesSetting, settingValues, type AgentSummary, type TemplateSetting } from "../shared/openAdminOS";
 
 export function AgentSettingsSummary({ agent, fields, tenantId, onEdit }: {
   agent: AgentSummary;

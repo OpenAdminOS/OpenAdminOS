@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 import type {
   HostPlatform,
+  LocalModelSnapshot,
+  LocalModelRuntime,
   OpenAdminOSApi,
   AgentCommunitySubmissionMetadata,
   ExportAuditLogInput,
@@ -55,6 +57,20 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-scheduler-launch-settings"),
   getSandboxSettings: () =>
     ipcRenderer.invoke("openadminos:get-sandbox-settings"),
+  getEnterpriseStatus: () =>
+    ipcRenderer.invoke("openadminos:get-enterprise-status"),
+  onEnterpriseStatusChanged: (listener: () => void) => {
+    const wrapped = () => listener();
+    ipcRenderer.on("openadminos:enterprise-status-changed", wrapped);
+    return () => ipcRenderer.off("openadminos:enterprise-status-changed", wrapped);
+  },
+  invokeEnterprise: (name: string, input?: unknown) => {
+    // Only the team features channels; the host checks the name again.
+    if (typeof name !== "string" || !/^[a-z][a-z0-9-]{0,47}(?:\.[a-z][a-z0-9-]{0,47}){0,3}$/.test(name)) {
+      return Promise.reject(new Error("A team features request needs a lower case name."));
+    }
+    return ipcRenderer.invoke(`openadminos-enterprise:${name}`, input ?? null);
+  },
   getReleaseDiagnostics: () =>
     ipcRenderer.invoke("openadminos:get-release-diagnostics"),
   exportSupportBundle: (input: SupportBundleInput) =>
@@ -94,6 +110,7 @@ const api: OpenAdminOSApi = {
   completeFirstRunScan: (options?: { microsoftStepPending?: boolean }) =>
     ipcRenderer.invoke("openadminos:complete-first-run-scan", options ? { microsoftStepPending: options.microsoftStepPending === true } : undefined),
   completeFirstRunMicrosoftStep: () => ipcRenderer.invoke("openadminos:complete-first-run-microsoft-step"),
+  saveFirstRunCheckpoint: (checkpoint: unknown) => ipcRenderer.invoke("openadminos:save-first-run-checkpoint", checkpoint),
   dismissSampleDataRemovedNotice: () => ipcRenderer.invoke("openadminos:dismiss-sample-data-removed-notice"),
   refreshProviders: () => ipcRenderer.invoke("openadminos:refresh-providers"),
   setActiveProviderAndModel: (providerId: ProviderId, model: string) =>
@@ -137,6 +154,17 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:preview-intune-chat-send", input),
   getProviderDestination: (providerId: ProviderId) =>
     ipcRenderer.invoke("openadminos:get-provider-destination", providerId),
+  getLocalModelRecommendations: (refreshHardware?: boolean, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware, runtime),
+  startLocalModelAction: (ref: string, action: "download" | "measure", runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime),
+  cancelLocalModelAction: (ref: string, runtime?: LocalModelRuntime) =>
+    ipcRenderer.invoke("openadminos:cancel-local-model-action", ref, runtime),
+  onLocalModelChange: (listener: (snapshot: LocalModelSnapshot) => void) => {
+    const handler = (_event: unknown, snapshot: LocalModelSnapshot) => listener(snapshot);
+    ipcRenderer.on("openadminos:local-model-change", handler);
+    return () => { ipcRenderer.removeListener("openadminos:local-model-change", handler); };
+  },
   getModelFitContextWindow: (providerId: ProviderId, model: string) =>
     ipcRenderer.invoke("openadminos:get-model-fit-context-window", providerId, model),
   streamIntuneChatMessage: (input, onEvent, options) => {
@@ -324,6 +352,18 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-retrieval-auto-install"),
   setRetrievalAutoInstall: (enabled: boolean) =>
     ipcRenderer.invoke("openadminos:set-retrieval-auto-install", enabled),
+  listMachines: () => ipcRenderer.invoke("openadminos:list-machines"),
+  listMachineAddresses: () => ipcRenderer.invoke("openadminos:list-machine-addresses"),
+  pickMachinePoolModel: () => ipcRenderer.invoke("openadminos:pick-machine-pool-model"),
+  startMachinePool: (input) => ipcRenderer.invoke("openadminos:start-machine-pool", input),
+  stopMachinePool: () => ipcRenderer.invoke("openadminos:stop-machine-pool"),
+  getMachinePoolStatus: () => ipcRenderer.invoke("openadminos:get-machine-pool-status"),
+  getMachinesStatus: () => ipcRenderer.invoke("openadminos:get-machines-status"),
+  enableMachineSharing: (input) => ipcRenderer.invoke("openadminos:enable-machine-sharing", input),
+  disableMachineSharing: () => ipcRenderer.invoke("openadminos:disable-machine-sharing"),
+  createMachinePairingToken: () => ipcRenderer.invoke("openadminos:create-machine-pairing-token"),
+  addMachineFromToken: (token) => ipcRenderer.invoke("openadminos:add-machine-from-token", token),
+  removeMachine: (id) => ipcRenderer.invoke("openadminos:remove-machine", id),
   getGatewayStatus: () => ipcRenderer.invoke("openadminos:get-gateway-status"),
   enableGateway: (input) => ipcRenderer.invoke("openadminos:enable-gateway", input),
   disableGateway: () => ipcRenderer.invoke("openadminos:disable-gateway"),
