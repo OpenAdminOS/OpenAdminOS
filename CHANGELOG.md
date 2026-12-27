@@ -62,7 +62,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ### Added
 
 - Added macOS Screen Recording and Accessibility status to desktop MCP client setup in Settings.
-- Added read-only desktop MCP setup for Cursor and Visual Studio Code in Settings with a separate local audit log for each client.
+- Cursor and Visual Studio Code setup in Settings pins the three read-only desktop tools and a separate local audit log for each client.
 - Added window-region captures, permission-checked batch reads, file-dialog and process inspection, clipboard controls and shortcuts that check the active macOS keyboard layout.
 
 - Added desktop MCP text, table and local OCR reads with truncation reporting for clipped source fields on both platforms.

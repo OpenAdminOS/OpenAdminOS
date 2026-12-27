@@ -17,6 +17,10 @@ try {
       ? JSON.parse(decodeURIComponent(url.search.slice(1)))
       : JSON.parse(Buffer.from(url.searchParams.get("config"), "base64").toString("utf8"));
     assert.equal(config.command, resolve(binary));
+    const audit = join(directory, "logs", `desktop-mcp-${client}.jsonl`);
+    assert.deepEqual(config.args, [
+      "--tools", "desktop_list_windows,desktop_snapshot,desktop_find", "--audit-log", audit,
+    ]);
     const hello = { oaos: "hello", nonce: "A".repeat(43), blockedApps: [], parentPid: process.pid };
     await withHelper(config.command, config.args, async ({ send, reply }) => {
       send(hello);
@@ -24,7 +28,7 @@ try {
     });
     await withHelper(config.command, config.args, async ({ send, reply }) => {
       send(initialize);
-      await reply(1);
+      assert.doesNotMatch((await reply(1)).instructions, /desktop_focus/);
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
       send(hello);
       await reply(null, "invalid-request");
@@ -44,8 +48,13 @@ try {
           params: { name, arguments: { windowId: "unlisted-test-window" } } });
         assert.equal((await reply(id)).isError, true);
       }
+    }, {
+      // The client may inherit other helper settings. Explicit preset flags must
+      // still control both the grant and the destination of every audit row.
+      OAOS_MCP_TOOLS: "desktop_invoke,desktop_capture,desktop_batch,desktop_clipboard",
+      OAOS_MCP_AUDIT_LOG: directory,
     });
-    const log = await readFile(join(directory, "logs", `desktop-mcp-${client}.jsonl`), "utf8");
+    const log = await readFile(audit, "utf8");
     const calls = log.trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(calls.map(call => call.tool), [
       "desktop_invoke", "desktop_capture", "desktop_batch", "desktop_clipboard", "desktop_snapshot", "desktop_find",
