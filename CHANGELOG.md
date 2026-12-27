@@ -92,6 +92,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Schedules stay on hold when the app cannot access their saved placements or finds an array in place of the agent map, unless it can recover a valid backup.
 - Graph requests end when they are stopped while waiting to retry after a 429 or a network error, and a response body that stalls after its headers ends with the request timeout instead of waiting forever; error responses keep their earlier messages.
 - Ollama and LM Studio streams cut by their timeout or by a stop end with a named timeout or cancellation error instead of a bare "This operation was aborted".
 - An Ollama or LM Studio error response whose body stays open no longer holds a request forever: the body is read under the request timeout and the stop, which end it with the same named errors.

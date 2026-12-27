@@ -6,7 +6,7 @@
 // with Run it here. When the kept file cannot be read, every schedule is
 // held until it is taken back one by one, and that hold is kept on disk.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { EnterprisePlacementsFullError, type EnterprisePlacement, type EnterprisePlacements } from "@openadminos/enterprise";
@@ -242,10 +242,11 @@ export class SchedulePlacementMemory {
   }
 
   private readFile(path: string): { kind: "missing" } | { kind: "damaged"; detail: string } | { kind: "ok"; file: FileShape } {
-    if (!existsSync(path)) return { kind: "missing" };
     try {
       const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<FileShape>;
-      if (parsed.version !== 1 || typeof parsed.placements !== "object" || parsed.placements === null) throw new Error("unknown format");
+      if (parsed.version !== 1 || typeof parsed.placements !== "object" || parsed.placements === null || Array.isArray(parsed.placements)) {
+        throw new Error("unknown format");
+      }
       const placements: Record<string, EnterprisePlacement> = {};
       const entries = Object.entries(parsed.placements);
       // Never cut short: a file with more than the app writes is damaged, and holds every schedule.
@@ -275,6 +276,7 @@ export class SchedulePlacementMemory {
       }
       return { kind: "ok", file: { version: 1, placements, ...(offered ? { offered } : {}), ...(held ? { held } : {}) } };
     } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
       return { kind: "damaged", detail: (error as Error).message };
     }
   }
@@ -284,7 +286,13 @@ export class SchedulePlacementMemory {
     try {
       mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
       // Kept aside for whoever looks into them; the hold written below stands in for them.
-      for (const path of this.damaged) if (existsSync(path)) renameSync(path, `${path}.damaged`);
+      for (const path of this.damaged) {
+        try {
+          renameSync(path, `${path}.damaged`);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
       this.damaged = [];
       const file: FileShape = {
         version: 1,

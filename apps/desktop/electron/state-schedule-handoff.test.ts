@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -270,6 +270,43 @@ describe("schedule handoff on this computer", () => {
       assert.equal(memory.placementFor(agent.id)?.reason, "runs");
       memory.settle(agent.id, "here");
       assert.equal(memory.placementFor(agent.id), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds schedules when access to the placement directory is denied", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-placements-"));
+    try {
+      const path = join(dir, "placements.json");
+      new SchedulePlacementMemory(path).begin(agent.id, contosoPc);
+      // Without directory search permission even an existence check fails for both copies.
+      await chmod(dir, 0o000);
+      const held = new SchedulePlacementMemory(path, () => undefined);
+      assert.equal(held.view().problem?.kind, "unreadable");
+      assert.ok(held.placementFor(agent.id));
+      assert.ok(held.placementFor("another-agent"));
+    } finally {
+      await chmod(dir, 0o700);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a placements array and recovers only from a valid backup", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-placements-"));
+    try {
+      const path = join(dir, "placements.json");
+      const load = () => new SchedulePlacementMemory(path, () => undefined);
+      assert.equal(load().placementFor(agent.id), undefined, "both files are missing on first launch");
+      await writeFile(path, JSON.stringify({ version: 1, placements: [] }));
+      const held = load();
+      assert.equal(held.view().problem?.kind, "unreadable");
+      assert.ok(held.placementFor(agent.id));
+
+      await writeFile(`${path}.bak`, JSON.stringify({ version: 1, placements: { [agent.id]: contosoPc } }));
+      const recovered = load();
+      assert.deepEqual(recovered.placementFor(agent.id), contosoPc);
+      assert.equal(recovered.placementFor("another-agent"), undefined);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
