@@ -57,6 +57,58 @@ internal partial interface IAutomation
     void GetControlViewWalker(out nint value);
     void UnusedContentViewWalker();
     void GetRawViewWalker(out nint value);
+    void UnusedRawViewCondition();
+    void UnusedControlViewCondition();
+    void UnusedContentViewCondition();
+    void UnusedCreateCacheRequest();
+    void UnusedCreateTrueCondition();
+    void UnusedCreateFalseCondition();
+    void UnusedCreatePropertyCondition();
+    void UnusedCreatePropertyConditionEx();
+    void UnusedCreateAndCondition();
+    void UnusedCreateAndConditionFromArray();
+    void UnusedCreateAndConditionFromNativeArray();
+    void UnusedCreateOrCondition();
+    void UnusedCreateOrConditionFromArray();
+    void UnusedCreateOrConditionFromNativeArray();
+    void UnusedCreateNotCondition();
+    void UnusedAddAutomationEventHandler();
+    void UnusedRemoveAutomationEventHandler();
+    void UnusedAddPropertyChangedEventHandlerNativeArray();
+    void UnusedAddPropertyChangedEventHandler();
+    void UnusedRemovePropertyChangedEventHandler();
+    void UnusedAddStructureChangedEventHandler();
+    void UnusedRemoveStructureChangedEventHandler();
+    void UnusedAddFocusChangedEventHandler();
+    void UnusedRemoveFocusChangedEventHandler();
+    void UnusedRemoveAllEventHandlers();
+    void UnusedIntNativeArrayToSafeArray();
+    void UnusedIntSafeArrayToNativeArray();
+    void UnusedRectToVariant();
+    void UnusedVariantToRect();
+    void UnusedSafeArrayToRectNativeArray();
+    void UnusedCreateProxyFactoryEntry();
+    void UnusedProxyFactoryMapping();
+    void UnusedGetPropertyProgrammaticName();
+    void UnusedGetPatternProgrammaticName();
+    void UnusedPollForPotentialSupportedPatterns();
+    void UnusedPollForPotentialSupportedProperties();
+    void UnusedCheckNotSupported();
+    void UnusedReservedNotSupportedValue();
+    void UnusedReservedMixedAttributeValue();
+    void UnusedElementFromIAccessible();
+    void UnusedElementFromIAccessibleBuildCache();
+}
+
+[GeneratedComInterface, Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a")]
+internal partial interface IAutomation2 : IAutomation
+{
+    void UnusedAutoSetFocus();
+    void UnusedPutAutoSetFocus();
+    void UnusedConnectionTimeout();
+    void SetConnectionTimeout(uint milliseconds);
+    void UnusedTransactionTimeout();
+    void SetTransactionTimeout(uint milliseconds);
 }
 
 [GeneratedComInterface, Guid("4042c624-389c-4afc-a630-9df854a541fc")]
@@ -116,6 +168,14 @@ internal partial interface IElement
 
 [GeneratedComInterface, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059")]
 internal partial interface IInvokePattern { void Invoke(); }
+
+[GeneratedComInterface, Guid("414c3cdc-856b-4f5b-8538-3131c6302550")]
+internal partial interface IGridPattern
+{
+    void GetItem(int row, int column, out nint element);
+    void GetRowCount(out int rows);
+    void GetColumnCount(out int columns);
+}
 
 [GeneratedComInterface, Guid("0faef453-9208-43ef-bbb2-3b485177864f")]
 internal partial interface IWindowPattern { void Close(); }

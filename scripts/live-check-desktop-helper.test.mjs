@@ -285,6 +285,7 @@ test("starts the script helper with both live-check opt-ins", async () => {
     import assert from "node:assert/strict";
     import { createInterface } from "node:readline";
     assert.equal(process.env.OAOS_LIVE_CHECK, "1");
+    assert.deepEqual(process.argv.slice(1), ["--host"]);
     const lines = createInterface({ input: process.stdin });
     let hello;
     lines.on("line", (line) => {
@@ -299,7 +300,7 @@ test("starts the script helper with both live-check opt-ins", async () => {
     });
   `;
   const helper = openHelper(process.execPath, (binary, args, options) =>
-    spawn(binary, ["--input-type=module", "-e", script, ...args], options));
+    spawn(binary, ["--input-type=module", "-e", script, "--", ...args], options));
   try {
     assert.equal((await helper.initialize())._meta.oaosLiveCheck, true);
   } finally {

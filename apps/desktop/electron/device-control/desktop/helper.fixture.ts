@@ -96,9 +96,25 @@ lines.on("line", (line) => {
         process.send({ name, args, expectedImage: _meta.expectedImage });
         let result;
         switch (name) {
-          case "desktop_list_windows": result = { windows: [first, second, { ...first, id: "company-2" }] }; break;
+          case "desktop_list_windows": {
+            const target = scenario.restorable ? { ...first, title: "Not available", available: false, restorable: true } : first;
+            result = { windows: [target, second, { ...first, id: "company-2" }] };
+            break;
+          }
+          case "desktop_list_displays": result = { coordinateSpace: macos ? "points" : "pixels", displays: [] }; break;
           case "desktop_list_apps": result = { apps: [{ appId: "company-app", name: first.appName, image: first.processImage, shortcutArguments: scenario.shortcutArguments }] }; break;
+          case "desktop_list_processes":
+            result = { processes: [{ pid: 123, image: first.processImage, windowCount: 2 }] }; break;
+          case "desktop_clipboard":
+            assert.equal(reviewed, false);
+            result = args.action === "read" ? { text: "Fixture clipboard text", truncated: false } : { ok: true };
+            break;
+          case "desktop_file_dialog":
+            result = { windowId: args.windowId, dialog: { present: false, truncated: false } };
+            break;
+          case "desktop_batch":
           case "desktop_find":
+          case "desktop_wait":
           case "desktop_snapshot": {
             snapshotCount++;
             const moved = snapshotCount >= (scenario.moveAfter ?? Infinity);
@@ -115,10 +131,31 @@ lines.on("line", (line) => {
               states: { enabled: true, focused: false }, ...extra,
             }))];
             result = { windowId: args.windowId, elements, truncated: scenario.truncated ?? false };
+            if (name === "desktop_batch") {
+              const snapshot = result;
+              result = { windowId: args.windowId };
+              if (args.reads.includes("snapshot")) result.snapshot = snapshot;
+              if (args.reads.includes("text")) result.text = { source: "accessibility", text: "Sample text", truncated: false };
+              if (args.reads.includes("dialog")) result.dialog = { present: false, truncated: false };
+            }
+            if (args.mode === "auto" || args.mode === "diff") {
+              result.snapshotId = "snapshot-" + snapshotCount;
+              if (args.baseSnapshotId) result.diff = {
+                baseSnapshotId: args.baseSnapshotId, idOffset: 1, elementCount: elements.length,
+                patches: [{ index: 0, element: { ...element, itemPath: "fixture-private-path", explorerNavigation: true } }],
+              };
+              if (scenario.diffWithoutElements) delete result.elements;
+            }
             break;
           }
           case "desktop_capture":
             result = { mimeType: "image/png", width: 1, height: 1, outline: { left: 0, top: 0, right: 1, bottom: 1 }, png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKTUAAAAASUVORK5CYII=" };
+            break;
+          case "desktop_read":
+            result = { source: args.source ?? "accessibility", text: "Sample text", truncated: false, png: "fixture-private-pixels" };
+            break;
+          case "desktop_read_table":
+            result = { rows: [["First", null]], truncated: false, path: "fixture-private-path" };
             break;
           case "desktop_focus":
             if (scenario.focusFails) {
@@ -129,7 +166,8 @@ lines.on("line", (line) => {
             break;
           default:
             assert.equal(reviewed, false);
-            result = { ok: true };
+            result = name === "desktop_type" && args.clearFirst && !scenario.replacementUnverified
+              ? { ok: true, replaced: true } : { ok: true };
         }
         send({ id: request.id, result: { structuredContent: result } });
         break;
@@ -166,7 +204,8 @@ export async function startFakeDesktopHelper(
     blockedApps: macos ? ["com.example.Blocked"] : fakeDesktopOptions.blockedApps };
   const environment = {
     platform, resourcesPath: "/sample/resources", captureTimeoutMs: mode === "timeout" ? 40 : undefined,
-    spawn: (path: string, env: NodeJS.ProcessEnv) => {
+    spawn: (path: string, env: NodeJS.ProcessEnv, helperArgs: string[]) => {
+      assert.deepEqual(helperArgs, ["--host"]);
       assert.equal(path, packaged
         ? join("/sample/resources", "native", binary)
         : join(fakeDesktopOptions.appPath, "electron", "native", binary));

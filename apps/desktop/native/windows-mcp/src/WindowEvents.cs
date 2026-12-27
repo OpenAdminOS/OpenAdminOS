@@ -9,7 +9,7 @@ internal sealed class WindowEvents : IDisposable
     private const uint LayeredToolWindow = 0x08080088;
     private const uint NoActivate = 0x0010, NoOwnerZOrder = 0x0200, Show = 0x0040;
     private const string ClassName = "OaosWindowsMcpOverlay";
-    private readonly ConcurrentQueue<Target?> requests = new();
+    private readonly ConcurrentQueue<(Target? Target, TaskCompletionSource<bool>? Shown)> requests = new();
     private readonly AutoResetEvent readyUi = new(false), readyHooks = new(false);
     private readonly Thread ui, hooks;
     private readonly Action<string, string?> emit;
@@ -19,12 +19,17 @@ internal sealed class WindowEvents : IDisposable
     private readonly WinEvent winEvent;
     private readonly nint[] frame = new nint[4];
     private volatile Target? active;
-    private int interrupted, reviewPending;
+    private string? pauseReason;
+    private int reviewPending;
+    private volatile bool locked;
+    private volatile bool disconnected;
+    private readonly bool standalone;
     private readonly uint parentPid;
+    private readonly IReadOnlySet<uint> clientPids;
     private long foregroundChanges;
     private uint uiThreadId, hookThreadId;
     private nint pill, listener;
-    private bool canShow, hooksInstalled;
+    private volatile bool canShow, hooksInstalled;
     private long lastRealInput = -500;
     private Point? lastRealMouse;
     private readonly BlockingCollection<(string Type, string? Value)> outgoing = new(64);
@@ -34,10 +39,13 @@ internal sealed class WindowEvents : IDisposable
     private delegate nint HookProc(int code, nuint wparam, nint lparam);
     internal delegate void WinEvent(nint hook, uint type, nint hwnd, int objectId, int childId, uint thread, uint time);
 
-    internal WindowEvents(Action<string, string?> emit, Action<nint> invalidate, int parentPid)
+    internal WindowEvents(Action<string, string?> emit, Action<nint> invalidate, int parentPid,
+        bool standalone = false, IReadOnlySet<uint>? clientPids = null)
     {
         this.emit = emit;
         this.parentPid = (uint)parentPid;
+        this.standalone = standalone;
+        this.clientPids = clientPids ?? new HashSet<uint>();
         this.invalidate = invalidate;
         wndProc = ProcessWindowMessage;
         keyboard = KeyboardInput;
@@ -53,23 +61,69 @@ internal sealed class WindowEvents : IDisposable
 
     internal void SetOverlay(Target? target)
     {
-        if (target is not null && Volatile.Read(ref interrupted) != 0) throw Refusal.Unavailable();
+        if (target is not null)
+        {
+            if (standalone) RequireInput();
+            else if (Volatile.Read(ref pauseReason) is not null) throw Refusal.Unavailable();
+        }
         if (!canShow || !hooksInstalled)
             throw new Refusal("overlay-unavailable", "Windows could not show the control indicator. Start a session from the interactive desktop.");
-        requests.Enqueue(target);
-        if (!PostThreadMessage(uiThreadId, OverlayMessage, 0, 0)) throw Refusal.Unavailable();
+        TaskCompletionSource<bool>? shown = standalone && target is not null ? new() : null;
+        requests.Enqueue((target, shown));
+        if (!PostThreadMessage(uiThreadId, OverlayMessage, 0, 0) ||
+            (shown is not null && (!shown.Task.Wait(1500) || !shown.Task.Result)))
+        {
+            shown?.TrySetResult(false);
+            if (standalone && Volatile.Read(ref pauseReason) is not null) RequireInput();
+            throw new Refusal("overlay-unavailable", "Windows could not show the control indicator. Start a session from the interactive desktop.");
+        }
     }
 
     internal static void EnsureMessageQueue() => PeekMessage(out _, 0, 0, 0, 0);
 
     internal long ForegroundChanges => Interlocked.Read(ref foregroundChanges);
+    internal nint ClipboardOwner => listener;
 
     internal void SetReviewPending(bool pending) => Volatile.Write(ref reviewPending, pending ? 1 : 0);
 
     internal void RequireInput()
     {
-        if (!canShow || !hooksInstalled || Volatile.Read(ref interrupted) != 0 || Volatile.Read(ref reviewPending) != 0 || !Win32.IsDefaultInputDesktop())
+        RequireConnected();
+        bool paused = Volatile.Read(ref pauseReason) is not null;
+        bool interactive = Win32.IsDefaultInputDesktop();
+        if (standalone && (paused || locked || !interactive)) throw InputPaused();
+        if (!canShow || !hooksInstalled || paused || Volatile.Read(ref reviewPending) != 0 || !interactive)
             throw new Refusal("not-allowed", "Desktop control is paused. Unlock Windows and start a new desktop control session.");
+    }
+
+    internal void ResumeStandalone()
+    {
+        if (!standalone) return;
+        RequireConnected();
+        string? reason = Volatile.Read(ref pauseReason);
+        if (locked || !Win32.IsDefaultInputDesktop()) throw InputPaused();
+        Interlocked.CompareExchange(ref pauseReason, null, reason);
+        RequireInput();
+    }
+
+    private Refusal InputPaused() => new("input-paused",
+        $"Desktop input is paused ({Volatile.Read(ref pauseReason) ?? "session-locked"}). " +
+        "Unlock Windows if needed and confirm with the user before calling desktop_focus to resume.");
+
+    internal static Refusal Disconnected() => new("session-disconnected",
+        "The Windows session is disconnected. Reconnect to Windows before starting desktop control again.");
+
+    internal void RequireConnected()
+    {
+        if (disconnected || IsDisconnected()) throw Disconnected();
+    }
+
+    internal static bool IsDisconnected()
+    {
+        const int connectState = 8; // WTSConnectState
+        if (!WTSQuerySessionInformation(0, -1, connectState, out nint buffer, out int bytes)) return false;
+        try { return buffer != 0 && bytes >= sizeof(int) && Marshal.ReadInt32(buffer) == 4; } // WTSDisconnected
+        finally { if (buffer != 0) WTSFreeMemory(buffer); }
     }
 
     private void UiLoop()
@@ -104,10 +158,20 @@ internal sealed class WindowEvents : IDisposable
             {
                 if (message.Id == OverlayMessage)
                 {
-                    while (requests.TryDequeue(out var target))
+                    if (standalone && requests.IsEmpty) Draw();
+                    while (requests.TryDequeue(out var request))
                     {
-                        active = target;
-                        Draw();
+                        if (request.Shown?.Task.IsCompleted == true) continue;
+                        active = request.Target;
+                        bool visible = Draw();
+                        if (request.Shown is { } shown)
+                        {
+                            if (visible && active == request.Target && Volatile.Read(ref pauseReason) is null &&
+                                shown.TrySetResult(true)) continue;
+                            active = null;
+                            Draw();
+                            shown.TrySetResult(false);
+                        }
                     }
                 }
                 else DispatchMessage(in message);
@@ -157,6 +221,9 @@ internal sealed class WindowEvents : IDisposable
         if (code >= 0 && (Marshal.ReadInt32(data, 12) & 1) == 0)
         {
             var point = new Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+            if (standalone && message is (0x0201 or 0x0202) && active is not null &&
+                Win32.GetWindowRect(pill, out var pillBounds) && pillBounds.Contains(point) && point.X >= pillBounds.Right - 76)
+                return CallNextHookEx(0, code, message, data);
             if (message != 0x0200 || lastRealMouse is not { } last ||
                 (long)(point.X - last.X) * (point.X - last.X) + (long)(point.Y - last.Y) * (point.Y - last.Y) >= 9)
             {
@@ -171,12 +238,23 @@ internal sealed class WindowEvents : IDisposable
     {
         if (Volatile.Read(ref reviewPending) != 0) return;
         Win32.GetWindowThreadProcessId(Win32.GetForegroundWindow(), out uint foregroundPid);
-        if (foregroundPid == parentPid) return;
+        // Maintainer decision: ignore input while an ancestor MCP client has focus so approval prompts do not pause control.
+        if ((parentPid != 0 && foregroundPid == parentPid) ||
+            (standalone && (foregroundPid == (uint)Environment.ProcessId || clientPids.Contains(foregroundPid)))) return;
         if (active is not null)
         {
-            if (Interlocked.Exchange(ref interrupted, 1) == 0) QueueEvent("real-input", device);
+            if (Interlocked.CompareExchange(ref pauseReason, "real-input", null) is null)
+            {
+                if (standalone)
+                {
+                    active = null;
+                    PostThreadMessage(uiThreadId, OverlayMessage, 0, 0);
+                }
+                QueueEvent("real-input", device);
+            }
             return;
         }
+        if (standalone) return;
         long now = Environment.TickCount64;
         if (now - lastRealInput < 500) return;
         lastRealInput = now;
@@ -197,7 +275,7 @@ internal sealed class WindowEvents : IDisposable
 
     private void End(string type, string? value = null)
     {
-        Volatile.Write(ref interrupted, 1);
+        Volatile.Write(ref pauseReason, type);
         active = null;
         Draw();
         QueueEvent(type, value);
@@ -218,39 +296,54 @@ internal sealed class WindowEvents : IDisposable
         catch (IOException) { }
     }
 
-    private void Draw()
+    private bool Draw()
     {
+        if (standalone && Volatile.Read(ref pauseReason) is not null) active = null;
         var target = active;
         if (target is not null && (!Win32.IsWindow(target.Hwnd) ||
             Win32.GetWindowThreadProcessId(target.Hwnd, out uint pid) == 0 || pid != target.Pid))
         {
             invalidate(target.Hwnd);
             End("target-closed", target.Id);
-            return;
+            return false;
         }
-        if (target is null || !Win32.IsWindowVisible(target.Hwnd) ||
-            Win32.IsIconic(target.Hwnd) || !Win32.GetWindowRect(target.Hwnd, out var rect) || !rect.Visible)
+        if (target is null || !Win32.IsWindowVisible(target.Hwnd))
         {
             foreach (nint hwnd in frame.Append(pill)) if (hwnd != 0) ShowWindow(hwnd, 0);
-            return;
+            return false;
         }
-        if (Win32.GetVisibleFrame(target.Hwnd, 9, out var visible, Marshal.SizeOf<Rect>()) == 0 && visible.Visible)
-            rect = visible;
-        const int border = 3;
-        Position(frame[0], rect.Left - border, rect.Top - border, rect.Width + border * 2, border);
-        Position(frame[1], rect.Left - border, rect.Bottom, rect.Width + border * 2, border);
-        Position(frame[2], rect.Left - border, rect.Top, border, rect.Height);
-        Position(frame[3], rect.Right, rect.Top, border, rect.Height);
-        var monitor = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
-        if (GetMonitorInfo(MonitorFromWindow(target.Hwnd, 2), ref monitor))
+
+        bool frameReady;
+        if (Win32.IsIconic(target.Hwnd) || !Win32.GetWindowRect(target.Hwnd, out var rect) || !rect.Visible)
         {
-            int width = Math.Min(400, monitor.Work.Width);
-            Position(pill, monitor.Work.Left + (monitor.Work.Width - width) / 2, monitor.Work.Top + 8, width, 36);
-            InvalidateRect(pill, 0, false);
+            foreach (nint hwnd in frame) if (hwnd != 0) ShowWindow(hwnd, 0);
+            if (!standalone)
+            {
+                if (pill != 0) ShowWindow(pill, 0);
+                return false;
+            }
+            // Keep Stop visible while desktop_focus restores a minimized target.
+            frameReady = true;
         }
+        else
+        {
+            if (Win32.GetVisibleFrame(target.Hwnd, 9, out var visible, Marshal.SizeOf<Rect>()) == 0 && visible.Visible)
+                rect = visible;
+            const int border = 3;
+            frameReady = Position(frame[0], rect.Left - border, rect.Top - border, rect.Width + border * 2, border) &
+                Position(frame[1], rect.Left - border, rect.Bottom, rect.Width + border * 2, border) &
+                Position(frame[2], rect.Left - border, rect.Top, border, rect.Height) &
+                Position(frame[3], rect.Right, rect.Top, border, rect.Height);
+        }
+        var monitor = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(target.Hwnd, 2), ref monitor)) return false;
+        int width = Math.Min(400, monitor.Work.Width);
+        bool stopReady = Position(pill, monitor.Work.Left + (monitor.Work.Width - width) / 2, monitor.Work.Top + 8, width, 36);
+        InvalidateRect(pill, 0, false);
+        return frameReady && stopReady;
     }
 
-    private static void Position(nint hwnd, int x, int y, int width, int height) =>
+    private static bool Position(nint hwnd, int x, int y, int width, int height) =>
         SetWindowPos(hwnd, -1, x, y, width, height, NoActivate | NoOwnerZOrder | Show);
 
     private nint ProcessWindowMessage(nint hwnd, uint message, nuint wparam, nint lparam)
@@ -261,7 +354,18 @@ internal sealed class WindowEvents : IDisposable
                 Draw();
                 return 0;
             case 0x02b1 when wparam == 7: // WTS_SESSION_LOCK
+                locked = true;
                 End("session-locked");
+                return 0;
+            case 0x02b1 when wparam == 8: // WTS_SESSION_UNLOCK
+                locked = false;
+                return 0;
+            case 0x02b1 when wparam is 2 or 4: // WTS_CONSOLE_DISCONNECT / WTS_REMOTE_DISCONNECT
+                disconnected = true;
+                End("session-disconnected");
+                return 0;
+            case 0x02b1 when wparam is 1 or 3: // WTS_CONSOLE_CONNECT / WTS_REMOTE_CONNECT
+                disconnected = false;
                 return 0;
             case 0x0021: // WM_MOUSEACTIVATE
                 return 3;
@@ -381,6 +485,9 @@ internal sealed class WindowEvents : IDisposable
     [DllImport("user32")] internal static extern bool UnhookWinEvent(nint hook);
     [DllImport("wtsapi32")] private static extern bool WTSRegisterSessionNotification(nint hwnd, uint flags);
     [DllImport("wtsapi32")] private static extern bool WTSUnRegisterSessionNotification(nint hwnd);
+    [DllImport("wtsapi32", EntryPoint = "WTSQuerySessionInformationW")]
+    private static extern bool WTSQuerySessionInformation(nint server, int session, int information, out nint buffer, out int bytes);
+    [DllImport("wtsapi32")] private static extern void WTSFreeMemory(nint memory);
     [DllImport("user32")] private static extern nuint SetTimer(nint hwnd, nuint id, uint milliseconds, nint callback);
     [DllImport("user32")] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
     [DllImport("user32")] private static extern bool ShowWindow(nint hwnd, int command);

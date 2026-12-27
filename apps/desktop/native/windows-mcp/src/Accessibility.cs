@@ -5,6 +5,7 @@ namespace Oaos.WindowsMcp;
 
 internal interface ITreeSource<T> where T : class
 {
+    bool Incomplete => false;
     Element Read(T node, int id, int? parentId);
     T? Child(T node);
     T? Sibling(T node);
@@ -16,16 +17,17 @@ internal static class SnapshotCompactor
 {
     internal static (SnapshotNode<T>[] Nodes, bool Truncated) Read<T>(
         ITreeSource<T> source, T root, Func<int> nextId, int maxCount = Limits.ElementCount,
-        int maxDepth = Limits.ElementDepth) where T : class
+        int maxDepth = Limits.ElementDepth, Action? checkTime = null) where T : class
     {
         var nodes = new List<SnapshotNode<T>>();
         bool truncated = false;
         int scanned = 0;
         Visit(root, 0, null);
-        return (nodes.ToArray(), truncated);
+        return (nodes.ToArray(), truncated || source.Incomplete);
 
         void Visit(T node, int depth, int? parent)
         {
+            checkTime?.Invoke();
             if (++scanned > maxCount || depth > maxDepth)
             {
                 truncated = true;
@@ -45,8 +47,19 @@ internal static class SnapshotCompactor
 
 internal sealed class Automation
 {
-    private readonly IAutomation api = Com.Create<IAutomation>(
-        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation).GUID);
+    private readonly IAutomation2 api = Com.Create<IAutomation2>(
+        new Guid("e22ad333-b25f-460c-83d0-0581107395c9"), typeof(IAutomation2).GUID);
+
+    internal Automation()
+    {
+        api.SetConnectionTimeout(1_000);
+        api.SetTransactionTimeout(2_000);
+    }
+
+    internal static bool IsTimeout(Exception error) => error.HResult is
+        unchecked((int)0x80131505) or // UIA_E_TIMEOUT
+        unchecked((int)0x8001011F) or // RPC_E_TIMEOUT
+        unchecked((int)0x800705B4);   // HRESULT_FROM_WIN32(ERROR_TIMEOUT)
 
     internal IElement Root(nint hwnd)
     {
@@ -103,7 +116,7 @@ internal sealed class Automation
         return false;
     }
 
-    internal void RequireNonSecure(IElement element, Target target)
+    internal void RequireNonSecure(IElement element, Target target, bool activating = false)
     {
         var walker = Walker(true);
         var root = Root(target.Hwnd);
@@ -114,10 +127,27 @@ internal sealed class Automation
             node.GetIsPassword(out int password);
             if (password != 0) throw Refusal.Secure();
             if (Same(node, root)) return;
+            if (activating)
+            {
+                node.GetAutomationId(out nint id);
+                string identifier = Com.TakeBstr(id);
+                node.GetName(out nint name);
+                RequireGenericActivation(AutomationTree.ReadRole(node), identifier, Com.TakeBstr(name));
+            }
             walker.GetParentElement(node, out nint parent);
             node = Com.Wrap<IElement>(parent);
         }
         throw Refusal.Stale();
+    }
+
+    internal static void RequireGenericActivation(string role, string identifier, string name)
+    {
+        // Caption controls can have localized names and a child icon can receive the click.
+        if (role == "title-bar" ||
+            identifier.ToLowerInvariant() is "close" or "closebutton" or "windowclosebutton" or "systemclosebutton" or "buttonclose" ||
+            (role is "button" or "split-button" or "menu-item" or "custom" &&
+             name.Trim().Replace("&", "").ToLowerInvariant() is "close" or "close window" or "close button" or "×"))
+            throw new Refusal("not-allowed", "Use desktop_window for window controls. Closing a window requires separate approval.");
     }
 
     internal static T? Pattern<T>(IElement element, int pattern) where T : class
@@ -156,6 +186,7 @@ internal sealed class Automation
 
 internal sealed class AutomationTree(Automation automation, Target target) : ITreeSource<IElement>
 {
+    public bool Incomplete { get; private set; }
     private readonly ITreeWalker walker = automation.Walker(false);
     private readonly ExplorerView? explorer = ExplorerView.IsExplorer(target) ? ExplorerView.Read(target) : null;
 
@@ -223,9 +254,8 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
         if (password == 0)
         {
             node.GetName(out nint nameBstr);
-            string rawName = Com.TakeBstr(nameBstr);
-            name = Limits.Cap(rawName);
-            if (name == rawName) explorerName = rawName;
+            name = Com.TakeBstr(nameBstr);
+            if (name.Length <= 256) explorerName = name;
             var pattern = Automation.Pattern<IValuePattern>(node, 10002);
             if (pattern is not null)
             {
@@ -233,7 +263,7 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
                 if (password == 0)
                 {
                     pattern.GetCurrentValue(out nint valueBstr);
-                    value = Limits.Cap(Com.TakeBstr(valueBstr), 512);
+                    value = Com.TakeBstr(valueBstr);
                 }
             }
         }
@@ -253,7 +283,7 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
         int horizontal = 0, vertical = 0;
         scroll?.GetHorizontallyScrollable(out horizontal);
         scroll?.GetVerticallyScrollable(out vertical);
-        return new(id, parentId, role, secure ? "" : name, secure ? null : value,
+        return new Element(id, parentId, role, "", null,
             new States(enabled != 0, focused != 0, secure ? null : Automation.Selected(node),
                 secure ? null : Automation.Expanded(node), secure ? null : Automation.Toggle(node),
                 !secure && IsDefault(node, role) ? true : null, horizontal != 0 ? true : null, vertical != 0 ? true : null),
@@ -261,7 +291,7 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
                 ExplorerItem = item, ItemType = itemType,
                 ExplorerNavigation = !secure && explorer is not null && item is null &&
                     IsExplorerNavigation(automation, node, target, role) ? true : null,
-            };
+            }.WithText(name, value);
     }
 
     public IElement? Child(IElement node)
@@ -285,7 +315,11 @@ internal sealed class AutomationTree(Automation automation, Target target) : ITr
             if (owner == target.Pid) return node;
             walker.GetNextSiblingElement(node, out pointer);
         }
-        if (pointer != 0) Marshal.Release(pointer);
+        if (pointer != 0)
+        {
+            Incomplete = true;
+            Marshal.Release(pointer);
+        }
         return null;
     }
 }

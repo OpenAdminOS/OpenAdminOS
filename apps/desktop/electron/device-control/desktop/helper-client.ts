@@ -24,7 +24,7 @@ export interface HelperOptions {
 interface HelperEnvironment {
   platform?: NodeJS.Platform;
   resourcesPath?: string;
-  spawn?: (file: string, env: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
+  spawn?: (file: string, env: NodeJS.ProcessEnv, args: string[]) => ChildProcessWithoutNullStreams;
   timeoutMs?: number;
   captureTimeoutMs?: number;
 }
@@ -61,6 +61,7 @@ function readEvent(value: unknown): DesktopEvent | undefined {
       if (event.device === "keyboard" || event.device === "mouse") return { type: event.type, device: event.device };
       break;
     case "session-locked":
+    case "session-disconnected":
     case "overlay-stop":
       return { type: event.type };
     case "log":
@@ -166,12 +167,12 @@ export class DesktopMcpHelperClient extends EventEmitter<{
     for (const key of Object.keys(env)) {
       if (key.toUpperCase() === "OAOS_LIVE_CHECK") delete env[key];
     }
-    const start = environment.spawn ?? ((path: string, childEnv: NodeJS.ProcessEnv) => spawn(path, [], {
+    const start = environment.spawn ?? ((path: string, childEnv: NodeJS.ProcessEnv, args: string[]) => spawn(path, args, {
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: childEnv,
     }));
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = start(file, env);
+      child = start(file, env, ["--host"]);
     } catch (error) {
       throw (error as NodeJS.ErrnoException).code === "ENOENT" ? missing(name) : crashed(name);
     }
@@ -218,12 +219,77 @@ export class DesktopMcpHelperClient extends EventEmitter<{
   }
 
   async call<K extends keyof DesktopToolArgs>(tool: K, args: DesktopToolArgs[K], expectedImage?: string): Promise<DesktopToolResults[K]> {
-    const timeout = tool === "desktop_capture" ? this.environment.captureTimeoutMs ?? 15_000 : this.environment.timeoutMs ?? 10_000;
+    const usesCapture = tool === "desktop_capture" || (tool === "desktop_read" && "source" in args && args.source === "ocr");
+    const timeout = usesCapture ? this.environment.captureTimeoutMs ?? 15_000 : this.environment.timeoutMs ?? 10_000;
     const result = record(await this.#request("tools/call", {
       name: tool, arguments: args, _meta: { oaosNonce: this.#nonce, expectedImage },
     }, timeout));
     const data = record(result?.structuredContent);
     if (!data) throw badProtocol(this.name);
+    if (tool === "desktop_read") {
+      const expected = "source" in args ? args.source ?? "accessibility" : "accessibility";
+      if (data.source !== expected || typeof data.text !== "string" || data.text.length > 6_000 ||
+          typeof data.truncated !== "boolean") throw badProtocol(this.name);
+    }
+    if (tool === "desktop_read_table") {
+      if (typeof data.truncated !== "boolean" || !Array.isArray(data.rows) || data.rows.length > 12 ||
+          data.rows.some(row => !Array.isArray(row) || row.length > 8 ||
+            row.some(cell => cell !== null && (typeof cell !== "string" || cell.length > 120)))) throw badProtocol(this.name);
+    }
+    if ((tool === "desktop_snapshot" || tool === "desktop_find" || tool === "desktop_wait") && !Array.isArray(data.elements)) {
+      throw badProtocol(this.name);
+    }
+    if (tool === "desktop_list_processes") {
+      if (!Array.isArray(data.processes) || data.processes.length > 128) throw badProtocol(this.name);
+      const processes = data.processes.map(value => {
+        const process = record(value);
+        if (!process) throw badProtocol(this.name);
+        const { pid, image, windowCount } = process;
+        if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 ||
+            typeof windowCount !== "number" || !Number.isSafeInteger(windowCount) || windowCount < 1 || windowCount > 128 ||
+            typeof image !== "string" || image.length === 0 || image.length > 256 || /[\\/]/u.test(image)) {
+          throw badProtocol(this.name);
+        }
+        return { pid, image, windowCount };
+      });
+      return { processes } as DesktopToolResults[K];
+    }
+    if (tool === "desktop_shortcut") {
+      if (data.ok !== true) throw badProtocol(this.name);
+      return { ok: true } as DesktopToolResults[K];
+    }
+    if (tool === "desktop_batch" || tool === "desktop_file_dialog") {
+      const readArgs = args as DesktopToolArgs["desktop_batch" | "desktop_file_dialog"];
+      if (data.windowId !== readArgs.windowId) throw badProtocol(this.name);
+      const views = "reads" in readArgs ? readArgs.reads : ["dialog"];
+      if (views.includes("snapshot")) {
+        const snapshot = record(data.snapshot);
+        if (snapshot?.windowId !== readArgs.windowId || !Array.isArray(snapshot.elements) ||
+            typeof snapshot.truncated !== "boolean") throw badProtocol(this.name);
+      }
+      if (views.includes("text")) {
+        const text = record(data.text);
+        if (text?.source !== "accessibility" || typeof text.text !== "string" ||
+            text.text.length > 6_000 || typeof text.truncated !== "boolean") throw badProtocol(this.name);
+      }
+      if (views.includes("dialog")) {
+        const dialog = record(data.dialog);
+        if (typeof dialog?.present !== "boolean" || typeof dialog.truncated !== "boolean") throw badProtocol(this.name);
+      }
+      return Object.fromEntries([["windowId", data.windowId], ...views.map(view => [view, data[view]])]) as DesktopToolResults[K];
+    }
+    if (tool === "desktop_clipboard") {
+      if ((args as DesktopToolArgs["desktop_clipboard"]).action === "read") {
+        const { text, truncated } = data;
+        if (typeof text !== "string" || text.length > 2_000 || typeof truncated !== "boolean") throw badProtocol(this.name);
+        return { text, truncated } as DesktopToolResults[K];
+      }
+      if (data.ok !== true) throw badProtocol(this.name);
+      return { ok: true } as DesktopToolResults[K];
+    }
+    if (tool === "desktop_type" && "clearFirst" in args && args.clearFirst === true && data.replaced !== true) {
+      throw new DeviceControlRefusal("replacement-unverified", "The helper did not confirm the replacement text. Check the field before trying again.");
+    }
     if (tool === "desktop_list_windows" || tool === "desktop_list_apps") {
       const items = data[tool === "desktop_list_windows" ? "windows" : "apps"];
       if (!Array.isArray(items)) throw badProtocol(this.name);
