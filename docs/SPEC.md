@@ -4791,6 +4791,25 @@ The agents that ship in this repo are the platform's first impression. If they r
 
 3. **Cleanup with judgment** (`tier: agent`, `mode: write`). Multi-criteria reasoning *before* the diff confirmation. The LLM produces per-item rationale that lands in the diff modal so the typed confirmation is something the admin can actually approve in good conscience. Example: `stale-guest-cleanup` filters guests by inactivity, generates a one-line per-guest rationale, and disables on confirmation. Pairs an investigator's selection logic with a write action's deliberate gating.
 
+### MFA gap audit
+
+The read-only Entra agent `mfa-gap-audit` requires P1 or P2. It reads one
+`isMfaCapable` flag per registration report row, then requests object IDs and
+status details only for accounts where the flag is false (`AuditLog.Read.All`).
+The result separates missing registration, registered accounts without an
+allowed method, and unknown status. It lists admins first. The overview and
+detail counts come from separate reads and can differ during a report refresh.
+Disabled accounts are outside the report.
+
+The agent also reads Conditional Access policies (`Policy.Read.All`). A
+filtered read counts policies listing the built-in MFA grant by state.
+The report lists matching policy IDs and states. Authentication strengths
+satisfying MFA and policies accepting alternative grants are counted separately
+across all states. The model suggests one follow-up question from counts alone.
+The report uses object IDs to identify accounts and policies. Account names,
+addresses and policy text stay out of the report and the model prompt.
+The review cannot establish effective access for an individual sign-in.
+
 ### Reports still appear as agents
 
 Single-source LLM-narrated report entries (`compliance-overview`, `os-update-posture`, `tenant-health-report`, `user-license-overview`) are less powerful than investigator-style agents, but the product does not split them into a separate top-level Agent Hub surface. Users should not have to understand internal taxonomy before installing something useful. Agent Hub renders one catalog and relies on badges, descriptions, and mode/category filters to explain what each entry does. Posture agents must not invent lifecycle or support status from version strings alone; they can identify concentrations, outliers, stale inventory, and review targets, but claims like "unsupported" need explicit supplied evidence.

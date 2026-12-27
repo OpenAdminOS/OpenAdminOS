@@ -81,7 +81,7 @@ Conditional Access, named locations, authentication methods, authorization and c
 
 | Scope | Reason | Consent |
 | --- | --- | --- |
-| `Policy.Read.All` | Reads Conditional Access and related tenant policies so the Conditional access explainer can describe what is enforced and why. | Admin |
+| `Policy.Read.All` | Reads Conditional Access and related tenant policies to review requirements and exclusions. | Admin |
 
 Chat questions this part answers:
 
@@ -89,11 +89,11 @@ Chat questions this part answers:
 
 ### Sign-in logs
 
-Sign-in logs, directory audit logs and risky users.
+Sign-in logs, directory audit logs, MFA registration reports and risky users.
 
 | Scope | Reason | Consent |
 | --- | --- | --- |
-| `AuditLog.Read.All` | Reads sign-in logs and directory audit events. Used by Sign-in failure explainer, Tenant change audit and Stale guest cleanup. | Admin |
+| `AuditLog.Read.All` | Allows access to sign-in logs, directory audit events and MFA registration reports. MFA gap audit uses this permission only for registration details. | Admin |
 | `IdentityRiskyUser.Read.All` | Reads Entra ID Protection risky user signals so Risky sign-in triage can group and explain risk events. Returns data only on Entra ID P2. | Admin |
 
 Chat questions this part answers:
@@ -127,13 +127,13 @@ Delegated permissions never add rights: OpenAdminOS can only read what the signe
 | Role | Why |
 | --- | --- |
 | Global Reader | Reads users, groups, apps, roles and policies without permission to change them. |
-| Security Reader | Reads sign-in logs, Conditional Access and risky users. |
-| Reports Reader | Reads sign-in and audit logs. |
+| Security Reader | Reads MFA registration reports, sign-in logs, Conditional Access and risky users. |
+| Reports Reader | Reads MFA registration reports, sign-in logs and audit logs. |
 
 ## Licences
 
 - Microsoft Entra ID Free for users, groups, app registrations, roles and domains.
-- Microsoft Entra ID P1 for sign-in logs and Conditional Access.
+- Microsoft Entra ID P1 for MFA registration reports, sign-in logs and Conditional Access.
 - Microsoft Entra ID P2 for risky users.
 
 ## Agents
@@ -146,6 +146,7 @@ Agents in the registry that declare this service. An agent cannot run while a se
 | [Dormant app registrations](../agents/dormant-app-registrations.md) | `read` | `Application.Read.All` |
 | [Intune RBAC & Blast-Radius Auditor](../agents/intune-rbac-auditor.md) | `read` | `DeviceManagementManagedDevices.Read.All`<br>`DeviceManagementRBAC.Read.All`<br>`DeviceManagementScripts.Read.All`<br>`DeviceManagementApps.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`AuditLog.Read.All`<br>`DeviceManagementConfiguration.Read.All`<br>`GroupMember.Read.All`<br>`Application.Read.All` |
 | [Intune RBAC Hardener](../agents/intune-rbac-hardener.md) | `write` | `DeviceManagementRBAC.Read.All`<br>`RoleManagement.Read.Directory`<br>`User.Read.All`<br>`GroupMember.Read.All`<br>`DeviceManagementRBAC.ReadWrite.All` |
+| [MFA gap audit](../agents/mfa-gap-audit.md) | `read` | `AuditLog.Read.All`<br>`Policy.Read.All` |
 | [Risky user triage](../agents/risky-sign-in-triage.md) | `read` | `IdentityRiskyUser.Read.All` |
 | [Sign-in failure explainer](../agents/sign-in-failure-explainer.md) | `read` | `AuditLog.Read.All` |
 | [Stale guest cleanup](../agents/stale-guest-cleanup.md) | `write` | `User.Read.All`<br>`AuditLog.Read.All`<br>`User.ReadWrite.All` |

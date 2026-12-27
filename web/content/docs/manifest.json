@@ -393,6 +393,13 @@
           "children": []
         },
         {
+          "title": "MFA gap audit",
+          "source": "generated/agents/mfa-gap-audit.md",
+          "route": "agents/mfa-gap-audit",
+          "path": "agents/mfa-gap-audit",
+          "children": []
+        },
+        {
           "title": "Offboarding agent",
           "source": "generated/agents/offboarding-agent.md",
           "route": "agents/offboarding-agent",
@@ -635,6 +642,10 @@
     {
       "source": "generated/agents/intune-rbac-hardener",
       "destination": "agents/intune-rbac-hardener"
+    },
+    {
+      "source": "generated/agents/mfa-gap-audit",
+      "destination": "agents/mfa-gap-audit"
     },
     {
       "source": "generated/agents/offboarding-agent",

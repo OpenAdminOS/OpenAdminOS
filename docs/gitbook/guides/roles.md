@@ -43,6 +43,8 @@ Intune Administrator also reads everything, but it has global read and write acr
 | --- | --- | --- |
 | Users, groups, devices, app registrations, roles, domains | Global Reader | |
 | Conditional Access and related policies | Security Reader | Global Reader, Conditional Access Administrator |
+| [MFA registration details](https://learn.microsoft.com/graph/api/authenticationmethodsroot-list-userregistrationdetails) | Reports Reader | Security Reader, Global Reader |
+| [MFA gap audit](../generated/agents/mfa-gap-audit.md), including Conditional Access | Security Reader | Global Reader |
 | Sign-in logs | Reports Reader | Security Reader, Security Operator, Global Reader |
 | Directory audit logs | Reports Reader | Security Reader, Security Administrator |
 | Risky users | Security Reader | Global Reader, Security Operator |

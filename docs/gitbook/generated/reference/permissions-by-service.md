@@ -69,8 +69,8 @@ Users, groups, app registrations, roles, Conditional Access, sign-in logs and ri
 | Roles and domains | `RoleManagement.Read.Directory` | Reads Entra directory roles so Chat can answer which admin roles exist and how policies target privileged users. Role assignments are never changed. | Admin | `741c54c3-0c1e-44a1-818b-3f97ab4e8c83` |
 | Roles and domains | `AdministrativeUnit.Read.All` | Reads administrative units so scoped administration questions use the tenant's actual delegation structure. | Admin | `3361d15d-be43-4de6-b441-3c746d05163d` |
 | Roles and domains | `Domain.Read.All` | Reads verified domains and their authentication type so Chat can explain federation and domain configuration. | Admin | `2f9ee017-59c1-4f1d-9472-bd5529a7b311` |
-| Conditional Access and policies | `Policy.Read.All` | Reads Conditional Access and related tenant policies so the Conditional access explainer can describe what is enforced and why. | Admin | `572fea84-0151-49b2-9301-11cb16974376` |
-| Sign-in logs | `AuditLog.Read.All` | Reads sign-in logs and directory audit events. Used by Sign-in failure explainer, Tenant change audit and Stale guest cleanup. | Admin | `e4c9e354-4dc5-45b8-9e7c-e1393b0b1a20` |
+| Conditional Access and policies | `Policy.Read.All` | Reads Conditional Access and related tenant policies to review requirements and exclusions. | Admin | `572fea84-0151-49b2-9301-11cb16974376` |
+| Sign-in logs | `AuditLog.Read.All` | Allows access to sign-in logs, directory audit events and MFA registration reports. MFA gap audit uses this permission only for registration details. | Admin | `e4c9e354-4dc5-45b8-9e7c-e1393b0b1a20` |
 | Sign-in logs | `IdentityRiskyUser.Read.All` | Reads Entra ID Protection risky user signals so Risky sign-in triage can group and explain risk events. Returns data only on Entra ID P2. | Admin | `d04bb851-cb7c-4146-97c7-ca3e71baf56c` |
 
 ### Entra Run-Time Scopes

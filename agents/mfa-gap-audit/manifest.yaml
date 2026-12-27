@@ -1,0 +1,251 @@
+# yaml-language-server: $schema=../../schemas/agent-template.schema.json
+descriptor:
+  id: mfa-gap-audit
+  name: MFA gap audit
+  description: Finds accounts without a usable MFA method, flags admins and guests, and reviews Conditional Access policies for gaps in MFA requirements.
+  version: 1.0.0
+  minAppVersion: 0.8.0
+  author:
+    name: OpenAdminOS
+    handle: openadminos
+    verified: true
+  category: policies
+  tier: agent
+  requiresEntraTier: p1
+  services:
+    - entra
+  mode: read
+
+skills:
+  # Read only one flag for the denominator. Only the filtered query
+  # needs object IDs. The model receives counts only.
+  - id: capability
+    format: graph
+    label: Read MFA capability for all reported accounts
+    detail: Reads one flag per account from the Entra registration report. Disabled accounts are excluded by Microsoft.
+    settings:
+      method: GET
+      path: /reports/authenticationMethods/userRegistrationDetails
+      select: [isMfaCapable]
+      query:
+        $top: "999"
+      scopes: [AuditLog.Read.All]
+
+  - id: coverage
+    format: transform
+    label: Count accounts by MFA capability
+    settings:
+      kind: count-by-field
+      source: "{{ capability.output }}"
+      field: isMfaCapable
+      buckets: ["true", "false", unknown]
+      missingBucket: unknown
+
+  - id: gaps
+    format: graph
+    label: Identify accounts without a usable MFA method
+    detail: Entra reports no registered MFA method allowed by the authentication methods policy for these accounts.
+    settings:
+      method: GET
+      path: /reports/authenticationMethods/userRegistrationDetails
+      select:
+        - id
+        - userType
+        - isAdmin
+        - isMfaRegistered
+        - isMfaCapable
+        - lastUpdatedDateTime
+      query:
+        $filter: "isMfaCapable eq false"
+        $top: "999"
+      scopes: [AuditLog.Read.All]
+
+  - id: prioritized
+    format: transform
+    label: Prioritize affected admins in the full list
+    settings:
+      kind: sort-by
+      source: "{{ gaps.output }}"
+      field: isAdmin
+      direction: desc
+
+  - id: registration
+    format: transform
+    label: Separate missing registration from registered methods that cannot be used
+    settings:
+      kind: count-by-field
+      source: "{{ gaps.output }}"
+      field: isMfaRegistered
+      buckets: ["true", "false", unknown]
+      missingBucket: unknown
+
+  - id: admins
+    format: transform
+    label: Count affected admins
+    settings:
+      kind: count-by-field
+      source: "{{ gaps.output }}"
+      field: isAdmin
+      buckets: ["true"]
+
+  - id: types
+    format: transform
+    label: Count affected guests
+    settings:
+      kind: count-by-field
+      source: "{{ gaps.output }}"
+      field: userType
+      buckets: [guest]
+
+  - id: policies
+    format: graph
+    label: Read Conditional Access policies
+    detail: Checks policy states and grants. No sign-in events or group memberships are read.
+    settings:
+      method: GET
+      path: /identity/conditionalAccess/policies
+      select: [state, grantControls]
+      scopes: [Policy.Read.All]
+
+  - id: compact
+    format: transform
+    label: Extract policy states and grant requirements for counting
+    settings:
+      kind: compact-conditional-access
+      source: "{{ policies.output }}"
+
+  - id: states
+    format: transform
+    label: Separate enabled policies from report-only and disabled policies
+    settings:
+      kind: count-by-field
+      source: "{{ compact.output }}"
+      field: state
+      buckets: [enabled, enabledForReportingButNotEnforced, disabled]
+
+  # A built-in MFA grant can occur anywhere in the control list and can
+  # be one of several OR alternatives. Its presence does not prove enforcement.
+  - id: mfa_grants
+    format: graph
+    label: Find policies that list MFA as a built-in grant
+    detail: Reads the ID and state of matching policies, including policies that accept another grant.
+    settings:
+      method: GET
+      path: /identity/conditionalAccess/policies
+      select: [id, state]
+      query:
+        $filter: "grantControls/builtInControls/any(c:c eq 'mfa')"
+      scopes: [Policy.Read.All]
+
+  - id: mfa_states
+    format: transform
+    label: Count policies with an MFA grant by state
+    settings:
+      kind: count-by-field
+      source: "{{ mfa_grants.output }}"
+      field: state
+      buckets: [enabled, enabledForReportingButNotEnforced, disabled]
+
+  - id: strengths
+    format: transform
+    label: Count authentication strength requirements across all policy states
+    settings:
+      kind: count-by-field
+      source: "{{ compact.output }}"
+      field: grant.authStrength.satisfies
+      buckets: [mfa]
+
+  - id: alternatives
+    format: transform
+    label: Count policies accepting one of several grants across all states
+    settings:
+      kind: count-by-field
+      source: "{{ compact.output }}"
+      field: grant.operator
+      buckets: ["OR"]
+
+  - id: review
+    format: llm
+    label: Choose a policy question to investigate
+    detail: Uses counts only. Account and policy records stay out of the prompt.
+    settings:
+      system: >-
+        You help an Entra administrator decide what to verify next. Ask one
+        specific question using the evidence. Never claim an account is
+        covered, excluded or able to bypass MFA. Never suggest policy changes or invent names.
+        Report-only and disabled policies do not enforce. A non-MFA alternative
+        under OR can satisfy that policy without MFA. Multiple policies can apply.
+      prompt: |-
+        Entra reports {{ coverage.output.false }} accounts without a usable MFA method
+        out of {{ capability.output | size }} reported. The detail query returned
+        {{ gaps.output | size }} rows, including {{ admins.output.true }} admins.
+        Enabled policies listing MFA as a built-in grant {{ mfa_states.output.enabled }}.
+        Policies with an MFA authentication strength across all states {{ strengths.output.mfa }}.
+        Report-only policies listing MFA as a built-in grant {{ mfa_states.output.enabledForReportingButNotEnforced }}.
+        Policies accepting alternative grants across all states {{ alternatives.output.OR }}.
+        These counts do not show whether the same policies appear in multiple categories.
+
+        Write one question for the administrator to investigate, under 45 words.
+        If no enabled policy lists MFA and no policy has an MFA strength,
+        ask how MFA is enforced for admins
+        outside these policies, for example through security defaults.
+        Otherwise ask which policies apply to admins and whether exclusions,
+        alternative grants or report-only status affect enforcement.
+        Do not assume group membership or identify any person or policy.
+      temperature: 0
+      maxTokens: 200
+
+definition:
+  triggers:
+    - id: manual
+      kind: manual
+  result:
+    summary: |-
+      **MFA readiness** · Reported {{ capability.output | size }} · Without a usable method {{ coverage.output.false }} · Unknown {{ coverage.output.unknown }}
+
+      **Accounts to review** · Total {{ gaps.output | size }} · Admins {{ admins.output.true }} · Guests {{ types.output.guest }}
+
+      {{ registration.output.false }} unregistered · {{ registration.output.true }} registered without an allowed method · {{ registration.output.unknown }} with unknown registration status
+
+      Review any affected admins first. Use the object IDs to find accounts in Entra. For registered accounts, check which methods the authentication methods policy allows. For guests, verify whether you trust MFA from their home tenant.
+
+      **Conditional Access** · {{ states.output.enabled }} enabled · {{ states.output.enabledForReportingButNotEnforced }} report-only · {{ states.output.disabled }} disabled
+
+      **Policies listing MFA as a built-in grant** · {{ mfa_states.output.enabled }} enabled · {{ mfa_states.output.enabledForReportingButNotEnforced }} report-only · {{ mfa_states.output.disabled }} disabled
+
+      Policies with an authentication strength that satisfies MFA across all states · {{ strengths.output.mfa }}
+
+      Policies accepting alternative grants across all states · {{ alternatives.output.OR }}
+
+      Check the listed policy IDs in Entra. A built-in MFA grant can be one of several alternatives. Report-only and disabled policies do not enforce.
+
+      **Suggested follow-up** · {{ review.output.text }}
+
+      In Entra **What If**, choose a user and a resource they use. Compare the applicable policies on two device platforms. Check for alternative grants and confirm actual enforcement in the sign-in logs.
+
+      The registration report can lag and excludes disabled accounts. An empty report gives no evidence of MFA readiness. Registration alone cannot prove enforcement.
+    data:
+      overview:
+        - reported: "{{ capability.output | size }}"
+          capable: "{{ coverage.output.true }}"
+          notCapable: "{{ coverage.output.false }}"
+          capabilityUnknown: "{{ coverage.output.unknown }}"
+      gapBreakdown:
+        - notRegistered: "{{ registration.output.false }}"
+          registeredButNotCapable: "{{ registration.output.true }}"
+          registrationUnknown: "{{ registration.output.unknown }}"
+          admins: "{{ admins.output.true }}"
+          guests: "{{ types.output.guest }}"
+      usersWithoutUsableMfa: "{{ prioritized.output }}"
+      policyOverview:
+        - policies: "{{ compact.output | size }}"
+          enabled: "{{ states.output.enabled }}"
+          reportOnly: "{{ states.output.enabledForReportingButNotEnforced }}"
+          disabled: "{{ states.output.disabled }}"
+          mfaStrengthsAllStates: "{{ strengths.output.mfa }}"
+          alternativeGrantsAllStates: "{{ alternatives.output.OR }}"
+      policiesWithBuiltInMfa:
+        - enabled: "{{ mfa_states.output.enabled }}"
+          reportOnly: "{{ mfa_states.output.enabledForReportingButNotEnforced }}"
+          disabled: "{{ mfa_states.output.disabled }}"
+      mfaGrantPolicies: "{{ mfa_grants.output }}"
