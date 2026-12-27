@@ -18,8 +18,9 @@ final class HelperTests: XCTestCase {
                                        "--exclude-tools", "desktop_find", "--audit-log", "other.jsonl"], environment: environment)
         XCTAssertEqual(cli.enabledTools, ["desktop_capture"])
         XCTAssertEqual(cli.auditLogPath, "other.jsonl")
-        let blank = try CliOptions.parse([], environment: ["OAOS_MCP_TOOLS": "   "])
-        XCTAssertEqual(blank.enabledTools?.count, Catalog.tools.count)
+        XCTAssertTrue(try CliOptions.parse(["--host"], environment: [:]).requireHost)
+        XCTAssertTrue(try CliOptions.parse(["--help"], environment: [:]).showHelp)
+        XCTAssertTrue(try CliOptions.parse(["--version"], environment: [:]).showVersion)
         XCTAssertTrue(CliOptions.usage.contains("OAOS_MCP_TOOLS"))
         XCTAssertTrue(try CliOptions.parse(["--host"], environment: environment).requireHost)
         XCTAssertTrue(try CliOptions.parse(["serve", "-v"], environment: environment).showVersion)
@@ -33,6 +34,35 @@ final class HelperTests: XCTestCase {
                     XCTAssertTrue(($0 as? Refusal)?.message.contains("desktop_list_windows") == true)
                 }
             }
+        }
+    }
+
+    func testStandaloneRequiresToolsAfterExclusionsAndAuditPath() {
+        func refused(_ flags: [String], _ expected: String, tools: String? = nil, path: String? = nil) {
+            var env: [String: String] = [:]
+            env["OAOS_MCP_TOOLS"] = tools
+            env["OAOS_MCP_AUDIT_LOG"] = path
+            XCTAssertThrowsError(try CliOptions.parse(flags, environment: env)) {
+                XCTAssertTrue(($0 as? Refusal)?.message.contains(expected) == true)
+            }
+        }
+        refused([], "--tools")
+        refused(["serve", "--audit-log", "audit.jsonl"], "--tools")
+        refused(["--exclude-tools", "desktop_capture"], "--tools", path: "audit.jsonl")
+        refused(["--tools", " , , "], "--tools", path: "audit.jsonl")
+        refused([], "--tools", tools: "   ", path: "audit.jsonl")
+        refused(["--exclude-tools", "desktop_find"], "--tools", tools: "DESKTOP_FIND", path: "audit.jsonl")
+        refused(["--tools", "desktop_find"], "--audit-log")
+        refused([], "--audit-log", tools: "desktop_find", path: "  ")
+    }
+
+    @MainActor
+    func testStandaloneCannotStartWithIncompleteInternalOptions() async throws {
+        for options in [CliOptions(), CliOptions(enabledTools: ["desktop_find"]), CliOptions(auditLogPath: "audit.jsonl")] {
+            let client = ProtocolFixture(options: options)
+            try await client.initialize()
+            XCTAssertEqual(client.errorCode(at: 0), "invalid-option")
+            XCTAssertNil(client.connection)
         }
     }
 
@@ -95,7 +125,9 @@ final class HelperTests: XCTestCase {
     @MainActor
     func testStandaloneNegotiatesVersionsAndListsFilteredTools() async throws {
         for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "unsupported"] {
-            let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_list_windows"]))
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: path) }
+            let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_list_windows"], auditLogPath: path.path))
             try await client.initialize(version)
             try await client.send("notifications/cancelled")
             try await client.send("notifications/oaos/stop")
@@ -104,7 +136,7 @@ final class HelperTests: XCTestCase {
 
             let result = client.result(at: 0)
             XCTAssertEqual(result["protocolVersion"] as? String, version == "unsupported" ? "2025-06-18" : version)
-            XCTAssertTrue((result["instructions"] as? String)?.contains("desktop_focus") == true)
+            XCTAssertEqual((result["instructions"] as? String)?.contains("desktop_focus"), false)
             XCTAssertNotNil((result["capabilities"] as? JSON)?["logging"])
             XCTAssertEqual((result["serverInfo"] as? JSON)?["version"] as? String, "0.1.0")
             XCTAssertEqual(client.connection?.parentPid, 0)
@@ -124,7 +156,9 @@ final class HelperTests: XCTestCase {
 
     @MainActor
     func testStandaloneCallsUseImagesAndToolErrorsAndSendStandardWarnings() async throws {
-        let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_capture", "desktop_type"]))
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_capture", "desktop_type"], auditLogPath: path.path))
         try await client.initialize()
         try await client.tool("desktop_capture", id: 2, ["windowId": "1"])
         try await client.tool("desktop_type", id: 3, ["windowId": "1", "elementId": 1, "text": "fixture"])
@@ -189,7 +223,7 @@ final class HelperTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let log = directory.appendingPathComponent("nested/audit.jsonl")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let client = ProtocolFixture(options: CliOptions(auditLogPath: log.path))
+        let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_type", "desktop_capture"], auditLogPath: log.path))
         try await client.initialize()
         try await client.tool("desktop_type", id: 2, ["windowId": "1", "elementId": 1, "text": "private-fixture"])
         try await client.tool("desktop_capture", id: 3, ["windowId": "1"])
@@ -213,10 +247,13 @@ final class HelperTests: XCTestCase {
                        "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81")
         XCTAssertEqual(entries.last?["code"] as? String, "invalid-arguments")
 
-        let refused = ProtocolFixture(options: CliOptions(auditLogPath: directory.path))
+        let refused = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_capture"], auditLogPath: directory.path))
         try await refused.initialize()
         try await refused.tool("desktop_capture", id: 2, ["windowId": "1"])
         XCTAssertEqual(refused.errorCode(at: 1), "audit-log-unavailable")
+        try FileManager.default.removeItem(at: directory)
+        try await refused.tool("desktop_capture", id: 3, ["windowId": "1"])
+        XCTAssertEqual(refused.errorCode(at: 2), "audit-log-unavailable")
         XCTAssertTrue(refused.desktop.calls.isEmpty)
     }
 
@@ -615,7 +652,7 @@ private final class ProtocolFixture {
                                      return desktop
                                  })
 
-    init(options: CliOptions = CliOptions()) { self.options = options }
+    init(options: CliOptions) { self.options = options }
 
     func send(_ message: JSON) async throws {
         await wire.receive(try JSONSerialization.data(withJSONObject: message))

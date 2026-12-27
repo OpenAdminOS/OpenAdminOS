@@ -72,10 +72,12 @@ function checkBundle(manifest, platform, binary, toolNames) {
     },
   }, name);
   assert.deepEqual(Object.keys(manifest.user_config).sort(), Object.keys(configs).sort(), name);
-  for (const input of Object.values(manifest.user_config)) {
+  for (const [key, input] of Object.entries(manifest.user_config)) {
     strings(input, ["title", "description"]);
     const { title, description, ...settings } = input;
-    assert.deepEqual(settings, { type: "string", required: false, default: "" }, name);
+    assert.deepEqual(settings, key === "exclude_tools"
+      ? { type: "string", required: false, default: "" }
+      : { type: "string", required: true }, `${name} ${key}`);
   }
   for (const tool of manifest.tools) {
     strings(tool, ["name", "description"]);

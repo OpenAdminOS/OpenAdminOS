@@ -3,7 +3,7 @@ import Foundation
 struct CliOptions {
     static let name = "oaos-macos-mcp"
     static let version = "0.1.0"
-    static let usage = "Usage: oaos-macos-mcp [serve] [--host | [--tools <csv>] [--exclude-tools <csv>] [--audit-log <path>]] [--version | --help]\nEnv: OAOS_MCP_TOOLS, OAOS_MCP_EXCLUDE_TOOLS, OAOS_MCP_AUDIT_LOG"
+    static let usage = "Usage: oaos-macos-mcp [serve] (--host | --tools <csv> [--exclude-tools <csv>] --audit-log <path> | --version | --help)\nEnv: OAOS_MCP_TOOLS, OAOS_MCP_EXCLUDE_TOOLS, OAOS_MCP_AUDIT_LOG"
 
     var requireHost = false
     var enabledTools: Set<String>?
@@ -62,9 +62,15 @@ struct CliOptions {
 
         include = include ?? nonBlank(environment["OAOS_MCP_TOOLS"])
         exclude = exclude ?? nonBlank(environment["OAOS_MCP_EXCLUDE_TOOLS"])
-        let allowed = try include.map { try toolNames($0) } ?? valid
-        options.enabledTools = try allowed.subtracting(toolNames(exclude))
-        options.auditLogPath = nonBlank(options.auditLogPath ?? environment["OAOS_MCP_AUDIT_LOG"])
+        let enabled = try toolNames(include).subtracting(toolNames(exclude))
+        guard !enabled.isEmpty else {
+            throw Refusal("invalid-option", "Standalone mode requires at least one enabled tool. Set --tools or OAOS_MCP_TOOLS and check exclusions.")
+        }
+        guard let path = nonBlank(options.auditLogPath ?? environment["OAOS_MCP_AUDIT_LOG"]) else {
+            throw Refusal("invalid-option", "Standalone mode requires a local audit log. Set --audit-log or OAOS_MCP_AUDIT_LOG to a writable file path.")
+        }
+        options.enabledTools = enabled
+        options.auditLogPath = path
         return options
     }
 }

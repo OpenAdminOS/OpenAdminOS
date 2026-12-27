@@ -2,10 +2,21 @@
 
 Run the extracted binary as a local stdio server from your MCP client. On
 Windows use `oaos-windows-mcp.exe`. On macOS 14 or later use
-`oaos-macos-mcp`. The client can set `OAOS_MCP_TOOLS`,
-`OAOS_MCP_EXCLUDE_TOOLS` and `OAOS_MCP_AUDIT_LOG` to configure the tool list
-and local JSONL audit log. Run the binary with `--help` for the equivalent
-command-line options.
+`oaos-macos-mcp`. Set `OAOS_MCP_TOOLS` to an explicit list of permitted tools
+and `OAOS_MCP_AUDIT_LOG` to a writable local JSONL file. The Claude Desktop
+bundle requires both fields. Optional `OAOS_MCP_EXCLUDE_TOOLS` removes tools
+from that list. Startup fails if no tools remain or the audit file cannot be
+opened. An audit failure during a call withholds the result and blocks further
+calls until restart. Check the target before retrying an action.
+
+For read-only window inspection, pass these arguments with your own audit path.
+
+```text
+--tools desktop_list_windows,desktop_snapshot,desktop_find --audit-log /path/to/desktop-mcp.jsonl
+```
+
+The client controls approvals and where it sends tool results. Run the binary
+with `--help` to see all options.
 
 ## Snapshots and find
 
