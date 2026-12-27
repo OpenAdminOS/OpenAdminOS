@@ -459,6 +459,25 @@ describe("Nova settings in the store", () => {
     }
   });
 
+  it("opts in to a distinct picker shortcut and leaves it off for existing profiles", async () => {
+    const fixture = await makeStore();
+    const save = (patch: import("@openadminos/agent-sdk").NovaProfilePatch) => fixture.store.handleNovaProfile({ action: "save", patch });
+    const read = () => fixture.store.handleNovaProfile({ action: "get" });
+    try {
+      assert.equal((await read()).effective.elementPickerShortcut, null);
+      await assert.rejects(save({ elementPickerShortcut: "Alt+Control+Space" }), /need different shortcuts/);
+      await assert.rejects(save({ elementPickerShortcut: "Super+Space" }), /reserved/);
+      await save({ elementPickerShortcut: "Shift+Alt+Control+Space" });
+      assert.equal((await read()).effective.elementPickerShortcut, "Control+Alt+Shift+Space");
+      await assert.rejects(save({ globalShortcut: "Control+Alt+Shift+Space" }), /need different shortcuts/);
+      assert.equal((await read()).effective.globalShortcut, undefined);
+      await save({ elementPickerShortcut: null });
+      assert.equal((await read()).effective.elementPickerShortcut, null);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it("records Nova changes as configuration events and exports the full instruction text", async () => {
     const fixture = await makeStore();
     try {

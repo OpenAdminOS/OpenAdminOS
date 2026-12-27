@@ -477,17 +477,17 @@ const SECRET_KEY_NAMES =
   "api[_-]?key|apikey|client[_-]?secret|clientSecret|secret|password|passwd|pwd|refresh[_-]?token|access[_-]?token|id[_-]?token|auth[_-]?token|token|private[_-]?key|connection[_-]?string|webhook[_-]?url|sas[_-]?token|shared[_-]?access[_-]?signature";
 
 const KEYED_SECRET_PATTERN = new RegExp(
-  `\\b(${SECRET_KEY_NAMES})\\b(\\s*["']?\\s*[:=]\\s*["']?)([^"'\\s,;\\]}]{8,})`,
+  `\\b(${SECRET_KEY_NAMES})\\b(\\s*["']?\\s*[:=]\\s*["']?)((?!\\[redacted-(?:secret|private-key)\\])[^"'\\s,;\\]}]{8,})`,
   "gi",
 );
 const AUTH_HEADER_PATTERN =
   /\b(authorization\s*[:=]\s*(?:bearer|basic)\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
 
-export function redactSupportSecrets(value: string): string {
+export function redactSupportSecrets(value: string, opaqueTokens = true): string {
   if (!value) return value;
 
   let redacted = value;
-  for (const { pattern, replacement } of SECRET_TOKEN_PATTERNS) {
+  for (const { pattern, replacement } of opaqueTokens ? SECRET_TOKEN_PATTERNS : SECRET_TOKEN_PATTERNS.slice(0, -2)) {
     redacted = redacted.replace(pattern, replacement);
   }
 

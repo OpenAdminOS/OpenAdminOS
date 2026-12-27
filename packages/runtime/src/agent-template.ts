@@ -18,6 +18,7 @@ import type {
   ReadAgentModule,
   RunContext,
   AgentTemplate,
+  TemplateSetting,
   ConnectorStep,
   TemplateStep,
   TransformStep,
@@ -30,6 +31,8 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   AVAILABLE_SERVICES,
+  DIRECTORY_PICKER_SCOPES,
+  settingSelectionError,
   assertWritePlanLimits,
   scopesNotCoveredByServices,
   servicesForScopes,
@@ -74,6 +77,10 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     if (typeof descriptor[field] !== "string" || (descriptor[field] as string).length === 0) {
       throw new ManifestValidationError(`descriptor.${field}`, "must be a non-empty string");
     }
+  }
+  if (descriptor.changes !== undefined && (typeof descriptor.changes !== "string" ||
+      !descriptor.changes.trim() || descriptor.changes.length > 300)) {
+    throw new ManifestValidationError("descriptor.changes", "must be a short summary of the update");
   }
   const mode = descriptor.mode;
   if (mode !== "read" && mode !== "write") {
@@ -136,7 +143,7 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     if (!skill || typeof skill !== "object" || Array.isArray(skill)) {
       throw new ManifestValidationError(`skills[${idx}]`, "must be an object");
     }
-    return validateSkill(skill as Record<string, unknown>, `skills[${idx}]`);
+    return validateSkill(skill as Record<string, unknown>, `skills[${idx}]`, execution?.kind === "script");
   });
 
   const writeSteps = validated.filter(
@@ -154,7 +161,7 @@ export function parseAgentTemplate(source: string): AgentTemplate {
       'read-mode agents cannot declare a write step; set descriptor.mode to "write"',
     );
   }
-  if (writeSteps.length > 1) {
+  if (writeSteps.length > 1 && execution?.kind !== "script") {
     throw new ManifestValidationError(
       "skills",
       "v0.1 supports at most one write step per agent template",
@@ -173,6 +180,7 @@ export function parseAgentTemplate(source: string): AgentTemplate {
     }
   }
 
+  validateSettingDefinitions(definition.settings);
   const template: AgentTemplate = {
     descriptor: descriptor as AgentTemplate["descriptor"],
     ...(execution ? { execution } : {}),
@@ -200,6 +208,44 @@ export function parseAgentTemplate(source: string): AgentTemplate {
   return template;
 }
 
+function validateSettingDefinitions(raw: unknown) {
+  if (raw === undefined) return;
+  if (!Array.isArray(raw)) throw new ManifestValidationError("definition.settings", "must be an array");
+  const ids = new Set(raw.map(setting => setting?.id));
+  for (const [index, setting] of (raw as TemplateSetting[]).entries()) {
+    const path = `definition.settings[${index}]`;
+    const fail = (field: string, message: string): never => {
+      throw new ManifestValidationError(`${path}.${field}`, message);
+    };
+    if (!setting || typeof setting !== "object") fail("id", "must be a setting object");
+    const { options, picker, multiple } = setting;
+    if (picker !== undefined && !Object.hasOwn(DIRECTORY_PICKER_SCOPES, picker)) fail("picker", "unknown directory picker");
+    if (options !== undefined && (
+      !Array.isArray(options) || !options.length ||
+      options.some(option => !option || typeof option.value !== "string" || !option.value.trim() ||
+        option.value !== option.value.trim() || option.value.includes(",") || typeof option.label !== "string" || !option.label.trim() ||
+        (option.description !== undefined && typeof option.description !== "string")) ||
+      new Set(options.map(option => option.value)).size !== options.length
+    )) fail("options", "must list unique values with labels");
+    if (picker && options) fail("picker", "cannot be combined with options");
+    if ((picker || options || multiple !== undefined) && setting.type !== "string") fail("type", "selection settings must be strings");
+    if (multiple !== undefined && typeof multiple !== "boolean") fail("multiple", "must be a boolean");
+    if ((picker || options) && setting.default !== undefined &&
+        (typeof setting.default !== "string" || settingSelectionError(setting, setting.default))) {
+      fail("default", "must be a valid selection");
+    }
+    for (const field of ["showWhen", "requiredWhen"] as const) {
+      const condition = setting[field];
+      if (condition === undefined) continue;
+      const includes = Array.isArray(condition?.includes) ? condition.includes : [condition?.includes];
+      if (!condition || !ids.has(condition.setting) || condition.setting === setting.id ||
+          !includes.length || includes.some(value => typeof value !== "string" || !value.trim())) {
+        fail(field, "must reference another setting and list the values that activate it");
+      }
+    }
+  }
+}
+
 function requireObject(obj: Record<string, unknown>, key: string): Record<string, unknown> {
   const value = obj[key];
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -216,7 +262,7 @@ function requireArray(obj: Record<string, unknown>, key: string): unknown[] {
   return value;
 }
 
-function validateSkill(skill: Record<string, unknown>, path: string): TemplateStep {
+function validateSkill(skill: Record<string, unknown>, path: string, isScript: boolean): TemplateStep {
   for (const field of ["id", "format", "label"] as const) {
     if (typeof skill[field] !== "string" || (skill[field] as string).length === 0) {
       throw new ManifestValidationError(`${path}.${field}`, "must be a non-empty string");
@@ -228,18 +274,39 @@ function validateSkill(skill: Record<string, unknown>, path: string): TemplateSt
   }
 
   switch (skill.format) {
-    case "graph":
+    case "graph": {
+      const { scopes, optionalScopes } = settings as Record<string, unknown>;
+      if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== "string"))) {
+        throw new ManifestValidationError(`${path}.settings.scopes`, "must be an array of strings");
+      }
+      if (optionalScopes !== undefined && (!Array.isArray(optionalScopes) ||
+          optionalScopes.length === 0 || optionalScopes.some(scope => typeof scope !== "string"))) {
+        throw new ManifestValidationError(`${path}.settings.optionalScopes`, "must be a non-empty array of strings");
+      }
+      // Preserve legacy runtime manifests that omit step scopes.
+      const usesOptionalScopesOnly = optionalScopes !== undefined && !scopes?.length;
+      if ((scopes?.length === 0 || usesOptionalScopesOnly) && !(isScript && optionalScopes !== undefined)) {
+        throw new ManifestValidationError(`${path}.settings.scopes`,
+          "must contain at least one scope unless a script agent declares optionalScopes");
+      }
       return skill as unknown as GraphStep;
+    }
     case "transform":
       return skill as unknown as TransformStep;
     case "llm":
       return skill as unknown as LlmStep;
     case "map":
-      validateMapStepSettings(settings as Record<string, unknown>, `${path}.settings`);
+      validateMapStepSettings(settings as Record<string, unknown>, `${path}.settings`, isScript);
       return skill as unknown as MapStep;
-    case "write":
-      validateWriteStepSettings(settings as Record<string, unknown>, `${path}.settings`);
+    case "write": {
+      const write = settings as Record<string, unknown>;
+      validateWriteStepSettings(write, `${path}.settings`);
+      if (isScript && (write.kind !== "graph-write" || !Array.isArray(write.scopes) ||
+          write.scopes.length === 0 || !write.scopes.every(scope => typeof scope === "string" && scope.trim()))) {
+        throw new ManifestValidationError(`${path}.settings`, "script writes must declare graph-write and its Graph scopes");
+      }
       return skill as unknown as WriteStep;
+    }
     case "connector":
       validateConnectorStepSettings(settings as Record<string, unknown>, `${path}.settings`);
       return skill as unknown as ConnectorStep;
@@ -357,6 +424,7 @@ function isKnownExecutionContainment(value: unknown): boolean {
 function validateMapStepSettings(
   settings: Record<string, unknown>,
   path: string,
+  isScript: boolean,
 ): void {
   if (typeof settings.source !== "string" || settings.source.length === 0) {
     throw new ManifestValidationError(`${path}.source`, "must be a non-empty string");
@@ -371,7 +439,7 @@ function validateMapStepSettings(
     if (!sub || typeof sub !== "object" || Array.isArray(sub)) {
       throw new ManifestValidationError(`${path}.do[${i}]`, "must be a skill object");
     }
-    validateSkill(sub as Record<string, unknown>, `${path}.do[${i}]`);
+    validateSkill(sub as Record<string, unknown>, `${path}.do[${i}]`, isScript);
   }
   if (settings.limit !== undefined) {
     if (typeof settings.limit !== "number" || settings.limit < 1 || !Number.isInteger(settings.limit)) {
@@ -1821,6 +1889,8 @@ function collectGraphOperations(manifest: AgentTemplate): GraphOperation[] {
       const operation: GraphOperation = {
         method: skill.settings.method,
         path: skill.settings.path,
+        ...(manifest.execution?.kind === "script" && skill.settings.optionalScopes?.length
+          ? { optionalScopes: [...skill.settings.optionalScopes] } : {}),
       };
       if (skill.settings.select && skill.settings.select.length > 0) {
         operation.select = [...skill.settings.select];

@@ -30,6 +30,8 @@ export const metadata: Metadata = {
   category: "technology",
   keywords: [
     "OpenAdminOS",
+    "sovereign AI",
+    "sovereign local AI",
     "IT admin agents",
     "local AI agents for IT administration",
     "Microsoft 365 admin agents",

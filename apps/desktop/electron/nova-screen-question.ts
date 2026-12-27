@@ -1,4 +1,5 @@
-import { hostedOllamaDestination, type ProviderSummary, type RunLlmApi } from "@openadminos/agent-sdk";
+import { hostedOllamaDestination, type NovaScreenContextSource, type ProviderSummary, type RunLlmApi } from "@openadminos/agent-sdk";
+import { pairedInferenceCopy } from "../src/copy/trust.js";
 import { boundScreenText } from "./nova-screen-ocr.js";
 
 export function screenPolicyRefusal(policy: "off" | "local" | "any" | undefined, enabled: boolean, local: boolean): string | undefined {
@@ -9,8 +10,8 @@ export function screenPolicyRefusal(policy: "off" | "local" | "any" | undefined,
   if (!enabled) return "Screen questions are turned off in Nova settings or by your IT department.";
 }
 
-export function screenAudit(destination: string, region: { width: number; height: number }, engine: string, textLength: number) {
-  return { destination, width: region.width, height: region.height, engine, textLength };
+export function screenAudit(destination: string, region: { width: number; height: number }, engine: string, textLength: number, contextSource?: NovaScreenContextSource) {
+  return { destination, width: region.width, height: region.height, engine, textLength, ...(contextSource ? { contextSource } : {}) };
 }
 
 export function requireScreenConsent(required: boolean, consent: unknown): void {
@@ -37,6 +38,12 @@ export async function prepareScreenQuestion(question: string, text: string, retr
 }
 
 export function screenDestination(provider: ProviderSummary, model: string | undefined) {
+  if (provider.id === "machines") {
+    const label = provider.remoteMachines?.length && !provider.machinePoolSelected
+      ? `Screen text leaves this device for ${provider.remoteMachines.join(", ")} over an encrypted link`
+      : `Screen text is included in the prompt. ${pairedInferenceCopy(provider)}`;
+    return { audit: "machines", label, providerName: undefined };
+  }
   const hosted = hostedOllamaDestination(provider, model);
   return provider.isLocal && !hosted
     ? { audit: "local", label: "Screen text stays on this device", providerName: undefined }

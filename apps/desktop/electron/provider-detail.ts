@@ -9,6 +9,7 @@ import {
   classifyLmStudioEndpoint,
   fetchLocal,
   isRefusedRedirect,
+  isRemoteOllamaTag,
   modelServerRedirect,
   redirectRefusedDetail,
   describeModelServerCheckFailure,
@@ -101,10 +102,6 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, task: (item:
   });
   await Promise.all(workers);
   return results;
-}
-
-function isRemoteOllamaTag(entry: NonNullable<OllamaTagsResponse["models"]>[number], model: string): boolean {
-  return Boolean(entry.remote_host || entry.remote_model || isOllamaCloudModel(model));
 }
 
 /**

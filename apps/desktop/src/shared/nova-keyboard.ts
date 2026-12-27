@@ -1,4 +1,6 @@
 export const DEFAULT_NOVA_KEY = "Control+Alt+Space";
+export const DEFAULT_NOVA_ELEMENT_PICKER_KEY = "Control+Alt+Shift+Space";
+export const NOVA_PICKER_KEY_CONFLICT = "The element picker and Nova need different shortcuts. Record another combination.";
 export const NOVA_KEY_TAKEN = "Nova could not register this shortcut. Another app or the system may be using it. Record a different shortcut or turn it off.";
 
 const modifiers = ["Control", "Alt", "Shift", "Super"];
