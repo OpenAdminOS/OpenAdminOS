@@ -160,5 +160,6 @@ jobs:
         run: |
           node scripts/build-macos-mcp-helper.mjs --universal --out /tmp/oaos-macos-mcp-universal
           lipo -archs /tmp/oaos-macos-mcp-universal/oaos-macos-mcp
-          lipo /tmp/oaos-macos-mcp-universal/oaos-macos-mcp -verify_arch arm64 x86_64
+          lipo /tmp/oaos-macos-mcp-universal/oaos-macos-mcp -verify_arch arm64
+          lipo /tmp/oaos-macos-mcp-universal/oaos-macos-mcp -verify_arch x86_64
           node scripts/smoke-macos-mcp-helper.mjs /tmp/oaos-macos-mcp-universal/oaos-macos-mcp

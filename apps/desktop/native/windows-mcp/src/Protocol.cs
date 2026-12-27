@@ -21,7 +21,7 @@ internal interface IDesktop : IDisposable
     void Overlay(string? windowId);
 }
 
-internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<Hello, IDesktop> start, CliOptions? options = null)
+internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<Hello, IDesktop> start, CliOptions options)
 {
     private const int RequestLimit = 64 * 1024;
     private static readonly Dictionary<string, int> LogLevels = new(StringComparer.Ordinal)
@@ -31,15 +31,15 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
     };
     private readonly object outputLock = new();
     private volatile Hello? hello;
-    private readonly CliOptions config = options ?? new CliOptions();
-    private readonly AuditLog? audit = options?.AuditLogPath is { } path ? new AuditLog(path) : null;
+    private readonly CliOptions config = options;
+    private readonly AuditLog? audit = string.IsNullOrWhiteSpace(options.AuditLogPath) ? null : new AuditLog(options.AuditLogPath);
     private bool auditFailed;
     private int minLogLevel;
     private bool initialized;
     private volatile bool ready;
     private IDesktop? desktop;
 
-    internal Protocol(TextReader input, TextWriter output, Func<Hello, IDesktop> start, CliOptions? options = null)
+    internal Protocol(TextReader input, TextWriter output, Func<Hello, IDesktop> start, CliOptions options)
         : this(() => ReadLine(input), output, start, options) { }
 
     internal void Run()
@@ -103,6 +103,11 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
             if (root.Get("oaos").AsString() == "hello" || method != "initialize" || root.Get("jsonrpc").AsString() != "2.0" || id is null)
             {
                 SendError(id, -32600, "not-initialized", "Send a JSON-RPC 2.0 initialize request first.");
+                return true;
+            }
+            if (config.EnabledTools is not { Count: > 0 } || audit is null)
+            {
+                SendError(id, -32600, "invalid-option", "Set --tools and --audit-log before starting the standalone helper.");
                 return true;
             }
             var connection = Hello.Standalone();
@@ -224,9 +229,9 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
                         ? version : "2025-06-18",
                     ["capabilities"] = new JsonObject { ["tools"] = new JsonObject(), ["logging"] = new JsonObject() },
                     ["serverInfo"] = new JsonObject { ["name"] = CliOptions.Name, ["version"] = CliOptions.Version },
-                    ["instructions"] = "List windows, take a snapshot or find an element, then act on the target. " +
-                        "Physical input, screen lock, Stop, or a closed target pauses desktop input. " +
-                        "Confirm with the user before calling desktop_focus to resume."
+                    ["instructions"] = "Use tools/list to check which tools are enabled. Physical input, screen lock, Stop, or a closed target pauses desktop input." +
+                        (config.EnabledTools?.Contains("desktop_focus") == true
+                            ? " Confirm with the user before calling desktop_focus to resume." : "")
                 };
                 break;
             case "initialize":
@@ -260,14 +265,14 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
 
     private JsonObject StandaloneCall(JsonElement args)
     {
-        if (auditFailed) throw AuditLog.Unavailable();
+        if (auditFailed || audit is null) throw AuditLog.Unavailable();
         string? name = args.Get("name").AsString();
         string tool = name is not null && ToolCatalog.Names.Contains(name) ? name : "unknown";
         var toolArgs = args.Get("arguments");
         long started = Stopwatch.GetTimestamp();
-        FileStream? file = null;
-        try { file = audit?.Open(); }
-        catch (Exception e) when (IsAuditError(e))
+        FileStream file;
+        try { file = audit.Open(); }
+        catch (Exception)
         {
             auditFailed = true;
             throw AuditLog.Unavailable();
@@ -280,7 +285,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
         try
         {
             if (!ready) throw new Refusal("not-initialized", "Initialize the helper before requesting its tools.");
-            if (tool == "unknown" || config.EnabledTools?.Contains(tool) == false)
+            if (tool == "unknown" || config.EnabledTools?.Contains(tool) != true)
                 throw new Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.");
             ToolCatalog.Validate(tool, toolArgs);
             if (tool == "desktop_batch" && config.EnabledTools is { } enabled)
@@ -305,7 +310,7 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
             code = error.Code;
             if (!validated)
             {
-                WriteAudit(file, tool, started, default, data, code, throwOnError: true);
+                WriteAudit(file, tool, started, default, data, code, dispatched: false);
                 throw;
             }
             response = ToolError(error);
@@ -317,37 +322,23 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
             response = ToolError(error);
         }
 
-        if (!WriteAudit(file, tool, started, validated ? toolArgs : default, data, code, throwOnError: false))
-        {
-            response!["isError"] = true;
-            if (response["content"] is JsonArray items)
-                items.Add((JsonNode)new JsonObject
-                {
-                    ["type"] = "text",
-                    ["text"] = "The action ran, but the audit log could not be written (audit-log-unavailable). Subsequent calls are blocked until the helper restarts."
-                });
-        }
+        WriteAudit(file, tool, started, validated ? toolArgs : default, data, code, dispatched: validated);
         return response!;
     }
 
-    private bool WriteAudit(FileStream? file, string tool, long started, JsonElement args, JsonNode? data, string? code, bool throwOnError)
+    private void WriteAudit(FileStream file, string tool, long started, JsonElement args, JsonNode? data, string? code, bool dispatched)
     {
-        if (file is null) return true;
         try
         {
             using (file) AuditLog.Write(file, tool, started, args, data, code);
-            return true;
         }
-        catch (Exception e) when (IsAuditError(e))
+        catch (Exception)
         {
             auditFailed = true;
-            if (throwOnError) throw AuditLog.Unavailable();
-            return false;
+            if (!dispatched) throw AuditLog.Unavailable();
+            throw new Refusal("audit-log-unavailable", "The tool may have run, but its result was withheld because the audit log could not be written. Check the target and log permissions, then restart the helper.");
         }
     }
-
-    private static bool IsAuditError(Exception error) =>
-        error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
     private static JsonObject ToolError(Refusal error) => new()
     {
