@@ -19,14 +19,22 @@ export const MODEL_FIT_COPY = {
   title(issue: ModelFitIssue, model: string, surface: Surface): string {
     if (issue.reason === "repeated-failure") return `${model} could not investigate this question`;
     if (issue.reason === "thinking-only") return surface === "run" ? `${model} reasoned without answering` : `${model} did not finish an answer`;
+    if (issue.reason === "no-evidence") return `${model} answered without checking tenant data`;
+    if (issue.reason === "malformed") return `${model} did not return a valid tool request`;
+    if (issue.reason === "unfinished") return `${model} described a lookup without finishing it`;
     return `${model} cannot fit this ${noun(surface)}`;
   },
   /** The reason in plain numbers, where the provider gave them. */
-  why(issue: ModelFitIssue, model: string, surface: Surface): string {
+  why(issue: ModelFitIssue, model: string, surface: Surface, answered = false): string {
     if (issue.reason === "repeated-failure") {
       return "It could not finish the investigation twice in a row, so this answer comes from cached data only.";
     }
     if (issue.reason === "thinking-only") return `${model} spent its whole answer budget on reasoning.`;
+    if (issue.reason === "no-evidence") {
+      return answered ? "Chat answered from cached data." : "Chat could not verify an answer from tenant data.";
+    }
+    if (issue.reason === "malformed") return "Chat could not run the lookup because the tool request was invalid.";
+    if (issue.reason === "unfinished") return "The model stopped before it finished checking the data.";
     const what = `This ${noun(surface)}`;
     const limitVerb = issue.limitIsModelMax ? "supports at most" : "is set to";
     if (issue.limitTokens && issue.limitIsMemory && !issue.neededTokens) {
@@ -98,7 +106,13 @@ export const MODEL_FIT_COPY = {
   acceptTitle: (tool: string) => `Run this request with ${tool}?`,
   /** `model` could not do the request; `returnModel` is the active one the next message goes to. */
   acceptBody(issue: ModelFitIssue, model: string, returnModel: string, tool: string): string {
-    const why = issue.reason === "repeated-failure" ? `${model} could not investigate it.` : issue.reason === "thinking-only" ? `${model} did not finish it.` : `${model} cannot fit it.`;
+    const why = issue.reason === "context-too-small"
+      ? `${model} cannot fit it.`
+      : issue.reason === "repeated-failure"
+        ? `${model} could not investigate it.`
+        : issue.reason === "thinking-only"
+          ? `${model} did not finish it.`
+          : `${MODEL_FIT_COPY.title(issue, model, "chat")}.`;
     return `${why} ${tool} answers this one request. Your next message goes to ${returnModel} again.`;
   },
   cost: "Cost",

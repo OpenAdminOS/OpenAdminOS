@@ -19,6 +19,7 @@ import {
   resolveOllamaEndpoint,
 } from "@openadminos/runtime";
 
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../src/shared/provider-status.js";
 import { LOCAL_AUTO_SELECT_ORDER, isProviderReady } from "../src/shared/provider-detection.js";
 import { checkAdditionalCli, checkAppleFoundation, checkClaudeCode, checkCodex, checkLemonade, checkLmStudio, checkOllama, lemonadeStartHint } from "./provider-detail.js";
 
@@ -49,7 +50,7 @@ export interface ModelScanCheck {
 }
 
 export function checkingProbe(check: Pick<ModelScanCheck, "providerId" | "name" | "where" | "target">): ModelScanProbe {
-  return { providerId: check.providerId, name: check.name, where: check.where, target: check.target, state: "checking", summary: "Checking", facts: [], ready: false, models: [] };
+  return { providerId: check.providerId, name: check.name, where: check.where, target: check.target, state: "checking", summary: PROVIDER_STATUS_LABELS["checking"], facts: [], ready: false, models: [] };
 }
 
 /** Exactly what each check runs or reads, shown on its row and in the closing line. */
@@ -57,6 +58,7 @@ export const SCAN_TARGETS: Readonly<Record<ProviderId, string>> = {
   ollama: "localhost:11434",
   "lm-studio": "localhost:1234",
   lemonade: "localhost:13305",
+  machines: "paired machines over encrypted loopback tunnels",
   "apple-foundation": "Apple Foundation helper",
   anthropic: "claude --version, claude auth status",
   openai: "codex --version, codex login status",
@@ -91,7 +93,7 @@ export async function runScanCheck(check: ModelScanCheck, timeoutMs: number, now
       return {
         ...checkingProbe(check),
         state: "could-not-check",
-        summary: "Could not check",
+        summary: PROVIDER_STATUS_LABELS["could-not-check"],
         facts: [`${check.name} did not answer within ${formatSeconds(timeoutMs)}. Retry to check again.`],
         durationMs: now() - started,
       };
@@ -101,7 +103,7 @@ export async function runScanCheck(check: ModelScanCheck, timeoutMs: number, now
     return {
       ...checkingProbe(check),
       state: "could-not-check",
-      summary: "Could not check",
+      summary: PROVIDER_STATUS_LABELS["could-not-check"],
       facts: [error instanceof Error && error.message ? error.message : `${check.name} could not be checked. Retry to check again.`],
       durationMs: now() - started,
     };
@@ -174,6 +176,11 @@ export function scanOutcome(
     }
     return { kind: "local-selected", providerId: candidate.id, ...(model ? { model } : {}) };
   }
+  const machines = providers.find(provider => provider.id === "machines");
+  if (machines && isProviderReady(machines)) {
+    const model = chatModel(machines, false);
+    return { kind: "local-available", providerId: "machines", ...(model ? { model } : {}), selectedProviderId: input.activeProviderId };
+  }
   const hosted = providers
     .filter((provider) => !isOnDeviceModel(provider, chatModel(provider, false)) && isProviderReady(provider))
     .map((provider) => provider.id)
@@ -189,6 +196,7 @@ export const SCAN_NAMES: Readonly<Record<ProviderId, string>> = {
   ollama: "Ollama",
   "lm-studio": "LM Studio",
   lemonade: "Lemonade",
+  machines: "Your machines",
   "apple-foundation": "Apple Intelligence",
   anthropic: "Claude Code",
   openai: "Codex",
@@ -209,16 +217,27 @@ export function scanProbeFromProvider(
     where: !cloud && provider.isLocal ? ("local" as const) : ("hosted" as const),
     target: extra.target ?? SCAN_TARGETS[provider.id] ?? provider.name,
     models: provider.isLocal && !cloud
-      ? provider.models.filter((model) => isOnDeviceModel(provider, model))
+      ? provider.models.filter((model) => !isRemoteBackedModel(provider, model))
       : provider.models,
   };
   const ready = isProviderReady(provider);
-  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const displayStatus = providerDisplayStatus(
+    extra.installedOnDisk === undefined ? provider : { ...provider, installed: extra.installedOnDisk },
+  );
+  const summary = PROVIDER_STATUS_LABELS[displayStatus];
 
   // A check that failed is "could not check" with its reason, for every
   // provider, before any provider-specific negative such as "Not available".
-  if (!ready && provider.checkFailed) {
-    return { ...base, state: "could-not-check", ready: false, summary: "Could not check", facts: [provider.detail ?? `${base.name} did not answer as expected. Retry to check again.`] };
+  if (displayStatus === "could-not-check" || displayStatus === "not-checked") {
+    return { ...base, state: "could-not-check", ready: false, summary, ...(provider.notContacted ? { notContacted: true } : {}), facts: [provider.detail ?? `${base.name} did not answer as expected. Retry to check again.`] };
+  }
+  if (provider.id === "machines") {
+    return {
+      ...base, ready, state: ready ? "found" : "not-found",
+      summary: ready ? summary : "No paired model ready",
+      facts: ready ? [`Connects over encrypted links to ${provider.remoteMachines?.join(", ") || "your paired machines"}.`] : provider.detail ? [provider.detail] : [],
+      ...(provider.modelLabels ? { modelLabels: provider.modelLabels } : {}),
+    };
   }
 
   if (provider.id === "ollama" || provider.id === "lm-studio" || provider.id === "lemonade") {
@@ -228,7 +247,7 @@ export function scanProbeFromProvider(
         ...base,
         state: "found",
         ready,
-        summary: `Running, ${count(provider.models.length, "model", "models")}`,
+        summary,
         facts: [
           ...(openAdmin ? ["OpenAdmin 8B is on this device."] : provider.id === "ollama" ? ["OpenAdmin 8B is not pulled yet."] : []),
           ...provider.models.slice(0, 4).map((model) => provider.id === "ollama" && isRemoteBackedModel(provider, model) ? `${model} · ${OLLAMA_CLOUD_LOCATION}` : model),
@@ -238,13 +257,13 @@ export function scanProbeFromProvider(
       };
     }
     if (provider.status === "connected" && provider.id === "lemonade") {
-      return { ...base, state: "found", ready: false, summary: "Running, no chat model", facts: ["Download a chat model in Lemonade, then scan again."] };
+      return { ...base, state: "found", ready: false, summary, facts: ["Download a chat model in Lemonade, then scan again."] };
     }
     if (provider.status === "connected") {
-      return { ...base, state: "found", ready: false, summary: "Running, no model loaded", facts: [provider.id === "ollama" ? "Pull a model, for example `ollama pull openadminos/openadmin-8b`, then scan again." : "Load a model in LM Studio, then scan again."] };
+      return { ...base, state: "found", ready: false, summary, facts: [provider.id === "ollama" ? "Pull a model, for example `ollama pull openadminos/openadmin-8b`, then scan again." : "Load a model in LM Studio, then scan again."] };
     }
     if (provider.status === "error") {
-      return { ...base, state: "found", ready: false, summary: "Running, no text model", facts: [provider.detail ?? "Install a text-generation model, then scan again."], ...(provider.id === "ollama" ? { hasOpenAdmin8B: false } : {}) };
+      return { ...base, state: "found", ready: false, summary, facts: [provider.detail ?? "Install a text-generation model, then scan again."], ...(provider.id === "ollama" ? { hasOpenAdmin8B: false } : {}) };
     }
     // Installed comes from the runtime's own check (also what Settings shows); a test can inject it.
     if (extra.installedOnDisk ?? provider.installed) {
@@ -252,7 +271,7 @@ export function scanProbeFromProvider(
         ...base,
         state: "found",
         ready: false,
-        summary: "Installed, not running",
+        summary,
         facts: [
           provider.id === "ollama"
             ? "Start it with `ollama serve`, then scan again."
@@ -262,39 +281,36 @@ export function scanProbeFromProvider(
         ],
       };
     }
-    return { ...base, state: "not-found", ready: false, summary: "Not installed", facts: [] };
+    return { ...base, state: "not-found", ready: false, summary, facts: [] };
   }
 
   if (provider.id === "apple-foundation") {
     return ready
-      ? { ...base, state: "found", ready, summary: "Ready on this Mac", facts: provider.models.slice(0, 1) }
-      : { ...base, state: "not-found", ready: false, summary: "Not available", facts: provider.detail ? [provider.detail] : [] };
+      ? { ...base, state: "found", ready, summary, facts: provider.models.slice(0, 1) }
+      : { ...base, state: "not-found", ready: false, summary, facts: provider.detail ? [provider.detail] : [] };
   }
 
   if (provider.id === "azure-openai") {
     return ready
-      ? { ...base, state: "found", ready, summary: "Deployment configured", facts: provider.models.slice(0, 1) }
-      : { ...base, state: "not-found", ready: false, summary: "Not configured", facts: [] };
+      ? { ...base, state: "found", ready, summary, facts: provider.models.slice(0, 1) }
+      : { ...base, state: "not-found", ready: false, summary, facts: [] };
   }
 
   // Hosted CLIs: the CLI's own version and sign-in status, never a model call.
   const cliState = provider.cli?.state;
-  if (cliState === "request-failed") {
-    return { ...base, state: "could-not-check", ready: false, summary: "Could not check", facts: [provider.detail ?? `${base.name} did not answer. Retry to check again.`] };
-  }
   if (provider.status === "not-installed" || cliState === "not-installed") {
-    return { ...base, state: "not-found", ready: false, summary: "Not installed", facts: [] };
+    return { ...base, state: "not-found", ready: false, summary, facts: [] };
   }
   const version = provider.cli?.version ? [`Version ${provider.cli.version}`] : [];
-  if (ready) return { ...base, state: "found", ready, summary: "Signed in", facts: version };
+  if (ready) return { ...base, state: "found", ready, summary, facts: version };
   if (cliState === "ready" && provider.status === "error") {
-    return { ...base, state: "unavailable", ready: false, summary: "Unavailable", facts: provider.detail ? [provider.detail] : [] };
+    return { ...base, state: "unavailable", ready: false, summary, facts: provider.detail ? [provider.detail] : [] };
   }
   if (cliState === "check-required" && provider.id === "copilot") {
-    return { ...base, state: "found", ready: false, summary: "Installed", facts: [...version, "OpenAdminOS checks its sign-in when you select it."] };
+    return { ...base, state: "found", ready: false, summary, facts: [...version, "OpenAdminOS checks its sign-in when you select it."] };
   }
-  if (cliState === "signed-out") return { ...base, state: "found", ready: false, summary: "Installed, not signed in", facts: [...version, ...(provider.detail ? [provider.detail] : [])] };
-  return { ...base, state: "found", ready: false, summary: "Installed, sign-in not confirmed", facts: [...version, ...(provider.detail ? [provider.detail] : [])] };
+  if (cliState === "signed-out") return { ...base, state: "found", ready: false, summary, facts: [...version, ...(provider.detail ? [provider.detail] : [])] };
+  return { ...base, state: "found", ready: false, summary, facts: [...version, ...(provider.detail ? [provider.detail] : [])] };
 }
 
 export { installedOnDisk, lemonadeStartHint } from "./provider-detail.js";
@@ -343,7 +359,7 @@ export function buildModelScanChecks(input: {
               return {
                 ...checkingProbe(meta),
                 state: "could-not-check",
-                summary: "Endpoint outside this device",
+                summary: PROVIDER_STATUS_LABELS["not-checked"],
                 notContacted: true,
                 facts: [`${meta.name} is set to ${endpoint}. The scan only checks this device. Check it in Settings, Providers.`],
               };
@@ -367,7 +383,7 @@ export function buildModelScanChecks(input: {
  */
 export async function scanProviderCheck(
   provider: ProviderSummary,
-  options: { signal?: AbortSignal; binaryPath?: string; azure?: () => Promise<ProviderSummary>; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; binaryPath?: string; azure?: () => Promise<ProviderSummary>; machines?: () => Promise<ProviderSummary>; timeoutMs?: number } = {},
 ): Promise<ProviderSummary> {
   const base = { ...(options.signal ? { signal: options.signal } : {}), ...(options.binaryPath ? { binaryPath: options.binaryPath } : {}) };
   switch (provider.id) {
@@ -378,6 +394,8 @@ export async function scanProviderCheck(
       return checkLmStudio(provider, { ...base, localOnly: true, timeoutMs: httpBudget(options.timeoutMs ?? MODEL_SCAN_TIMEOUT_MS) });
     case "lemonade":
       return checkLemonade(provider, { ...base, localOnly: true, timeoutMs: httpBudget(options.timeoutMs ?? MODEL_SCAN_TIMEOUT_MS) });
+    case "machines":
+      return options.machines ? options.machines() : provider;
     case "anthropic":
       return checkClaudeCode(provider, base);
     case "openai":

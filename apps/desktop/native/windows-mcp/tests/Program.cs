@@ -31,6 +31,28 @@ var tests = new (string Name, Action Run)[]
         Equal(120, rows[0]![1]!.GetValue<string>().Length);
         True(grid["truncated"]!.GetValue<bool>());
     }),
+    ("clipped text cannot confirm absence or match an artificial end of field", () =>
+    {
+        var node = new Element(1, null, "document", "", null, new States(true, false, null, null, null), default, false, null, null);
+        using var args = JsonDocument.Parse("""{"windowId":"window","text":"needle","condition":"absent"}""");
+        var query = new SnapshotQuery(args.RootElement, find: true, wait: true);
+        foreach (var clipped in new[] { node.WithText("", new string('a', 512) + "needle"), node.WithText(new string('a', 256) + "needle", null) })
+        {
+            var (rows, incomplete) = query.Select([clipped]);
+            Equal(0, rows.Length);
+            True(incomplete);
+            int retries = 0;
+            ExpectRefusal("wait-timeout", () => SnapshotQuery.WaitFor(true,
+                () => { if (retries > 0) throw new Refusal("wait-timeout", "test deadline"); },
+                () => new JsonObject { ["elements"] = new JsonArray(), ["truncated"] = incomplete }, () => retries++));
+            Equal(1, retries);
+            using var regex = JsonDocument.Parse("""{"text":"a$","match":"regex"}""");
+            Equal(0, new SnapshotQuery(regex.RootElement, true).Select([clipped]).Rows.Length);
+        }
+        True(!query.Select([node.WithText(new string('a', 256), new string('a', 512))]).TextClipped);
+        using var role = JsonDocument.Parse("""{"role":"button","text":"needle"}""");
+        True(!new SnapshotQuery(role.RootElement, true).Select([node.WithText("", new string('a', 513))]).TextClipped);
+    }),
     ("wait tolerates stale reads and checks its deadline before retrying incomplete absence", () =>
     {
         var partial = JsonNode.Parse("""{"elements":[],"truncated":true}""")!.AsObject();
@@ -90,6 +112,24 @@ var tests = new (string Name, Action Run)[]
             catch (Refusal error) { Equal("invalid-arguments", error.Code); }
         }
     }),
+    ("standalone full, find and diff replies keep review metadata off both MCP encodings", () =>
+    {
+        var row = JsonNode.Parse("""{"id":1,"name":"report","itemPath":"private-fixture","explorerNavigation":true}""")!;
+        var diff = new SnapshotBaseline("window", "base", new JsonArray(new JsonObject { ["id"] = 1 }))
+            .Diff("base", new JsonArray(row))!;
+        foreach (var tool in new[] { "desktop_snapshot", "desktop_find" })
+        {
+            var data = new JsonObject { ["elements"] = new JsonArray(row.DeepClone()) };
+            if (tool == "desktop_snapshot") data["diff"] = diff;
+            var result = Protocol.ToolResult(tool, data, standalone: true);
+            var structured = result["structuredContent"]!;
+            var text = result["content"]![0]!["text"]!.GetValue<string>();
+            True(JsonNode.DeepEquals(structured, JsonNode.Parse(text)));
+            True(text.Contains("report") && !text.Contains("private-fixture") && !text.Contains("itemPath") && !text.Contains("explorerNavigation"));
+            var host = Protocol.ToolResult(tool, data, standalone: false);
+            Equal("private-fixture", host["structuredContent"]!["elements"]![0]!["itemPath"]!.GetValue<string>());
+        }
+    }),
     ("snapshot diff rebases unchanged IDs and patches changed rows", () =>
     {
         var old = JsonNode.Parse("""[{"id":3,"name":"root"},{"id":4,"parentId":3,"name":"old"},{"id":5,"parentId":3,"name":"removed"}]""")!.AsArray();
@@ -110,7 +150,7 @@ var tests = new (string Name, Action Run)[]
         var query = new SnapshotQuery(args.RootElement, true);
         var states = new States(true, false, null, null, null);
         var button = new Element(41, null, "button", "Save changes", null, states, default, false, null, null);
-        Equal(41, query.Select([button, button with { Id = 42, Name = "Save" }]).Single().Id);
+        Equal(41, query.Select([button, button with { Id = 42, Name = "Save" }]).Rows.Single().Id);
         using var incompatible = JsonDocument.Parse("""{"windowId":"window","mode":"auto","maxDepth":2}""");
         try
         {
@@ -143,6 +183,15 @@ var tests = new (string Name, Action Run)[]
         True(Automation.IsTimeout(new COMException("Win32", unchecked((int)0x800705B4))));
         True(!Automation.IsTimeout(new COMException("stale", unchecked((int)0x80040201))));
     }),
+    ("generic activation refuses localized caption controls, close IDs and fallback labels", () =>
+    {
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("button", "Close", "Schließen"));
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("custom", "CloseButton", ""));
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("title-bar", "", "Document"));
+        ExpectRefusal("not-allowed", () => Automation.RequireGenericActivation("menu-item", "", "&Close Window"));
+        Automation.RequireGenericActivation("edit", "", "Close");
+        Automation.RequireGenericActivation("button", "OpenButton", "Open");
+    }),
     ("window bounds accept negative display coordinates and reject incomplete geometry", () =>
     {
         using var valid = JsonDocument.Parse("""{"windowId":"window","action":"set-bounds","x":-1280,"y":0,"width":1000,"height":700}""");
@@ -160,8 +209,30 @@ var tests = new (string Name, Action Run)[]
     {
         Equal("hello-required", Error(StandaloneMessages(new CliOptions(RequireHost: true), new FakeDesktop(),
             initialize, hello, initialize).Single()));
-        Equal("not-initialized", Error(Messages(list).Single()));
-        Equal("0.1.0", Messages(initialize).Single()["result"]?["serverInfo"]?["version"]?.GetValue<string>());
+        Equal("not-initialized", Error(StandaloneMessages(new CliOptions(), new FakeDesktop(), list).Single()));
+        Equal("0.1.0", StandaloneMessages(new CliOptions(), new FakeDesktop(), initialize).Single()["result"]?["serverInfo"]?["version"]?.GetValue<string>());
+    }),
+    ("standalone refuses host hello and keeps filters and audit after initialization", () =>
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var options = CliOptions.Parse(["--tools", "desktop_list_windows", "--audit-log", path], _ => null);
+            var desktop = new FakeDesktop();
+            Equal("not-initialized", Error(StandaloneMessages(options, desktop, hello, initialize, initialized,
+                Call("desktop_list_apps", nonce)).Single()));
+            Equal(0, desktop.Calls);
+            var replies = StandaloneMessages(options, desktop, initialize, initialized, hello,
+                Call("desktop_list_apps", nonce), Call("desktop_list_windows", nonce));
+            Equal("invalid-request", Error(replies[1]));
+            Equal("unknown-tool", Error(replies[2]));
+            Equal(1, desktop.Calls);
+            var entries = File.ReadAllLines(path).Select(line => JsonNode.Parse(line)!).ToArray();
+            Equal(2, entries.Length);
+            Equal("unknown-tool", entries[0]["code"]!.GetValue<string>());
+            Equal(true, entries[1]["ok"]!.GetValue<bool>());
+        }
+        finally { File.Delete(path); }
     }),
     ("CLI options parse flags, validate names and prefer CLI values", () =>
     {
@@ -458,7 +529,7 @@ var tests = new (string Name, Action Run)[]
         var desktop = new FakeDesktop();
         using var output = new StringWriter();
         new Protocol(new StringReader(string.Join('\n', hello, initialize, initialized, list, "") + "\n"),
-            output, _ => desktop).Run();
+            output, _ => desktop, new CliOptions(RequireHost: true)).Run();
         True(desktop.Disposed);
         True(output.ToString().Contains("desktop_list_windows", StringComparison.Ordinal));
     }),
@@ -468,7 +539,7 @@ var tests = new (string Name, Action Run)[]
         using var output = new StringWriter();
         string stop = """{"jsonrpc":"2.0","method":"notifications/oaos/stop"}""";
         new Protocol(new StringReader(string.Join('\n', hello, initialize, initialized, Call("desktop_list_windows", nonce), stop, list, "")),
-            output, _ => desktop).Run();
+            output, _ => desktop, new CliOptions(RequireHost: true)).Run();
         True(desktop.Disposed);
         Equal(1, desktop.Calls);
         Equal(2, output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
@@ -482,7 +553,7 @@ var tests = new (string Name, Action Run)[]
             ",\"_meta\":{\"oaosNonce\":\"" + supplied + "\"}}}";
         new Protocol(new StringReader(string.Join('\n', hello, initialize, initialized,
             Review("bad", "true"), Review(nonce, "1"), Review(nonce, "true"), Review(nonce, "false"), "")),
-            output, _ => desktop).Run();
+            output, _ => desktop, new CliOptions(RequireHost: true)).Run();
         var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!).ToArray();
         Equal("bad-nonce", Error(replies[1]));
         Equal("invalid-arguments", Error(replies[2]));
@@ -495,7 +566,7 @@ var tests = new (string Name, Action Run)[]
             True(block.Image(image));
         foreach (string browser in new[] { "CHROME.EXE", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "VIVALDI.exe", "iexplore.exe" })
         {
-            True(!block.Image(browser));
+            True(block.Image(browser));
             True(new BlockList([browser]).Image(browser));
         }
         foreach (string windowClass in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "#32770" })
@@ -711,7 +782,7 @@ static string Call(string tool, string nonce) =>
 static JsonNode[] Messages(params string[] lines)
 {
     using var output = new StringWriter();
-    new Protocol(new StringReader(string.Join('\n', lines) + "\n"), output, _ => new FakeDesktop()).Run();
+    new Protocol(new StringReader(string.Join('\n', lines) + "\n"), output, _ => new FakeDesktop(), new CliOptions(RequireHost: true)).Run();
     return ParseMessages(output);
 }
 

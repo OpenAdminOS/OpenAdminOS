@@ -1,12 +1,16 @@
+import type { LocalModelRuntime } from "./model-catalog.js";
+import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
 export * from "./device-control.js";
 import type { RedactionDisclosure, RedactionSettingChange, RedactionSettings } from "./redaction.js";
 import type { NotGrantedService, ServiceId } from "./services.js";
+import type { MachinesBridge } from "./machines.js";
 import type { ManagedPolicyStatus } from "./managed-policy.js";
 
 export * from "./services.js";
 export * from "./organizations.js";
 export * from "./managed-policy.js";
+export * from "./machines.js";
 export * from "./redaction.js";
 export * from "./splashtop.js";
 export * from "./sophos.js";
@@ -16,6 +20,7 @@ export type ProviderId =
   | "apple-foundation"
   | "lm-studio"
   | "lemonade"
+  | "machines"
   | "anthropic"
   | "openai"
   | "azure-openai"
@@ -63,6 +68,10 @@ export interface ProviderSummary {
    * model on this device.
    */
   remoteModels?: string[];
+  /** Paired machines that process prompts or derived activations under the local trust boundary. */
+  remoteMachines?: string[];
+  remoteMachinesByModel?: Record<string, string[]>;
+  machinePoolSelected?: boolean;
   /**
    * The provider reported no models and its one model comes from the managed
    * policy (the CLI picks its model, so the policy model is passed to it).
@@ -91,6 +100,7 @@ export function providerModelLabel(provider: Pick<ProviderSummary, "modelLabels"
 export type ModelScanProbeState = "checking" | "found" | "not-found" | "could-not-check" | "unavailable";
 
 export interface ModelScanProbe {
+  modelLabels?: Record<string, string>;
   providerId: ProviderId;
   /** What the admin knows it as: Ollama, LM Studio, Claude Code, Codex. */
   name: string;
@@ -1379,6 +1389,12 @@ export interface TenantCleanupSummary {
   error?: string;
 }
 
+export type FirstRunCheckpoint =
+  | { step: "model" | "microsoft" }
+  | { step: "agent"; organizationId: string; agentId?: string }
+  | { step: "review"; organizationId: string; agentId: string }
+  | { step: "result"; organizationId: string; agentId: string; runId: string };
+
 export interface AppState {
   redaction?: RedactionSettings;
   appVersion: string;
@@ -1448,6 +1464,7 @@ export interface AppState {
    * and the admin leaves Settings, or on a later launch.
    */
   firstRunMicrosoftStepPending?: boolean;
+  firstRunCheckpoint?: FirstRunCheckpoint;
   /** Pilot mode's sample data was removed at this launch; shown once in a one-line notice. */
   sampleDataRemoved?: boolean;
   /** The MCP catalog with local install state. */
@@ -1460,6 +1477,7 @@ export interface AppState {
   /** Nova's settings with defaults and the IT policy applied. */
   novaProfile?: EffectiveNovaProfile;
   novaRegisteredShortcut?: string | null;
+  novaElementPickerRegisteredShortcut?: string | null;
   /** Nova follow-ups waiting to run, on this device. */
   novaFollowUpsPending?: number;
   /** Why Nova's notes and follow-ups are unavailable on this device, when openadminos.db cannot be opened. */
@@ -1613,11 +1631,12 @@ export interface IntuneChatMessage {
 }
 
 /**
- * Why the local model is a poor fit for a request: the prompt does not fit
- * its context window, the investigation failed on it repeatedly, or it spent
- * its whole answer budget on reasoning.
+ * The local model can be a poor fit if the prompt exceeds its context window,
+ * the investigation fails repeatedly, or it spends its whole answer budget on reasoning.
+ * It may also answer without checking tenant data, return an invalid tool request,
+ * or describe a lookup without finishing it.
  */
-export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only";
+export type ModelFitReason = "context-too-small" | "repeated-failure" | "thinking-only" | "no-evidence" | "malformed" | "unfinished";
 
 export interface ModelFitIssue {
   reason: ModelFitReason;
@@ -2460,6 +2479,7 @@ export interface NovaActivity {
 export interface NovaConversationTurn {
   role: "user" | "assistant";
   text: string;
+  source?: "screen";
 }
 
 /**
@@ -2492,10 +2512,18 @@ export type NovaScreenRequest =
   | { action: "settings" }
   | { action: "send"; id: string; question: string; text: string; consent: boolean };
 
+export type NovaScreenContextSource = "selection" | "accessibility" | "ocr";
+
+export interface NovaScreenElementContext {
+  contextSource: NovaScreenContextSource;
+  appName: string;
+  appIcon?: string;
+}
+
 export type NovaScreenResponse =
   | { status: "cancelled" | "permission" }
   | { status: "answered"; text: string }
-  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean };
+  | { status: "preview"; id: string; thumbnail: string; text: string; destination: string; consentProvider?: string; emptyOcr?: boolean; element?: NovaScreenElementContext };
 export interface NovaLocalVoicePreferences {
   interaction: "hands-free" | "hold-to-talk";
   silenceMs: number;
@@ -2593,6 +2621,7 @@ export interface NovaInstructionRevision {
 /** Nova's settings on this device, kept in main-process state. Absent fields use the defaults. */
 export interface NovaProfile {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   /** Standing instructions, reference data for Nova that cannot override its fixed rules. */
@@ -2614,6 +2643,7 @@ export interface NovaProfile {
 /** The profile with defaults and the IT policy applied, as Nova and Settings use it. */
 export interface EffectiveNovaProfile {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   /** Undefined when the IT policy allows no voice mode. */
   voiceMode?: NovaVoiceMode;
   allowedVoiceModes: NovaVoiceMode[];
@@ -2653,6 +2683,7 @@ export interface NovaProfileView {
 
 export interface NovaProfilePatch {
   globalShortcut?: string | null;
+  elementPickerShortcut?: string | null;
   voiceMode?: NovaVoiceMode;
   greetingName?: string;
   instructions?: string;
@@ -3592,6 +3623,52 @@ export interface SandboxSettings {
   diagnostics: SandboxDiagnostics;
 }
 
+/**
+ * Whether optional team features are on, from the main process. With no
+ * valid licence, or in a build from the public repository, it is always
+ * `{ active: false }`. While active, the status strip shows `label`.
+ */
+export type EnterpriseStatus =
+  | {
+      readonly active: false;
+      /**
+       * Why team features are off when that needs the admin's attention:
+       * a licence that was refused or could not be read, or a module that
+       * is missing, incompatible or failed. Absent when no licence is
+       * installed, which is the normal free app.
+       */
+      readonly problem?: EnterpriseProblem;
+    }
+  | {
+      readonly active: true;
+      readonly label: string;
+      readonly detail?: string;
+      readonly settingsSections: readonly EnterpriseSettingsSectionView[];
+    };
+
+export type EnterpriseProblemReason =
+  | "licence-expired"
+  | "licence-not-yet-valid"
+  | "licence-signature"
+  | "licence-malformed"
+  | "licence-unreadable"
+  | "module-missing"
+  | "module-version"
+  | "module-load"
+  | "module-activate";
+
+export interface EnterpriseProblem {
+  readonly reason: EnterpriseProblemReason;
+  /** One or two plain sentences: what is wrong and the step that fixes it. */
+  readonly message: string;
+}
+
+export interface EnterpriseSettingsSectionView {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+}
+
 export type SupportIssueSource =
   | "sidebar"
   | "run-failure"
@@ -3638,7 +3715,7 @@ export interface SupportIssueSubmissionResult {
   issueNumber: number;
 }
 
-export interface OpenAdminOSApi {
+export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   /**
    * The host operating system, normalized to a small union for
    * renderer-side conditional UI (install instructions, keyboard
@@ -3652,6 +3729,15 @@ export interface OpenAdminOSApi {
   getAppState(): Promise<AppState>;
   getSchedulerLaunchSettings(): Promise<SchedulerLaunchSettings>;
   getSandboxSettings(): Promise<SandboxSettings>;
+  /** Optional so test bridges and older preloads need not implement it. */
+  getEnterpriseStatus?(): Promise<EnterpriseStatus>;
+  /** Fires when team features turn on or off or change their status entry. */
+  onEnterpriseStatusChanged?(listener: () => void): () => void;
+  /**
+   * Calls a team features IPC handler, `openadminos-enterprise:<name>`.
+   * Rejects when no module registered that name.
+   */
+  invokeEnterprise?(name: string, input?: unknown): Promise<unknown>;
   getReleaseDiagnostics(): Promise<ReleaseDiagnostics>;
   /**
    * Export a reviewed, sanitized diagnostics JSON file for manual
@@ -3716,6 +3802,7 @@ export interface OpenAdminOSApi {
   completeFirstRunScan?(options?: { microsoftStepPending?: boolean }): Promise<AppState>;
   /** Records that the deferred Connect Microsoft 365 step was shown and left. */
   completeFirstRunMicrosoftStep?(): Promise<AppState>;
+  saveFirstRunCheckpoint?(checkpoint: FirstRunCheckpoint | null): Promise<AppState>;
   /** Records that the notice about removed sample data was shown. */
   dismissSampleDataRemovedNotice?(): Promise<AppState>;
   /**
@@ -3754,6 +3841,10 @@ export interface OpenAdminOSApi {
    * when it opens; the host refuses the send or run if it changed since.
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
+  getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
+  onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   /** Reads metadata for a local model without loading it or sending a prompt. */
   getModelFitContextWindow?(providerId: ProviderId, model: string): Promise<number | undefined>;
   streamIntuneChatMessage(
@@ -3788,7 +3879,7 @@ export interface OpenAdminOSApi {
   nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
   novaWindow(
-    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
+    action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,
   ): Promise<string | undefined>;
   novaProfile(request: NovaProfileRequest): Promise<NovaProfileView>;
@@ -4051,7 +4142,7 @@ export interface OpenAdminOSApi {
    * state.
    */
   onAppStateChanged?(
-    listener: (info: { reason: string; runId?: string }) => void,
+    listener: (info: { reason: string; runId?: string; novaElementPreview?: Extract<NovaScreenResponse, { status: "preview" }> }) => void,
   ): () => void;
   /**
    * Resolves the pending confirmation identified by `requestId` with
@@ -5254,6 +5345,14 @@ export const providerCatalog: readonly ProviderSummary[] = [
     models: [],
   },
   {
+    id: "machines",
+    name: "Your machines",
+    description: "Use models on machines you paired. Prompts leave this device only for those machines, over an encrypted link.",
+    isLocal: true,
+    status: "not-installed",
+    models: [],
+  },
+  {
     id: "anthropic",
     name: "Claude Code",
     description:
@@ -5325,7 +5424,7 @@ export function hostedOllamaDestination(
 }
 
 export function isOnDeviceModel(provider: Pick<ProviderSummary, "id" | "isLocal" | "remoteModels">, model: string | undefined): boolean {
-  return provider.isLocal && !isRemoteBackedModel(provider, model);
+  return provider.id !== "machines" && provider.isLocal && !isRemoteBackedModel(provider, model);
 }
 
 /** The trust identity of a selected model. The original summary describes the server. */
@@ -5335,7 +5434,25 @@ export function providerForModel(provider: ProviderSummary | undefined, model?: 
   if (provider?.id === "ollama" && isRemoteBackedModel(provider, model)) {
     return { ...provider, name: OLLAMA_CLOUD_NAME, isLocal: false };
   }
+  if (provider?.id === "machines" && model && provider.remoteMachinesByModel) {
+    return { ...provider, remoteMachines: provider.remoteMachinesByModel[model] ?? [], machinePoolSelected: model.startsWith("pool/") };
+  }
   return provider;
+}
+
+export function machineTrustLabel(provider: Pick<ProviderSummary, "remoteMachines" | "machinePoolSelected">): string {
+  const machines = provider.remoteMachines ?? [];
+  if (!machines.length) return "Local · Your paired machines";
+  if (provider.machinePoolSelected) return `Local · Pooled across ${machines.length + 1} of your machines · Encrypted link`;
+  return `Local · Runs on ${machines.join(", ")} · Encrypted link`;
+}
+
+export function machineTrustDetail(provider: Pick<ProviderSummary, "remoteMachines" | "machinePoolSelected">): string {
+  const machines = provider.remoteMachines ?? [];
+  if (!machines.length) return "Choose an available model on a paired machine.";
+  return provider.machinePoolSelected
+    ? `This device and ${machines.join(", ")} process the prompt. Derived activations travel to those paired machines over an encrypted link.`
+    : `Prompts leave this device for ${machines.join(", ")} over an encrypted link.`;
 }
 
 export function activeModelProvider(
@@ -5366,7 +5483,9 @@ export function resolveProviderDefaultModel(
   if (!provider) return { source: "unavailable" };
   const reportedModels = provider.models ?? [];
   const userPinned = activeModelByProviderId?.[provider.id];
-  if (userPinned && reportedModels.includes(userPinned)) {
+  // A paired-machine model also identifies the destination. Losing it
+  // must not redirect a prompt to a different machine.
+  if (userPinned && (provider.id === "machines" || reportedModels.includes(userPinned))) {
     return { model: userPinned, source: "user-default" };
   }
   const providerDefault = provider.defaultModel ?? reportedModels[0];
@@ -5386,7 +5505,7 @@ export function resolveRunModel(input: {
   const explicitModel = input.explicitModel?.trim();
   if (
     explicitModel &&
-    (reportedModels.length === 0 || reportedModels.includes(explicitModel))
+    (input.provider?.id === "machines" || reportedModels.length === 0 || reportedModels.includes(explicitModel))
   ) {
     return { model: explicitModel, source: "explicit" };
   }
@@ -5434,6 +5553,14 @@ export function deriveTrustState(
     return base;
   }
 
+  if (provider.id === "machines") {
+    return {
+      label: machineTrustLabel(provider),
+      detail: machineTrustDetail(provider),
+      isLocal: true,
+      ...(activeTenant ? { tenantDisplayName: activeTenant.displayName } : {}),
+    };
+  }
   if (provider.isLocal) {
     const detail = activeTenant
       ? `Tenant data stays on this device. Prompts use ${provider.name}${modelDetail} locally.`
@@ -5864,3 +5991,8 @@ export interface ConnectorSummary {
   lastTestedAt?: string;
   lastTestMessage?: string;
 }
+
+export * from "./hardware-profile.js";
+export * from "./model-catalog.js";
+export * from "./model-bandwidth.js";
+export * from "./local-model-management.js";

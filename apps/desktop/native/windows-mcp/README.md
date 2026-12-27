@@ -24,7 +24,7 @@ On Linux, add `-p:EnableWindowsTargeting=true` to both commands. For an interact
 
 ## Live check
 
-Use an unlocked Windows test machine. Close all Notepad windows and turn off session restore for the test. Open a non-elevated Command Prompt in Windows Console Host and leave it open. The script checks that its window cannot be read. Leave Notepad closed so the helper can launch a new blank document.
+Use an unlocked Windows test machine. Close all Notepad windows and turn off session restore for the test. Open a non-elevated Command Prompt or Windows Terminal window and leave it open. The script checks that its window cannot be read. Leave Notepad closed so the helper can launch a new blank document.
 
 Build the helper locally using the prerequisites above. From an interactive terminal at the repository root, run:
 
@@ -33,7 +33,7 @@ npm run build:windows-mcp-helper -w @openadminos/desktop
 node scripts/live-check-desktop-helper.mjs apps/desktop/electron/native/windows-mcp/oaos-windows-mcp.exe
 ```
 
-Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 60 seconds to respond to each prompt and 60 seconds for the expected event.
+Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 120 seconds to respond to each prompt and 120 seconds for the expected event. It closes the launching helper before the first armed manual check so fresh helper sessions can see cold-started Notepad.
 
 | Prompt | Expected result |
 | --- | --- |
@@ -52,7 +52,7 @@ The script writes `live-check-windows-<timestamp>.json` and a matching Markdown 
 
 `desktop_list_displays` reports bounds, work areas, orientation and DPI scaling in desktop pixels. `desktop_window` requests minimize, maximize, restore, set-bounds or close for a previously listed window. Set-bounds requires `x`, `y`, `width` and `height`. List windows again to confirm the result. Close lets the app handle unsaved changes. Standalone clients must set `OAOS_MCP_ALLOW_WINDOW_CLOSE=1` to enable it. OpenAdminOS prompts before window operations and requires typing `CLOSE WINDOW` for close. A Windows session disconnect pauses control. Reconnect before using `desktop_focus` to resume standalone control.
 
-Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
+Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. A private hello cannot switch modes or change the launch filters and audit settings. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
 
 In Claude Code, run the following command with the actual binary path.
 
@@ -85,7 +85,7 @@ For Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.js
 
 Tool filter names are case-insensitive. Command-line values take precedence over their environment defaults. Audit logs omit typed text, window titles, accessibility elements, and image bytes. If the helper cannot write the configured audit log, it reports an error and blocks further tool calls.
 
-The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client processes so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows use the same safeguards, including secure-field refusal; note that downloads opened inside browser UI are not gated by File Explorer's executable block. Open installers and executables manually.
+The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client processes so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows are blocked in standalone mode. Open installers and executables manually.
 
 ## OpenAdminOS host protocol
 
@@ -133,7 +133,7 @@ Capture uses `PrintWindow` with `PW_RENDERFULLCONTENT`, then scales the window-o
 
 ## Refusals
 
-The block list covers shells, scripting hosts, administration consoles, security and consent windows, IDEs, password managers, and OpenAdminOS and its descendants, with an exception to the ancestry rule only for apps this helper started with `desktop_launch` and their descendants. Browsers are available by default. IT can still block a browser by adding its process image name. Blocked and elevated windows appear as “Not available”. A failed process or token query makes the target unavailable. The helper will never ask for elevation.
+The block list covers shells, scripting hosts, administration consoles, security and consent windows, IDEs, password managers, and OpenAdminOS and its descendants, with an exception to the ancestry rule only for apps this helper started with `desktop_launch` and their descendants. Browsers are blocked. IT can add other process image names. Blocked and elevated windows appear as “Not available”. A failed process or token query makes the target unavailable. The helper will never ask for elevation.
 
 For input, bring the window forward, take a fresh snapshot, and use the element ID from that snapshot. The helper checks window identity, foreground, and element bounds before acting. It refuses password fields, covered targets for pointer fallbacks, and keys with physically held modifiers. Input is restricted to Enter, Tab, Shift+Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown, Space, Delete, and Backspace. Type accepts plain text. File Explorer opens resolved folders, allowlisted documents, and allowlisted images with host approval. For ZIPs, the helper lists entries without extracting them. The host requires typed confirmation for executables and installers. The helper checks names and types against the active Shell view even when extensions are hidden. It refuses scripts, shortcuts and unresolved items. Enter and Space require one focused item that passes the same check. Delete and Backspace require manual input. Explorer typing also requires manual input because the Search and Address controls expose the same edit ID and class. The helper has no shell, file, registry, process-control, or clipboard tools.
 

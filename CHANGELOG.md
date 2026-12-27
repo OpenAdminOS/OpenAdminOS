@@ -5,6 +5,55 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ## [Unreleased]
 
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
+- The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
+
+- Added Agent Network to the roadmap for questions, read-only task requests and feedback between admins’ agents.
+
+- Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
+
+- Added a dev screenshot of the trust strip for the Your machines pool.
+- Added Machines under Settings → Local models for pairing, checking link health and capacity, and starting or stopping a Preview GGUF pool.
+- Name paired inference destinations in Chat, Nova and device control approvals.
+
+- Disclose paired inference destinations, keep the llama-server key out of command-line arguments, and respect Automatic network requests for pooled inference downloads.
+
+- Added Your machines as a local provider for routed models and Preview GGUF pools over encrypted links to paired machines.
+- Release idle and completed pairing connections so sharing stays available.
+
+- Preserve saved IPv6 zone IDs for paired machines, warn about invalid pairing records, and prune expired revocations and their certificate pins.
+- Added the desktop foundation for pairing machines for local inference over pinned TLS, with loopback model tunnels, link health and a policy to block sharing.
+- Added the design and decisions for using paired machines for local inference: route to a model on another machine, or split one model across machines with llama.cpp RPC (`docs/design/multi-machine-inference.md`).
+- Chat now offers another model for the same question when the local model answers without checking tenant data, returns an invalid tool request, or does not finish a lookup.
+- Applied the macOS browser policy to verified preview builds, blocking desktop control and requiring the existing opt-in for read-only picks.
+- Use agent instead of workflow on the Agent Team screens.
+
+- Keep confirmation phrase instructions visible for every write plan and surface the required access action on blocked write-agent rows.
+
+- Make Prepare changes the primary manual write-agent action, label plan rejection explicitly, and show the destructive warning only when it applies.
+
+- Continue from a resumed model setup to Microsoft 365 when no organization is active.
+
+- Scope first-run checkpoints to their organization, recover unavailable report selections, and clear saved progress when leaving a completed result.
+
+- Guide the first agent run with registry recommendations, permission review, a resumable checkpoint, and a result with next actions.
+
+- Keep manual run reviews open through organization and provider fixes, and restore keyboard focus after prechecks and fixes.
+
+- Review manual agent runs before starting, continue from Marketplace installs, and keep the pending review while fixing access, providers, or settings.
+
+- Use neutral provider badges in Settings for unchecked endpoints and runtimes with no chat model.
+
+- Keep runtime start and model downloads in the first-run model step and align provider readiness indicators.
+
+- Guide local model setup in onboarding and share provider status labels across the desktop app.
+- Show agents first in Marketplace, with service readiness on listings and access, changes, and model destination in the install review.
+- Named agent actions for screen readers, made setup progress and typed confirmation instructions accessible, and added recovery actions for empty libraries, missing agents, and app version requirements.
+- Simplified Microsoft 365 setup with a service summary, clearer consent guidance, and recovery for connecting the wrong organization.
+- Fixed Microsoft 365 setup recovery and focus, permission loading and count labels, and app selection when reopening setup.
+- Show sign-in instructions and accessible copy controls for signed-out hosted CLI providers in the first-run scan and Chat model choice, with recovery steps that match each provider.
+- Documented the guided first-run decisions for Microsoft sign-in, write-agent actions, and the first report.
+- Fixed Codex connection status and completions for custom providers such as CLIProxyAPI.
+- Give the Windows RAM speed check more time at startup and show installation instructions when Ollama is missing.
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
@@ -12,12 +61,26 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ### Added
 
 - Added desktop MCP text and table reads and on-device window OCR on Windows and macOS.
-- Added bounded desktop waits, native selection and verified text replacement on Windows and macOS.
-- Added incremental desktop MCP snapshots and scoped accessibility searches with exact and regex matching on Windows and macOS.
-- Added display inventory and reviewed window operations to Windows and macOS MCP, plus Windows accessibility timeouts and disconnect handling.
-- Added standalone MCP support, tool filters, optional audit logging, and browser support for the Windows and macOS desktop helpers.
+- Added desktop waits, native selection and verified text replacement on Windows and macOS. Text waits cannot confirm absence from clipped fields.
+- Added incremental desktop MCP snapshots and scoped searches while keeping resolved item paths and private navigation flags out of standalone results.
+- Added display inventory and reviewed window operations to Windows and macOS MCP, with native close controls reserved for the dedicated window action.
+- Added standalone stdio support to both desktop helpers with tool filters, optional local audit logging and the existing browser blocks.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
-- Matched dry-run package versions to the native helpers, smoke tested final binaries on every target, and recorded signing and notarization status in the artifact summary.
+- Check the standalone helper version, platform tool catalog and Windows executable architecture before packaging dry-run artifacts.
+- Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
+
+- Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
+
+- Design for data policy and the personal agent: data classes masked or blocked per provider tier with the counts shown under answers, and an agent the admin names, grants access to, teaches skills in SKILL.md format and approves learning for (`docs/mockups/34-data-policy.html`, `docs/mockups/35-personal-agent.html`, plan in `tasks/data-policy-and-personal-agent.md`). Not built yet.
+
+- Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
+
+- Added an opt-in macOS element picker shortcut in Nova, with an anchored preview, source labels and public follow-up questions that can use the screen conversation without an organization.
+
+- Added local LM Studio model recommendations, download tracking, context-aware loading, and speed measurements in Settings.
+
+- Added on-device Ollama model recommendations, download progress, and local speed measurements in Settings.
+
 - Limited automatic desktop live-check cleanup to test editors started by the same helper instance.
 - Added PNG capture input for supported Azure OpenAI, Lemonade, and GitHub Copilot CLI models.
 - Added per-client gateway device control settings and a review drawer for portal and desktop requests, including window capture consent. Live use remains gated on platform verification.
@@ -58,7 +121,15 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Kept the macOS live-check launcher available for TextEdit cleanup and reported skipped Windows cleanup when the launcher has already closed.
+- Fixed Windows desktop live checks for Windows Terminal and cold-started Notepad, and clarified when to perform each manual action.
+- Fixed macOS screen text previews when OCR text boxes cross a crop edge.
+- Let Nova answer follow-ups based on an earlier screen answer without requiring a connected organization, and keep the latest answer readable when a speech warning is present.
+- Show the source app’s macOS icon in Nova’s element preview.
 - Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
+- Fixed macOS 27 desktop control failures caused by system overlays, small window bounds changes, and focused save sheets.
+- The macOS desktop live check accepts both “Don't Save” and “Delete” when discarding a TextEdit test document.
+- macOS desktop control uses the app's Accessibility window list, when it can read it, to filter out menu-bar backing windows and sheets from the window list.
 - Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.
@@ -76,6 +147,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Security
 
+- Updated Vite, Next.js and supporting dependencies to address critical advisories in the desktop, website and video build tools.
 - Hardened desktop and portal control with stricter action confirmations, file opening, capture checks, and portal connection handling.
 
 ## [0.8.1] - 2026-12-04

@@ -63,24 +63,28 @@ struct SnapshotQuery {
         }
     }
 
-    func select(_ nodes: [SnapshotNode]) throws -> [JSON] {
+    func select(_ nodes: [SnapshotNode]) throws -> (rows: [JSON], textClipped: Bool) {
+        var clipped = false
         var selected: [JSON] = []
         for node in nodes {
             try checkTime()
             if let role, role.caseInsensitiveCompare(node.role) != .orderedSame { continue }
             if let text {
-                if try !matches(node.name, text) {
+                // Even a filtered-out row can hide the only match after the field cap.
+                clipped = clipped || node.nameClipped || node.valueClipped
+                if try !matches(node.name, text, shortened: node.nameClipped) {
                     if let value = node.value {
-                        if try !matches(value, text) { continue }
+                        if try !matches(value, text, shortened: node.valueClipped) { continue }
                     } else { continue }
                 }
             }
             selected.append(node.wire)
         }
         try checkTime()
-        return selected
+        return (selected, clipped)
 
-        func matches(_ value: String, _ query: String) throws -> Bool {
+        func matches(_ value: String, _ query: String, shortened: Bool) throws -> Bool {
+            if shortened && (match == "exact" || match == "regex") { return false }
             guard let expression else {
                 if match == "exact" { return value.caseInsensitiveCompare(query) == .orderedSame }
                 return query.isEmpty || value.range(of: query, options: .caseInsensitive) != nil

@@ -57,6 +57,13 @@ enum AX {
         return window
     }
 
+    static func isWindowOrAttachedSheet(_ focused: AXUIElement, of root: AXUIElement, pid: pid_t) -> Bool {
+        if CFEqual(focused, root) { return true }
+        guard owned(focused, by: pid), string(focused, kAXRoleAttribute) == kAXSheetRole,
+              let parent = element(focused, kAXParentAttribute) else { return false }
+        return CFEqual(parent, root)
+    }
+
     static func sameGeometry(_ a: CGRect, _ b: CGRect) -> Bool {
         [(a.minX, b.minX), (a.minY, b.minY), (a.width, b.width), (a.height, b.height)]
             .allSatisfy { abs($0 - $1) <= 2 }
@@ -67,13 +74,26 @@ enum AX {
             string(node, kAXRoleAttribute) == kAXSecureTextFieldSubrole
     }
 
+    static func requireGenericActivation(isCloseButton: Bool, subrole: String?, role: String, name: String) throws {
+        if isCloseButton || subrole == kAXCloseButtonSubrole ||
+            (["button", "menu-item", "custom"].contains(role) &&
+             ["close", "close window", "close button", "×"].contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())) {
+            throw Refusal("not-allowed", "Use desktop_window to close the window with separate approval.")
+        }
+    }
+
     // Follow live containment and refuse cross-app, detached and secure descendants.
-    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t) throws {
+    static func requireWithin(_ node: AXUIElement, root: AXUIElement, pid: pid_t, activating: Bool = false) throws {
+        let close = activating ? element(root, kAXCloseButtonAttribute) : nil
         var current = node
         for _ in 0...64 {
             guard owned(current, by: pid) else { break }
             if secure(current) { throw Refusal.secure }
             if CFEqual(current, root) { return }
+            if activating {
+                try requireGenericActivation(isCloseButton: close.map { CFEqual($0, current) } ?? false,
+                                             subrole: string(current, kAXSubroleAttribute), role: role(current), name: name(current))
+            }
             if let parent = element(current, kAXParentAttribute), CFEqual(parent, current) == false {
                 current = parent
             } else {
@@ -117,10 +137,12 @@ enum AX {
         }
     }
 
-    static func name(_ node: AXUIElement) -> String {
-        if let title = string(node, kAXTitleAttribute), title.isEmpty == false { return cap(title) }
-        return cap(string(node, kAXDescriptionAttribute))
+    static func rawName(_ node: AXUIElement) -> String {
+        if let title = string(node, kAXTitleAttribute), title.isEmpty == false { return title }
+        return string(node, kAXDescriptionAttribute) ?? ""
     }
+
+    static func name(_ node: AXUIElement) -> String { cap(rawName(node)) }
 
     static func finderItem(_ node: AXUIElement) -> FinderItem? {
         let rawURL = attribute(node, kAXURLAttribute)
@@ -157,6 +179,24 @@ struct SnapshotNode {
     let bounds: CGRect?
     let secure: Bool
     let item: FinderItem?
+    let nameClipped: Bool
+    let valueClipped: Bool
+
+    init(node: AXUIElement, id: Int, parent: Int?, role: String, name: String, value: String?,
+         states: JSON, bounds: CGRect?, secure: Bool, item: FinderItem?) {
+        self.node = node
+        self.id = id
+        self.parent = parent
+        self.role = role
+        self.name = secure ? "" : cap(name)
+        self.value = secure ? nil : value.map { cap($0) }
+        nameClipped = !secure && name.utf16.prefix(257).count > 256
+        valueClipped = !secure && (value?.utf16.prefix(257).count ?? 0) > 256
+        self.states = states
+        self.bounds = bounds
+        self.secure = secure
+        self.item = item
+    }
 
     var wire: JSON {
         var result: JSON = [
@@ -165,6 +205,8 @@ struct SnapshotNode {
         ]
         result["parentId"] = parent
         result["value"] = value
+        if nameClipped { result["nameClipped"] = true }
+        if valueClipped { result["valueClipped"] = true }
         result["itemPath"] = item?.url.absoluteString
         result["fileName"] = item.map { cap($0.fileName) }
         result["extension"] = item?.fileExtension
@@ -228,8 +270,8 @@ struct Snapshot: @unchecked Sendable {
         let id = nextID()
         let item = target.isFinder && secure == false && !CFEqual(node, root) ? AX.finderItem(node) : nil
         let wireRole = item == nil || role == "data-item" ? role : "list-item"
-        nodes.append(SnapshotNode(node: node, id: id, parent: parent, role: wireRole, name: secure ? "" : AX.name(node),
-                                  value: value.map { cap($0) }, states: states, bounds: AX.bounds(node), secure: secure, item: item))
+        nodes.append(SnapshotNode(node: node, id: id, parent: parent, role: wireRole, name: secure ? "" : AX.rawName(node),
+                                  value: value, states: states, bounds: AX.bounds(node), secure: secure, item: item))
         guard secure == false else { return }
 
         var count: CFIndex = 0

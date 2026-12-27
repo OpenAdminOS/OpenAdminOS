@@ -72,20 +72,25 @@ internal sealed class SnapshotQuery
         }
     }
 
-    internal Element[] Select(Element[] nodes)
+    internal (Element[] Rows, bool TextClipped) Select(Element[] nodes)
     {
         var selected = new List<Element>();
+        bool clipped = false;
         foreach (var node in nodes)
         {
             CheckTime();
             if (role is not null && !node.Role.Equals(role, StringComparison.OrdinalIgnoreCase)) continue;
-            if (text is null || Matches(node.Name) || (node.Value is { } value && Matches(value))) selected.Add(node);
+            // Track clipping before filtering, including when the only match is beyond the cap.
+            if (text is not null && (node.NameClipped == true || node.ValueClipped == true)) clipped = true;
+            if (text is null || Matches(node.Name, node.NameClipped) ||
+                (node.Value is { } value && Matches(value, node.ValueClipped))) selected.Add(node);
         }
         CheckTime();
-        return selected.ToArray();
+        return (selected.ToArray(), clipped);
 
-        bool Matches(string value)
+        bool Matches(string value, bool? shortened)
         {
+            if (shortened == true && match is "exact" or "regex") return false;
             try
             {
                 return regex is not null ? regex.IsMatch(value)

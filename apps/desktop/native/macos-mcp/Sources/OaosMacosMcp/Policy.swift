@@ -4,6 +4,18 @@ struct AppPolicy {
     static let finder = "com.apple.finder"
     static let hostBundle = "com.openadminos.desktop"
 
+    private static let browsers: Set<String> = [
+        "com.apple.safari", "com.apple.safaritechnologypreview",
+        "com.google.chrome", "com.google.chrome.beta", "com.google.chrome.dev", "com.google.chrome.canary",
+        "com.google.chrome.for.testing",
+        "com.microsoft.edgemac", "com.microsoft.edgemac.beta", "com.microsoft.edgemac.dev", "com.microsoft.edgemac.canary",
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+        "company.thebrowser.browser",
+        "com.brave.browser", "com.brave.browser.beta", "com.brave.browser.dev", "com.brave.browser.nightly",
+        "com.operasoftware.opera", "com.operasoftware.operanext", "com.operasoftware.operadeveloper", "com.operasoftware.operagx",
+        "com.vivaldi.vivaldi", "com.vivaldi.vivaldi.snapshot", "org.chromium.chromium"
+    ]
+
     private static let builtIn: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.apple.scripteditor2", "com.apple.automator",
         "com.apple.systempreferences", "com.apple.settings", "com.apple.keychainaccess",
@@ -22,13 +34,18 @@ struct AppPolicy {
 
     private let blocked: Set<String>
 
-    init(_ additions: [String]) {
+    private let allowBrowserPicks: Bool
+
+    init(_ additions: [String], allowBrowserPicks: Bool = false) {
+        self.allowBrowserPicks = allowBrowserPicks
         blocked = Self.builtIn.union(additions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
     }
 
-    func blocks(_ bundleID: String, _ name: String) -> Bool {
+    func blocks(_ bundleID: String, _ name: String, readOnly: Bool = false) -> Bool {
         let id = bundleID.lowercased()
-        return blocked.contains(id) || blocked.contains(name.lowercased()) || id.hasPrefix(Self.hostBundle + ".")
+        let appName = name.lowercased()
+        return blocked.contains(id) || blocked.contains(appName) || id.hasPrefix(Self.hostBundle + ".") ||
+            (!(readOnly && allowBrowserPicks) && (Self.browsers.contains(id) || Self.browsers.contains(appName)))
     }
 }
 

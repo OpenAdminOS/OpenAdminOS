@@ -10,7 +10,6 @@ import { hasLicenseShortfall } from "../components/marketplace/AgentHubList";
 import { NewAgentModal } from "../components/NewAgentModal";
 import { SchedulesPausedNotice } from "../components/SchedulesPausedNotice";
 import { useToast } from "../components/Toast";
-import { ServiceAccessDialog } from "../components/ServiceAccess";
 import { AgentNeedChips } from "../components/AgentNeedChips";
 import { AGENT_COPY, SCHEDULE_ORGANIZATION_COPY, SERVICE_COPY } from "../copy";
 import { reportDestinations, resultDestinations, targetlessDestinations } from "../shared/delivery-destinations";
@@ -18,6 +17,7 @@ import { isReasoningWithoutAnswerRun } from "../shared/ollama-failure";
 import {
   IconChevronDown,
   IconClock,
+  IconMarketplace,
   IconPlay,
   IconSearch,
   IconSettings,
@@ -26,6 +26,7 @@ import {
 import {
   Badge,
   Button,
+  EmptyState,
   IconButton,
   Menu,
   Tabs,
@@ -104,7 +105,6 @@ export default function AgentsHome() {
   const organizations = resolveOrganizations(state);
   const activeOrganization = activeOrganizationOf(state);
   const schedulesPaused = !activeOrganization;
-  const [access, setAccess] = useState<{ serviceId: ServiceId; partIds?: string[] } | null>(null);
 
   // Run due now and Run all scheduled run only the schedules of the active
   // organization; the others wait for their organization.
@@ -354,42 +354,9 @@ export default function AgentsHome() {
     });
   };
 
-  const runAgent = async (agent: AgentSummary, needs: AgentNeeds) => {
-    if (needs.action.kind === "connect-service") {
-      setAccess({ serviceId: needs.action.serviceId });
-      return;
-    }
-    if (needs.action.kind === "add-part") {
-      setAccess({ serviceId: needs.action.serviceId, partIds: [needs.action.partId] });
-      return;
-    }
-    // Without an organization the preflight names the services the agent
-    // needs, and runs an agent that calls no service API.
-    if (!activeTenant) {
-      navigate(`/agents/${encodeURIComponent(agent.slug)}/confirm`);
-      return;
-    }
-    if (
-      !requireTenantAndProvider(
-        createPendingIntent({
-          kind: "agent-run",
-          slug: agent.slug,
-          returnTo: `/agents/${encodeURIComponent(agent.slug)}`,
-        }),
-      )
-    ) {
-      return;
-    }
-    if (agent.mode === "write") {
-      navigate(`/agents/${encodeURIComponent(agent.slug)}/confirm`);
-      return;
-    }
-    try {
-      const run = await startRun(agent.slug);
-      navigate(`/runs/${run.id}`);
-    } catch (caught) {
-      toast.error(caught instanceof Error ? caught.message : String(caught));
-    }
+  const reviewRun = (slug: string, dryRun = false) => {
+    navigate({ pathname: `/agents/${encodeURIComponent(slug)}/confirm`, search: location.search },
+      dryRun ? { state: { runChoice: { dryRun } } } : undefined);
   };
 
   function installedAgentMenu(row: LibraryRow): MenuEntry[] {
@@ -611,6 +578,7 @@ export default function AgentsHome() {
           {rows.map((row) => {
             const scheduled = row.installed.schedule?.enabled === true;
             const needs = rowNeeds(row);
+            const canPrepareChanges = row.display.mode === "write" && needs.action.kind === "run";
             const scheduleOrganization = organizations.find(
               (organization) => organization.id === row.installed.schedule?.organizationId,
             );
@@ -663,15 +631,23 @@ export default function AgentsHome() {
                       Edit
                     </Button>
                   ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
-                      title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
-                      onClick={() => void runAgent(row.installed, needs)}
-                    >
-                      {needs.action.label}
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant={canPrepareChanges ? "primary" : "secondary"}
+                        aria-label={needs.action.kind === "run" ? `${canPrepareChanges ? "Prepare changes" : "Run"} ${formatAgentDisplayName(row.display)}` : undefined}
+                        disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
+                        title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}
+                        onClick={() => reviewRun(row.slug)}
+                      >
+                        {canPrepareChanges ? "Prepare changes" : needs.action.label}
+                      </Button>
+                      {canPrepareChanges ? (
+                        <Button size="sm" variant="secondary"
+                          disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
+                          onClick={() => reviewRun(row.slug, true)}>Dry run</Button>
+                      ) : null}
+                    </>
                   )}
                   <Menu
                     ariaLabel={`${row.display.name} actions`}
@@ -682,30 +658,34 @@ export default function AgentsHome() {
               </div>
             );
           })}
-          {rows.length === 0 ? (
-            <div role="status" className="px-6 py-12 text-center">
-              <div className="font-medium text-[var(--color-text)]">No installed agents match</div>
-              <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-                {state.installedAgents.length === 0 ? (
-                  <>
-                    Install an agent from the Marketplace to add it to this library.{" "}
-                    <Link className="font-medium text-[var(--color-text)] underline underline-offset-2" to="/marketplace?kind=agents">Open the Marketplace</Link>
-                  </>
-                ) : "Clear filters or search for another agent."}
-              </p>
-            </div>
+          {sourceRows.length === 0 ? (
+            <EmptyState
+              icon={<IconMarketplace size={20} />}
+              title="No agents installed yet."
+              description="Browse the Marketplace to install your first agent."
+              action={<Button variant="primary" onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>}
+            />
+          ) : rows.length === 0 ? (
+            <EmptyState
+              icon={<IconSearch size={20} />}
+              title="No installed agents match"
+              description="Clear filters or search for another agent."
+              action={
+                <Button onClick={() => {
+                  setQuery("");
+                  setSearchParams((current) => {
+                    const next = new URLSearchParams(current);
+                    for (const key of ["mode", "category", "service", "filter", "updates"]) next.delete(key);
+                    return next;
+                  });
+                }}>
+                  Clear filters
+                </Button>
+              }
+            />
           ) : null}
         </div>
       </section>
-      {activeTenant ? (
-        <ServiceAccessDialog
-          tenant={activeTenant}
-          serviceId={access?.serviceId ?? null}
-          {...(access?.partIds ? { initialPartIds: access.partIds } : {})}
-          open={access !== null}
-          onClose={() => setAccess(null)}
-        />
-      ) : null}
       <NewAgentModal open={addFlow === "agent"} onClose={closeAddFlow} />
       {editingInvalid ? (
         <NewAgentModal
