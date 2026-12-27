@@ -42,6 +42,9 @@ export function withTenantDataOutputFilter(base: RunLlmApi): RunLlmApi {
     get available() { return base.available; },
     get defaultModel() { return base.defaultModel; },
     get streamsIncrementally() { return base.streamsIncrementally; },
+    ...(base.contextWindow ? { contextWindow: (model?: string) => base.contextWindow!(model) } : {}),
+    ...(base.acceptsImages ? { acceptsImages: (model?: string) => base.acceptsImages!(model) } : {}),
+    get systemSuffix() { return base.systemSuffix; },
     async complete(options) {
       const result = await base.complete(options);
       return { ...result, text: stripTenantDataFences(result.text) };
@@ -50,7 +53,8 @@ export function withTenantDataOutputFilter(base: RunLlmApi): RunLlmApi {
       let previous = "";
       for await (const chunk of base.stream(options)) {
         const accumulated = stripTenantDataFences(chunk.accumulated, !chunk.done);
-        const delta = accumulated.slice(previous.length);
+        // A provider may replace its text (Copilot Fusion swapping a draft for the revision): then the delta is all of it.
+        const delta = accumulated.startsWith(previous) ? accumulated.slice(previous.length) : accumulated;
         previous = accumulated;
         yield { ...chunk, accumulated, delta };
       }

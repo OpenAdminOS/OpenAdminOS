@@ -1,3 +1,4 @@
+import { novaHint } from "../shared/nova-keyboard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
@@ -22,8 +23,6 @@ import { useAppState } from "../state";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, userFacingErrorReason } from "../copy";
 import { formatAgentDisplayName } from "../shared/agent-display";
 import { registerOverlay } from "../shared/overlay-stack";
-import { createPendingIntent } from "../setup/pending-intent";
-import { useSetupFlow } from "../setup/SetupFlowContext";
 import { openNovaPanel, openNovaShortcut } from "../shared/nova-panel";
 import { Kbd } from "./ui";
 import type { IntuneChatConversation, WorkspaceSummary } from "../shared/openAdminOS";
@@ -52,8 +51,7 @@ export function CommandPalette({
   onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const { state, startRun } = useAppState();
-  const { requireTenantAndProvider } = useSetupFlow();
+  const { state } = useAppState();
   const { theme: activeTheme } = useAppearance();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -101,38 +99,11 @@ export function CommandPalette({
       })),
       ...state.installedAgents.map((agent) => ({
         id: `run-agent-${agent.id}`,
-        label: `Run ${formatAgentDisplayName(agent)}`,
+        label: agent.mode === "write" ? `Prepare changes with ${formatAgentDisplayName(agent)}` : `Run ${formatAgentDisplayName(agent)}`,
         hint: agent.mode === "write" ? "Review required before changes" : "Run in the active organization with the current provider",
         group: "Actions" as const,
         icon: <IconPlay size={13} className="text-[var(--color-accent)]" />,
-        action: async () => {
-          // With no organization the agent's preflight names what it needs.
-          if (!state.activeTenantId) {
-            navigate(`/agents/${encodeURIComponent(agent.slug)}/confirm`);
-            onClose();
-            return;
-          }
-          if (
-            !requireTenantAndProvider(
-              createPendingIntent({
-                kind: "agent-run",
-                slug: agent.slug,
-                returnTo: `/agents/${encodeURIComponent(agent.slug)}`,
-              }),
-            )
-          ) {
-            onClose();
-            return;
-          }
-          if (agent.mode === "write") {
-            navigate(`/agents/${encodeURIComponent(agent.slug)}/confirm`);
-            onClose();
-            return;
-          }
-          const run = await startRun(agent.slug);
-          navigate(`/runs/${run.id}`);
-          onClose();
-        },
+        action: go(`/agents/${encodeURIComponent(agent.slug)}/confirm`),
       })),
       {
         id: "act-new-chat",
@@ -288,7 +259,7 @@ export function CommandPalette({
       {
         id: "act-voice",
         label: "Open Voice",
-        hint: "Nova voice assistant · Alt+V",
+        hint: `Nova voice assistant · Shortcut ${novaHint(state.novaRegisteredShortcut)}`,
         group: "Actions",
         icon: <IconSparkle size={13} className="text-[var(--color-accent)]" />,
         action: () => {
@@ -336,7 +307,7 @@ export function CommandPalette({
           ] as PaletteItem[])
         : []),
     ];
-  }, [activeTheme, conversationSearchResult, navigate, onClose, query, recentConversations, requireTenantAndProvider, startRun, state.installedAgents, state.novaProfile?.shortcuts, state.tenants.length, workspaces]);
+  }, [activeTheme, conversationSearchResult, navigate, onClose, query, recentConversations, state.installedAgents, state.novaProfile?.shortcuts, state.novaRegisteredShortcut, state.tenants.length, workspaces]);
 
   const filtered = useMemo(() => {
     if (!query.trim()) return items;

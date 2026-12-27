@@ -1,4 +1,5 @@
 import { act, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +36,13 @@ afterEach(() => {
 });
 
 describe("chat steps", () => {
+  it("links held portal writes to their run review", () => {
+    render(<MemoryRouter><StepTimeline steps={[{ ...steps[0]!, awaitingRunIds: ["held-run-1", "held-run-2"] }]} /></MemoryRouter>);
+    expect(screen.getAllByRole("link", { name: "Review in Runs" }).map((link) => link.getAttribute("href"))).toEqual([
+      "/runs/held-run-1", "/runs/held-run-2",
+    ]);
+  });
+
   it("shows each step with its origin tag, the exact text an MCP call sent, and a blocked call as sending nothing", () => {
     render(<StepTimeline steps={steps} />);
     const rows = within(screen.getByRole("list", { name: "Steps" })).getAllByRole("listitem");

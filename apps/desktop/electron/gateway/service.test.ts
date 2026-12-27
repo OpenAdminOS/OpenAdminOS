@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { describe, it } from "node:test";
+import { z } from "zod";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { GatewayDeviceRequests, type GatewayDeviceTool } from "./device-control.js";
+
+import { fenceTenantData, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
+import { resolveRedactionSettings } from "../hosted-redaction.js";
+import { GATEWAY_REDACTION_RESIDUE, GATEWAY_UNKNOWN_PSEUDONYM } from "./redaction.js";
 
 import type { RunRecord, WritePlan } from "@openadminos/agent-sdk";
 
@@ -30,6 +37,10 @@ function makeGateway(options: {
   /** Called when a request has authenticated, before its body is read. */
   onAuthenticated?: () => void;
   executeReadTool?: GatewayServiceHost["executeReadTool"];
+  deviceControl?: GatewayServiceHost["deviceControl"];
+  getRun?: GatewayServiceHost["getRun"];
+  redactionSettings?: () => ReturnType<typeof resolveRedactionSettings>;
+  redactionValues?: RedactionValue[];
   /** Tenants connected and open in the state file; tenant-1 by default. */
   connectedTenants?: string[];
 } = {}) {
@@ -38,6 +49,7 @@ function makeGateway(options: {
   let legacyToken = options.legacyToken;
   const queued: Array<Parameters<GatewayServiceHost["queueExternalProposal"]>[0]> = [];
   const audit: GatewayAuditEvent[] = [];
+  const maps = new Map<string, RedactionEntry[]>();
   const host: GatewayServiceHost = {
     readConfig: async () => {
       const snapshot = structuredClone(config);
@@ -64,6 +76,12 @@ function makeGateway(options: {
       options.onAuthenticated?.();
       return "Contoso";
     },
+    withRedaction: async (_tenantId, clientId, work) => work({
+      settings: options.redactionSettings?.() ?? resolveRedactionSettings(undefined, [], undefined),
+      values: () => options.redactionValues ?? [],
+      load: () => maps.get(clientId) ?? [],
+      save: entries => { maps.set(clientId, entries); },
+    }),
     executeReadTool: options.executeReadTool ?? (async () => ({})),
     queueExternalProposal:
       options.queue ??
@@ -74,8 +92,9 @@ function makeGateway(options: {
           alreadyWaiting: false,
         };
       }),
-    getRun: async () => undefined,
+    getRun: options.getRun ?? (async () => undefined),
     recordAudit: (event) => audit.push(event),
+    deviceControl: options.deviceControl,
     log: () => undefined,
   };
   const service = new GatewayService(host);
@@ -91,7 +110,7 @@ const disconnected = ({ boundTenantId: _removed, ...config }: GatewayConfig): Ga
   ({ ...config, enabled: false, clients: [] });
 
 /** Sends one MCP request with `token` to a listener on `port`. */
-async function gatewayRequest(port: number | undefined, token: string) {
+async function gatewayRequest(port: number | undefined, token: string, method = "tools/list", params: object = {}) {
   const response = await fetch(`http://127.0.0.1:${port}/`, {
     method: "POST",
     headers: {
@@ -99,7 +118,7 @@ async function gatewayRequest(port: number | undefined, token: string) {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
   return { status: response.status, body: await response.json() as unknown };
 }
@@ -153,7 +172,7 @@ describe("gateway client pairing", () => {
       config: {
         enabled: true,
         boundTenantId: "tenant-1",
-        clients: [{ id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z" }],
+        clients: [{ deviceControl: false, id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z" }],
       },
     });
     await service.startIfEnabled();
@@ -163,7 +182,7 @@ describe("gateway client pairing", () => {
       assert.deepEqual(await service.authenticate(legacy, "tenant-1"), { kind: "legacy-token" });
       const status = await service.getStatus();
       assert.deepEqual(status.clients, [
-        { id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z", needsPairing: true },
+        { id: "client_old", name: "Claude Code", createdAt: "2026-08-28T10:00:00.000Z", needsPairing: true, deviceControl: false },
       ]);
 
       // Pairing again under the same name replaces the old record.
@@ -212,7 +231,7 @@ describe("gateway client pairing", () => {
     const refused = await service.propose("tenant-1", client, proposalInput);
     assert.equal(refused.outcome, "refused");
     assert.equal(audit.length, 1);
-    assert.equal(audit[0]?.type, "gateway.proposal.refused");
+    assert.ok(audit[0]?.type === "gateway.proposal.refused");
     assert.deepEqual(
       { clientId: audit[0]?.details.clientId, reason: audit[0]?.details.reason },
       { clientId: "client_1", reason: "pending-limit" },
@@ -368,6 +387,29 @@ describe("gateway client pairing", () => {
     }
   });
 
+  it("forwards cache paging, filters and projection through MCP", async () => {
+    const calls: unknown[] = [];
+    const { service } = makeGateway({ executeReadTool: async (tenantId, name, args) => {
+      calls.push({ tenantId, name, args });
+      return { totalCount: 216 };
+    } });
+    await service.enable({ boundTenantId: "tenant-1", port: 0 });
+    try {
+      const { token } = await service.pairClient({ name: "Cache client" });
+      const port = (await service.getStatus()).listeningPort;
+      const args = { resource: "mobileApps", offset: 50, where: { appPlatform: "Windows", availableInCompanyPortal: true }, select: ["id"] };
+      const response = await fetch(`http://127.0.0.1:${port}/`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "query_cache", arguments: args } }),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(calls, [{ tenantId: "tenant-1", name: "query_cache", args }]);
+    } finally {
+      await service.stop();
+    }
+  });
+
   it("runs a tool call from a client that is still paired", async () => {
     const { service, queued } = makeGateway();
     await service.enable({ boundTenantId: "tenant-1", port: 0 });
@@ -494,5 +536,337 @@ describe("gateway proposal plan builder", () => {
       ],
     });
     assert.equal(plan.confirmationPhrase, "APPLY 1 CHANGE");
+  });
+});
+
+describe("gateway device control", () => {
+  const client = { id: "client_sample", name: "Sample Client", deviceControl: true };
+  const otherClient = { id: "client_other", name: "Other Client", deviceControl: true };
+  const schema = z.strictObject({ windowId: z.string().min(1) });
+  const image = { content: [{ type: "image", data: "c2FtcGxl", mimeType: "image/png" }] } satisfies CallToolResult;
+  const tool = (call: GatewayDeviceTool["call"]): GatewayDeviceTool => ({
+    name: "desktop_capture", description: "Capture a sample window.", schema, call,
+  });
+  const content = (result: CallToolResult) => {
+    const item = result.content[0];
+    assert.equal(item?.type, "text");
+    return JSON.parse(item.text) as { status: string; requestId: string };
+  };
+
+  it("uses the same strict schema, requires opt-in and eligibility, and limits HTTP calls per client", async t => {
+    let eligible = false;
+    const invoked: unknown[] = [];
+    const audited: unknown[] = [];
+    const { service } = makeGateway({
+      deviceControl: {
+        tools: async () => eligible ? [tool(async input => { invoked.push(input); return image; })] : [],
+        stop: async () => {},
+        audit: (_tenant, identity, details) => { audited.push({ identity, details }); },
+      },
+    });
+    t.after(() => service.stop());
+    const status = await service.enable({ boundTenantId: "tenant-1", port: 0 });
+    const paired = await service.pairClient({ name: client.name });
+    const other = await service.pairClient({ name: otherClient.name });
+    assert.equal(paired.client.deviceControl, false);
+    const list = async () => {
+      const result = await gatewayRequest(status.listeningPort, paired.token);
+      assert.equal(result.status, 200);
+      return (result.body as { result: { tools: { name: string; description: string }[] } }).result.tools;
+    };
+    eligible = true;
+    assert.equal((await list()).some(entry => entry.name === "desktop_capture"), false);
+    await service.setClientDeviceControl(paired.client.id, true);
+    await service.setClientDeviceControl(other.client.id, true);
+    eligible = false;
+    assert.equal((await list()).some(entry => entry.name === "desktop_capture"), false);
+    eligible = true;
+    const advertised = await list();
+    assert.match(advertised.find(entry => entry.name === "desktop_capture")?.description ?? "", /Every session needs the admin's Allow in OpenAdminOS/);
+    assert.ok(advertised.some(entry => entry.name === "device_control_status"));
+    const call = (token: string, arguments_: object) => gatewayRequest(status.listeningPort, token, "tools/call", {
+      name: "desktop_capture", arguments: arguments_,
+    });
+    const invalid = await call(paired.token, { windowId: "", clientId: other.client.id });
+    assert.deepEqual(invoked, []);
+    assert.ok((invalid.body as { result?: { isError: boolean }; error?: unknown }).result?.isError ||
+      (invalid.body as { error?: unknown }).error);
+    const captured = await call(paired.token, { windowId: "sample" });
+    assert.deepEqual((captured.body as { result: CallToolResult }).result.content, image.content);
+    assert.deepEqual(invoked, [{ windowId: "sample" }]);
+    for (let count = 2; count < 60; count++) {
+      assert.equal((await call(paired.token, { windowId: "" })).status, 200);
+    }
+    const limited = await call(paired.token, { windowId: "sample" });
+    assert.equal(limited.status, 429);
+    assert.match(JSON.stringify(limited.body), /Wait a minute/);
+    assert.equal((await call(other.token, { windowId: "sample" })).status, 200);
+    assert.ok(JSON.stringify(audited).includes(paired.client.id));
+    assert.ok(JSON.stringify(audited).includes("opt-in"));
+    assert.ok(!JSON.stringify(audited).includes(image.content[0].data));
+  });
+
+  it("waits for the decision, isolates the request ID, and expires cancelled or abandoned work", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: new Date(0) });
+    const refusals: string[] = [];
+    const requests = new GatewayDeviceRequests((_client, _tool, reason) => refusals.push(reason));
+    t.after(() => requests.cancel());
+    let finish!: (value: CallToolResult) => void;
+    let signal!: AbortSignal;
+    const deferred = tool((_input, requestSignal) => {
+      signal = requestSignal;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const first = requests.start(client, deferred, {});
+    await Promise.resolve();
+    finish(image);
+    assert.deepEqual(await first, image);
+
+    const waiting = requests.start(client, deferred, {});
+    await Promise.resolve();
+    t.mock.timers.tick(50_000);
+    const pending = content(await waiting);
+    assert.equal(pending.status, "waiting");
+    assert.equal(content(await requests.status(otherClient, pending.requestId)).status, "expired");
+    const poll = requests.status(client, pending.requestId);
+    t.mock.timers.tick(50_000);
+    assert.deepEqual(content(await poll), pending);
+    const final = requests.status(client, pending.requestId);
+    finish(image);
+    assert.deepEqual(await final, image);
+
+    const abandoned = requests.start(client, deferred, {});
+    await Promise.resolve();
+    t.mock.timers.tick(50_000);
+    const abandonedId = content(await abandoned).requestId;
+    const expiration = requests.status(client, abandonedId);
+    t.mock.timers.tick(50_000);
+    assert.equal(content(await expiration).status, "waiting");
+    t.mock.timers.tick(20_000);
+    assert.equal(content(await requests.status(client, abandonedId)).status, "expired");
+    assert.equal(signal.aborted, true);
+    assert.ok(refusals.includes("request-expired"));
+
+    const stopped = requests.start(client, deferred, {});
+    await Promise.resolve();
+    requests.cancel(client.id);
+    assert.equal(content(await stopped).status, "cancelled");
+    assert.equal(signal.aborted, true);
+  });
+
+  for (const change of ["revoke", "disable", "switch tenant", "opt out"] as const) {
+    it(`stops the device session on ${change}`, async t => {
+      const stops: Array<string | undefined> = [];
+      const { service } = makeGateway({
+        connectedTenants: ["tenant-1", "tenant-2"],
+        deviceControl: { tools: async () => [], stop: async id => { stops.push(id); }, audit() {} },
+      });
+      t.after(() => service.stop());
+      await service.enable({ boundTenantId: "tenant-1", port: 0 });
+      const { client: paired } = await service.pairClient({ name: client.name });
+      await service.setClientDeviceControl(paired.id, true);
+      stops.length = 0;
+      if (change === "revoke") await service.revokeClient(paired.id);
+      if (change === "disable") await service.disable();
+      if (change === "switch tenant") await service.enable({ boundTenantId: "tenant-2" });
+      if (change === "opt out") await service.setClientDeviceControl(paired.id, false);
+      assert.deepEqual(stops, [change === "revoke" || change === "opt out" ? paired.id : undefined]);
+    });
+  }
+});
+
+describe("gateway hosted redaction", () => {
+  const name = "Sample Fixture Person";
+  const email = "sample.redaction@example.test";
+  const clientCall = async (port: number | undefined, token: string, tool: string, input: object = {}) => {
+    const response = await gatewayRequest(port, token, "tools/call", { name: tool, arguments: input });
+    assert.equal(response.status, 200);
+    return (response.body as { result: CallToolResult }).result;
+  };
+
+  function resultText(result: CallToolResult): string {
+    const item = result.content[0];
+    assert.equal(item?.type, "text");
+    return item.text;
+  }
+
+  it("protects the four read tools, result errors and both proposal tools using the bound organization's settings", async t => {
+    let enabled = true;
+    const calls: unknown[] = [];
+    const { service, queued, audit } = makeGateway({
+      redactionSettings: () => resolveRedactionSettings({
+        disabledOrganizations: { "test-org": !enabled }, localModels: false,
+      }, ["test-org"], undefined),
+      redactionValues: [{ kind: "USER", value: name }],
+      executeReadTool: async (_tenant, tool, input) => {
+        calls.push({ tool, input });
+        if (input.resource === "missing") throw new Error(`The resource for ${name} could not be read. Check the resource and try again.`);
+        return { displayName: name, note: email };
+      },
+      getRun: async () => ({
+        origin: "external-proposal", external: { clientId: client.id }, status: "completed", summary: name,
+      }) as RunRecord,
+    });
+    t.after(() => service.stop());
+    const { listeningPort } = await service.enable({ boundTenantId: "tenant-1", port: 0 });
+    const { token, client } = await service.pairClient({ name: "Sample Client" });
+    const other = await service.pairClient({ name: "Second Client" });
+    const call = (tool: string, input?: object) => clientCall(listeningPort, token, tool, input);
+    let pseudonym = "";
+    for (const [tool, input] of [
+      ["list_cached_resources", {}], ["query_cache", { resource: "users" }],
+      ["graph_get", { path: "/users" }], ["query_drift", {}],
+    ] as const) {
+      const result = await call(tool, input);
+      assert.equal(result.isError, undefined);
+      const text = JSON.parse(resultText(result)) as { displayName: string; note: string };
+      assert.match(text.displayName, /^USER_\d+$/);
+      assert.match(text.note, /^USER_\d+$/);
+      if (pseudonym) assert.equal(text.displayName, pseudonym);
+      pseudonym = text.displayName;
+      assert.deepEqual(audit.at(-1)?.details, { clientId: client.id, tool, enabled: true, replacementCount: 2 });
+      enabled = false;
+      assert.deepEqual(JSON.parse(resultText(await call(tool, input))), { displayName: name, note: email });
+      assert.deepEqual(audit.at(-1)?.details, { clientId: client.id, tool, enabled: false, replacementCount: 0 });
+      enabled = true;
+    }
+    const failure = await call("query_cache", { resource: "missing" });
+    assert.equal(failure.isError, true);
+    assert.ok(resultText(failure).includes(pseudonym));
+    assert.ok(!resultText(failure).includes(name));
+    const second = await clientCall(listeningPort, other.token, "query_cache", { resource: "users" });
+    assert.notEqual(JSON.parse(resultText(second)).displayName, pseudonym);
+    const foreign = await clientCall(listeningPort, other.token, "query_cache", { resource: "users", where: { displayName: pseudonym } });
+    assert.equal(foreign.isError, true);
+    assert.equal(JSON.parse(resultText(foreign)).error, GATEWAY_UNKNOWN_PSEUDONYM);
+    const filters = [{ field: "displayName", op: "eq", value: pseudonym }];
+    await call("query_cache", { resource: "users", filters });
+    assert.deepEqual(calls.at(-1), {
+      tool: "query_cache", input: { resource: "users", filters: [{ ...filters[0], value: name }] },
+    });
+    const request = {
+      title: `Rename ${pseudonym}`,
+      actions: [{ ...proposalInput.actions[0], body: { displayName: pseudonym }, label: `Rename ${pseudonym}` }],
+    };
+    const proposal = await call("propose_write_plan", request);
+    assert.equal(proposal.isError, undefined);
+    const runId = JSON.parse(resultText(proposal)).runId as string;
+    assert.notEqual(runId, "run-1");
+    assert.equal(queued[0]?.plan.summary, `Sample Client proposes 1 change: Rename ${name}`);
+    const action = queued[0]?.plan.actions[0];
+    assert.ok(action?.kind === "graph-write");
+    assert.deepEqual(action.request?.body, { displayName: name });
+    assert.equal(action.label, `Rename ${name}`);
+    const statusResult = await call("get_proposal_status", { runId });
+    assert.equal(JSON.parse(resultText(statusResult)).summary, pseudonym);
+    assert.doesNotMatch(JSON.stringify(audit), new RegExp(`${name}|${email}|${pseudonym}`));
+  });
+
+  it("uses the same redaction for every device tool text result and restores desktop input before schema validation", async t => {
+    let enabled = true;
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const tools = [
+      "portal_open", "portal_snapshot", "portal_find", "portal_navigate", "portal_click", "portal_scroll",
+      "portal_wait_for", "portal_read_table", "portal_highlight", "portal_fill", "portal_choose", "portal_submit",
+      "desktop_list_windows", "desktop_list_apps",
+      "desktop_snapshot", "desktop_find", "desktop_focus", "desktop_scroll", "desktop_invoke",
+      "desktop_type", "desktop_key", "desktop_launch", "desktop_capture",
+    ];
+    const image = { type: "image", data: Buffer.from(email).toString("base64"), mimeType: "image/png" } as const;
+    const title = "Sample Project Window";
+    const app = "Sample Fixture App";
+    const values = (tool: string) => ({
+      userPrincipalName: email,
+      ...(tool === "desktop_list_windows" ? { windows: [{ title }] } : {}),
+      ...(tool === "desktop_list_apps" ? { apps: [{ name: app }] } : {}),
+    });
+    const { service } = makeGateway({
+      redactionSettings: () => resolveRedactionSettings({ disabledOrganizations: { "test-org": !enabled } }, ["test-org"], undefined),
+      deviceControl: {
+        tools: async () => tools.map(tool => ({
+          name: tool, description: "Sample tool.",
+          schema: tool === "desktop_type" ? z.strictObject({ text: z.string().max(email.length) }) : z.strictObject({}),
+          call: async input => {
+            calls.push({ tool, input });
+            return {
+              content: [{ type: "text", text: fenceTenantData(values(tool), "third-party:device-control") },
+                ...(tool === "desktop_capture" ? [image] : [])],
+              structuredContent: values(tool),
+            };
+          },
+        })),
+        stop: async () => {},
+        audit: () => {},
+      },
+    });
+    t.after(() => service.stop());
+    const { listeningPort } = await service.enable({ boundTenantId: "tenant-1", port: 0 });
+    const { token, client } = await service.pairClient({ name: "Sample Client" });
+    await service.setClientDeviceControl(client.id, true);
+    let pseudonym = "";
+    for (const tool of tools) {
+      const input = tool === "desktop_type" ? { text: pseudonym } : {};
+      const result = await clientCall(listeningPort, token, tool, input);
+      assert.equal(result.isError, undefined, tool);
+      pseudonym = result.structuredContent?.userPrincipalName as string;
+      assert.match(pseudonym, /^USER_\d+$/, tool);
+      assert.match(resultText(result), new RegExp(pseudonym));
+      assert.ok(!resultText(result).includes(email));
+      if (tool === "desktop_list_windows") assert.ok(!JSON.stringify(result).includes(title));
+      if (tool === "desktop_list_apps") assert.ok(!JSON.stringify(result).includes(app));
+      if (tool === "desktop_type") assert.deepEqual(calls.at(-1), { tool, input: { text: email } });
+      if (tool === "desktop_capture") assert.deepEqual(result.content[1], image);
+      enabled = false;
+      const raw = await clientCall(listeningPort, token, tool, input);
+      assert.deepEqual(raw.structuredContent, values(tool), tool);
+      assert.match(resultText(raw), new RegExp(email));
+      enabled = true;
+    }
+    const statusId = "c57e4b7f-9bea-4dac-93b0-cf8afc36e907";
+    const requests = (service as unknown as { deviceRequests: GatewayDeviceRequests }).deviceRequests;
+    const status = t.mock.method(requests, "status", async (_client: unknown, requestId: string) => ({
+      content: [{ type: "text", text: email }],
+      structuredContent: { requestId },
+    }) satisfies CallToolResult);
+    const statusResult = await clientCall(listeningPort, token, "device_control_status", { requestId: statusId });
+    assert.equal(resultText(statusResult), pseudonym);
+    const statusToken = statusResult.structuredContent?.requestId as string;
+    assert.match(statusToken, /^ID_\d+$/);
+    await clientCall(listeningPort, token, "device_control_status", { requestId: statusToken });
+    assert.equal(status.mock.calls[1]?.arguments[1], statusId);
+    enabled = false;
+    assert.equal(resultText(await clientCall(listeningPort, token, "device_control_status", { requestId: statusId })), email);
+    const unknown = await clientCall(listeningPort, token, "desktop_type", { text: "USER_1234" });
+    assert.equal(unknown.isError, true);
+    assert.equal(JSON.parse(resultText(unknown)).error, GATEWAY_UNKNOWN_PSEUDONYM);
+  });
+
+  it("fails closed when any part of a result has residue, including when a capture has an image", async t => {
+    const { service, audit } = makeGateway({
+      redactionValues: [{ kind: "DEVICE", value: "Sample-Redaction-Box" }],
+      deviceControl: {
+        tools: async () => [{
+          name: "desktop_capture", description: "Capture fixture.", schema: z.strictObject({}),
+          call: async () => ({
+            content: [
+              { type: "text", text: "sample.redaction@example.test" },
+              { type: "image", mimeType: "image/png", data: "Zml4dHVyZQ==" },
+              { type: "text", text: "Sample-Redacti&#111;n-Box" },
+            ],
+          }),
+        }],
+        stop: async () => {},
+        audit: () => {},
+      },
+    });
+    t.after(() => service.stop());
+    const { listeningPort } = await service.enable({ boundTenantId: "tenant-1", port: 0 });
+    const { token, client } = await service.pairClient({ name: "Sample Client" });
+    await service.setClientDeviceControl(client.id, true);
+    const result = await clientCall(listeningPort, token, "desktop_capture");
+    assert.equal(result.isError, true);
+    assert.equal(result.content.length, 1);
+    assert.deepEqual(JSON.parse(resultText(result)), { error: GATEWAY_REDACTION_RESIDUE, code: "redaction-residue" });
+    assert.deepEqual(audit.at(-1)?.details, { clientId: client.id, tool: "desktop_capture", enabled: true, replacementCount: 1 });
   });
 });

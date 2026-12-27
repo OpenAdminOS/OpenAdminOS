@@ -4,6 +4,7 @@
 
 - [Overview](README.md)
 - [Installation](getting-started/installation.md)
+- [Uninstall and reset](getting-started/uninstall-and-reset.md)
 - [First run](getting-started/first-run.md)
 - [Connect a tenant](getting-started/connect-tenant.md)
 - [Organizations and Connections](getting-started/organizations.md)
@@ -17,6 +18,7 @@
 - [Entra](generated/services/entra.md)
 - [Defender](generated/services/defender.md)
 - [Splashtop](services/splashtop.md)
+- [Sophos Central (Preview)](services/sophos-central.md)
 - [Planned services](services/planned.md)
 - [Permissions by service](generated/reference/permissions-by-service.md)
 - [Roles](guides/roles.md)
@@ -34,6 +36,7 @@
 ## Trust model
 
 - [Local-first guarantee](trust/local-first.md)
+- [Network calls](trust/network-calls.md)
 - [Authentication and permissions](trust/authentication.md)
 - [Hosted providers](trust/hosted-providers.md)
 - [Write confirmation](trust/write-confirmation.md)
@@ -64,6 +67,8 @@
 - [Dormant app registrations](generated/agents/dormant-app-registrations.md)
 - [Find inactive devices](generated/agents/find-inactive-devices.md)
 - [Intune Device Posture Auditor](generated/agents/intune-device-posture-auditor.md)
+- [Intune RBAC & Blast-Radius Auditor](generated/agents/intune-rbac-auditor.md)
+- [Intune RBAC Hardener](generated/agents/intune-rbac-hardener.md)
 - [Offboarding agent](generated/agents/offboarding-agent.md)
 - [OS update posture](generated/agents/os-update-posture.md)
 - [Risky user triage](generated/agents/risky-sign-in-triage.md)
