@@ -7,7 +7,7 @@ internal sealed record CliOptions(
     internal const string Name = "oaos-windows-mcp";
     internal const string Version = "0.1.0";
     internal const string Usage =
-        "Usage: oaos-windows-mcp [serve] [--host | [--tools <csv>] [--exclude-tools <csv>] [--audit-log <path>]] [--version | --help]\n" +
+        "Usage: oaos-windows-mcp [serve] (--host | --tools <csv> [--exclude-tools <csv>] --audit-log <path> | --version | --help)\n" +
         "Env: OAOS_MCP_TOOLS, OAOS_MCP_EXCLUDE_TOOLS, OAOS_MCP_AUDIT_LOG";
 
     internal static CliOptions Parse(string[] args, Func<string, string?> environment)
@@ -45,9 +45,13 @@ internal sealed record CliOptions(
         audit ??= NonBlank(environment("OAOS_MCP_AUDIT_LOG"));
         var allowed = ToolNames(include);
         var denied = ToolNames(exclude);
-        var enabled = ToolCatalog.Names.Where(name => (include is null || allowed.Contains(name)) && !denied.Contains(name));
-        return new CliOptions(EnabledTools: enabled.ToHashSet(StringComparer.Ordinal),
-            AuditLogPath: audit);
+        var enabled = ToolCatalog.Names.Where(name => allowed.Contains(name) && !denied.Contains(name))
+            .ToHashSet(StringComparer.Ordinal);
+        if (enabled.Count == 0)
+            throw new ArgumentException("Standalone mode requires at least one enabled tool. Set --tools or OAOS_MCP_TOOLS and check exclusions.");
+        if (audit is null)
+            throw new ArgumentException("Standalone mode requires a local audit log. Set --audit-log or OAOS_MCP_AUDIT_LOG to a writable file path.");
+        return new CliOptions(EnabledTools: enabled, AuditLogPath: audit);
     }
 
     private static string? NonBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

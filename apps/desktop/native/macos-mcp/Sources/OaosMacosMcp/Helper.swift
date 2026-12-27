@@ -37,11 +37,13 @@ final class WireProtocol {
     private var ready = false
     private var activePick: Task<Void, Never>?
 
-    init(options: CliOptions = CliOptions(), output: (@MainActor (JSON) -> Void)? = nil, start: Start? = nil) {
+    init(options: CliOptions, output: (@MainActor (JSON) -> Void)? = nil, start: Start? = nil) {
         self.options = options
         self.output = output ?? { Self.write($0) }
         self.start = start ?? { Desktop(hello: $0, emit: $1) }
-        audit = options.auditLogPath.map { AuditLog(path: $0) }
+        audit = options.auditLogPath.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : AuditLog(path: $0)
+        }
     }
 
     func run(_ lines: AsyncStream<Data>) async {
@@ -89,6 +91,11 @@ final class WireProtocol {
                 guard root["oaos"] as? String != "hello", root["jsonrpc"] as? String == "2.0",
                       root["method"] as? String == "initialize", id != nil else {
                     sendError(id, -32600, Refusal("not-initialized", "Send a JSON-RPC 2.0 initialize request first."))
+                    closed = true
+                    return
+                }
+                guard options.enabledTools?.isEmpty == false, audit != nil else {
+                    sendError(id, -32600, Refusal("invalid-option", "Set --tools and --audit-log before starting the standalone helper."))
                     closed = true
                     return
                 }
@@ -228,9 +235,9 @@ final class WireProtocol {
                 "protocolVersion": versions.contains(version) ? version : "2025-06-18",
                 "capabilities": ["tools": JSON(), "logging": JSON()],
                 "serverInfo": ["name": CliOptions.name, "version": CliOptions.version],
-                "instructions": "List windows, take a snapshot or find an element, then act on the target. " +
-                    "Physical input, screen lock, Stop, or a closed target pauses desktop input. " +
-                    "Confirm with the user before calling desktop_focus to resume."
+                "instructions": "Use tools/list to check which tools are enabled. Physical input, screen lock, Stop, or a closed target pauses desktop input." +
+                    (options.enabledTools?.contains("desktop_focus") == true
+                        ? " Confirm with the user before calling desktop_focus to resume." : "")
             ]
         case "initialize":
             sendError(id, -32600, Refusal("already-initialized", "The helper is already initialized."))
@@ -259,13 +266,13 @@ final class WireProtocol {
     }
 
     private func standaloneCall(_ params: JSON, desktop: any WireDesktop) async throws -> JSON {
-        if auditFailed { throw AuditLog.unavailable }
+        guard !auditFailed, let audit else { throw AuditLog.unavailable }
         let name = params["name"] as? String
         let tool = Catalog.tools.first { $0.0 == name }?.0 ?? "unknown"
         let started = ProcessInfo.processInfo.systemUptime
-        let file: FileHandle?
+        let file: FileHandle
         do {
-            file = try audit?.openFile()
+            file = try audit.openFile()
         } catch {
             auditFailed = true
             throw AuditLog.unavailable
@@ -279,7 +286,7 @@ final class WireProtocol {
             guard ready else {
                 throw Refusal("not-initialized", "Initialize the helper before requesting its tools.")
             }
-            guard options.enabledTools?.contains(tool) != false else {
+            guard options.enabledTools?.contains(tool) == true else {
                 throw Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.")
             }
             (_, args) = try Catalog.validate(name, params["arguments"])
@@ -305,17 +312,14 @@ final class WireProtocol {
         case .success: refusal = nil
         case .failure(let error): refusal = error
         }
-        var auditWriteFailed = false
-        if let file {
-            do {
-                try AuditLog.write(file, tool: tool, started: started, args: args, data: data, code: refusal?.code)
-            } catch {
-                auditFailed = true
-                if !validated { throw AuditLog.unavailable }
-                auditWriteFailed = true
-            }
+        do {
+            try AuditLog.write(file, tool: tool, started: started, args: args, data: data, code: refusal?.code)
+        } catch {
+            auditFailed = true
+            if !validated { throw AuditLog.unavailable }
+            throw Refusal("audit-log-unavailable", "The tool may have run, but its result was withheld because the audit log could not be written. Check the target and log permissions, then restart the helper.")
         }
-        var reply: JSON
+        let reply: JSON
         if let refusal, validated {
             let message: String
             switch refusal.code {
@@ -329,15 +333,6 @@ final class WireProtocol {
             reply = ["isError": true, "content": [["type": "text", "text": "\(message) (\(refusal.code))"]]]
         } else {
             reply = try outcome.get()
-        }
-        if auditWriteFailed {
-            reply["isError"] = true
-            var content = reply["content"] as? [JSON] ?? []
-            content.append([
-                "type": "text",
-                "text": "The action ran, but the audit log could not be written (audit-log-unavailable). Subsequent calls are blocked until the helper restarts."
-            ])
-            reply["content"] = content
         }
         return reply
     }
@@ -434,6 +429,14 @@ struct Helper {
         if options.showHelp || options.showVersion {
             print(options.showHelp ? CliOptions.usage : "\(CliOptions.name) \(CliOptions.version)")
             return
+        }
+
+        if let path = options.auditLogPath {
+            do { try AuditLog(path: path).openFile().close() }
+            catch {
+                try? FileHandle.standardError.write(contentsOf: Data((AuditLog.unavailable.message + "\n").utf8))
+                exit(2)
+            }
         }
 
         let (lines, writer) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(16))
