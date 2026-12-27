@@ -122,6 +122,8 @@ existing accessibility tools to interact with the dialog. `desktop_list_processe
 returns IDs, application identifiers and window counts for available visible windows.
 
 `desktop_shortcut` supports `find` and `select-all` in the focused window.
+On macOS, use the app’s menu if the current layout does not expose a unique,
+consistent mapping for that shortcut.
 Set `OAOS_MCP_ALLOW_CLIPBOARD=1` for the standalone helper to enable
 `desktop_clipboard`. Clipboard access supports plain text only, up to 2,000 UTF-16
 code units. A write replaces the clipboard contents.

@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import Darwin
 import Foundation
 import XCTest
@@ -655,6 +656,25 @@ final class HelperTests: XCTestCase {
         XCTAssertThrowsError(try DesktopInputPolicy.requireCaptureSafe(secure: false, truncated: true)) {
             XCTAssertEqual(($0 as? Refusal)?.code, "capture-truncated")
         }
+    }
+
+    func testCommandKeysResolveAZERTYAndRefuseUnsupportedMappings() throws {
+        let azerty: [UInt16: String] = [0: "q", 12: "a", 3: "f", 13: "z", 6: "w"]
+        XCTAssertEqual(try ShortcutKey.resolve("a") { code, _ in azerty[code] }, 12)
+        XCTAssertEqual(try ShortcutKey.resolve("f") { code, _ in azerty[code] }, 3)
+        XCTAssertEqual(try ShortcutKey.resolve("w") { code, _ in azerty[code] }, 6)
+        XCTAssertThrowsError(try ShortcutKey.resolve("a") { _, _ in nil })
+        XCTAssertThrowsError(try ShortcutKey.resolve("a") { _, _ in "a" })
+        XCTAssertThrowsError(try ShortcutKey.resolve("a") { code, command in command ? azerty[code] : "q" })
+    }
+
+    @MainActor
+    func testFrenchLayoutResolvesFindAndSelectAllWithoutChangingTheUsersLayout() throws {
+        let filter = [kTISPropertyInputSourceID as String: "com.apple.keylayout.French"] as CFDictionary
+        guard let sources = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource],
+              let french = sources.first else { throw XCTSkip("French keyboard layout is unavailable.") }
+        XCTAssertEqual(try ShortcutKey.key("a", source: french), 12)
+        XCTAssertEqual(try ShortcutKey.key("f", source: french), 3)
     }
 
     func testCaptureBatchClipboardAndShortcutArguments() throws {

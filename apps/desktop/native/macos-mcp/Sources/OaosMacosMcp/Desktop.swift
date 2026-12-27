@@ -376,7 +376,10 @@ final class Desktop: WireDesktop {
         try session.requireInput()
         latest = nil
         if name == "desktop_shortcut" {
-            try session.key(args["action"] as? String == "find" ? 3 : 0, modifiers: .maskCommand, pid: target.pid)
+            guard let action = args["action"] as? String,
+                  let letter = ["find": "f", "select-all": "a"][action] else { throw Refusal.invalid }
+            let code = try ShortcutKey.current(letter)
+            try session.key(code, modifiers: .maskCommand, pid: target.pid)
             return ["ok": true]
         }
 
@@ -560,7 +563,7 @@ final class Desktop: WireDesktop {
         let app = AX.app(target.pid)
         let liveCheckClose = key == Catalog.liveCheckClose
         let modifiers: CGEventFlags = liveCheckClose ? .maskCommand : key == "Shift+Tab" ? .maskShift : []
-        guard let code = liveCheckClose ? UInt16(13) : Catalog.keys[key],
+        guard let code = liveCheckClose ? try ShortcutKey.current("w") : Catalog.keys[key],
               let focused = AX.element(app, kAXFocusedUIElementAttribute) else { throw Refusal.stale }
         try AX.requireWithin(focused, root: state.root, pid: target.pid)
         guard let cached = state.nodes.first(where: { CFEqual($0.node, focused) }) else { throw Refusal.stale }
