@@ -3089,7 +3089,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
       ?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   };
   const newChatReady = () => {
-    const textarea = document.querySelector("textarea");
+    const textarea = document.getElementById("intune-chat-composer-home");
     const send = findNamedButton("Send");
     return (
       location.hash === "#/chat" &&
@@ -3099,6 +3099,14 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
       Boolean(findNamedButton("Switch organization, Smoke Tenant")) &&
       Boolean(document.querySelector('summary[aria-label="Scope: Smoke Tenant"]'))
     );
+  };
+  const openNewChat = async (label: string) => {
+    await clickButton("New chat");
+    await waitFor(newChatReady, label);
+    // The home composer mounts before React restores the new chat's draft.
+    // Let it paint and check again so the reset cannot erase our first input.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    await waitFor(newChatReady, `${label} settled`);
   };
   const setTextarea = async (value: string) => {
     await waitFor(() => Boolean(document.querySelector("textarea")), "chat input");
@@ -3295,8 +3303,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   await waitFor(() => bodyText().includes("Created") && bodyText().includes("evidence"), "split workspace evidence");
   const sawSplitToWorkspaces = bodyText().includes("workspace evidence");
   await clickModalButton("Close");
-  await clickButton("New chat");
-  await waitFor(newChatReady, "new chat after multi-tenant result");
+  await openNewChat("new chat after multi-tenant result");
 
   await setTextarea("Hold response for cancellation smoke.");
   await pressEnterInTextarea();
@@ -3311,8 +3318,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   );
   await waitFor(() => !bodyText().includes("Thinking"), "stopped chat send settled");
   const sawStopGeneration = bodyText().includes("Response stopped by user");
-  await clickButton("New chat");
-  await waitFor(newChatReady, "new chat after stopped response");
+  await openNewChat("new chat after stopped response");
 
   const testPrompts = [
     "Always retire stale Windows devices that have not synced.",
@@ -3336,8 +3342,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   const writeBlockedAnswer = "I cannot perform tenant changes directly from chat.";
   for (const [index, prompt] of testPrompts.entries()) {
     if (index === 1) {
-      await clickButton("New chat");
-      await waitFor(newChatReady, "visible new chat draft");
+      await openNewChat("visible new chat draft");
       responseCount = 0;
     }
     const expectedResponseCount = responseCount + 1;
@@ -3439,8 +3444,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
   await clickModalButton("Pin answer");
   await waitFor(() => bodyText().includes("Pinned evidence to"), "pinned answer evidence");
   const sawWorkspacePin = bodyText().includes("Pinned evidence to");
-  await clickButton("New chat");
-  await waitFor(newChatReady, "new chat for workspace context");
+  await openNewChat("new chat for workspace context");
   await clickSummary("Scope: Smoke Tenant");
   await selectFirstOption("Workspace context");
   await waitFor(() => bodyText().includes("Chat answer"), "workspace evidence option");
