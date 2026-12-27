@@ -453,6 +453,8 @@ export interface AgentCompatibility {
 }
 
 export interface AgentManifestProvenance {
+  /** All reviewed files in a bundled portable skill, independent of registry YAML. */
+  skillSha256?: string;
   source: "registry" | "bundled" | "user";
   manifestUrl?: string;
   registryPath?: string;
@@ -753,7 +755,43 @@ export type RunStatus =
   | "rejected"
   | "cancelled";
 
+export const PORTABLE_SKILL_SLUGS = ["device-health-sample", "intune-device-health"] as const;
+export const DEVICE_HEALTH_QUESTIONS = {
+  stale: "Which devices have not synced in 30 days?",
+  compliance: "How many devices are in each compliance state?",
+  both: "Which devices have not synced in 30 days? Include a compliance breakdown.",
+} as const;
+export type PortableSkillSlug = typeof PORTABLE_SKILL_SLUGS[number];
+export function isPortableSkill(slug: string): slug is PortableSkillSlug {
+  return PORTABLE_SKILL_SLUGS.some(id => id === slug);
+}
+
+export interface DeviceHealthResult {
+  kind: "intune-device-health";
+  sample: boolean;
+  asOf: string;
+  total: number;
+  tools: ("stale-sync" | "compliance")[];
+  staleSync?: {
+    days: number;
+    stale: number;
+    unknown: number;
+    devices: { id: string; deviceName: string; lastSyncDateTime: string }[];
+  };
+  compliance?: Record<string, number>;
+  interpretation: string;
+}
+
+export interface PortableSkillStatus {
+  ready: boolean;
+  detail: string;
+  setupCommand?: string;
+  files: { name: string; content: string }[];
+}
+
 export interface StartRunOptions {
+  /** Reviewed question for this one manual device health investigation. */
+  skillQuestion?: string;
   undoRunId?: string;
   /** Plan a write agent without permitting any apply or external mutation. */
   dryRun?: boolean;
@@ -4172,6 +4210,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
     requestId: string,
     decision: PendingConnectorDecision,
   ): Promise<void>;
+  getPortableSkillStatus(): Promise<PortableSkillStatus>;
+  exportPortableSkill(): Promise<{ canceled: boolean; directoryPath?: string }>;
   installAgent(agentId: string): Promise<AppState>;
   /**
    * Remove an installed agent. Bundled / registry-sourced agents are

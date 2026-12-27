@@ -32,7 +32,10 @@ import type {
 import { assertRunCanApply, dryRunGraph } from "./dry-run.js";
 export { assertRunCanApply, dryRunGraph, DRY_RUN_APPLY_ERROR, DRY_RUN_WRITE_ERROR } from "./dry-run.js";
 import { confirmationPhraseProblem } from "./confirmation-phrase.js";
-import { assertWritePlanLimits } from "@openadminos/agent-sdk";
+import { portableAgentModule } from "./portable-agent.js";
+export { bundledDeviceHealthSkill, portableAgent } from "./portable-agent.js";
+export { checkPowerShellIsolation } from "./portable-sandbox.js";
+import { isPortableSkill, assertWritePlanLimits } from "@openadminos/agent-sdk";
 export { assessWritePlan, assessWritePlanSafely, WRITE_PLAN_SIZE_MEDIAN_MULTIPLE } from "./write-plan-risk.js";
 import { withTenantDataInstructions, withTenantDataOutputFilter } from "./tenant-data.js";
 
@@ -92,6 +95,7 @@ export {
   recordOllamaModelList,
   refreshOllamaModelFamily,
   resolveOllamaEndpoint,
+  resolveOllamaModel,
   ollamaModelName,
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
@@ -449,6 +453,8 @@ function invalidManifestEntry(
 export function effectiveAgentManifestIssue(
   agent: AgentSummary | RegistryAgentSummary,
 ): InvalidAgentManifest | undefined {
+  // The host supplies the skill contract. It has no user-editable YAML.
+  if (isPortableSkill(agent.slug)) return undefined;
   let agentDir: string;
   try {
     agentDir = resolveAgentDirectory(agent);
@@ -699,9 +705,13 @@ async function createPhaseHandle(
   let currentStepId: string | null = null;
 
   const baseLlm = input.llm ?? noopLlm;
+  // The skill's model replies are private protocol messages. Only validated
+  // tool results and the selected follow-up belong in the report or history.
+  const privateReplies = isPortableSkill(input.agent.slug);
   const llm = wrapLlmWithThinking(baseLlm, {
     getCurrentStepId: () => currentStepId,
     updateStepThinking: (stepId, update) => {
+      if (privateReplies) return;
       working = {
         ...working,
         steps: working.steps.map((step) =>
@@ -713,6 +723,7 @@ async function createPhaseHandle(
       void input.onProgress(working);
     },
     updateLiveSummary: (text, streaming) => {
+      if (privateReplies) return;
       const liveSummary = cleanLiveLlmText(text);
       if (liveSummary.length === 0) return;
       working = {
@@ -1295,6 +1306,8 @@ function validatePlan(plan: WritePlan, agentSlug: string): void {
 export function loadAgentManifestPreview(
   agent: AgentSummary | RegistryAgentSummary,
 ): AgentManifestPreview | undefined {
+  // The host supplies the skill contract. It has no user-editable YAML.
+  if (isPortableSkill(agent.slug)) return undefined;
   let agentDir: string;
   try {
     agentDir = resolveAgentDirectory(agent);
@@ -1325,6 +1338,7 @@ export function loadAgentManifestPreview(
 export async function loadAgentModule(
   agent: AgentSummary | RegistryAgentSummary,
 ): Promise<AgentModule> {
+  if (isPortableSkill(agent.slug)) return portableAgentModule(agent);
   const agentDir = resolveAgentDirectory(agent);
   const yamlPath = join(agentDir, "manifest.yaml");
   if (!existsSync(yamlPath)) {

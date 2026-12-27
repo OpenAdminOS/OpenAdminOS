@@ -1,0 +1,12 @@
+{
+  "asOf": "2026-01-31T12:00:00Z",
+  "days": 30,
+  "devices": [
+    { "id": "sample-1", "deviceName": "LAB-SURFACE", "lastSyncDateTime": "2026-01-31T10:00:00Z", "complianceState": "compliant" },
+    { "id": "sample-2", "deviceName": "LAB-KIOSK", "lastSyncDateTime": "2025-11-18T07:15:00Z", "complianceState": "noncompliant" },
+    { "id": "sample-3", "deviceName": "LAB-PHONE", "lastSyncDateTime": null, "complianceState": "unknown" },
+    { "id": "sample-4", "deviceName": "LAB-TABLET", "lastSyncDateTime": "2026-01-01T12:00:00Z", "complianceState": "compliant" },
+    { "id": "sample-5", "deviceName": "LAB-DESKTOP", "lastSyncDateTime": "2026-01-22T09:30:00Z", "complianceState": "inGracePeriod" },
+    { "id": "sample-6", "deviceName": "LAB-LAPTOP", "lastSyncDateTime": "2026-01-29T14:00:00Z", "complianceState": "compliant" }
+  ]
+}

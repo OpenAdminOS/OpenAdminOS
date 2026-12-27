@@ -568,6 +568,8 @@ const api: OpenAdminOSApi = {
       requestId,
       decision,
     ),
+  getPortableSkillStatus: () => ipcRenderer.invoke("openadminos:portable-skill-status"),
+  exportPortableSkill: () => ipcRenderer.invoke("openadminos:export-portable-skill"),
   installAgent: (agentId: string) =>
     ipcRenderer.invoke("openadminos:install-agent", agentId),
   uninstallAgent: (slug: string) =>

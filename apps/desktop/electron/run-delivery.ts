@@ -25,7 +25,7 @@ import type {
   WhatsAppWebSendResult,
   RunInitiator,
 } from "@openadminos/agent-sdk";
-import { runInitiator } from "@openadminos/agent-sdk";
+import { isPortableSkill, runInitiator } from "@openadminos/agent-sdk";
 import type { PublicClientApplication } from "@azure/msal-node";
 import { WHATSAPP_WEB_CONNECTOR_ID } from "@openadminos/connector-whatsapp-web";
 
@@ -139,6 +139,12 @@ export const NO_ORGANIZATION_DELIVERY_SKIP =
 export const DISCONNECTED_DELIVERY =
   "Report delivery stopped: this organization was disconnected, so nothing was sent.";
 
+function assertDeliveryAllowed(agent: AgentSummary, delivery: object | null) {
+  if (delivery && isPortableSkill(agent.slug)) {
+    throw new Error("PowerShell skill reports stay on this device. Open the run to review the results.");
+  }
+}
+
 export class RunDeliveryService {
   private deliveryQueueProcessing: Promise<void> | undefined;
 
@@ -173,6 +179,7 @@ export class RunDeliveryService {
       }
       const existing = persisted.installedAgents[idx];
       const nextAgents = [...persisted.installedAgents];
+      assertDeliveryAllowed(existing, sanitized);
       const currentDelivery = existing.delivery ?? {};
       const nextDelivery =
         sanitized === null
@@ -205,6 +212,7 @@ export class RunDeliveryService {
       }
       const existing = persisted.installedAgents[idx];
       const nextAgents = [...persisted.installedAgents];
+      assertDeliveryAllowed(existing, sanitized);
       const currentDelivery = existing.delivery ?? {};
       const nextDelivery =
         sanitized === null
@@ -237,6 +245,7 @@ export class RunDeliveryService {
       }
       const existing = persisted.installedAgents[idx];
       const nextAgents = [...persisted.installedAgents];
+      assertDeliveryAllowed(existing, sanitized);
       const currentDelivery = existing.delivery ?? {};
       const nextDelivery =
         sanitized === null
@@ -269,6 +278,7 @@ export class RunDeliveryService {
       }
       const existing = persisted.installedAgents[idx];
       const nextAgents = [...persisted.installedAgents];
+      assertDeliveryAllowed(existing, sanitized);
       const currentDelivery = existing.delivery ?? {};
       const nextDelivery =
         sanitized === null
@@ -301,6 +311,7 @@ export class RunDeliveryService {
       }
       const existing = persisted.installedAgents[idx];
       const nextAgents = [...persisted.installedAgents];
+      assertDeliveryAllowed(existing, sanitized);
       const currentDelivery = existing.delivery ?? {};
       const nextDelivery =
         sanitized === null
@@ -333,6 +344,7 @@ export class RunDeliveryService {
       }
       const existing = persisted.installedAgents[idx];
       const nextAgents = [...persisted.installedAgents];
+      assertDeliveryAllowed(existing, sanitized);
       const currentDelivery = existing.delivery ?? {};
       const nextDelivery =
         sanitized === null
@@ -357,6 +369,7 @@ export class RunDeliveryService {
   }
 
   async enqueueRunDeliveries(run: RunRecord): Promise<void> {
+    if (isPortableSkill(run.agentSlug)) return;
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
       (candidate) => candidate.slug === run.agentSlug || candidate.id === run.agentSlug,
@@ -448,7 +461,7 @@ export class RunDeliveryService {
   ): Promise<RunDeliveryResult> {
     const persisted = await this.host.read();
     const run = persisted.runs.find((candidate) => candidate.id === item.runId);
-    if (!run || !isTerminalRunStatus(run.status)) {
+    if (!run || isPortableSkill(run.agentSlug) || !isTerminalRunStatus(run.status)) {
       return { retryable: false };
     }
     if (this.tenantClosed(run)) return { retryable: false, error: DISCONNECTED_DELIVERY };
