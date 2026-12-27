@@ -8,7 +8,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Keep the original inference destination in Runs and run details after provider changes or machine renames.
 
-- Keep sandbox model checks and prompts on loopback even when a proxy or a custom localhost address is configured.
+- Keep sandbox model checks and prompts on loopback despite proxy settings or custom localhost addresses, and refuse ambiguous Ollama `:local` names.
 
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 

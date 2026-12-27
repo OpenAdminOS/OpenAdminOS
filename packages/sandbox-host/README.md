@@ -12,7 +12,7 @@ This first version is read-only. A sandbox cannot change anything in the tenant.
 - Microsoft Graph (`https://graph.microsoft.com`), for the reads the agents declare.
 - The delivery destinations you configure (Slack or Discord), if any. Delivery is off unless you add it.
 
-Nothing else. Nothing goes to OpenAdminOS. The model runs on this machine; the host refuses an endpoint that is not a loopback address and refuses Ollama cloud models. The model client sends only to the endpoint that was checked and never follows a redirect.
+Nothing else. Nothing goes to OpenAdminOS. The model runs on this machine; the host refuses an endpoint that is not a loopback address and refuses Ollama cloud models. The model client sends only to the endpoint that was checked and never follows a redirect. Choose an explicit installed Ollama tag such as `llama3.1:8b`. The host refuses names ending in `:local` because Ollama can resolve them to a different, cloud-backed `:latest` tag.
 
 ## What the host checks before every run
 
