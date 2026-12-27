@@ -136,6 +136,18 @@ test("expired text and a changed local provider cannot enter the prompt", async 
   assert.deepEqual(f.prompts, []);
 });
 
+test("losing the on-device model stops capture and clears recent speech", async t => {
+  const f = fixture(t);
+  await f.session.start(true);
+  await f.pcm(8, 25);
+  await f.recognized("Recent private speech");
+  f.setContext();
+  await f.session.suggest();
+  assert.deepEqual(f.session.view(), { state: "context-changed", canSuggest: false, suggesting: false });
+  assert.equal(f.stats().stopWhisper, 1);
+  assert.deepEqual(f.prompts, []);
+});
+
 test("permission loss clears the session while a transcription is pending", async t => {
   const f = fixture(t);
   await f.session.start(true);

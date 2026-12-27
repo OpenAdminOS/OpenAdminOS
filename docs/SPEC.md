@@ -1243,7 +1243,8 @@ segments one at a time. Nova holds up to 60 seconds of text in memory. **Suggest
 answer** uses recent speech as untrusted context, with the local public
 documentation index when its embedding model is on device. Call assist checks
 that the selected reasoning model runs on device before starting capture and
-before every answer. It displays text without invoking voice synthesis, chat
+before every answer. If that check finds no eligible model, Nova stops capture
+and clears recent speech. It displays text without invoking voice synthesis, chat
 history, files, tools, or tenant services.
 
 **Stop**, closing or hiding the bubble, Mac sleep, quit, losing audio
