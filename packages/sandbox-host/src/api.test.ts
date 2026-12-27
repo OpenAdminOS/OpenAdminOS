@@ -512,6 +512,60 @@ describe("sandbox pairing API", () => {
     }
   });
 
+  for (const binding of [
+    { organizationId: "org-2", tenantId: TENANT },
+    { organizationId: "org-1", tenantId: "33333333-3333-3333-3333-333333333333" },
+  ]) {
+    it(`isolates runs, cursors, health and audit when re-pairing as ${binding.organizationId}/${binding.tenantId}`, async () => {
+      const { dir, cleanup } = tempDir();
+      try {
+        const first = await paired({ dir });
+        let runId: string;
+        try {
+          const outcome = await first.host.runAgent(first.config.agents[0]!, "schedule");
+          assert.ok(outcome.kind === "completed");
+          runId = outcome.run.id;
+          assert.equal((await call(first.port, "DELETE", "/v1/pairing", { tls: first.tls })).status, 200);
+        } finally {
+          await first.close();
+        }
+
+        const second = await start({ dir, configOverrides: binding });
+        try {
+          const { reply } = await pair(second, binding);
+          assert.equal(reply.status, 201);
+          const tls = second.tls;
+          const runs = await call(second.port, "GET", "/v1/runs?after=0", { tls });
+          assert.equal(runs.status, 200);
+          assert.deepEqual(runs.body.runs, []);
+          assert.equal(runs.body.next, 0);
+          const audit = await call(second.port, "GET", "/v1/audit?after=0", { tls });
+          assert.equal(audit.status, 200);
+          const events = (audit.body.rows as Array<{ event_json: string }>).map(row => JSON.parse(row.event_json));
+          assert.deepEqual(events.map(event => [event.organizationId, event.tenantId, event.type]), [
+            [binding.organizationId, binding.tenantId, "sandbox.pairing.created"],
+          ]);
+          const health = await call(second.port, "GET", "/v1/health", { tls });
+          assert.equal(health.status, 200);
+          assert.ok(!JSON.stringify(health.body).includes(runId));
+          assert.equal((await call(second.port, "DELETE", "/v1/pairing", { tls })).status, 200);
+        } finally {
+          await second.close();
+        }
+
+        const original = await paired({ dir });
+        try {
+          assert.equal(original.host.runsAfter(0, 100).runs[0]?.run.id, runId);
+          assert.ok(original.host.auditLog().readVerified().events.some(event => event.runId === runId));
+        } finally {
+          await original.close();
+        }
+      } finally {
+        cleanup();
+      }
+    });
+  }
+
   it("refuses the paired desktop when the config's organization changed, but still lets it unpair", async () => {
     const { dir, cleanup } = tempDir();
     try {

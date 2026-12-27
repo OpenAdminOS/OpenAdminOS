@@ -17,8 +17,9 @@ const catalog = {
   publicReferenceIds: schema.$defs.publicReferenceId.enum,
 };
 
-async function parser() {
-  return tsImport("../apps/desktop/electron/managed-policy.ts", import.meta.url);
+let parserPromise;
+function parser() {
+  return (parserPromise ??= tsImport("../apps/desktop/electron/managed-policy.ts", import.meta.url));
 }
 
 /** Problems the app reports for one machine file, after the merge checks. */
@@ -33,7 +34,7 @@ async function problems(text) {
 }
 
 function docExamples() {
-  const page = readFileSync(join(root, "docs", "gitbook", "getting-started", "managed-configuration.md"), "utf8");
+  const page = readFileSync(join(root, "docs", "gitbook", "getting-started", "managed-configuration.md"), "utf8").replace(/\r\n/g, "\n");
   const json = [...page.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => match[1]);
   // The policies embedded in the Intune and Jamf scripts.
   const embedded = [...page.matchAll(/(?:@'|<<'EOF')\n(\{[\s\S]*?\})\n(?:'@|EOF)/g)].map((match) => match[1]);
@@ -61,9 +62,17 @@ test("the schema and the app reject the same files", async () => {
     { lock: ["everything"] },
     { version: 2 },
     { telemetry: false },
+    { windowsMcp: { browserElementPicks: true } },
+    { macosMcp: { browserElementPicks: "true" } },
   ];
   for (const policy of invalid) {
     assert.equal(validate(policy), false, JSON.stringify(policy));
     assert.notDeepEqual(await problems(JSON.stringify(policy)), [], JSON.stringify(policy));
   }
+});
+
+test("managed policy accepts Your machines as an allowed or default provider", async () => {
+  const policy = { allowedProviders: ["machines"], defaultProvider: "machines", allowMachineSharing: false };
+  assert.ok(validate(policy), JSON.stringify(validate.errors));
+  assert.deepEqual(await problems(JSON.stringify(policy)), []);
 });

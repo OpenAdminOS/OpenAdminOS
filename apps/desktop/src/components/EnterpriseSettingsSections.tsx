@@ -8,7 +8,7 @@ import { useEnterpriseStatus } from "./useEnterpriseStatus";
  */
 export function EnterpriseSettingsSections({ query }: { query: string }) {
   const status = useEnterpriseStatus();
-  if (!status.active) return null;
+  if (!status?.active) return null;
   const needle = query.trim().toLowerCase();
   const sections = status.settingsSections.filter(
     (section) => needle === "" || section.title.toLowerCase().includes(needle) || section.description.toLowerCase().includes(needle),

@@ -9,3 +9,4 @@ export * from "./trust";
 export * from "./connections";
 export * from "./policy";
 export * from "./runs";
+export * from "./local-reset";

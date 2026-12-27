@@ -49,6 +49,7 @@ changed="$(git diff --name-only "$base" "$commit" -- . \
   ':(exclude)scripts/*.test.mjs' \
   ':(exclude)scripts/capture-screenshots.mjs' \
   ':(exclude)scripts/check-release-compatibility.mjs' \
+  ':(exclude)scripts/decide-release.sh' \
   ':(exclude)scripts/docs-site-routes.mjs' \
   ':(exclude)scripts/generate-gitbook-docs.mjs' \
   ':(exclude)scripts/nightly-app-changes.sh' \
@@ -58,6 +59,7 @@ changed="$(git diff --name-only "$base" "$commit" -- . \
   ':(exclude)scripts/render-office-rehearsal.mjs' \
   ':(exclude)scripts/setup-qa.sh' \
   ':(exclude)scripts/smoke-*.mjs' \
+  ':(exclude)scripts/verify-release-artifacts.mjs' \
   ':(exclude)scripts/verify-nova-command-routing.ts')"
 
 # The root package.json also holds contributor npm scripts. It counts only

@@ -1,4 +1,10 @@
-import type { ProviderSummary } from "../shared/openAdminOS";
+import { machineTrustDetail, machineTrustLabel, OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
+
+export function pairedInferenceCopy(provider?: Pick<ProviderSummary, "remoteMachines" | "machinePoolSelected">): string {
+  return provider?.remoteMachines?.length
+    ? machineTrustDetail(provider)
+    : "Inference uses your paired machines over an encrypted link.";
+}
 
 export interface TrustScope {
   tenantNames: string[];
@@ -12,7 +18,7 @@ export interface TrustAttachments {
 }
 
 export interface TrustCopyInput {
-  provider?: Pick<ProviderSummary, "name" | "isLocal"> & Partial<Pick<ProviderSummary, "id">>;
+  provider?: Pick<ProviderSummary, "name" | "isLocal"> & Partial<Pick<ProviderSummary, "id" | "remoteMachines" | "machinePoolSelected">>;
   /** No organization is active: no tenant context exists to send. */
   noTenant?: boolean;
   model?: string;
@@ -33,14 +39,14 @@ export interface ToolHostsCopy {
 
 /** The local composer line. With MCP tools on, only the model and the tenant data stay local: words from the question can leave. */
 export const LOCAL_BOUNDARY_COPY = {
-  plain: "Local model. Tenant data stays on this device.",
+  plain: "Local model. Tenant data and prompts stay on this device.",
   withTools: "Local model. Graph and cache data stay on this device.",
   /** Local model, nothing connected and no reference added. */
-  noTenant: "Local model. No organization. Nothing leaves this device.",
+  noTenant: "Local model. No organization. Questions and answers stay on this device.",
 } as const;
 
 /** The status strip segment for a local model with no reference enabled. */
-export const NOTHING_LEAVES_COPY = "nothing leaves this device";
+export const LOCAL_PROMPTS_COPY = "tenant data and prompts stay here";
 
 /**
  * Where a hosted provider sends prompts, as the status strip, the composer
@@ -76,6 +82,7 @@ const HOSTED_DATA_LOCATIONS: Readonly<Record<string, { label: string; detail?: s
 
 /** The short label: the status strip, the composer model chip and the confirmation's "Goes to". */
 export function providerDataLocation(provider: Pick<ProviderSummary, "name"> & Partial<Pick<ProviderSummary, "id">>): string {
+  if (provider.id === "ollama" && provider.name === OLLAMA_CLOUD_NAME) return OLLAMA_CLOUD_LOCATION;
   return (provider.id && HOSTED_DATA_LOCATIONS[provider.id]?.label) || `${provider.name} · location not stated`;
 }
 
@@ -89,12 +96,32 @@ export function providerDataLocation(provider: Pick<ProviderSummary, "name"> & P
 export function promptsGoTo(provider: Pick<ProviderSummary, "name"> & Partial<Pick<ProviderSummary, "id">>, withTenantData = false): string {
   const entry = provider.id ? HOSTED_DATA_LOCATIONS[provider.id] : undefined;
   const what = withTenantData ? "Prompts and tenant data" : "Prompts";
+  if (provider.id === "ollama" && provider.name === OLLAMA_CLOUD_NAME) return `${what} are sent to ollama.com for processing by Ollama Cloud`;
   if (entry?.through) {
     const [through, where] = entry.label.split(" · ");
     return `${what} leave this device through ${through}; ${where}`;
   }
   return `${what} go to ${providerDataLocation(provider)}`;
 }
+
+/**
+ * What a Copilot Fusion entry says about who sees the prompt. GitHub picks
+ * the models: Standard uses one per task, High and Max can have one model
+ * draft and others review it.
+ */
+const FUSION_NOTES: Readonly<Record<string, string>> = {
+  "fusion-standard": "GitHub picks the model for each prompt",
+  "fusion-high": "Several models may see each prompt",
+  "fusion-max": "Several models may see each prompt",
+};
+
+export function modelTrustNote(providerId: string, model: string): string | undefined {
+  return providerId === "copilot" && Object.hasOwn(FUSION_NOTES, model) ? FUSION_NOTES[model] : undefined;
+}
+
+/** Settings' Copilot details, under the models, when Fusion is offered. */
+export const COPILOT_FUSION_DETAIL =
+  "Copilot Fusion chooses the models for each prompt from a pool GitHub can change. Standard uses one model per task. High and Max can have one model draft and others review, so several models can see the prompt. Each model is billed at its own rate.";
 
 /** A CLI that decides its own channel: name the tool, not a company, as where prompts go. */
 export function sendsThroughTool(provider: Partial<Pick<ProviderSummary, "id">>): boolean {
@@ -178,9 +205,21 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
     };
   }
 
+  if (input.provider.id === "machines") {
+    const boundary = pairedInferenceCopy(input.provider);
+    return {
+      strip: machineTrustLabel(input.provider),
+      ...(toolHosts ? { toolHosts } : {}),
+      boundary,
+      confirmTitle: "Process context on your paired machines",
+      confirmBody: boundary,
+      storage: "Chat history and the Graph cache stay on this device.",
+      isLocal: true,
+    };
+  }
   if (input.provider.isLocal && input.noTenant) {
     return {
-      strip: toolHosts ? `local model · ${toolHosts.strip}` : "local-only · no data leaves this device",
+      strip: toolHosts ? `local model · ${toolHosts.strip}` : `local-only · ${LOCAL_PROMPTS_COPY}`,
       ...(toolHosts ? { toolHosts } : {}),
       confirmTitle: "Process your question on this device",
       confirmBody: `${providerName}${modelDetail} will answer locally. No organization is active, so no tenant data is used.`,
@@ -193,7 +232,7 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
 
   if (input.provider.isLocal) {
     return {
-      strip: toolHosts ? `local model · ${toolHosts.strip}` : "local-only · no data leaves this device",
+      strip: toolHosts ? `local model · ${toolHosts.strip}` : `local-only · ${LOCAL_PROMPTS_COPY}`,
       ...(toolHosts ? { toolHosts } : {}),
       ...(attachments
         ? { boundary: `${attachments} will be included. Processing stays on this device.` }

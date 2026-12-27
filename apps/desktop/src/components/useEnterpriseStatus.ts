@@ -2,28 +2,29 @@ import { useEffect, useState } from "react";
 
 import type { EnterpriseStatus } from "@openadminos/agent-sdk";
 
-/** The team features status, kept current with the main process. Inactive when the bridge has none. */
-export function useEnterpriseStatus(): EnterpriseStatus {
-  const [status, setStatus] = useState<EnterpriseStatus>({ active: false });
+/** Only the newest reply may affect the chip, settings or schedule controls. */
+export function useEnterpriseStatus(): EnterpriseStatus | undefined {
+  const [status, setStatus] = useState<EnterpriseStatus | undefined>({ active: false });
 
   useEffect(() => {
     const bridge = window.openAdminOS;
     if (!bridge?.getEnterpriseStatus) return;
-    let current = true;
+    let revision = 0;
     const refresh = () => {
+      const read = ++revision;
       bridge.getEnterpriseStatus?.().then(
         (next) => {
-          if (current) setStatus(next);
+          if (read === revision) setStatus(next);
         },
-        (error: unknown) => {
-          console.error("[enterprise] the team features status could not be read", error);
+        () => {
+          if (read === revision) setStatus(undefined);
         },
       );
     };
     refresh();
     const unsubscribe = bridge.onEnterpriseStatusChanged?.(refresh);
     return () => {
-      current = false;
+      revision++;
       unsubscribe?.();
     };
   }, []);

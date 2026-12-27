@@ -290,6 +290,23 @@ describe("Runs: where each run executed", () => {
     expect(row).not.toHaveTextContent(/Claude Code|claude-sonnet|hosted/);
   });
 
+  it("keeps local, paired, cloud and sandbox destinations together after the provider changes", async () => {
+    const desktop = runsWithLocations()[0]!;
+    const runs = [
+      { ...desktop, providerId: "ollama" as const, model: "alias", ollamaCloud: false },
+      { ...desktop, id: "paired", providerId: "machines" as const, model: "m", modelLocation: { name: "Your machines", isLocal: true, remoteMachines: ["Office GPU"] } },
+      { ...desktop, id: "cloud", providerId: "ollama" as const, model: "alias", ollamaCloud: true },
+      runsWithLocations()[2]!,
+    ];
+    const bridge = makeMockBridge({}, createMockAppState({ runs, providers: [] }));
+    renderRoute(<Runs />, { path: "/runs", route: "/runs", bridge });
+    const history = await screen.findByRole("list", { name: "Run history" });
+    expect(history).toHaveTextContent("alias · local, stays on this device");
+    expect(history).toHaveTextContent("Prompts leave this device for Office GPU over an encrypted link.");
+    expect(history).toHaveTextContent("Ollama Cloud · prompts processed on ollama.com");
+    expect(history).toHaveTextContent("local model on Mini PC");
+  });
+
   it("filters by this computer or by a sandbox", async () => {
     const user = userEvent.setup();
     const bridge = makeMockBridge({}, createMockAppState({ installedAgents: agents, runs: runsWithLocations() }));

@@ -5,18 +5,10 @@
  */
 export class LlmTimeoutError extends Error {
   readonly code = "model-timeout" as const;
-  constructor(message: string) {
-    super(message);
-    this.name = "LlmTimeoutError";
-  }
 }
 
 export class LlmCancelledError extends Error {
   readonly code = "model-cancelled" as const;
-  constructor(message: string) {
-    super(message);
-    this.name = "LlmCancelledError";
-  }
 }
 
 export function llmErrorCode(error: unknown): "model-timeout" | "model-cancelled" | undefined {
