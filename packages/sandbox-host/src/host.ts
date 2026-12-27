@@ -236,7 +236,7 @@ export class SandboxHost {
     const certificate = chooseCertificate(this.config.certificates, now);
     for (const warning of certificate.warnings) this.log("warn", warning, { agent: agentConfig.id });
     const resolved = resolveSandboxAgent(agentConfig);
-    const model = await checkLocalModel(this.config.model, this.deps.modelFetch ?? fetch);
+    const model = await checkLocalModel(this.config.model, this.deps.modelFetch);
     if (agentConfig.delivery) {
       setSecrets(loadSandboxSecrets(this.config.secretsPath, new Set([agentConfig.delivery.connector])));
     }

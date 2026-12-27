@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./direct-fetch": {
+      "types": "./dist/direct-fetch.d.ts",
+      "import": "./dist/direct-fetch.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"

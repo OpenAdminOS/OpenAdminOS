@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep sandbox model checks and prompts on loopback even when a proxy or a custom localhost address is configured.
+
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
 - Added Agent Network to the roadmap for questions, read-only task requests and feedback between admins’ agents.

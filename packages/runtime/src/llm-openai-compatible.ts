@@ -59,12 +59,13 @@ export interface OpenAiCompatibleServer {
    * the request for either server. Defaults to false.
    */
   stringErrors?: boolean;
-  acceptsImages?: (endpoint: string, model: string) => Promise<boolean>;
+  acceptsImages?: (endpoint: string, model: string, fetchImpl?: typeof fetch) => Promise<boolean>;
   /** Image support advertised in a server's required pre-send model list. */
   listedModelAcceptsImages?: (entry: OpenAiCompatibleModel) => boolean;
 }
 
 export interface OpenAiCompatibleFailure {
+  fetchImpl?: typeof fetch;
   endpoint: string;
   model: string;
   /** What the server said. */
@@ -224,6 +225,7 @@ export function createOpenAiCompatibleLlm(
   const contextOverflow = async (detail: string, model: string, opts: LlmOptions): Promise<Error | undefined> => {
     if (!server.contextOverflowMessage) return undefined;
     const message = await server.contextOverflowMessage({
+      fetchImpl: options.fetchImpl,
       endpoint,
       model,
       detail,
@@ -241,7 +243,7 @@ export function createOpenAiCompatibleLlm(
     streamsIncrementally: true,
     async acceptsImages(model = defaultModel) {
       if (!model) return false;
-      if (!server.listedModelAcceptsImages) return (await server.acceptsImages?.(endpoint, model)) === true;
+      if (!server.listedModelAcceptsImages) return (await server.acceptsImages?.(endpoint, model, options.fetchImpl)) === true;
       if (listedImageModels) return listedImageModels.has(model);
       try {
         const catalog = await (pendingImageModels ??= readModelList(AbortSignal.timeout(1500), undefined, true)
@@ -305,7 +307,7 @@ export function createOpenAiCompatibleLlm(
           ...(tokenUsage ? { tokenUsage } : {}),
         };
       } catch (error) {
-        if (controller.signal.aborted) throw requestError(controller.signal.reason, url, opts.signal);
+        if (controller.signal.aborted && !(error instanceof LlmTimeoutError || error instanceof LlmCancelledError)) throw requestError(controller.signal.reason, url, opts.signal);
         throw error;
       } finally {
         clearTimeout(timer);
@@ -426,7 +428,7 @@ export function createOpenAiCompatibleLlm(
           ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
         };
       } catch (error) {
-        if (controller.signal.aborted) throw requestError(controller.signal.reason, url, opts.signal);
+        if (controller.signal.aborted && !(error instanceof LlmTimeoutError || error instanceof LlmCancelledError)) throw requestError(controller.signal.reason, url, opts.signal);
         throw error;
       } finally {
         clearTimeout(timer);
