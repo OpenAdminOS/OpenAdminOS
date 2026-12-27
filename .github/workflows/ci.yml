@@ -25,8 +25,6 @@ jobs:
     env:
       OPENAGENTS_QA_SKILL_REPO: https://github.com/merill/msgraph.git
       OPENAGENTS_QA_SKILL_REF: main
-      # Use the runner's installed Chrome sandbox if Linux restricts user namespaces.
-      CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
 
     steps:
       - name: Checkout
@@ -91,6 +89,15 @@ jobs:
 
       - name: Build Electron main process for smoke tests
         run: npm run build:electron -w @openadminos/desktop
+
+      - name: Use the runner's Chrome sandbox for Electron smoke tests
+        run: |
+          # Electron checks the helper next to its executable first. Keep
+          # the privileged binary in the runner's root-owned installation.
+          helper=/opt/google/chrome/chrome-sandbox
+          test "$(stat -Lc '%u:%a' "$helper")" = 0:4755
+          electron=$(node -p "require('electron')")
+          ln -sfn "$helper" "$(dirname "$electron")/chrome-sandbox"
 
       - name: Intune Chat smoke test
         run: xvfb-run -a node scripts/smoke-intune-chat.mjs
