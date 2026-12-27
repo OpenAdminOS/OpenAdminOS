@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 25,
+  "revision": 26,
   "agents": [
     {
       "id": "compliance-overview",
@@ -216,6 +216,32 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/intune-rbac-hardener/manifest.yaml",
       "manifestSha256": "7b375090cb6c84c3303b0bd8ca225e0f8c7d5f84f56d0c7e8da893182ef001d1"
+    },
+    {
+      "id": "mfa-gap-audit",
+      "slug": "mfa-gap-audit",
+      "name": "MFA gap audit",
+      "description": "Finds accounts without a usable MFA method, flags admins and guests, and reviews Conditional Access policies for gaps in MFA requirements.",
+      "version": "1.0.0",
+      "mode": "read",
+      "category": "policies",
+      "tier": "agent",
+      "requiresEntraTier": "p1",
+      "author": {
+        "name": "OpenAdminOS",
+        "handle": "openadminos",
+        "verified": true
+      },
+      "scopes": [
+        "AuditLog.Read.All",
+        "Policy.Read.All"
+      ],
+      "services": [
+        "entra"
+      ],
+      "minAppVersion": "0.8.0",
+      "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/mfa-gap-audit/manifest.yaml",
+      "manifestSha256": "55292e99497a39491765bc8ebac59522d163ccbb78d7df2355d8a373ceb5397e"
     },
     {
       "id": "offboarding-agent",

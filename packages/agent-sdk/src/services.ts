@@ -360,7 +360,7 @@ export const SERVICES: readonly ServiceDefinition[] = [
         scopes: [
           graph(
             "Policy.Read.All",
-            "Reads Conditional Access and related tenant policies so the Conditional access explainer can describe what is enforced and why.",
+            "Reads Conditional Access and related tenant policies to review requirements and exclusions.",
           ),
         ],
         cacheResources: [
@@ -376,11 +376,11 @@ export const SERVICES: readonly ServiceDefinition[] = [
         id: "entra.signins",
         service: "entra",
         title: "Sign-in logs",
-        summary: "Sign-in logs, directory audit logs and risky users.",
+        summary: "Sign-in logs, directory audit logs, MFA registration reports and risky users.",
         scopes: [
           graph(
             "AuditLog.Read.All",
-            "Reads sign-in logs and directory audit events. Used by Sign-in failure explainer, Tenant change audit and Stale guest cleanup.",
+            "Allows access to sign-in logs, directory audit events and MFA registration reports. MFA gap audit uses this permission only for registration details.",
           ),
           graph(
             "IdentityRiskyUser.Read.All",
@@ -396,12 +396,12 @@ export const SERVICES: readonly ServiceDefinition[] = [
     ],
     roles: [
       { name: "Global Reader", why: "Reads users, groups, apps, roles and policies without permission to change them." },
-      { name: "Security Reader", why: "Reads sign-in logs, Conditional Access and risky users." },
-      { name: "Reports Reader", why: "Reads sign-in and audit logs." },
+      { name: "Security Reader", why: "Reads MFA registration reports, sign-in logs, Conditional Access and risky users." },
+      { name: "Reports Reader", why: "Reads MFA registration reports, sign-in logs and audit logs." },
     ],
     licences: [
       "Microsoft Entra ID Free for users, groups, app registrations, roles and domains.",
-      "Microsoft Entra ID P1 for sign-in logs and Conditional Access.",
+      "Microsoft Entra ID P1 for MFA registration reports, sign-in logs and Conditional Access.",
       "Microsoft Entra ID P2 for risky users.",
     ],
     agentOnlyScopes: [
