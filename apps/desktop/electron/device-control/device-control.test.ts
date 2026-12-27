@@ -979,7 +979,7 @@ test("standalone macOS setup rejects a translocated helper path", async t => {
     const helperPath = join(helperDir, "oaos-macos-mcp");
     await mkdir(helperDir, { recursive: true });
     await writeFile(helperPath, "");
-    const store = new AppStateStore({
+    const store = createTestAppStateStore({
       filePath: join(appDataDir, translocated ? "translocated.json" : "installed.json"),
       deviceControlPlatform: "darwin", macosVersion: "14.1",
       tokenStore: { read: async () => "", write: async () => undefined },
