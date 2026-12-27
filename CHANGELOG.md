@@ -4,8 +4,12 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Electron and runtime tests now isolate provider CLIs and network requests, and desktop smoke tests fail on any attempt to contact a service outside their fixtures.
-- Stabilize provider tests for changing Ollama models and variable prompt sizes.
+- Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.
+- Check the model Ollama resolves for a `:local` tag before offering or sending an on-device request.
+- The PowerShell skill distinguishes a stopped Docker engine from a missing image and targets local Docker Desktop for setup.
+- Keep PowerShell skill questions from Chat in review and require a fresh on-device model selection after a refused start.
+- Fixed an intermittent audit test failure when adding Microsoft 365 access during the initial license check.
+
 - Keep sandbox model checks and prompts on loopback despite proxy settings or custom localhost addresses, and refuse ambiguous Ollama `:local` names.
 
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
@@ -105,6 +109,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Electron and runtime tests now isolate provider CLIs and network requests, and desktop smoke tests fail on any attempt to contact a service outside their fixtures.
+- Stabilize provider tests for changing Ollama models and variable prompt sizes.
 - Blocked trailing-dot portal request hosts and added offline write-gate replay coverage for every supported portal.
 - Moved device control approvals, action confirmations, and capture consent to a separate confirmation window. Chat and the gateway drawer show pending requests and can reopen the window.
 

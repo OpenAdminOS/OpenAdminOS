@@ -1,7 +1,7 @@
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
-import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, machineTrustLabel, providerForModel } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isPortableSkill, machineTrustLabel, providerForModel } from "@openadminos/agent-sdk";
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -712,7 +712,7 @@ function IntuneChatContent() {
         ? conversationIdOverride
         : activeConversationId;
     const requestedAgentMatch = matchComposerAgent(content, state.installedAgents);
-    if (requestedAgentMatch?.extraInstructions) {
+    if (requestedAgentMatch?.extraInstructions && !isPortableSkill(requestedAgentMatch.agent.slug)) {
       writeChatDraft(targetConversationId, content);
       setInput(content);
       setError(null);
@@ -725,7 +725,9 @@ function IntuneChatContent() {
       const requestedAgent = requestedAgentMatch.agent;
       clearChatDraft(targetConversationId);
       setInput("");
-      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`);
+      const question = requestedAgentMatch.extraInstructions;
+      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`,
+        question ? { state: { runChoice: { skillQuestion: question } } } : undefined);
       return;
     }
     // With a tenant the setup flow gates the send as before. With nothing
@@ -1610,9 +1612,14 @@ function IntuneChatContent() {
     }
   };
 
-  const handleRunAgent = (slug: string, conversationId: string, messageId: string, dryRun = false) => {
+  const handleRunAgent = (slug: string, message: IntuneChatMessage, dryRun = false) => {
+    const question = isPortableSkill(slug) ? previousUserPromptForMessage(displayedMessages, message) : null;
     navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
-      state: { runChoice: { dryRun, source: { type: "intune-chat", conversationId, messageId } } },
+      state: { runChoice: {
+        dryRun,
+        source: { type: "intune-chat", conversationId: message.conversationId, messageId: message.id },
+        ...(question ? { skillQuestion: question } : {}),
+      } },
     });
   };
 
@@ -2268,7 +2275,7 @@ function IntuneChatContent() {
                   }}
                   onRun={() => void runMultiTenantQuery()}
                   running={runningMultiTenant}
-                  installedAgents={state.installedAgents}
+                  installedAgents={state.installedAgents.filter(agent => !isPortableSkill(agent.slug))}
                   selectedBatchAgentSlug={selectedBatchAgentSlug}
                   onSelectedBatchAgentSlugChange={setSelectedBatchAgentSlug}
                   onQueueBatch={() => void queueMultiTenantAgentBatch()}
@@ -2339,7 +2346,7 @@ function IntuneChatContent() {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
-                          onRun={(slug, dryRun) => void handleRunAgent(slug, message.conversationId, message.id, dryRun)}
+                          onRun={(slug, dryRun) => void handleRunAgent(slug, message, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
                           }}
@@ -2552,11 +2559,8 @@ function ChatComposer({
   const suggestionHintId = `chat-suggestion-${placement}`;
   const [activePickerIndex, setActivePickerIndex] = useState(0);
   const query = value.startsWith("/") ? value.slice(1).trim().toLocaleLowerCase() : "";
-  const hasAgentToken = installedAgents.some((agent) =>
-    value
-      .toLocaleLowerCase()
-      .startsWith(`/${formatAgentDisplayName(agent).toLocaleLowerCase()} `),
-  );
+  const agentMatch = matchComposerAgent(value, installedAgents);
+  const hasAgentToken = Boolean(agentMatch && (agentMatch.extraInstructions || /\s$/u.test(value)));
   const matchingAgents = installedAgents.filter((agent) => {
     const name = formatAgentDisplayName(agent).toLocaleLowerCase();
     return !query || name.includes(query) || agent.slug.toLocaleLowerCase().includes(query);
@@ -2582,8 +2586,13 @@ function ChatComposer({
   }, [textareaRef, value]);
 
   useEffect(() => {
-    setPickerOpen(value.startsWith("/") && !hasAgentToken);
-    setActivePickerIndex(0);
+    // Reset only when the command changes. Scheduling redundant updates for
+    // every keystroke can hit React's update limit during fast input.
+    const show = value.startsWith("/") && !hasAgentToken;
+    if (pickerOpen !== show) setPickerOpen(show);
+    if (activePickerIndex !== 0) setActivePickerIndex(0);
+    // Escape and arrow keys change the picker without editing the command.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasAgentToken, value]);
 
   const pickEntry = (index: number) => {

@@ -1,3 +1,4 @@
+import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
 import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
 import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
@@ -5003,6 +5004,9 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
     throw new Error("start run options must be an object.");
   }
   const options: StartRunOptions = {};
+  if (value.skillQuestion !== undefined) {
+    options.skillQuestion = requireBoundedString(value.skillQuestion, "Question", 500);
+  }
   if (value.dryRun !== undefined) {
     if (typeof value.dryRun !== "boolean") throw new Error("startRun.dryRun must be a boolean.");
     options.dryRun = value.dryRun;
@@ -9433,6 +9437,17 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       ),
     ),
   );
+  ipcMain.handle("openadminos:portable-skill-status", handleTrusted(() => getPortableSkillStatus()));
+  ipcMain.handle("openadminos:export-portable-skill", handleTrusted(async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: "Export Intune device health",
+      buttonLabel: "Export here",
+      properties: ["openDirectory", "createDirectory"],
+    };
+    const result = await (mainWindow ? dialog.showOpenDialog(mainWindow, options) : dialog.showOpenDialog(options));
+    if (result.canceled || !result.filePaths[0]) return { canceled: true };
+    return exportPortableSkill(result.filePaths[0]);
+  }));
   ipcMain.handle(
     "openadminos:export-agent-draft-bundle",
     handleTrusted(async (_event, yamlSource: unknown) => {

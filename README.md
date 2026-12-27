@@ -103,7 +103,7 @@ The archive key fingerprint is `19CE B561 9FD8 BD30 4FFA  F281 8ED8 4B68 EAE8 53
 
 ### Agent Templates: agents as YAML pipelines
 
-Every shipped agent is a declarative `manifest.yaml`, interpreted top-to-bottom by the runtime. The exception is the three script agents described under [What's shipped](#whats-shipped-vs-whats-coming).
+Most agents use a declarative `manifest.yaml`, interpreted top-to-bottom by the runtime. See also the three script agents described under [What's shipped](#whats-shipped-vs-whats-coming) and the bundled [PowerShell skill](#device-health-powershell-skill).
 
 ```yaml
 descriptor:
@@ -132,6 +132,12 @@ definition:
 ```
 
 **Step formats**: `graph` (read Microsoft Graph), `transform` (pure data shaping), `llm` (required: every agent invokes the model at least once), `map` (per-item sub-pipelines), `write` (emits one action per source item and pauses for typed phrase confirmation), and `connector` (declared outbound egress).
+
+### Device health PowerShell skill
+
+Open **Agents → PowerShell skill → Sample devices** to try an on-device model with six fictional devices. Ask which devices have not synced in 30 days or request a compliance breakdown. Switch to **Intune devices** to review read-only access for the active organization.
+
+The [setup and export guide](docs/gitbook/agents/powershell-skill.md) covers Ollama, isolation on Windows, macOS and Linux, and using the [skill folder](skills/intune-device-health) with another host. OpenAdminOS runs only the reviewed, bundled scripts.
 
 ### Static QA gate
 

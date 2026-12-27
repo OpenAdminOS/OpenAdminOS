@@ -1,10 +1,11 @@
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
-import { providerForModel } from "@openadminos/agent-sdk";
+import { isPortableSkill, providerForModel } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
 import { ActivityFeed } from "../components/ActivityFeed";
 import { MarkdownPreview, stripMarkdownToPlainText } from "../components/MarkdownPreview";
+import { DeviceHealthReport, isDeviceHealthResult } from "../components/DeviceHealthReport";
 import { ResultPanel } from "../components/ResultPanel";
 import { RunFailureRemediation } from "../components/RunFailureRemediation";
 import { ModelFitNotice } from "../components/ModelFitNotice";
@@ -140,7 +141,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
   // Team runs keep their own review. Older reasoning failures can recover the
   // issue from their saved cause or Ollama's own message.
   let modelFit: ModelFitIssue | undefined;
-  if (run.status === "failed" && !isSystemRun && !run.officeContext && !run.ollamaOffDevice && runProvider && isOnDeviceModel(runProvider, run.model)) {
+  if (!isPortableSkill(run.agentSlug) && run.status === "failed" && !isSystemRun && !run.officeContext && !run.ollamaOffDevice && runProvider && isOnDeviceModel(runProvider, run.model)) {
     if (isReasoningWithoutAnswerRun(run)) {
       if (currentProvider && isOnDeviceModel(currentProvider, run.model)) {
         modelFit = run.modelFit?.reason === "thinking-only"
@@ -153,9 +154,11 @@ function RunResultPage({ run }: { run: RunRecord }) {
   }
   // Run again of a model fit rerun keeps its safeguards: the on-device check and the endpoint binding.
   const ownRerunChoice: RerunChoice = {
+    ...(isPortableSkill(run.agentSlug) && typeof run.inputSettings?.question === "string"
+      ? { skillQuestion: run.inputSettings.question } : {}),
     ...(run.providerId ? { providerId: run.providerId } : {}),
     ...(run.model ? { model: run.model } : {}),
-    ...(run.requireOnDeviceModel || run.providerEndpointBinding ? { safeguards: { onDevice: run.requireOnDeviceModel === true } } : {}),
+    ...(!isPortableSkill(run.agentSlug) && (run.requireOnDeviceModel || run.providerEndpointBinding) ? { safeguards: { onDevice: run.requireOnDeviceModel === true } } : {}),
     ...(run.dryRun && (run.requireOnDeviceModel || run.providerEndpointBinding) ? { dryRun: true } : {}),
   };
   const { choices: fitChoices, checkingLocalContext } = useModelFitChoices({
@@ -536,7 +539,9 @@ function RunPage({
   // shows them instead of presenting them as a report.
   const reportSource = live ? run.liveSummary : run.status === "completed" ? run.summary : undefined;
   const summaryStreaming = live && Boolean(run.liveSummary);
-  const showReport = Boolean(reportSource) || live;
+  // The skill's first model turn is a JSON tool selection, never a report.
+  const health = isPortableSkill(run.agentSlug) && isDeviceHealthResult(run.result) ? run.result : undefined;
+  const showReport = !health && (!isPortableSkill(run.agentSlug) || !live) && (Boolean(reportSource) || live);
   const showSteps = run.steps.length > 0 && (live || failedLike);
   const showResult =
     run.result !== undefined || run.status === "completed" || run.status === "failed";
@@ -665,7 +670,8 @@ function RunPage({
 
           {showResult ? (
             <div className="run-rise" style={rise()}>
-              {run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
+              {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />
+                : run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
                 ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={step => navigate(`/agents/intune-rbac-hardener?action=configure&step=${encodeURIComponent(step)}`)} />
                 : hardenerOutcome
                   ? <HardenerOutcome result={hardenerOutcome} run={run} activeTenantId={activeTenantId}
