@@ -494,6 +494,19 @@ export class SandboxService implements EnterpriseSandboxes {
       const result = verifySignedContinuation(pin, rows, body.checkpoint, record.sandboxPublicKey, { pairingId: record.pairingId, sandboxId: record.sandboxId });
       if (!result.ok) throw new IntegrityStop(result.failure, `${result.detail} Sync is stopped for this sandbox. ${PAIR_AGAIN}`);
       if (rows.length === 0) return;
+      // A valid signature covers the bytes, but an event can still belong to a different tenant.
+      // Check the whole batch before saving any row or advancing the pin.
+      for (const row of rows) {
+        const event: unknown = JSON.parse(row.event_json); // Already checked for canonical JSON above.
+        if (
+          !isObject(event) || event.source !== "sandbox" ||
+          typeof event.tenantId !== "string" || event.tenantId.toLowerCase() !== record.tenantId ||
+          event.organizationId !== record.organizationId ||
+          !isObject(event.details) || event.details.sandboxId !== record.sandboxId
+        ) {
+          throw new IntegrityStop("binding-mismatch", `Audit entry ${row.seq} does not match the paired sandbox, organization and tenant. ${PAIR_AGAIN}`);
+        }
+      }
       if (context.signal.aborted) throw new TenantClosedError(sandbox.tenantId, "sandbox sync");
       // The batch is stored first, then the desktop records that it accepted it.
       try {
@@ -1160,7 +1173,7 @@ function sandboxRun(raw: unknown, sandbox: StoredSandbox): CheckedRun {
     executedOn.kind !== "sandbox" ||
     executedOn.sandboxId !== sandbox.sandboxId ||
     executedOn.organizationId !== sandbox.organizationId ||
-    (tenantId !== undefined && tenantId !== sandbox.tenantId.toLowerCase())
+    tenantId !== sandbox.tenantId.toLowerCase()
   ) {
     throw new IntegrityStop("binding-mismatch", `The sandbox reported run ${id} for another sandbox, organization or tenant than the one paired. ${PAIR_AGAIN}`);
   }

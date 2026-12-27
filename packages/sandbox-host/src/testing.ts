@@ -56,6 +56,8 @@ export interface TestSandbox {
    * `sandbox.run.rewritten` with the new digest, then writes the record.
    */
   rewriteRun(runId: string, change: (run: RunRecord) => RunRecord): RunRecord;
+  /** Adds a synthetic finished record with its matching audit event. */
+  writeFinished(run: RunRecord): void;
   /** Signs a checkpoint with the sandbox's device key, so tests can stand in for a sandbox that lies. */
   signCheckpoint(checkpoint: AuditCheckpoint): SignedAuditCheckpoint;
   close(): Promise<void>;
@@ -94,6 +96,16 @@ export async function startTestSandbox(options: TestSandboxOptions = {}): Promis
   }
   host.startSchedule();
   const port = bound.port;
+  function writeAuditedRun(run: RunRecord, type: "sandbox.run.finished" | "sandbox.run.rewritten"): void {
+    appendSandboxEvent(
+      host.auditLog(),
+      { tenantId: config.tenantId, organizationId: config.organizationId, sandboxId: config.sandbox.id, runId: run.id, agentSlug: run.agentSlug, initiator: "schedule" },
+      type,
+      { status: run.status, runDigest: runRecordDigest(run) },
+    );
+    // The host's own store, so its cursor index sees the write.
+    (host as unknown as { runs: RunStore }).runs.write(run);
+  }
   return {
     host,
     config,
@@ -113,15 +125,11 @@ export async function startTestSandbox(options: TestSandboxOptions = {}): Promis
       const current = host.runsAfter(0, 1000).runs.find((entry) => entry.run.id === runId)?.run;
       if (!current) throw new Error(`The test sandbox has no run ${runId}.`);
       const next = change(current);
-      appendSandboxEvent(
-        host.auditLog(),
-        { tenantId: config.tenantId, organizationId: config.organizationId, sandboxId: config.sandbox.id, runId, agentSlug: next.agentSlug, initiator: "schedule" },
-        "sandbox.run.rewritten",
-        { status: next.status, runDigest: runRecordDigest(next) },
-      );
-      // The host's own store, so its cursor index sees the write.
-      (host as unknown as { runs: RunStore }).runs.write(next);
+      writeAuditedRun(next, "sandbox.run.rewritten");
       return next;
+    },
+    writeFinished(run) {
+      writeAuditedRun(run, "sandbox.run.finished");
     },
     signCheckpoint(checkpoint) {
       return signAuditCheckpoint(checkpoint, host.identity.privateKey);

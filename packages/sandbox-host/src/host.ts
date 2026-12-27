@@ -457,8 +457,8 @@ export class SandboxHost {
     return { ...this.health.snapshot(), problems: [...this.pairingProblems, ...(this.assignmentProblem ? [this.assignmentProblem] : [])].map((problem) => ({ ...problem })) };
   }
 
-  runsAfter(cursor: number, limit: number): RunPage {
-    return this.runs.listAfter(cursor, limit);
+  runsAfter(cursor: number, limit: number, maxBytes?: number): RunPage {
+    return this.runs.listAfter(cursor, limit, maxBytes);
   }
 
   auditLog(): AuditLogStore {

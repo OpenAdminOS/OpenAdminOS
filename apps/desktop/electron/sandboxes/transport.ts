@@ -6,12 +6,10 @@
 import { request as httpRequest } from "node:http";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
 
-import { formatSandboxAddress, isPrivateAddress, tlsSpkiSha256, type SandboxAddress } from "@openadminos/pairing";
+import { formatSandboxAddress, isPrivateAddress, MAX_SANDBOX_REPLY_BYTES, tlsSpkiSha256, type SandboxAddress } from "@openadminos/pairing";
 
 /** A whole request, from connecting to the last byte of the reply. */
 const REQUEST_TIMEOUT_MS = 20_000;
-/** A page of 100 run records with their logs fits well within this. */
-const MAX_REPLY_BYTES = 16 * 1024 * 1024;
 
 export interface ClientCredentials {
   keyPem: string;
@@ -112,8 +110,8 @@ export const tlsSandboxTransport: SandboxTransport = (request) => {
           let size = 0;
           response.on("data", (chunk: Buffer) => {
             size += chunk.length;
-            if (size > MAX_REPLY_BYTES) {
-              finish(new SandboxTransportError("reply-invalid", `The sandbox at ${where} sent a reply larger than ${MAX_REPLY_BYTES} bytes.`));
+            if (size > MAX_SANDBOX_REPLY_BYTES) {
+              finish(new SandboxTransportError("reply-invalid", `The sandbox at ${where} sent a reply larger than ${MAX_SANDBOX_REPLY_BYTES} bytes.`));
               return;
             }
             chunks.push(chunk);

@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Reject mismatched sandbox audit batches before saving them and split large sync replies by encoded size.
+
 - Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.
 
 - Keep the original inference destination in Runs and run details after provider changes or machine renames.

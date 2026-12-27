@@ -6,8 +6,8 @@ import { describe, it } from "node:test";
 
 import type { RunRecord, SecretAccessor } from "@openadminos/agent-sdk";
 import type { EnterpriseOrganization, EnterpriseReadOnlyAgent, EnterpriseResult } from "@openadminos/enterprise";
-import { parsePairingCode } from "@openadminos/pairing";
-import { canonicalJson, chainHash, type AuditLogEventSeed } from "@openadminos/runtime";
+import { MAX_SANDBOX_REPLY_BYTES, parsePairingCode } from "@openadminos/pairing";
+import { appendSandboxEvent, canonicalJson, chainHash, type AuditLogEventSeed } from "@openadminos/runtime";
 import { bundledHash, startTestSandbox, TEST_SANDBOX_TENANT, type TestSandbox } from "@openadminos/sandbox-host/testing";
 
 import { storedSandboxRun, storedSandboxRunDigest } from "../sandbox-runs.js";
@@ -297,6 +297,57 @@ describe("SandboxService pairing", () => {
 });
 
 describe("SandboxService sync", () => {
+  it("syncs large UTF-8 results over multiple byte-bounded TLS replies without skipping or repeating a cursor", async () => {
+    const h = await paired();
+    try {
+      await h.sandbox.runAgent();
+      const template = h.sandbox.host.runsAfter(0, 1).runs[0]!.run;
+      const result = { message: "桜".repeat(68_000) };
+      for (let i = 0; i < 99; i++) h.sandbox.writeFinished({ ...template, id: `large-${i}`, result });
+      let after = 0;
+      let pages = 0;
+      h.desk.intercept.current = async (next, request) => {
+        const reply = await next(request);
+        if (request.path.startsWith("/v1/runs")) {
+          assert.ok(Buffer.byteLength(JSON.stringify(reply.body)) <= MAX_SANDBOX_REPLY_BYTES);
+          assert.equal(new URL(request.path, "https://localhost").searchParams.get("after"), String(after));
+          const body = reply.body as { runs: Array<{ cursor: number }>; next: number };
+          if (body.runs.length) {
+            pages++;
+            assert.ok(body.runs[0]!.cursor > after);
+            assert.equal(body.next, body.runs.at(-1)!.cursor);
+            after = body.next;
+          }
+        }
+        return reply;
+      };
+      const first = value(await h.desk.service.sync("mini-pc"));
+      assert.deepEqual(first.problems, []);
+      assert.equal(first.runsVerified, 100);
+      assert.equal(h.desk.runs.size, 100);
+      assert.ok(pages > 1);
+      assert.equal(value(await h.desk.service.sync("mini-pc")).runsImported, 0);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("signs each byte-bounded audit page at the last delivered event", async () => {
+    const h = await paired();
+    try {
+      const { tenantId, organizationId, sandboxId } = h.sandbox.host.currentPairing!.record;
+      const audit = h.sandbox.host.auditLog();
+      const details = { text: "桜".repeat(150_000) };
+      for (let i = 0; i < 40; i++) appendSandboxEvent(audit, { tenantId, organizationId, sandboxId }, "sandbox.test", details);
+      const synced = value(await h.desk.service.sync("mini-pc"));
+      assert.ok(synced.auditBatches > 1);
+      assert.equal(synced.sandbox.auditSeq, audit.tip().seq);
+      assert.equal(value(await h.desk.service.sync("mini-pc")).auditRowsAccepted, 0);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("imports runs and verifies audit rows across several batches", async () => {
     const h = await paired();
     try {
@@ -493,6 +544,29 @@ describe("SandboxService integrity failures", () => {
     assert.deepEqual(h.desk.runs.size, 0, "no run was imported");
   }
 
+  for (const [field, different] of [
+    ["tenant", { tenantId: "33333333-3333-3333-3333-333333333333" }],
+    ["organization", { organizationId: "other-org" }],
+    ["sandbox", { sandboxId: "other-sandbox" }],
+  ] as const) {
+    it(`rejects an entire signed audit batch containing an event for another ${field} before saving any rows or moving the pin`, async () => {
+      const h = await paired();
+      try {
+        const { pairingId, tenantId, organizationId, sandboxId } = h.sandbox.host.currentPairing!.record;
+        const before = h.desk.store.pin(pairingId);
+        assert.ok(before);
+        await h.sandbox.runAgent();
+        appendSandboxEvent(h.sandbox.host.auditLog(), { tenantId, organizationId, sandboxId, ...different }, "graph.request.attempted", {});
+        await expectStop(h, "binding-mismatch");
+        assert.deepEqual(h.desk.store.pin(pairingId), before);
+        assert.equal(h.desk.store.count(pairingId), 0);
+        assert.equal(h.desk.audit.some((event) => event.type === "sandbox.audit.accepted"), false);
+      } finally {
+        await h.close();
+      }
+    });
+  }
+
   it("stops on a chain gap", async () => {
     const h = await paired();
     try {
@@ -562,6 +636,19 @@ describe("SandboxService integrity failures", () => {
       assert.equal(repaired.state, "paired");
       assert.equal(repaired.failure, undefined);
       assert.equal(value(await h.desk.service.sync("mini-pc")).runsVerified, 1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("refuses a run without a tenant", async () => {
+    const h = await paired();
+    try {
+      await h.sandbox.runAgent();
+      const run = h.sandbox.host.runsAfter(0, 1).runs[0]!.run;
+      delete run.tenantId;
+      h.sandbox.writeFinished(run);
+      await expectStop(h, "binding-mismatch");
     } finally {
       await h.close();
     }

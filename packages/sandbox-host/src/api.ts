@@ -9,6 +9,7 @@ import {
   exportDevicePublicKey,
   formatPairingCode,
   matchesTlsSpkiPin,
+  MAX_SANDBOX_REPLY_BYTES,
   PAIRING_CODE_LIFETIME_MS,
   SandboxPairingSession,
   signAuditCheckpoint,
@@ -401,7 +402,7 @@ export class SandboxApi {
   private runs(url: URL): unknown {
     const after = queryInteger(url, "after", 0, Number.MAX_SAFE_INTEGER, 0);
     const limit = queryInteger(url, "limit", 1, MAX_RUNS_LIMIT, DEFAULT_RUNS_LIMIT);
-    return this.host.runsAfter(after, limit);
+    return this.host.runsAfter(after, limit, MAX_SANDBOX_REPLY_BYTES);
   }
 
   /** Rows after `after` and a checkpoint signed at the batch's last row, or at `after` for an empty batch. */
@@ -419,7 +420,19 @@ export class SandboxApi {
     if (!position) {
       throw new ApiError(409, "audit-position-unknown", `The sandbox's audit log does not hold entry ${after}: it is past the newest entry or was removed by retention. Start again from the start checkpoint of the pairing.`);
     }
-    return { rows, checkpoint: this.checkpoint(audit, position) };
+    // The full-batch checkpoint bounds the envelope for any earlier checkpoint:
+    // hashes and signatures are fixed width, and sequence and row counts only shrink.
+    let checkpoint = this.checkpoint(audit, position);
+    let bytes = Buffer.byteLength(JSON.stringify({ rows: [], checkpoint }));
+    for (const [index, row] of rows.entries()) {
+      bytes += (index ? 1 : 0) + Buffer.byteLength(JSON.stringify(row));
+      if (bytes <= MAX_SANDBOX_REPLY_BYTES) continue;
+      if (index === 0) throw new ApiError(413, "audit-row-too-large", `Audit entry ${row.seq} exceeds the sync limit. Review the audit log on the sandbox.`);
+      rows.length = index;
+      checkpoint = this.checkpoint(audit, rows[index - 1]!);
+      break;
+    }
+    return { rows, checkpoint };
   }
 
   private checkpoint(audit: AuditLogStore, position: AuditLogPosition): SignedAuditCheckpoint {
