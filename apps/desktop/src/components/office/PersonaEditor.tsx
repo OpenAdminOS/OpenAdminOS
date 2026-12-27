@@ -1,4 +1,4 @@
-import { activeModelProvider, providerForModel } from "@openadminos/agent-sdk";
+import { activeModelProvider, isPortableSkill, providerForModel } from "@openadminos/agent-sdk";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type {
   AppState,
@@ -572,7 +572,7 @@ export function PersonaEditor({
                         available agents to retry.
                       </p>
                     )}
-                    {state.installedAgents.map((a) => (
+                    {state.installedAgents.filter(a => !isPortableSkill(a.slug)).map((a) => (
                       <label className="office-check" key={a.slug}>
                         <input
                           type="checkbox"
