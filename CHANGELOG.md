@@ -8,6 +8,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Check the model Ollama resolves for a `:local` tag before offering or sending an on-device request.
 - The PowerShell skill distinguishes a stopped Docker engine from a missing image and targets local Docker Desktop for setup.
 - Keep PowerShell skill questions from Chat in review and require a fresh on-device model selection after a refused start.
+- Fixed an intermittent audit test failure when adding Microsoft 365 access during the initial license check.
 
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
