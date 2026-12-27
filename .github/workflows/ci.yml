@@ -27,27 +27,20 @@ jobs:
       OPENAGENTS_QA_SKILL_REF: main
 
     steps:
-      - name: Select the Linux sandbox for Electron smoke tests
-        id: sandbox
+      - name: Allow Electron to create sandbox namespaces on Ubuntu
         run: |
-          if unshare --user --map-root-user --pid --fork --net true; then
-            echo "Using Chromium's user namespace sandbox"
-            exit 0
+          # Like Ubuntu's browser profiles, scope userns to the executable.
+          # Load before checkout, only in this disposable runner's kernel.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            [[ "$GITHUB_WORKSPACE" =~ ^/home/runner/work/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]]
+            sudo apparmor_parser --add <<PROFILE
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile oaos-ci-electron "$GITHUB_WORKSPACE/node_modules/electron/dist/electron" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
           fi
-          # Prepare the fallback on the disposable runner before checkout.
-          # Only the runner's installed Chrome helper may be privileged.
-          helper=/opt/google/chrome/chrome-sandbox
-          dpkg-query -S "$helper" | grep -Fx "google-chrome-stable: $helper"
-          stat -c '%n owner=%u mode=%a' "$helper"
-          case "$(stat -c '%u:%a' "$helper")" in
-            0:4755) ;;
-            0:755)
-              sudo install -o root -g root -m 4755 "$helper" /opt/oaos-ci-chrome-sandbox
-              helper=/opt/oaos-ci-chrome-sandbox
-              ;;
-            *) echo "::error::Unexpected Chrome sandbox owner or permissions"; exit 1 ;;
-          esac
-          echo "helper=$helper" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -117,19 +110,11 @@ jobs:
       - name: Build Electron main process for smoke tests
         run: npm run build:electron -w @openadminos/desktop
 
-      - name: Configure the Electron sandbox
-        env:
-          HELPER: ${{ steps.sandbox.outputs.helper }}
+      - name: Use Chromium's namespace sandbox in Electron
         run: |
-          # Electron rejects npm's unprivileged helper even when namespaces work.
-          electron=$(node -p "require('electron')")
-          bundled="$(dirname "$electron")/chrome-sandbox"
-          if [ -n "$HELPER" ]; then
-            test "$(stat -c '%u:%a' "$HELPER")" = 0:4755
-            ln -sfn "$HELPER" "$bundled"
-          else
-            rm -f "$bundled"
-          fi
+          # Electron rejects npm's unprivileged helper before trying namespaces.
+          test "$(node -p "require('electron')")" = "$GITHUB_WORKSPACE/node_modules/electron/dist/electron"
+          rm -f node_modules/electron/dist/chrome-sandbox
 
       - name: Intune Chat smoke test
         run: xvfb-run -a node scripts/smoke-intune-chat.mjs

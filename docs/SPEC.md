@@ -120,10 +120,11 @@ Fetch requests only to loopback origins supplied by the harness for that
 run. The harness checks a per-run file for startup confirmation and any
 blocked attempts, including errors caught by the app. The preload lives
 in the repository's smoke tooling, outside the packaged app.
-On Linux, CI uses Chromium's user namespace sandbox when available.
-If the runner restricts namespaces, CI prepares a sandbox helper from
-the runner's installed Chrome package before checkout. No binary from
-the workspace receives elevated permissions.
+On Linux, CI uses Chromium's user namespace sandbox. On Ubuntu runners
+that restrict namespace creation, CI loads an AppArmor profile for the
+exact Electron executable before checkout. The permission lasts only for
+that runner. The workflow leaves system-wide settings unchanged and
+requires no setuid helper.
 
 ### Public roadmap
 
