@@ -27,6 +27,6 @@
     "docs:check": "npm run docs:generate && git diff --exit-code docs/gitbook web/content/docs agents/index.json"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   }
 }

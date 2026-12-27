@@ -1,4 +1,5 @@
 import { providerForModel } from "@openadminos/agent-sdk";
+import { pairedInferenceCopy } from "../copy";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type {
@@ -468,7 +469,7 @@ export default function Office() {
                   <dt>Provider</dt>
                   <dd className="office-fact-provider">
                     {selectedProvider?.isLocal ? <IconLock size={12} /> : <IconCloud size={12} />}
-                    {selectedProvider?.name ?? selected.providerId} · {selectedProvider?.isLocal ? "Local, stays on this device" : "Hosted provider"}
+                    {selectedProvider?.name ?? selected.providerId} · {selectedProvider?.id === "machines" ? pairedInferenceCopy(selectedProvider) : selectedProvider?.isLocal ? "Local, stays on this device" : "Hosted provider"}
                   </dd>
                 </div>
                 <div>

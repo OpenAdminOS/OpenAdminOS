@@ -9,7 +9,7 @@ import { CheckForUpdatesButton } from "../components/CheckForUpdatesButton";
 import { Pill } from "../components/Pill";
 import { AgentScheduleCard } from "../components/AgentScheduleCard";
 import { InvalidAgentNotice } from "../components/InvalidAgentNotice";
-import { AGENT_COPY, COMMON_COPY, PROVIDER_TOOL_NAMES, modelTrustNote, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
+import { AGENT_COPY, COMMON_COPY, PROVIDER_TOOL_NAMES, modelTrustNote, pairedInferenceCopy, promptsGoTo, providerDataLocation, providerDataLocationDetail } from "../copy";
 import { MODEL_FIT_COPY } from "../copy/model-fit";
 import { modelFitModelName } from "../components/ModelFitNotice";
 import { hostedModelFitModel, isListedHostedModel, isPlaceholderModel, onDeviceRerunProvider } from "../shared/model-fit";
@@ -1262,6 +1262,7 @@ export default function AgentDetail({
           providerName={pendingProvider?.name ?? pendingProviderId}
           providerId={pendingProviderId}
           providerIsLocal={pendingProvider?.isLocal === true}
+          pairedInference={pendingProvider?.id === "machines" ? pairedInferenceCopy(pendingProvider) : undefined}
           onDeviceModelMissing={onDeviceModelMissing}
           requestedScopes={requestedScopes}
           organizationName={organizationForTenant(resolveOrganizations(state), pendingTenant?.id)?.name}
@@ -1628,7 +1629,7 @@ function InstallReviewFacts({ agent, preview, activeTenant }: {
           {provider ? (
             <>
               <p>{provider.name}{model ? ` · ${providerModelLabel(provider, model)}` : " · No model selected"}</p>
-              <p>{provider.isLocal ? "Stays on this device" : providerDataLocation(provider)}</p>
+              <p>{provider.id === "machines" ? pairedInferenceCopy(provider) : provider.isLocal ? "Stays on this device" : providerDataLocation(provider)}</p>
             </>
           ) : "No model selected"}
         </PreflightFact>
@@ -3105,6 +3106,7 @@ function RunPreflightModal({
   providerName,
   providerId,
   providerIsLocal,
+  pairedInference,
   requestedScopes,
   organizationName,
   organizationInactive = false,
@@ -3159,6 +3161,7 @@ function RunPreflightModal({
   providerName: string;
   providerId: ProviderId;
   providerIsLocal: boolean;
+  pairedInference?: string | undefined;
   requestedScopes: RequestedScope[];
   model: string | undefined;
   /** What the model is called on screen, such as "Copilot Fusion High". */
@@ -3369,7 +3372,9 @@ function RunPreflightModal({
             {model && modelTrustNote(providerId, model) ? (
               <span className="mt-0.5 block text-xs text-[var(--color-warning)]">{`${modelTrustNote(providerId, model)}.`}</span>
             ) : null}
-            {onDeviceModelMissing ? null : providerIsLocal ? (
+            {onDeviceModelMissing ? null : pairedInference ? (
+              <span className="mt-0.5 block text-xs text-[var(--color-success)]">{pairedInference}</span>
+            ) : providerIsLocal ? (
               <span className="mt-0.5 block text-xs text-[var(--color-success)]">{`${providerName}. Prompts stay on this device.`}</span>
             ) : (
               <>

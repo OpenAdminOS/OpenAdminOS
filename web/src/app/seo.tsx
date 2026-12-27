@@ -48,9 +48,9 @@ export const LEGAL_ENTITY_ADDRESS_LINES = [
 ] as const;
 
 export const HOME_TITLE =
-  "OpenAdminOS - Local AI agents for IT administration";
+  "OpenAdminOS - Sovereign local AI and agents for IT";
 export const HOME_DESCRIPTION =
-  "Open-source desktop app for IT admins. Run agents with local models and approve every change. Supports Microsoft 365, Intune, and Entra today.";
+  "Open-source desktop app for IT admins. Local models process tenant data on your machine, and you approve every change. For Microsoft 365, Intune, and Entra.";
 
 export const SOCIAL_IMAGE_PATH = "/opengraph-image.png";
 export const TWITTER_IMAGE_PATH = "/twitter-image.png";
@@ -133,6 +133,11 @@ export function organizationSchema() {
     url: SITE_HOME_URL,
     logo: absoluteUrl("/apple-icon.png"),
     sameAs: [GITHUB_URL, LINKEDIN_URL, DOCS_URL],
+    parentOrganization: {
+      "@type": "Organization",
+      name: LEGAL_ENTITY_SHORT_NAME,
+      url: "https://ugurlabs.com",
+    },
     address: {
       "@type": "PostalAddress",
       ...LEGAL_ENTITY_ADDRESS,

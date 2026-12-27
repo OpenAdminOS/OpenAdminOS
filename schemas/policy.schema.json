@@ -66,11 +66,15 @@
     },
     "automaticNetworkRequests": {
       "enum": ["on", "off"],
-      "description": "Controls app update checks, automatic registry refreshes, documentation index and embedding model downloads, and public registry install counts."
+      "description": "Controls app update checks, automatic registry refreshes, documentation index and embedding model downloads, llama.cpp downloads for pooled inference, and public registry install counts."
     },
     "registryInstallCounts": {
       "enum": ["on", "off"],
       "description": "Controls aggregate public registry install counts. Counts are paused whenever automaticNetworkRequests is off."
+    },
+    "allowMachineSharing": {
+      "type": "boolean",
+      "description": "False blocks Share this machine. True lets the machine owner opt in. Sharing starts off."
     },
     "novaVoiceModes": {
       "type": "array",
@@ -152,13 +156,13 @@
       }
     },
     "providerId": {
-      "enum": ["ollama", "apple-foundation", "lm-studio", "lemonade", "anthropic", "openai", "copilot", "gemini", "azure-openai"]
+      "enum": ["ollama", "apple-foundation", "lm-studio", "lemonade", "machines", "anthropic", "openai", "copilot", "gemini", "azure-openai"]
     },
     "publicReferenceId": {
       "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai"]
     },
     "settingKey": {
-      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]
+      "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "allowMachineSharing", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]
     }
   }
 }

@@ -4,6 +4,23 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
+
+- Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
+
+- Added a dev screenshot of the trust strip for the Your machines pool.
+- Added Machines under Settings → Local models for pairing, checking link health and capacity, and starting or stopping a Preview GGUF pool.
+- Name paired inference destinations in Chat, Nova and device control approvals.
+
+- Disclose paired inference destinations, keep the llama-server key out of command-line arguments, and respect Automatic network requests for pooled inference downloads.
+
+- Added Your machines as a local provider for routed models and Preview GGUF pools over encrypted links to paired machines.
+- Release idle and completed pairing connections so sharing stays available.
+
+- Preserve saved IPv6 zone IDs for paired machines, warn about invalid pairing records, and prune expired revocations and their certificate pins.
+- Added the desktop foundation for pairing machines for local inference over pinned TLS, with loopback model tunnels, link health and a policy to block sharing.
+- Added the design and decisions for using paired machines for local inference: route to a model on another machine, or split one model across machines with llama.cpp RPC (`docs/design/multi-machine-inference.md`).
+- Chat now offers another model for the same question when the local model answers without checking tenant data, returns an invalid tool request, or does not finish a lookup.
 - Applied the macOS browser policy to verified preview builds, blocking desktop control and requiring the existing opt-in for read-only picks.
 - Use agent instead of workflow on the Agent Team screens.
 
@@ -39,6 +56,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
 
 ### Added
+
+- Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
 
 - Design for data policy and the personal agent: data classes masked or blocked per provider tier with the counts shown under answers, and an agent the admin names, grants access to, teaches skills in SKILL.md format and approves learning for (`docs/mockups/34-data-policy.html`, `docs/mockups/35-personal-agent.html`, plan in `tasks/data-policy-and-personal-agent.md`). Not built yet.
 
@@ -90,10 +109,15 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Kept the macOS live-check launcher available for TextEdit cleanup and reported skipped Windows cleanup when the launcher has already closed.
+- Fixed Windows desktop live checks for Windows Terminal and cold-started Notepad, and clarified when to perform each manual action.
 - Fixed macOS screen text previews when OCR text boxes cross a crop edge.
 - Let Nova answer follow-ups based on an earlier screen answer without requiring a connected organization, and keep the latest answer readable when a speech warning is present.
 - Show the source app’s macOS icon in Nova’s element preview.
 - Limited the named-settings Intune RBAC Hardener to compatible app builds and added one Intune admin center link with manual removal instructions in its change outcomes.
+- Fixed macOS 27 desktop control failures caused by system overlays, small window bounds changes, and focused save sheets.
+- The macOS desktop live check accepts both “Don't Save” and “Delete” when discarding a TextEdit test document.
+- macOS desktop control uses the app's Accessibility window list, when it can read it, to filter out menu-bar backing windows and sheets from the window list.
 - Fixed Windows desktop live-check cleanup for Notepad windows that close without a save prompt.
 - Windows desktop control can use windows of apps it launches even when Windows starts them as child processes of the helper.
 - Windows and macOS desktop typing now moves the caret to the end after setting a text field value when the field supports it.

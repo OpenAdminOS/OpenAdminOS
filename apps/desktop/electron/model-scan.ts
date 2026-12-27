@@ -58,6 +58,7 @@ export const SCAN_TARGETS: Readonly<Record<ProviderId, string>> = {
   ollama: "localhost:11434",
   "lm-studio": "localhost:1234",
   lemonade: "localhost:13305",
+  machines: "paired machines over encrypted loopback tunnels",
   "apple-foundation": "Apple Foundation helper",
   anthropic: "claude --version, claude auth status",
   openai: "codex --version, codex login status",
@@ -175,6 +176,11 @@ export function scanOutcome(
     }
     return { kind: "local-selected", providerId: candidate.id, ...(model ? { model } : {}) };
   }
+  const machines = providers.find(provider => provider.id === "machines");
+  if (machines && isProviderReady(machines)) {
+    const model = chatModel(machines, false);
+    return { kind: "local-available", providerId: "machines", ...(model ? { model } : {}), selectedProviderId: input.activeProviderId };
+  }
   const hosted = providers
     .filter((provider) => !isOnDeviceModel(provider, chatModel(provider, false)) && isProviderReady(provider))
     .map((provider) => provider.id)
@@ -190,6 +196,7 @@ export const SCAN_NAMES: Readonly<Record<ProviderId, string>> = {
   ollama: "Ollama",
   "lm-studio": "LM Studio",
   lemonade: "Lemonade",
+  machines: "Your machines",
   "apple-foundation": "Apple Intelligence",
   anthropic: "Claude Code",
   openai: "Codex",
@@ -210,7 +217,7 @@ export function scanProbeFromProvider(
     where: !cloud && provider.isLocal ? ("local" as const) : ("hosted" as const),
     target: extra.target ?? SCAN_TARGETS[provider.id] ?? provider.name,
     models: provider.isLocal && !cloud
-      ? provider.models.filter((model) => isOnDeviceModel(provider, model))
+      ? provider.models.filter((model) => !isRemoteBackedModel(provider, model))
       : provider.models,
   };
   const ready = isProviderReady(provider);
@@ -223,6 +230,14 @@ export function scanProbeFromProvider(
   // provider, before any provider-specific negative such as "Not available".
   if (displayStatus === "could-not-check" || displayStatus === "not-checked") {
     return { ...base, state: "could-not-check", ready: false, summary, ...(provider.notContacted ? { notContacted: true } : {}), facts: [provider.detail ?? `${base.name} did not answer as expected. Retry to check again.`] };
+  }
+  if (provider.id === "machines") {
+    return {
+      ...base, ready, state: ready ? "found" : "not-found",
+      summary: ready ? summary : "No paired model ready",
+      facts: ready ? [`Connects over encrypted links to ${provider.remoteMachines?.join(", ") || "your paired machines"}.`] : provider.detail ? [provider.detail] : [],
+      ...(provider.modelLabels ? { modelLabels: provider.modelLabels } : {}),
+    };
   }
 
   if (provider.id === "ollama" || provider.id === "lm-studio" || provider.id === "lemonade") {
@@ -368,7 +383,7 @@ export function buildModelScanChecks(input: {
  */
 export async function scanProviderCheck(
   provider: ProviderSummary,
-  options: { signal?: AbortSignal; binaryPath?: string; azure?: () => Promise<ProviderSummary>; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; binaryPath?: string; azure?: () => Promise<ProviderSummary>; machines?: () => Promise<ProviderSummary>; timeoutMs?: number } = {},
 ): Promise<ProviderSummary> {
   const base = { ...(options.signal ? { signal: options.signal } : {}), ...(options.binaryPath ? { binaryPath: options.binaryPath } : {}) };
   switch (provider.id) {
@@ -379,6 +394,8 @@ export async function scanProviderCheck(
       return checkLmStudio(provider, { ...base, localOnly: true, timeoutMs: httpBudget(options.timeoutMs ?? MODEL_SCAN_TIMEOUT_MS) });
     case "lemonade":
       return checkLemonade(provider, { ...base, localOnly: true, timeoutMs: httpBudget(options.timeoutMs ?? MODEL_SCAN_TIMEOUT_MS) });
+    case "machines":
+      return options.machines ? options.machines() : provider;
     case "anthropic":
       return checkClaudeCode(provider, base);
     case "openai":

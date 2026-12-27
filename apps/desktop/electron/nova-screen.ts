@@ -29,13 +29,14 @@ export function createNovaScreenHandler(store: ScreenQuestionStore, windows: () 
     const raw = state.providers.find(provider => provider.id === state.activeProviderId);
     const provider = activeModelProvider(raw, state.activeModelByProviderId);
     const local = provider?.isLocal === true;
-    const refusal = screenPolicyRefusal(profile.policy?.values.novaScreen, profile.effective.capabilities.screenQuestions, local);
+    const refusal = screenPolicyRefusal(profile.policy?.values.novaScreen, profile.effective.capabilities.screenQuestions, local && provider?.id !== "machines");
     if (refusal) throw new Error(refusal);
     if (provider?.status !== "connected") throw new Error("Connect a reasoning provider in Settings before asking about the screen.");
     const model = resolveProviderDefaultModel(raw, state.activeModelByProviderId).model;
     const endpoint = await store.novaProviderEndpoint(provider.id);
-    return { provider, model, endpoint, local, destination: screenDestination(provider, model),
-      scope: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint, local]) };
+    const destination = screenDestination(provider, model);
+    return { provider, model, endpoint, local, destination,
+      scope: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint, local, destination.label]) };
   }
   async function handle(sender: WebContents, request: NovaScreenRequest, source?: ScreenCapture["capture"], checkSource?: SourceCheck): Promise<NovaScreenResponse> {
     if (!windows().some(window => window && !window.isDestroyed() && window.webContents === sender)) throw new Error("Open Nova to ask a screen question.");
