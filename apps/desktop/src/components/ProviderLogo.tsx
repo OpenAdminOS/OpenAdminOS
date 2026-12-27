@@ -6,10 +6,12 @@ import copilotBlack from "../assets/provider-logos/github-copilot-icon-black.svg
 import copilotWhite from "../assets/provider-logos/github-copilot-icon-white.svg";
 import lmStudioColor from "../assets/provider-logos/lm-studio-icon-color.svg";
 import lmStudioOutlineWhite from "../assets/provider-logos/lm-studio-icon-outline-white.svg";
+import lemonade from "../assets/provider-logos/lemonade-logo.svg";
 import ollamaBlack from "../assets/provider-logos/ollama-black.svg";
 import ollamaWhite from "../assets/provider-logos/ollama-white.svg";
 import openAIBlack from "../assets/provider-logos/openai-blossom-black.svg";
 import openAIWhite from "../assets/provider-logos/openai-blossom-white.svg";
+import { IconHardDrive } from "./icons";
 
 /**
  * A provider's mark: the vendor's own logo, unmodified, in the variant it
@@ -27,6 +29,7 @@ interface Logo {
 const LOGOS: Readonly<Partial<Record<string, Logo>>> = {
   ollama: { light: ollamaBlack, dark: ollamaWhite },
   "lm-studio": { light: lmStudioColor, dark: lmStudioOutlineWhite },
+  lemonade: { light: lemonade, dark: lemonade },
   "apple-foundation": { light: appleIntelligence, dark: appleIntelligence, scale: 1.12 },
   anthropic: { light: claudeSpark, dark: claudeSpark, scale: 0.92 },
   // The Blossom fills about half of its canvas.
@@ -38,7 +41,7 @@ const LOGOS: Readonly<Partial<Record<string, Logo>>> = {
 
 /** Every provider OpenAdminOS knows has its logo; only an unknown one shows a neutral mark. */
 export function providerLogoKind(provider: string): "logo" | "neutral" {
-  return LOGOS[provider] ? "logo" : "neutral";
+  return provider === "machines" || LOGOS[provider] ? "logo" : "neutral";
 }
 
 export function ProviderLogo({
@@ -53,6 +56,9 @@ export function ProviderLogo({
 }) {
   const logo = LOGOS[provider];
   const a11y = label ? { role: "img" as const, "aria-label": label } : { "aria-hidden": true as const };
+  if (provider === "machines") {
+    return <span {...a11y} data-provider-logo={provider} data-kind="logo" className="inline-flex shrink-0"><IconHardDrive size={size} /></span>;
+  }
   if (logo) {
     const style = logo.scale ? { transform: `scale(${logo.scale})` } : undefined;
     return (

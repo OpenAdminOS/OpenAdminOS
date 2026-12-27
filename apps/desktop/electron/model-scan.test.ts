@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -17,9 +17,9 @@ import {
   scanProbeFromProvider,
   type ModelScanCheck,
 } from "./model-scan.js";
-import { checkAzureOpenAI, checkLmStudio, checkOllama } from "./provider-detail.js";
+import { checkAzureOpenAI, checkLemonade, checkLmStudio, checkOllama, lemonadeStartHint } from "./provider-detail.js";
 import { chmod, readFile } from "node:fs/promises";
-import { scanProviderCheck, runScanCheck } from "./model-scan.js";
+import { installedOnDisk, scanProviderCheck, runScanCheck } from "./model-scan.js";
 import { AppStateStore } from "./state.js";
 
 const catalog = (id: string) => providerCatalog.find((provider) => provider.id === id)!;
@@ -122,7 +122,7 @@ describe("first-launch model scan", () => {
       assert.equal(fetched, false);
       assert.equal(checked, false);
       assert.equal(probe!.state, "could-not-check");
-      assert.equal(probe!.summary, "Endpoint outside this device");
+      assert.equal(probe!.summary, "Not checked");
       assert.equal(probe!.notContacted, true, "the closing line lists it as not contacted (Muse round 3, M3)");
       assert.match(probe!.facts[0]!, /The scan only checks this device\./);
     });
@@ -133,7 +133,7 @@ describe("first-launch model scan", () => {
       const running = scanProbeFromProvider(ollamaReady(["openadminos/openadmin-8b:latest", "qwen3:8b"]));
       assert.equal(running.state, "found");
       assert.equal(running.ready, true);
-      assert.equal(running.summary, "Running, 2 models");
+      assert.equal(running.summary, "Ready");
       assert.equal(running.hasOpenAdmin8B, true);
       assert.equal(running.facts[0], "OpenAdmin 8B is on this device.");
 
@@ -149,7 +149,7 @@ describe("first-launch model scan", () => {
     it("reads hosted CLIs from their sign-in status", () => {
       assert.deepEqual(
         { ...scanProbeFromProvider(claudeReady), durationMs: undefined },
-        { providerId: "anthropic", name: "Claude Code", where: "hosted", target: "claude --version, claude auth status", models: ["claude-sonnet-5-5"], state: "found", ready: true, summary: "Signed in", facts: ["Version 2.4.0"], durationMs: undefined },
+        { providerId: "anthropic", name: "Claude Code", where: "hosted", target: "claude --version, claude auth status", models: ["claude-sonnet-5-5"], state: "found", ready: true, summary: "Ready", facts: ["Version 2.4.0"], durationMs: undefined },
       );
       const signedOut = scanProbeFromProvider({ ...catalog("openai"), status: "error", detail: "Run `codex login`.", models: [], cli: { state: "signed-out" } });
       assert.equal(signedOut.summary, "Installed, not signed in");
@@ -311,8 +311,10 @@ describe("starting a local runtime from the scan", () => {
 
   it("uses the Ollama app on macOS, ollama serve elsewhere, and lms server start for LM Studio", async () => {
     assert.deepEqual(await runtimeLaunch("ollama", { PATH: "" }, "darwin", present(["/Applications/Ollama.app"])), { command: "open", args: ["-a", "Ollama"], display: "open -a Ollama" });
-    assert.deepEqual(await runtimeLaunch("ollama", { PATH: "/opt/bin" }, "linux", present(["/opt/bin/ollama"])), { command: "/opt/bin/ollama", args: ["serve"], display: "ollama serve" });
-    assert.deepEqual(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present(["/home/a/.lmstudio/bin/lms"])), { command: "/home/a/.lmstudio/bin/lms", args: ["server", "start"], display: "lms server start" });
+    const ollama = join("/opt/bin", "ollama");
+    const lms = join("/home/a", ".lmstudio", "bin", "lms");
+    assert.deepEqual(await runtimeLaunch("ollama", { PATH: "/opt/bin" }, "linux", present([ollama])), { command: ollama, args: ["serve"], display: "ollama serve" });
+    assert.deepEqual(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present([lms])), { command: lms, args: ["server", "start"], display: "lms server start" });
     assert.equal(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present([])), undefined);
   });
 
@@ -487,7 +489,7 @@ describe("review round 1 on PR #175", () => {
     const empty: ProviderSummary = { ...catalog("lm-studio"), status: "connected", models: [] };
     const line = scanProbeFromProvider(empty);
     assert.equal(line.ready, false);
-    assert.equal(line.summary, "Running, no model loaded");
+    assert.equal(line.summary, "No model yet");
     assert.deepEqual(scanOutcome([empty], { activeProviderId: "ollama", providerChosenByUser: false }), { kind: "nothing" });
   });
 
@@ -839,6 +841,285 @@ describe("a check that times out is served as could not check (Muse round 5, B)"
   });
 });
 
+describe("an endpoint the scan did not contact is served as not contacted (PR #204 review round 1)", () => {
+  it("lists an off-device LM Studio as off the device and not contacted, and contacts nothing there, also after a Retry", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [], firstRunScan: "pending" }));
+    const original = process.env.OPENADMINOS_LM_STUDIO_URL;
+    process.env.OPENADMINOS_LM_STUDIO_URL = "http://10.255.255.1:1234/v1";
+    const realFetch = globalThis.fetch;
+    const contacted: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("10.255.255.1")) contacted.push(url);
+      return realFetch(input, init);
+    }) as typeof fetch;
+    const store = new AppStateStore({
+      filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "",
+      tokenStore: { read: async () => "", write: async () => undefined },
+      providerListFactory: async () => providerCatalog.map((provider) => ({ ...provider, status: "not-installed" as const, models: [] })),
+    });
+    try {
+      const result = await store.scanModels();
+      assert.equal(result.probes.find((probe) => probe.providerId === "lm-studio")!.notContacted, true);
+      const listed = (await store.listProviders()).find((provider) => provider.id === "lm-studio")!;
+      assert.equal(listed.notContacted, true);
+      assert.equal(listed.isLocal, false);
+      assert.equal(listed.checkFailed, true);
+      // Settings reads the same summary: its description does not say prompts stay here (Sol round 4, P3).
+      assert.match(listed.description, /outside this device\. Tenant prompts leave this device/);
+      // Chat's Retry on another provider checks only that one: still nothing off the device (Sol rounds 2 and 3).
+      await store.completeFirstRunScan({ microsoftStepPending: false });
+      await store.recheckProvider("ollama");
+      assert.equal((await store.listProviders()).find((provider) => provider.id === "lm-studio")!.notContacted, true);
+      // A recheck of the refused endpoint itself is refused, not contacted.
+      await assert.rejects(store.recheckProvider("lm-studio"), /outside this device|only checks this device/);
+      assert.deepEqual(contacted, []);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (original === undefined) delete process.env.OPENADMINOS_LM_STUDIO_URL;
+      else process.env.OPENADMINOS_LM_STUDIO_URL = original;
+      store.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+});
+
+describe("an Ollama on this device that redirects its model list (PR #204 review round 5)", () => {
+  it("is a failed check with the reason, and nothing reaches the redirect target", async () => {
+    const { createServer } = await import("node:http");
+    let hits = 0;
+    const target = createServer((_request, response) => {
+      hits += 1;
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ models: [{ name: "llama3" }] }));
+    });
+    await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+    const targetPort = (target.address() as { port: number }).port;
+    const origin = createServer((request, response) => {
+      response.writeHead(307, { location: `http://127.0.0.1:${targetPort}${request.url ?? "/"}` }).end();
+    });
+    await new Promise<void>((resolve) => origin.listen(0, "127.0.0.1", resolve));
+    const original = { ollama: process.env.OPENAGENTS_OLLAMA_URL, host: process.env.OLLAMA_HOST };
+    process.env.OPENAGENTS_OLLAMA_URL = `http://127.0.0.1:${(origin.address() as { port: number }).port}`;
+    delete process.env.OLLAMA_HOST;
+    try {
+      const summary = await checkOllama(providerCatalog.find((provider) => provider.id === "ollama")!, { localOnly: true });
+      assert.equal(summary.checkFailed, true);
+      assert.deepEqual(summary.models, []);
+      assert.match(summary.detail ?? "", /answered with a redirect to another address/);
+      assert.equal(hits, 0);
+    } finally {
+      for (const [key, value] of [["OPENAGENTS_OLLAMA_URL", original.ollama], ["OLLAMA_HOST", original.host]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await Promise.all([new Promise((resolve) => origin.close(resolve)), new Promise((resolve) => target.close(resolve))]);
+    }
+  });
+});
+
+describe("an Ollama whose capability read redirects, and Start against a redirecting runtime (PR #204 review round 6)", () => {
+  async function servers(origin: (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse, target: string) => void) {
+    const { createServer } = await import("node:http");
+    let hits = 0;
+    const target = createServer((_request, response) => {
+      hits += 1;
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ capabilities: ["completion"], data: [] }));
+    });
+    await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+    const targetUrl = `http://127.0.0.1:${(target.address() as { port: number }).port}`;
+    const front = createServer((request, response) => origin(request, response, targetUrl));
+    await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+    return {
+      url: `http://127.0.0.1:${(front.address() as { port: number }).port}`,
+      hits: () => hits,
+      close: () => Promise.all([new Promise((resolve) => front.close(resolve)), new Promise((resolve) => target.close(resolve))]),
+    };
+  }
+
+  it("shows the redirect as the reason when the only model's capability read redirects", async () => {
+    const pair = await servers((request, response, target) => {
+      if (request.url === "/api/tags") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ models: [{ name: "redirected-model:1" }] }));
+        return;
+      }
+      response.writeHead(307, { location: `${target}${request.url ?? "/"}` }).end();
+    });
+    const original = { ollama: process.env.OPENAGENTS_OLLAMA_URL, host: process.env.OLLAMA_HOST };
+    process.env.OPENAGENTS_OLLAMA_URL = pair.url;
+    delete process.env.OLLAMA_HOST;
+    try {
+      const summary = await checkOllama(providerCatalog.find((provider) => provider.id === "ollama")!, { localOnly: true });
+      assert.equal(summary.checkFailed, true);
+      assert.match(summary.detail ?? "", /answered with a redirect to another address/);
+      assert.equal(pair.hits(), 0);
+    } finally {
+      for (const [key, value] of [["OPENAGENTS_OLLAMA_URL", original.ollama], ["OLLAMA_HOST", original.host]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await pair.close();
+    }
+  });
+
+  it("keeps the redirect reason when another model's capabilities were verified (Muse round 5)", async () => {
+    const pair = await servers((request, response, target) => {
+      if (request.url === "/api/tags") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ models: [{ name: "good-model:1" }, { name: "redirected-model:1" }] }));
+        return;
+      }
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        if (body.includes("good-model")) response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ capabilities: ["completion"] }));
+        else response.writeHead(307, { location: `${target}/api/show` }).end();
+      });
+    });
+    const original = { ollama: process.env.OPENAGENTS_OLLAMA_URL, host: process.env.OLLAMA_HOST };
+    process.env.OPENAGENTS_OLLAMA_URL = pair.url;
+    delete process.env.OLLAMA_HOST;
+    try {
+      const summary = await checkOllama(providerCatalog.find((provider) => provider.id === "ollama")!, { localOnly: true });
+      assert.deepEqual(summary.models, ["good-model:1"]);
+      assert.match(summary.detail ?? "", /answered with a redirect to another address/);
+      const probe = scanProbeFromProvider(summary);
+      assert.equal(probe.ready, true);
+      assert.match(summary.capabilityWarning ?? "", /answered with a redirect to another address/);
+      assert.equal(probe.warning, summary.capabilityWarning);
+      assert.equal(pair.hits(), 0);
+    } finally {
+      for (const [key, value] of [["OPENAGENTS_OLLAMA_URL", original.ollama], ["OLLAMA_HOST", original.host]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await pair.close();
+    }
+  });
+
+  it("does not start or accept a runtime whose address answers with a redirect, and says why", async () => {
+    const pair = await servers((request, response, target) => response.writeHead(307, { location: `${target}${request.url ?? "/"}` }).end());
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
+    const original = process.env.OPENADMINOS_LM_STUDIO_URL;
+    process.env.OPENADMINOS_LM_STUDIO_URL = `${pair.url}/v1`;
+    const store = new AppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+    try {
+      const result = await store.startLocalRuntime("lm-studio");
+      assert.equal(result.started, false);
+      assert.match(result.message ?? "", /LM Studio at .* answered with a redirect to another address/);
+      assert.equal(pair.hits(), 0);
+    } finally {
+      if (original === undefined) delete process.env.OPENADMINOS_LM_STUDIO_URL;
+      else process.env.OPENADMINOS_LM_STUDIO_URL = original;
+      store.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await pair.close();
+    }
+  });
+});
+
+describe("checking one provider again from Chat (PR #204 review round 3)", () => {
+  it("checks a local runtime local only, so an endpoint set outside this device after the scan is not contacted (round 4, P1)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [], firstRunScan: "pending" }));
+    const original = process.env.OPENADMINOS_LM_STUDIO_URL;
+    // On this device at scan time, and nothing listens there.
+    process.env.OPENADMINOS_LM_STUDIO_URL = "http://127.0.0.1:9/v1";
+    const realFetch = globalThis.fetch;
+    const contacted: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("10.255.255.1")) {
+        contacted.push(url);
+        throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    const store = new AppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+    try {
+      await store.scanModels();
+      await store.completeFirstRunScan({ microsoftStepPending: false });
+      process.env.OPENADMINOS_LM_STUDIO_URL = "http://10.255.255.1:1234/v1";
+      await store.recheckProvider("lm-studio");
+      const listed = (await store.listProviders()).find((provider) => provider.id === "lm-studio")!;
+      assert.equal(listed.notContacted, true);
+      assert.equal(listed.isLocal, false);
+      // Settings reads the same summary: it says prompts would leave this device (Muse round 4, P3-2).
+      assert.match(listed.description, /outside this device\. Tenant prompts leave this device/);
+      assert.deepEqual(contacted, []);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (original === undefined) delete process.env.OPENADMINOS_LM_STUDIO_URL;
+      else process.env.OPENADMINOS_LM_STUDIO_URL = original;
+      store.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("keeps the other providers' results, such as a signed-in Copilot, and leaves the active provider alone", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [], activeProviderId: "anthropic", providerChosenByUser: true }));
+    const checked: ProviderId[] = [];
+    const store = new AppStateStore({
+      filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "",
+      tokenStore: { read: async () => "", write: async () => undefined },
+      providerListFactory: async () => {
+        const list = providerCatalog.map((provider) => ({ ...provider, status: "not-installed" as const, models: [] as string[] }));
+        checked.push(...list.map((provider) => provider.id));
+        return list;
+      },
+    });
+    try {
+      await store.scanModels();
+      // Copilot's sign-in was confirmed after the scan, when the admin selected or tested it.
+      const served = (store as unknown as { modelScanProviders: Map<ProviderId, ProviderSummary> }).modelScanProviders;
+      const copilot: ProviderSummary = { ...providerCatalog.find((provider) => provider.id === "copilot")!, status: "connected", models: ["gpt-5"], cli: { state: "ready" } };
+      served.set("copilot", copilot);
+      await store.recheckProvider("lm-studio");
+      const listed = await store.listProviders();
+      assert.deepEqual(listed.find((provider) => provider.id === "copilot"), copilot);
+      assert.equal(listed.find((provider) => provider.id === "lm-studio")!.status, "not-installed");
+      assert.equal((await store.getAppState()).activeProviderId, "anthropic");
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("checks nothing itself outside served scan results, because the app state read that follows checks every provider (round 5)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
+    let listings = 0;
+    const store = new AppStateStore({
+      filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "",
+      tokenStore: { read: async () => "", write: async () => undefined },
+      providerListFactory: async () => {
+        listings += 1;
+        return providerCatalog.map((provider) => ({ ...provider, status: "not-installed" as const, models: [] }));
+      },
+    });
+    try {
+      await store.recheckProvider("lm-studio");
+      assert.equal(listings, 0);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("refuses while the first-launch scan is pending, so nothing but the scan checks", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
+    await writeFile(join(dir, "state.json"), JSON.stringify({ installedAgents: [], runs: [], tenants: [], firstRunScan: "pending" }));
+    const store = new AppStateStore({ filePath: join(dir, "state.json"), userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+    try {
+      await assert.rejects(store.recheckProvider("ollama"), /first-launch scan is still checking/);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+});
+
 describe("reads that overlap a manual scan (review round 5, item 1)", () => {
   it("contacts no off-device endpoint while Scan again runs in a completed profile", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-model-scan-"));
@@ -891,6 +1172,50 @@ describe("reads that overlap a manual scan (review round 5, item 1)", () => {
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+});
+
+it("shows Codex recovery details from sign-in detection and the Settings smoke test", { skip: process.platform === "win32" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-codex-test-"));
+  const filePath = join(dir, "state.json");
+  const binaryPath = join(dir, "codex");
+  const signedInMarker = join(dir, "signed-in");
+  await writeFile(filePath, JSON.stringify({ installedAgents: [], runs: [], tenants: [] }));
+  await writeFile(binaryPath, `#!/bin/sh
+case "$1" in
+  --version) echo "codex-cli 9.9.9" ;;
+  login)
+    if [ -f "${signedInMarker}" ]; then exit 0; fi
+    echo "Not logged in." >&2
+    exit 1 ;;
+  exec)
+    cat >/dev/null
+    echo '{"type":"turn.failed","error":{"message":"HTTP 403: Workspace policy disabled Codex."}}'
+    exit 1 ;;
+esac
+`);
+  await chmod(binaryPath, 0o755);
+  const originalBinary = process.env.OPENADMINOS_CODEX_BINARY;
+  const originalCodexHome = process.env.CODEX_HOME;
+  process.env.OPENADMINOS_CODEX_BINARY = binaryPath;
+  process.env.CODEX_HOME = dir;
+  const store = new AppStateStore({ filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined } });
+  try {
+    const signedOut = await store.testProvider("openai");
+    assert.equal(signedOut.ok, false);
+    assert.match(signedOut.message ?? "", /Run `codex login` in a terminal/);
+
+    await writeFile(signedInMarker, "");
+    const denied = await store.testProvider("openai");
+    assert.equal(denied.ok, false);
+    assert.match(denied.message ?? "", /Ask your workspace admin to allow Codex/);
+  } finally {
+    if (originalBinary === undefined) delete process.env.OPENADMINOS_CODEX_BINARY;
+    else process.env.OPENADMINOS_CODEX_BINARY = originalBinary;
+    if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = originalCodexHome;
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("Gemini Test refreshes what listing serves (review round 4, item 2)", { skip: process.platform === "win32" }, () => {
@@ -1171,5 +1496,141 @@ describe("review round 2: coordination and Start (items 3, 7, B)", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("Lemonade in the scan", () => {
+  const originalFetch = globalThis.fetch;
+  const originalLemonade = process.env.OPENADMINOS_LEMONADE_URL;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalLemonade === undefined) delete process.env.OPENADMINOS_LEMONADE_URL;
+    else process.env.OPENADMINOS_LEMONADE_URL = originalLemonade;
+  });
+
+  it("checks Lemonade on its loopback port and reads its chat models", async () => {
+    delete process.env.OPENADMINOS_LEMONADE_URL;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(String(input instanceof Request ? input.url : input));
+      return new Response(JSON.stringify({
+        object: "list",
+        data: [
+          { id: "Qwen3-0.6B-GGUF", labels: ["chat", "reasoning"], recipe: "llamacpp" },
+          { id: "nomic-embed-text-v1-GGUF", labels: ["embeddings"], recipe: "llamacpp" },
+        ],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const [probe] = await runModelScan({
+      checks: buildModelScanChecks({
+        catalog: [catalog("lemonade")],
+        check: (_id, signal, timeoutMs) => scanProviderCheck(catalog("lemonade"), { signal, timeoutMs }),
+        onDisk: async () => false,
+        platform: "linux",
+      }),
+    });
+    assert.deepEqual(urls, ["http://127.0.0.1:13305/v1/models"]);
+    assert.equal(probe!.name, "Lemonade");
+    assert.equal(probe!.where, "local");
+    assert.equal(probe!.target, "localhost:13305");
+    assert.equal(probe!.state, "found");
+    assert.equal(probe!.ready, true);
+    assert.equal(probe!.summary, "Ready");
+    assert.deepEqual(probe!.models, ["Qwen3-0.6B-GGUF"]);
+  });
+
+  it("does not contact a Lemonade endpoint outside this device", async () => {
+    let fetched = false;
+    let checked = false;
+    globalThis.fetch = (async () => {
+      fetched = true;
+      throw new Error("must not fetch");
+    }) as typeof fetch;
+    process.env.OPENADMINOS_LEMONADE_URL = "http://192.168.1.20:13305/v1";
+    const [probe] = await runModelScan({
+      checks: buildModelScanChecks({
+        catalog: [catalog("lemonade")],
+        check: async () => { checked = true; return catalog("lemonade"); },
+        platform: "linux",
+      }),
+    });
+    assert.equal(fetched, false);
+    assert.equal(checked, false);
+    assert.equal(probe!.summary, "Not checked");
+    assert.equal(probe!.notContacted, true);
+  });
+
+  it("names the recovery for a running server without a chat model and for an installed one that is stopped", () => {
+    const empty = scanProbeFromProvider({ ...catalog("lemonade"), status: "connected", models: [] });
+    assert.equal(empty.state, "found");
+    assert.equal(empty.ready, false);
+    assert.equal(empty.summary, "No model yet");
+    assert.deepEqual(empty.facts, ["Download a chat model in Lemonade, then scan again."]);
+
+    const stopped = (platform: NodeJS.Platform) =>
+      scanProbeFromProvider({ ...catalog("lemonade"), status: "not-installed", models: [] }, { installedOnDisk: true, platform });
+    assert.equal(stopped("darwin").summary, "Installed, not running");
+    assert.deepEqual(stopped("darwin").facts, ["Start it with sudo launchctl kickstart -k system/ai.lemonadeserver.server, then scan again."]);
+    assert.deepEqual(stopped("linux").facts, ["Start it with sudo systemctl start lemond, then scan again."]);
+    assert.deepEqual(stopped("win32").facts, ["Start Lemonade Server from the Start menu, then scan again."]);
+
+    assert.equal(scanProbeFromProvider({ ...catalog("lemonade"), status: "not-installed", models: [] }).state, "not-found");
+  });
+
+  it("names the start command for this OS in the provider detail when Lemonade refuses the connection", async () => {
+    delete process.env.OPENADMINOS_LEMONADE_URL;
+    globalThis.fetch = (async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    }) as typeof fetch;
+    const provider = await checkLemonade(catalog("lemonade"));
+    assert.equal(provider.status, "not-installed");
+    assert.equal(provider.detail, `The connection to Lemonade on http://127.0.0.1:13305/v1 was refused. ${lemonadeStartHint()}`);
+    assert.doesNotMatch(provider.detail ?? "", /`/, "the model choice shows the detail as plain text");
+  });
+
+  it("finds an installed Lemonade from its installers' locations", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "oa-lemonade-"));
+    try {
+      assert.equal(await installedOnDisk("lemonade", { PATH: "", HOME: dir, LOCALAPPDATA: join(dir, "Local"), ProgramFiles: join(dir, "PF") }, "win32"), false);
+      const perUser = join(dir, "Local", "lemonade_server", "bin");
+      await mkdir(perUser, { recursive: true });
+      await writeFile(join(perUser, "LemonadeServer.exe"), "");
+      assert.equal(await installedOnDisk("lemonade", { PATH: "", HOME: dir, LOCALAPPDATA: join(dir, "Local"), ProgramFiles: join(dir, "PF") }, "win32"), true);
+
+      const bin = join(dir, "bin");
+      await mkdir(bin);
+      assert.equal(await installedOnDisk("lemonade", { PATH: bin, HOME: dir }, "linux"), (await Promise.all(["/usr/bin/lemond", "/opt/bin/lemond", "/snap/bin/lemonade-server"].map(exists))).some(Boolean));
+      await writeFile(join(bin, "lemonade"), "");
+      assert.equal(await installedOnDisk("lemonade", { PATH: bin, HOME: dir }, "linux"), true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+it("paired machines are offered without replacing the active provider", async () => {
+  const provider: ProviderSummary = {
+    ...catalog("machines"), status: "connected", models: ["pool/model-70b"],
+    remoteMachines: ["studio-pc"], modelLabels: { "pool/model-70b": "model-70b · Pooled (Preview)" },
+  };
+  const [check] = buildModelScanChecks({
+    catalog: [catalog("machines")],
+    check: (id, signal, timeoutMs) => scanProviderCheck(catalog(id), { signal, timeoutMs, machines: async () => provider }),
+  });
+  const probe = await check!.run(AbortSignal.timeout(1_000), 1_000);
+  assert.equal(probe.ready, true);
+  assert.equal(probe.where, "local");
+  assert.match(probe.facts[0]!, /studio-pc/);
+  assert.deepEqual(probe.models, provider.models);
+  assert.deepEqual(scanOutcome([provider], { activeProviderId: "ollama", providerChosenByUser: false }), {
+    kind: "local-available", providerId: "machines", model: "pool/model-70b", selectedProviderId: "ollama",
   });
 });

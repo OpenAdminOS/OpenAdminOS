@@ -168,7 +168,7 @@ export function PersonaOptions({
       <details>
         <summary>Assessment and schedule options</summary>
         <label>
-          Metric field in workflow result
+          Metric field in agent result
           <input
             value={form.assessment?.metricPath ?? ""}
             placeholder="counts.noncompliant"

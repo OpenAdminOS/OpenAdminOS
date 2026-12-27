@@ -166,7 +166,7 @@ launchd (`/Library/LaunchDaemons/com.openadminos.sandbox.plist`):
 </plist>
 ```
 
-SIGINT and SIGTERM stop the schedule, stop a run in progress and record it. A run left running by a crash is marked interrupted at the next start. Node.js 22.13 or later is required, on Linux or macOS. The host refuses to start on Windows for now: it cannot check file permissions there yet.
+SIGINT and SIGTERM stop the schedule, stop a run in progress and record it. A run left running by a crash is marked interrupted at the next start. Node.js 26 or later is required, on Linux or macOS. The host refuses to start on Windows for now: it cannot check file permissions there yet.
 
 ## Where results are kept
 

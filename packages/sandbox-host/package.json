@@ -1,6 +1,6 @@
 {
   "name": "@openadminos/sandbox-host",
-  "version": "0.7.2",
+  "version": "0.8.1",
   "private": true,
   "description": "Headless host that runs read-only OpenAdminOS agents on a schedule on infrastructure the customer runs, with an app-only identity and a local model.",
   "license": "MIT",
@@ -26,10 +26,10 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@openadminos/agent-sdk": "0.7.2",
-    "@openadminos/connector-discord": "0.7.2",
-    "@openadminos/connector-slack": "0.7.2",
-    "@openadminos/runtime": "0.7.2"
+    "@openadminos/agent-sdk": "0.8.1",
+    "@openadminos/connector-discord": "0.8.1",
+    "@openadminos/connector-slack": "0.8.1",
+    "@openadminos/runtime": "0.8.1"
   },
   "devDependencies": {
     "@types/node": "^25.8.0",
@@ -37,6 +37,6 @@
     "typescript": "~6.0.3"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=26"
   }
 }

@@ -1,531 +1,266 @@
-import type {
-  LlmCompletion,
-  LlmOptions,
-  LlmStreamChunk,
-  LlmTokenUsage,
-  RunLlmApi,
-} from "@openadminos/agent-sdk";
+import type { RunLlmApi } from "@openadminos/agent-sdk";
 
-import { LlmCancelledError, LlmTimeoutError, readTextUntilAborted } from "./llm-errors.js";
+import {
+  classifyOpenAiCompatibleEndpoint,
+  createOpenAiCompatibleLlm,
+  fetchLocal,
+  isRefusedRedirect,
+  probeOpenAiCompatibleLlm,
+  resolveOpenAiCompatibleEndpoint,
+  type OpenAiCompatibleEndpointTrust,
+  type OpenAiCompatibleFailure,
+  type OpenAiCompatibleProbeResult,
+  type OpenAiCompatibleProviderOptions,
+  type OpenAiCompatibleServer,
+} from "./llm-openai-compatible.js";
 
-export interface LmStudioProviderOptions {
-  endpoint?: string;
-  /** Stops the request, for the first-launch scan timeout. */
-  signal?: AbortSignal;
-  defaultModel?: string;
-  timeoutMs?: number;
-  /** Transport for the chat requests; defaults to the global fetch. */
-  fetchImpl?: typeof fetch;
+export { fetchLocal, isConnectionRefused, isRefusedRedirect, modelServerRedirect, redirectRefusedDetail } from "./llm-openai-compatible.js";
+
+export type LmStudioProviderOptions = OpenAiCompatibleProviderOptions;
+export type LmStudioEndpointTrust = OpenAiCompatibleEndpointTrust;
+export type LmStudioProbeResult = OpenAiCompatibleProbeResult;
+
+const LM_STUDIO: OpenAiCompatibleServer = {
+  name: "LM Studio",
+  defaultEndpoint: "http://127.0.0.1:1234/v1",
+  endpointEnv: "OPENADMINOS_LM_STUDIO_URL",
+  timeoutEnv: "OPENADMINOS_LM_STUDIO_TIMEOUT_MS",
+  noModelMessage:
+    "No LM Studio model available. Load a model in LM Studio and start the local server.",
+  startHint: "Start the server from LM Studio's Developer tab, then try again.",
+  noModelsDetail: "LM Studio server is running but no models are loaded.",
+  contextOverflowMessage: lmStudioContextOverflowMessage,
+  stringErrors: true,
+  async acceptsImages(endpoint, model) {
+    const base = endpoint.replace(/\/v1\/?$/, "").replace(/\/$/, "");
+    const url = `${base}/api/v0/models`;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(LM_STUDIO_LOOKUP_TIMEOUT_MS), redirect: "error" });
+      if (!response.ok || isRefusedRedirect(response, url)) return false;
+      const catalog = await response.json() as { data?: { id?: string; type?: string }[] };
+      return Array.isArray(catalog?.data) && catalog.data.some(item => item?.id === model && item.type === "vlm");
+    } catch {
+      return false;
+    }
+  },
+};
+
+/** Room left for the answer when the caller sets no token limit. */
+const LM_STUDIO_ANSWER_RESERVE_TOKENS = 4096;
+const LM_STUDIO_LOOKUP_TIMEOUT_MS = 3000;
+
+/**
+ * LM Studio's wording for a prompt larger than the context the model was
+ * loaded with. The server is closed source; these come from its bug tracker
+ * (lmstudio-ai/lmstudio-bug-tracker #237, #546, #1251, #1757, #2205, #2256):
+ * "Trying to keep the first N tokens when context the overflows. However,
+ * the model is loaded with context length of only M tokens, which is not
+ * enough." (0.3.x), "The number of tokens to keep from the initial prompt is
+ * greater than the context length" with an optional "(n_keep: N >= n_ctx: M)"
+ * (0.4.x), "Context size has been exceeded." (MLX) and "Reached context
+ * length of M tokens with model ... that does not currently support
+ * mid-generation context overflow". The llama.cpp engine can also pass on
+ * llama.cpp's own "request (N tokens) exceeds the available context size
+ * (M tokens)".
+ */
+const LM_STUDIO_OVERFLOW = /greater than the context length|when context the overflows|loaded with context length of only|context size has been exceeded|reached context length of \d+ tokens?|exceeds the available context size/i;
+
+/** The token counts LM Studio's overflow error names, when it names them. */
+export function parseLmStudioContextOverflow(detail: string): { requested?: number; loaded?: number } | undefined {
+  if (!LM_STUDIO_OVERFLOW.test(detail) && !/exceed_context_size_error/i.test(detail)) return undefined;
+  const requested = /"n_prompt_tokens"\s*:\s*(\d+)/.exec(detail);
+  const loaded = /"n_ctx"\s*:\s*(\d+)/.exec(detail);
+  if (requested && loaded) return { requested: Number(requested[1]), loaded: Number(loaded[1]) };
+  const keep = /keep the first (\d+) tokens?[\s\S]*?context length of only (\d+) tokens?/i.exec(detail);
+  if (keep) return { requested: Number(keep[1]), loaded: Number(keep[2]) };
+  const nKeep = /n_keep:\s*(\d+)\s*>=?\s*n_ctx:\s*(\d+)/i.exec(detail);
+  if (nKeep) return { requested: Number(nKeep[1]), loaded: Number(nKeep[2]) };
+  const llamaCpp = /request \((\d+) tokens?\) exceeds the available context size \((\d+) tokens?\)/i.exec(detail);
+  if (llamaCpp) return { requested: Number(llamaCpp[1]), loaded: Number(llamaCpp[2]) };
+  const reached = /reached context length of (\d+) tokens?/i.exec(detail);
+  if (reached) return { loaded: Number(reached[1]) };
+  return { ...(requested ? { requested: Number(requested[1]) } : {}), ...(loaded ? { loaded: Number(loaded[1]) } : {}) };
 }
 
-export interface LmStudioEndpointTrust {
-  endpoint: string;
-  isLocal: boolean;
-  reason: string;
+interface LmStudioContextInfo {
+  loaded?: number;
+  max?: number;
 }
 
-export interface LmStudioProbeResult {
-  ready: boolean;
-  endpoint: string;
-  isLocal: boolean;
-  models: string[];
-  defaultModel?: string;
-  status: "connected" | "not-running" | "error";
-  detail?: string;
-}
-
-interface LmStudioModelsResponse {
-  data?: Array<{
-    id?: string;
-  }>;
-}
-
-interface LmStudioChatResponse {
-  model?: string;
-  choices?: Array<{
-    message?: {
-      content?: string;
-    };
-    delta?: {
-      content?: string;
-    };
-    finish_reason?: string | null;
-  }>;
-  usage?: {
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    total_tokens?: number;
-  };
-  error?: {
-    message?: string;
-  };
-}
-
-const DEFAULT_LM_STUDIO_TIMEOUT_MS = 180_000;
-const DEFAULT_LM_STUDIO_ENDPOINT = "http://127.0.0.1:1234/v1";
-
-export function createLmStudioLlm(
-  options: LmStudioProviderOptions = {},
-): RunLlmApi {
-  const endpoint = resolveLmStudioEndpoint(options.endpoint);
-  const defaultModel = options.defaultModel;
-  const timeoutMs =
-    options.timeoutMs ??
-    Number.parseInt(
-      process.env.OPENADMINOS_LM_STUDIO_TIMEOUT_MS ?? String(DEFAULT_LM_STUDIO_TIMEOUT_MS),
-      10,
-    );
-
-  return {
-    available: true,
-    defaultModel,
-    streamsIncrementally: true,
-    async complete(opts: LlmOptions): Promise<LlmCompletion> {
-      const model = opts.model ?? defaultModel;
-      if (!model) {
-        throw new Error(
-          "No LM Studio model available. Load a model in LM Studio and start the local server.",
-        );
-      }
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      const abortFromCaller = () => controller.abort();
-      if (opts.signal?.aborted) {
-        controller.abort();
-      } else {
-        opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
-      }
-
-      const url = `${endpoint.replace(/\/$/, "")}/chat/completions`;
-      let response: Response;
-      try {
-        response = await (options.fetchImpl ?? fetch)(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(createChatRequestBody({ ...opts, model, stream: false })),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") {
-          if (opts.signal?.aborted) {
-            throw new LlmCancelledError("LM Studio request stopped by user.");
-          }
-          throw new LlmTimeoutError(`LM Studio timed out after ${timeoutMs}ms at ${url}.`);
-        }
-        throw new Error(`LM Studio not reachable at ${url}: ${describe(error)}`);
-      } finally {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-      }
-
-      if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        throw new Error(
-          `LM Studio responded with HTTP ${response.status}: ${truncate(detail, 200)}`,
-        );
-      }
-      const payload = (await response.json()) as LmStudioChatResponse;
-      if (payload.error?.message) {
-        throw new Error(`LM Studio error: ${payload.error.message}`);
-      }
-      const text = payload.choices?.[0]?.message?.content;
-      if (!text) {
-        throw new Error("LM Studio returned no content.");
-      }
-      const tokenUsage = tokenUsageFromLmStudio(payload);
-      return {
-        text,
-        model: payload.model ?? model,
-        ...(tokenUsage ? { tokenUsage } : {}),
-      };
-    },
-    async *stream(opts: LlmOptions): AsyncIterable<LlmStreamChunk> {
-      const model = opts.model ?? defaultModel;
-      if (!model) {
-        throw new Error(
-          "No LM Studio model available. Load a model in LM Studio and start the local server.",
-        );
-      }
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      const abortFromCaller = () => controller.abort();
-      if (opts.signal?.aborted) {
-        controller.abort();
-      } else {
-        opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
-      }
-
-      const url = `${endpoint.replace(/\/$/, "")}/chat/completions`;
-      let response: Response;
-      try {
-        response = await (options.fetchImpl ?? fetch)(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(createChatRequestBody({ ...opts, model, stream: true })),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-        if (error instanceof Error && error.name === "AbortError") {
-          if (opts.signal?.aborted) {
-            throw new LlmCancelledError("LM Studio request stopped by user.");
-          }
-          throw new LlmTimeoutError(`LM Studio timed out after ${timeoutMs}ms at ${url}.`);
-        }
-        throw new Error(`LM Studio not reachable at ${url}: ${describe(error)}`);
-      }
-
-      if (!response.ok) {
-        // The error body is read under the same timeout and caller signal,
-        // so a server that leaves it open cannot hold the request forever.
-        let detail = "";
-        try {
-          detail = await readTextUntilAborted(response, controller.signal);
-        } catch {
-          if (opts.signal?.aborted) throw new LlmCancelledError("LM Studio request stopped by user.");
-          if (controller.signal.aborted) throw new LlmTimeoutError(`LM Studio timed out after ${timeoutMs}ms at ${url}.`);
-        } finally {
-          clearTimeout(timer);
-          opts.signal?.removeEventListener("abort", abortFromCaller);
-        }
-        throw new Error(`LM Studio responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
-      }
-
-      if (!response.body) {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-        throw new Error("LM Studio response had no body to stream.");
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-      let accumulated = "";
-      let actualModel = model;
-      let finalTokenUsage: LlmTokenUsage | undefined;
-
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith("data:")) continue;
-            const data = trimmed.slice("data:".length).trim();
-            if (data === "[DONE]") {
-              yield {
-                delta: "",
-                accumulated,
-                done: true,
-                model: actualModel,
-                ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
-              };
-              return;
-            }
-            let payload: LmStudioChatResponse;
-            try {
-              payload = JSON.parse(data) as LmStudioChatResponse;
-            } catch {
-              continue;
-            }
-            if (payload.error?.message) {
-              throw new Error(`LM Studio error: ${payload.error.message}`);
-            }
-            if (typeof payload.model === "string" && payload.model.length > 0) {
-              actualModel = payload.model;
-            }
-            const tokenUsage = tokenUsageFromLmStudio(payload);
-            if (tokenUsage) finalTokenUsage = tokenUsage;
-            const delta = payload.choices?.[0]?.delta?.content ?? "";
-            if (delta.length === 0) continue;
-            accumulated += delta;
-            yield {
-              delta,
-              accumulated,
-              done: false,
-              model: actualModel,
-              ...(tokenUsage ? { tokenUsage } : {}),
-            };
-          }
-        }
-
-        yield {
-          delta: "",
-          accumulated,
-          done: true,
-          model: actualModel,
-          ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
-        };
-      } catch (error) {
-        // A stream cut by the timeout or by the caller surfaces as a bare
-        // AbortError; name which one it was.
-        if (opts.signal?.aborted) throw new LlmCancelledError("LM Studio request stopped by user.");
-        if (controller.signal.aborted) throw new LlmTimeoutError(`LM Studio timed out after ${timeoutMs}ms at ${url}.`);
-        throw error;
-      } finally {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-        reader.releaseLock();
-      }
-    },
-  };
-}
-
-export async function probeLmStudioLlm(
-  options: LmStudioProviderOptions = {},
-): Promise<LmStudioProbeResult> {
-  const endpoint = resolveLmStudioEndpoint(options.endpoint);
-  const endpointTrust = classifyLmStudioEndpoint(endpoint);
+/**
+ * The model's loaded and maximum context length, from LM Studio's REST API:
+ * GET /api/v1/models (0.4.0+, loaded_instances[].config.context_length and
+ * max_context_length), then GET /api/v0/models/{model} (0.3.6+,
+ * loaded_context_length and max_context_length). Best effort: a failed,
+ * slow or redirected lookup leaves the numbers unknown, and the overflow is
+ * still reported.
+ */
+async function readLmStudioContext(endpoint: string, model: string, signal?: AbortSignal): Promise<LmStudioContextInfo> {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  // The OpenAI-compatible base (`/v1`) or the REST v0 base (`/api/v0`), which
+  // also serves chat completions.
+  const suffix = /\/api\/v0$/i.test(trimmed) ? "/api/v0" : /\/v1$/i.test(trimmed) ? "/v1" : undefined;
+  if (suffix === undefined) return {};
+  const base = trimmed.slice(0, -suffix.length);
   const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? 1_500;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  options.signal?.addEventListener("abort", () => controller.abort(), { once: true });
-  const url = `${endpoint.replace(/\/$/, "")}/models`;
+  const abort = () => controller.abort();
+  if (signal?.aborted) return {};
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, LM_STUDIO_LOOKUP_TIMEOUT_MS);
+  const getJson = async (url: string): Promise<unknown> => {
+    try {
+      const response = await fetchLocal(url, { signal: controller.signal });
+      if (isRefusedRedirect(response, url) || !response.ok) return undefined;
+      return (await response.json()) as unknown;
+    } catch {
+      return undefined;
+    }
+  };
 
   try {
-    const response = await fetchLocal(url, { signal: controller.signal });
-    if (!response.ok) {
-      return {
-        ready: false,
-        endpoint,
-        isLocal: endpointTrust.isLocal,
-        models: [],
-        status: "error",
-        detail: `LM Studio responded with HTTP ${response.status}.`,
-      };
+    let found: LmStudioContextInfo = {};
+    // Several loaded instances of the requested key: no lookup says which one failed.
+    let ambiguous = false;
+    const v1 = await getJson(`${base}/api/v1/models`);
+    const models = isRecord(v1) && Array.isArray(v1.models) ? v1.models.filter(isRecord) : [];
+    const instancesOf = (entry: Record<string, unknown>) =>
+      Array.isArray(entry.loaded_instances) ? entry.loaded_instances.filter(isRecord) : [];
+    const loadedSize = (instance: Record<string, unknown> | undefined) =>
+      tokenCount("loaded", isRecord(instance?.config) ? instance.config.context_length : undefined);
+    // An instance named by the request, else the model named by its key. The
+    // key gives the model's limit; it names one loaded size only when exactly
+    // one instance is loaded.
+    const byInstance = models.find((entry) => instancesOf(entry).some((item) => item.id === model));
+    if (byInstance) {
+      found = { ...loadedSize(instancesOf(byInstance).find((item) => item.id === model)), ...tokenCount("max", byInstance.max_context_length) };
+    } else {
+      const byKey = models.find((entry) => entry.key === model);
+      if (byKey) {
+        const instances = instancesOf(byKey);
+        ambiguous = instances.length > 1;
+        found = { ...(instances.length === 1 ? loadedSize(instances[0]) : {}), ...tokenCount("max", byKey.max_context_length) };
+      }
     }
-    const payload = (await response.json()) as LmStudioModelsResponse;
-    const models =
-      payload.data
-        ?.map((model) => model.id)
-        .filter((id): id is string => Boolean(id)) ?? [];
-    return {
-      ready: true,
-      endpoint,
-      isLocal: endpointTrust.isLocal,
-      models,
-      defaultModel: models[0],
-      status: "connected",
-      detail:
-        models.length > 0
-          ? `LM Studio server is running on ${endpoint}.`
-          : "LM Studio server is running but no models are loaded.",
-    };
-  } catch (error) {
-    // Only a refused connection means the server is not running. A timeout,
-    // a stopped check or an unreadable response is a failed check.
-    if (isConnectionRefused(error)) {
-      return {
-        ready: false,
-        endpoint,
-        isLocal: endpointTrust.isLocal,
-        models: [],
-        status: "not-running",
-        detail: "LM Studio isn't running or the local server is off. Start the server from LM Studio's Developer tab, then try again.",
-      };
-    }
-    const aborted = error instanceof Error && error.name === "AbortError";
-    return {
-      ready: false,
-      endpoint,
-      isLocal: endpointTrust.isLocal,
-      models: [],
-      status: "error",
-      detail: aborted
-        ? `LM Studio did not respond within ${timeoutMs}ms.`
-        : "LM Studio answered with a response OpenAdminOS could not read.",
-    };
+    if (found.loaded !== undefined || controller.signal.aborted) return found;
+    const v0 = await getJson(`${base}/api/v0/models/${encodeURIComponent(model)}`);
+    if (!isRecord(v0)) return found;
+    // A model LM Studio reports as not loaded has no loaded size.
+    const loadedV0 = !ambiguous && (v0.state === undefined || v0.state === "loaded") ? tokenCount("loaded", v0.loaded_context_length) : {};
+    return { ...loadedV0, ...tokenCount("max", v0.max_context_length), ...found };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
-export function resolveLmStudioEndpoint(endpoint?: string): string {
-  return (
-    endpoint ??
-    process.env.OPENADMINOS_LM_STUDIO_URL ??
-    DEFAULT_LM_STUDIO_ENDPOINT
-  ).trim();
+/** The active context setting, which is only known for a loaded instance. */
+export async function readLmStudioLoadedContextWindow(endpoint: string, model: string): Promise<number | undefined> {
+  return (await readLmStudioContext(endpoint, model)).loaded;
 }
 
-export function classifyLmStudioEndpoint(endpoint: string): LmStudioEndpointTrust {
-  const trimmed = endpoint.trim();
-  if (!trimmed) {
-    return {
-      endpoint: trimmed,
-      isLocal: false,
-      reason: "LM Studio endpoint is empty.",
-    };
+function tokenCount<K extends string>(key: K, value: unknown): Partial<Record<K, number>> {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? ({ [key]: value } as Record<K, number>) : {};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * LM Studio sets the context length when the model is loaded, and its
+ * OpenAI-compatible chat endpoint cannot change it per request. Raising it
+ * through the API (POST /api/v1/models/load) would unload or duplicate the
+ * model the user loaded and can be stopped by LM Studio's memory guardrails,
+ * so OpenAdminOS names the sizes and says how to reload the model instead.
+ */
+async function lmStudioContextOverflowMessage(failure: OpenAiCompatibleFailure): Promise<string | undefined> {
+  const overflow = parseLmStudioContextOverflow(failure.detail);
+  if (!overflow) return undefined;
+  const { model } = failure;
+  const info = await readLmStudioContext(failure.endpoint, model, failure.signal);
+  const requested = overflow.requested;
+  const loaded = overflow.loaded ?? info.loaded;
+  const max = info.max;
+  const n = (value: number) => value.toLocaleString("en-US");
+
+  const parts = ["LM Studio context length too small:"];
+  if (requested !== undefined && loaded !== undefined) {
+    parts.push(`This request needs ${n(requested)} tokens of context, but ${model} is loaded in LM Studio with a context length of ${n(loaded)}.`);
+  } else if (loaded !== undefined) {
+    parts.push(`This request does not fit in the ${n(loaded)} tokens of context ${model} is loaded with in LM Studio.`);
+  } else {
+    parts.push(`This request does not fit in the context length ${model} is loaded with in LM Studio.`);
   }
 
-  let parsed: URL;
+  // LM Studio fails when the prompt is at least the context length
+  // ("n_keep: N >= n_ctx: M"), so a model whose limit equals the prompt
+  // cannot fit it either.
+  const atModelLimit = max !== undefined && (requested !== undefined ? requested >= max : loaded !== undefined && loaded >= max);
+  if (atModelLimit) {
+    parts.push(`${model} supports at most ${n(max)}, so narrow the request or pick a model with a larger context window.`);
+  } else {
+    const wanted = requested === undefined ? undefined : roundUp(requested + answerReserve(failure.maxTokens), 1024);
+    const target = wanted === undefined ? undefined : max === undefined ? wanted : Math.min(wanted, max);
+    const size = target === undefined ? "" : ` to at least ${n(target)}`;
+    const limit =
+      max !== undefined ? ` (${model} supports up to ${n(max)})` : target !== undefined ? " if the model supports that many" : "";
+    // No `lms` command is offered: `lms load` alone adds a second
+    // instance, the request may name an instance under another identifier,
+    // and the endpoint may be another machine. The load settings change the
+    // instance that failed, on the server that runs it.
+    // At the model's limit the prompt fits, but with less room for the answer than planned.
+    const room = requested !== undefined && wanted !== undefined && target !== undefined && target < wanted
+      ? ` That leaves ${n(target - requested)} tokens for the answer.`
+      : "";
+    parts.push(
+      `Raise Context Length${size}${limit} in the model's load settings in LM Studio (My Models, or the loaded model in the Developer tab) and reload it, then re-run.${room} If LM Studio refuses the larger size or keeps the smaller one, narrow the request or pick a model with a larger context window. OpenAdminOS does not reload the model itself, because that would replace the model you loaded.`,
+    );
+  }
+  parts.push(`LM Studio said: ${truncate(serverMessage(failure.detail), 200)}`);
+  return parts.join(" ");
+}
+
+/** The message inside a JSON error body, or the body as it is. */
+function serverMessage(detail: string): string {
   try {
-    parsed = new URL(trimmed);
+    const body = JSON.parse(detail) as unknown;
+    if (isRecord(body)) {
+      if (typeof body.error === "string") return body.error;
+      if (isRecord(body.error) && typeof body.error.message === "string") return body.error.message;
+    }
   } catch {
-    return {
-      endpoint: trimmed,
-      isLocal: false,
-      reason: "LM Studio endpoint is not a valid URL.",
-    };
+    // Not JSON.
   }
-
-  const host = normalizeHost(parsed.hostname);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return {
-      endpoint: trimmed,
-      isLocal: false,
-      reason: `LM Studio endpoint uses unsupported protocol ${parsed.protocol}`,
-    };
-  }
-
-  if (host === "localhost" || host === "localhost.") {
-    return {
-      endpoint: trimmed,
-      isLocal: true,
-      reason: "LM Studio endpoint uses localhost.",
-    };
-  }
-
-  if (isIpv4Loopback(host) || isIpv6Loopback(host)) {
-    return {
-      endpoint: trimmed,
-      isLocal: true,
-      reason: "LM Studio endpoint uses a loopback address.",
-    };
-  }
-
-  return {
-    endpoint: trimmed,
-    isLocal: false,
-    reason: `LM Studio endpoint host ${host || "(empty)"} is not loopback.`,
-  };
+  return detail;
 }
 
-function createChatRequestBody(
-  opts: LlmOptions & { model: string; stream: boolean },
-): Record<string, unknown> {
-  const messages: { role: string; content: string }[] = [];
-  if (opts.system) {
-    messages.push({ role: "system", content: opts.system });
-  }
-  messages.push({ role: "user", content: opts.prompt });
-
-  const body: Record<string, unknown> = {
-    model: opts.model,
-    messages,
-    stream: opts.stream,
-  };
-  if (typeof opts.temperature === "number") {
-    body.temperature = opts.temperature;
-  }
-  if (typeof opts.maxTokens === "number") {
-    body.max_tokens = opts.maxTokens;
-  }
-  return body;
+/** Room for the answer: the caller's limit, or the default when it set none or no limit (`-1`). */
+function answerReserve(maxTokens: number | undefined): number {
+  return maxTokens !== undefined && maxTokens > 0 ? maxTokens : LM_STUDIO_ANSWER_RESERVE_TOKENS;
 }
 
-function normalizeHost(host: string): string {
-  return host.trim().replace(/^\[/, "").replace(/\]$/, "").toLowerCase();
-}
-
-function isIpv4Loopback(host: string): boolean {
-  const parts = host.split(".");
-  if (parts.length !== 4) return false;
-  const octets = parts.map((part) => {
-    if (!/^\d+$/.test(part)) return Number.NaN;
-    return Number.parseInt(part, 10);
-  });
-  return octets.every((octet) => Number.isInteger(octet) && octet >= 0 && octet <= 255) && octets[0] === 127;
-}
-
-function isIpv6Loopback(host: string): boolean {
-  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
-  const dottedMapped = host.match(/^::ffff:(127(?:\.\d{1,3}){3})$/);
-  if (dottedMapped) return isIpv4Loopback(dottedMapped[1] ?? "");
-  const hexMapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (!hexMapped) return false;
-  const high = Number.parseInt(hexMapped[1] ?? "", 16);
-  const low = Number.parseInt(hexMapped[2] ?? "", 16);
-  if (!Number.isInteger(high) || !Number.isInteger(low)) return false;
-  const ipv4 = [
-    (high >> 8) & 255,
-    high & 255,
-    (low >> 8) & 255,
-    low & 255,
-  ].join(".");
-  return isIpv4Loopback(ipv4);
-}
-
-function tokenUsageFromLmStudio(payload: LmStudioChatResponse): LlmTokenUsage | undefined {
-  const prompt =
-    typeof payload.usage?.prompt_tokens === "number" ? payload.usage.prompt_tokens : undefined;
-  const completion =
-    typeof payload.usage?.completion_tokens === "number"
-      ? payload.usage.completion_tokens
-      : undefined;
-  const total =
-    typeof payload.usage?.total_tokens === "number" ? payload.usage.total_tokens : undefined;
-  if (prompt === undefined && completion === undefined && total === undefined) return undefined;
-  const usage: LlmTokenUsage = {};
-  if (prompt !== undefined) usage.promptTokens = prompt;
-  if (completion !== undefined) usage.completionTokens = completion;
-  if (total !== undefined) {
-    usage.totalTokens = total;
-  } else if (prompt !== undefined && completion !== undefined) {
-    usage.totalTokens = prompt + completion;
-  }
-  return usage;
-}
-
-function describe(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+function roundUp(value: number, step: number): number {
+  return Math.ceil(value / step) * step;
 }
 
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}...`;
 }
 
-/**
- * A GET to a local server that retries once when the pooled keep-alive
- * socket it reused had already been closed (`UND_ERR_SOCKET`, "other side
- * closed"). A server stopped after an earlier check leaves that socket in
- * the pool; on Linux the reuse fails before the close is noticed. The
- * retry opens a new connection, which is refused when the server is gone.
- */
-export async function fetchLocal(url: string, init: { signal?: AbortSignal } = {}): Promise<Response> {
-  try {
-    return await fetch(url, init);
-  } catch (error) {
-    const code = (error as { cause?: { code?: unknown } } | undefined)?.cause?.code;
-    if (code !== "UND_ERR_SOCKET" || init.signal?.aborted) throw error;
-    return fetch(url, init);
-  }
+export function createLmStudioLlm(options: LmStudioProviderOptions = {}): RunLlmApi {
+  return createOpenAiCompatibleLlm(LM_STUDIO, options);
 }
 
-const NOT_RUNNING_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND", "EADDRNOTAVAIL"]);
+export function probeLmStudioLlm(
+  options: LmStudioProviderOptions = {},
+): Promise<LmStudioProbeResult> {
+  return probeOpenAiCompatibleLlm(LM_STUDIO, options);
+}
 
-/**
- * A refused or unreachable loopback connection: the server is not running.
- * `fetch` puts the socket error in `cause`. A host name with both an IPv4
- * and an IPv6 address (`localhost`) fails with an AggregateError of one
- * error per address; it counts only when every address was refused.
- */
-export function isConnectionRefused(error: unknown): boolean {
-  type Coded = { code?: unknown; cause?: unknown; errors?: unknown };
-  const notRunning = (value: unknown, depth: number): boolean => {
-    if (!value || typeof value !== "object" || depth > 3) return false;
-    const { code, cause, errors } = value as Coded;
-    if (typeof code === "string" && NOT_RUNNING_CODES.has(code)) return true;
-    if (Array.isArray(errors) && errors.length > 0) return errors.every((entry) => notRunning(entry, depth + 1));
-    return notRunning(cause, depth + 1);
-  };
-  return notRunning(error, 0);
+export function resolveLmStudioEndpoint(endpoint?: string): string {
+  return resolveOpenAiCompatibleEndpoint(LM_STUDIO, endpoint);
+}
+
+export function classifyLmStudioEndpoint(endpoint: string): LmStudioEndpointTrust {
+  return classifyOpenAiCompatibleEndpoint(LM_STUDIO.name, endpoint);
 }

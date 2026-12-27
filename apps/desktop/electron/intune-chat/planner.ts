@@ -1,3 +1,4 @@
+import { formatCacheRefreshTime, type ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import {
   GRAPH_CACHE_LOG_WINDOW_DAYS,
   isGraphCacheLogResource,
@@ -11,6 +12,7 @@ import type {
   TenantRecord,
 } from "@openadminos/agent-sdk";
 import type { GraphCacheResourceDefinition } from "./sqlite-store.js";
+import { computedResultForModel, type ComputedResult } from "./structured-question.js";
 
 const SCOPES = {
   managedDevices: ["DeviceManagementManagedDevices.Read.All"],
@@ -174,6 +176,11 @@ export const GRAPH_CACHE_RESOURCES: readonly GraphCacheResourceDefinition[] = [
     label: "Assignment filters",
     scopes: SCOPES.deviceConfig,
   },
+  { resource: "intuneRoleDefinitions", label: "Intune role definitions", scopes: SCOPES.deviceRbac },
+  { resource: "intuneRoleAssignments", label: "Intune role assignments", scopes: SCOPES.deviceRbac },
+  { resource: "operationApprovalPolicies", label: "Intune Multi Admin Approval policies", scopes: SCOPES.deviceRbac },
+  { resource: "rbacPimEligible", label: "PIM eligible role schedules", scopes: ["RoleEligibilitySchedule.Read.Directory"] },
+  { resource: "rbacPimActive", label: "PIM active role schedules", scopes: ["RoleAssignmentSchedule.Read.Directory"] },
   {
     resource: "roleScopeTags",
     label: "Scope tags",
@@ -698,6 +705,16 @@ export function isExplicitDocsRequest(question: string): boolean {
   return codeRequest || (DOCS_REFERENCE.test(lower) && !hasTenantReference(question));
 }
 
+export function asksAboutMicrosoftRoadmap(question: string): boolean {
+  const lower = question.toLowerCase().replace(/\u2019/g, "'");
+  if (!/\b(?:m365|microsoft 365|office 365|intune|entra|defender|azure|tenant|release communications)\b/.test(lower)) return false;
+  if (/\broadmaps?\b/.test(lower)) {
+    return !(asksHowTo(lower) && /\b(?:create|build|plan|draft|make|write|design|develop|put together)\b[^.?!]*\broadmaps?\b/.test(lower));
+  }
+  if (/\b(?:renew(?:s|al|als|ed|ing)?|expir(?:y|es?|ed|ing|ations?))\b/.test(lower)) return false;
+  return /\b(?:what(?:'s| is) coming|upcoming (?:features|releases)|what(?:'s| is) rolling out)\b/.test(lower);
+}
+
 export function classifyChatQuestion(
   question: string,
   input: { plannedResources: readonly GraphCacheResourceKind[]; namesSource: boolean },
@@ -705,7 +722,7 @@ export function classifyChatQuestion(
   const lower = question.trim().toLowerCase();
   const tenantReference = hasTenantReference(question);
   const planned = input.plannedResources.length > 0;
-  const explicitDocs = input.namesSource || DOCS_REFERENCE.test(lower) || CODE_AUTHORING.test(lower);
+  const explicitDocs = input.namesSource || asksAboutMicrosoftRoadmap(question) || DOCS_REFERENCE.test(lower) || CODE_AUTHORING.test(lower);
   if (explicitDocs) return tenantReference ? "mixed" : "docs";
   if (WEAK_DOCS.test(lower) || GENERAL_QUESTION_START.test(lower)) {
     if (tenantReference) return HOW_TO_OR_GUIDANCE.test(lower) ? "mixed" : "tenant";
@@ -721,8 +738,18 @@ export function planChatContext(question: string): PlannedChatContext {
     for (const item of items) resources.add(item);
   };
 
+  if (/\b(who can|rbac|blast radius|multi admin approval)\b/.test(lower) &&
+      /\b(intune|wipe|retire|fresh start|device|servers?|approval|rbac)\b/.test(lower)) {
+    add("intuneRoleDefinitions", "intuneRoleAssignments", "operationApprovalPolicies");
+  }
+
+  // Intune is the authoritative device inventory. Entra device objects
+  // join only when the question is about the directory, registration or
+  // stale-device cleanup: planning both for every "device" let the
+  // deterministic answer list unmanaged Entra devices as noncompliant.
   if (matchesAny(lower, ["device", "intune", "stale", "sync", "retire", "offboard", "os", "windows", "macos", "ios", "android", "linux", "chrome", "ownership", "serial", "manufacturer", "model", "last check", "last seen", "primary user"])) {
-    add("managedDevices", "entraDevices");
+    add("managedDevices");
+    if (asksAboutEntraDevices(lower)) add("entraDevices");
   }
   if (matchesAny(lower, ["overview", "summary", "summarize", "fleet", "tenant health", "health summary", "most stale", "inventory count"])) {
     add("managedDeviceOverview");
@@ -1057,6 +1084,10 @@ export function pathForResource(resource: GraphCacheResourceKind): {
           "enrolledDateTime",
           "complianceState",
           "azureADDeviceId",
+          "managementAgent",
+          "roleScopeTagIds",
+          "skuFamily",
+          "userId",
           "managementState",
           "managedDeviceOwnerType",
           "deviceEnrollmentType",
@@ -1186,6 +1217,7 @@ export function pathForResource(resource: GraphCacheResourceKind): {
     case "mobileApps":
       return {
         path: "/deviceAppManagement/mobileApps",
+        query: { "$expand": "assignments($select=intent)" },
         select: [
           "id",
           "displayName",
@@ -1320,6 +1352,16 @@ export function pathForResource(resource: GraphCacheResourceKind): {
         path: "/deviceManagement/assignmentFilters",
         select: ["id", "displayName", "description", "platform", "rule", "assignmentFilterManagementType", "createdDateTime", "lastModifiedDateTime"],
       };
+    case "intuneRoleDefinitions":
+      return { path: "/deviceManagement/roleDefinitions" };
+    case "intuneRoleAssignments":
+      return { path: "/deviceManagement/roleAssignments", query: { $expand: "roleDefinition" } };
+    case "operationApprovalPolicies":
+      return { path: "/deviceManagement/operationApprovalPolicies" };
+    case "rbacPimEligible":
+      return { path: "/roleManagement/directory/roleEligibilitySchedules", query: { $expand: "principal" } };
+    case "rbacPimActive":
+      return { path: "/roleManagement/directory/roleAssignmentSchedules", query: { $expand: "principal" } };
     case "roleScopeTags":
       return {
         path: "/deviceManagement/roleScopeTags",
@@ -1564,6 +1606,13 @@ export function matchAgentsToQuestion(
 ): IntuneChatAgentSuggestion[] {
   const plan = planChatContext(question);
   const lower = question.toLowerCase();
+  // Script write agents depend on explicit settings from their own review flow.
+  // Include them only when the admin names the agent, so discovery does not
+  // change ranking for general tenant questions.
+  const candidates = agents.filter(agent =>
+    agent.mode !== "write" || agent.execution?.kind !== "script" ||
+    lower.includes(agent.name.toLowerCase()) || lower.includes(agent.slug.toLowerCase()),
+  );
   const writeIntentTerms = [...WRITE_INTENT_TERMS].filter((term) =>
     matchesWriteIntentTerm(lower, term),
   );
@@ -1582,7 +1631,7 @@ export function matchAgentsToQuestion(
   // descriptions; counted flat, it outranked the actual subject of the
   // question ("Which device compliance policies exist?" put device
   // agents above the compliance overview).
-  const rawMatches = agents.map((agent) => {
+  const rawMatches = candidates.map((agent) => {
     const nameStems = agentWordStems(`${agent.name} ${agent.slug}`);
     const bodyStems = agentWordStems(`${agent.description} ${agent.category}`);
     const matches: Array<{ term: string; field: "name" | "body" }> = [];
@@ -1612,7 +1661,7 @@ export function matchAgentsToQuestion(
   // slug matches always score: the name is the agent's own claim.
   const bodyTermScores = (term: string): boolean =>
     (documentFrequency.get(term) ?? 0) <= 5;
-  const suggestions = agents
+  const suggestions = candidates
     .map((agent, agentIndex) => {
       let score = 0;
       let nameMatches = 0;
@@ -1702,6 +1751,11 @@ export function matchAgentsToQuestion(
   }));
 }
 
+/** Whether a device question is about Entra device objects rather than only the Intune inventory. */
+export function asksAboutEntraDevices(lowerQuestion: string): boolean {
+  return matchesAny(lowerQuestion, ["entra", "azure ad", "aad", "directory", "registered", "registration", "hybrid", "joined", "join type", "trust type", "unmanaged", "not managed", "device object", "stale", "retire", "retirement", "offboard", "inactive", "last sign-in", "sign-in", "signed in", "duplicate", "deleted", "device records"]);
+}
+
 export function buildAnswerPack(input: {
   question: string;
   tenant: TenantRecord;
@@ -1721,6 +1775,12 @@ export function buildAnswerPack(input: {
   hasWriteIntent: boolean;
   agentSuggestions: IntuneChatAgentSuggestion[];
   generatedAt?: string;
+  /**
+   * Counts and the filtered list computed in code for this question. Its
+   * resource carries no sample rows: the model states these facts.
+   */
+  computed?: ComputedResult;
+  timestampLocale?: ChatDateTimeLocale;
   limits?: {
     maxRowsReadPerResource?: number;
     maxSampleRowsPerResource?: number;
@@ -1738,7 +1798,8 @@ export function buildAnswerPack(input: {
     .filter((status) => Object.prototype.hasOwnProperty.call(input.rows, status.resource))
     .map((status) => {
       const selectedRows = input.rows[status.resource] ?? [];
-      const sampleRows = selectedRows
+      const coveredByComputed = input.computed?.resource === status.resource;
+      const sampleRows = coveredByComputed ? [] : selectedRows
         .slice(0, maxSampleRowsPerResource)
         .map(compactGraphObject);
       const aggregate = input.aggregates?.[status.resource];
@@ -1760,8 +1821,10 @@ export function buildAnswerPack(input: {
         includedSampleRows: sampleRows.length,
         omittedCachedRows: Math.max(0, status.rows - selectedRows.length),
         refreshedAt: status.refreshedAt,
+        refreshedAtText: status.refreshedAt ? formatCacheRefreshTime(status.refreshedAt, input.timestampLocale) : undefined,
         lastError: status.lastError,
         sampleRows,
+        ...(coveredByComputed ? { sampleRowsNote: "No sample rows: computedResult holds the exact counts and the matching rows for this resource." } : {}),
         // SQL aggregates count every cached row; the fallback below
         // counts selectedRows only. breakdownsCoverAllCachedRows says
         // which one this block carries.
@@ -1779,11 +1842,13 @@ export function buildAnswerPack(input: {
         entraTier: input.tenant.entraTier ?? "unknown",
       },
       writeIntentDetected: input.hasWriteIntent,
+      ...(input.computed ? { computedResult: computedResultForModel(input.computed) } : {}),
       agentSuggestions:
         maxAgentSuggestions === undefined
           ? input.agentSuggestions
           : input.agentSuggestions.slice(0, maxAgentSuggestions),
-      deterministicFindings: buildDeterministicFindings({
+      // The computed result answers the device question; a legacy stale-sync finding over sample rows could contradict it.
+      deterministicFindings: input.computed?.resource === "managedDevices" ? [] : buildDeterministicFindings({
         question: input.question,
         generatedAt,
         rows: input.rows,
@@ -1797,8 +1862,10 @@ export function buildAnswerPack(input: {
         rule: "SQLite/Graph filtering selects bounded evidence first; deterministic filters may preselect rows before sampling. cachedRows may be larger than selectedRows, and omittedCachedRows is intentionally not sent as raw data.",
       },
       resources: resourceBlocks,
-      instruction:
-        "Answer only from these resources. If evidence is missing, say what needs to be refreshed or connected. Do not invent tenant state.",
+      timestampInstruction: "Never show an ISO timestamp to the user. Use the date or time wording in the facts or refreshedAtText when available.",
+      instruction: input.computed
+        ? "computedResult is authoritative: it was computed in code over every cached row. State its facts, numbers and listed names exactly, in the order given, and answer every part of the question from it. Do not count sample rows, do not add devices it does not list, and do not give reasons it does not state. Where it says the data does not hold something, say so plainly. Use the other resources only for what computedResult does not cover."
+        : "Answer only from these resources. If evidence is missing, say what needs to be refreshed or connected. Do not invent tenant state.",
     },
     null,
     2,
@@ -2162,6 +2229,8 @@ function compactGraphObject(value: unknown): Record<string, unknown> {
     "riskLevel",
     "riskState",
     "status",
+    // Not tenant data: set by the sampler on a device the question names, so the model does not read it as a filter match.
+    "namedInQuestion",
   ];
   const out: Record<string, unknown> = {};
   for (const key of keys) {

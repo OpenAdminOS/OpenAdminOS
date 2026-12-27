@@ -59,6 +59,8 @@ export const CONFIGURATION_AUDIT_EVENT_TYPES = [
   "policy.changed",
   "policy.removed",
   "policy.invalid",
+  "sophos.connected",
+  "sophos.disconnected",
   "splashtop.connected",
   "splashtop.token-rotated",
   "splashtop.disconnected",
@@ -276,6 +278,30 @@ export function diffConfigurationAudit(
     });
   }
 
+  for (const organization of nextOrganizations) {
+    const connection = organization.connections.sophos;
+    if (!connection || previousOrganizationById.get(organization.id)?.connections.sophos) continue;
+    const tenantId = organization.connections.microsoft365?.tenantId;
+    seeds.push({
+      type: "sophos.connected",
+      ...organizationFields(organization),
+      ...(tenantId ? { tenantId } : {}),
+      details: { host: connection.host },
+    });
+  }
+  for (const organization of previousOrganizations) {
+    const connection = organization.connections.sophos;
+    const remaining = nextOrganizationById.get(organization.id);
+    if (!connection || remaining?.connections.sophos) continue;
+    const tenantId = organization.connections.microsoft365?.tenantId;
+    seeds.push({
+      type: "sophos.disconnected",
+      ...organizationFields(organization),
+      ...(tenantId ? { tenantId } : {}),
+      details: { host: connection.host, organizationRemoved: remaining === undefined },
+    });
+  }
+
   // Splashtop connections. The token is never part of state; its rotation
   // shows as a new tokenSetAt on the same connection.
   for (const organization of nextOrganizations) {
@@ -462,6 +488,9 @@ function policyDetails(record: ManagedPolicyRecord): Record<string, Configuratio
     ...(values.novaCapabilities?.connectorSends !== undefined
       ? { novaConnectorSends: Array.isArray(values.novaCapabilities.connectorSends) ? [...values.novaCapabilities.connectorSends] : values.novaCapabilities.connectorSends }
       : {}),
+    ...(values.macosMcp?.browserElementPicks !== undefined ? { macosBrowserElementPicks: values.macosMcp.browserElementPicks } : {}),
+    ...(values.novaScreen ? { novaScreen: values.novaScreen } : {}),
+    ...(values.novaCapabilities?.screenQuestions !== undefined ? { novaScreenQuestions: values.novaCapabilities.screenQuestions } : {}),
     ...(values.novaMemory ? { novaMemory: values.novaMemory } : {}),
   };
 }
@@ -522,6 +551,8 @@ function novaSeeds(
   // An unset voice mode is the default; setting the default changes nothing Nova does.
   if ((previous?.voiceMode ?? "openai") !== (next?.voiceMode ?? "openai")) changed.push("voiceMode");
   if ((previous?.greetingName ?? "") !== (next?.greetingName ?? "")) changed.push("greetingName");
+  if (previous?.globalShortcut !== next?.globalShortcut) changed.push("globalShortcut");
+  if (previous?.elementPickerShortcut !== next?.elementPickerShortcut) changed.push("elementPickerShortcut");
   if (changed.length > 0) {
     seeds.push({
       type: "nova.settings-changed",
@@ -547,7 +578,7 @@ function novaSeeds(
   }
   const enabled: string[] = [];
   const disabled: string[] = [];
-  for (const name of ["webSearch", "startAgents", "navigation"] as const) {
+  for (const name of ["webSearch", "startAgents", "navigation", "screenQuestions"] as const) {
     const before = previous?.capabilities?.[name] ?? true;
     const after = next?.capabilities?.[name] ?? true;
     if (before !== after) (after ? enabled : disabled).push(name);
@@ -628,6 +659,9 @@ const POLICY_DETAIL_KEYS = [
   "novaNavigation",
   "novaConnectorSends",
   "novaMemory",
+  "macosBrowserElementPicks",
+  "novaScreen",
+  "novaScreenQuestions",
 ] as const;
 
 const NOVA_INSTRUCTION_DETAIL_KEYS = ["scope", "text", "length", "sha256", "previousSha256", "via", "revisionId"] as const;
@@ -661,6 +695,8 @@ const DETAIL_KEYS: Readonly<Record<ConfigurationAuditEventType, readonly string[
   "policy.changed": [...POLICY_DETAIL_KEYS, "changedKeys"],
   "policy.removed": ["previousKeys"],
   "policy.invalid": ["problemCount", "problems"],
+  "sophos.connected": ["host"],
+  "sophos.disconnected": ["host", "organizationRemoved"],
   "splashtop.connected": ["region", "host", "teamId", "account", "reconnected"],
   "splashtop.token-rotated": ["region", "host", "teamId"],
   "splashtop.disconnected": ["region", "host", "teamId", "organizationRemoved"],

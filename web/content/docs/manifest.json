@@ -21,6 +21,13 @@
           "children": []
         },
         {
+          "title": "Uninstall and reset",
+          "source": "getting-started/uninstall-and-reset.md",
+          "route": "basics/uninstall-and-reset",
+          "path": "basics/uninstall-and-reset",
+          "children": []
+        },
+        {
           "title": "First run",
           "source": "getting-started/first-run.md",
           "route": "basics/first-run",
@@ -94,6 +101,13 @@
           "source": "services/splashtop.md",
           "route": "services/splashtop",
           "path": "services/splashtop",
+          "children": []
+        },
+        {
+          "title": "Sophos Central (Preview)",
+          "source": "services/sophos-central.md",
+          "route": "services/sophos-central",
+          "path": "services/sophos-central",
           "children": []
         },
         {
@@ -183,6 +197,13 @@
           "source": "trust/local-first.md",
           "route": "trust-model/local-first",
           "path": "trust-model/local-first",
+          "children": []
+        },
+        {
+          "title": "Network calls",
+          "source": "trust/network-calls.md",
+          "route": "trust-model/network-calls",
+          "path": "trust-model/network-calls",
           "children": []
         },
         {
@@ -351,6 +372,20 @@
           "children": []
         },
         {
+          "title": "Intune RBAC & Blast-Radius Auditor",
+          "source": "generated/agents/intune-rbac-auditor.md",
+          "route": "agents/intune-rbac-auditor",
+          "path": "agents/intune-rbac-auditor",
+          "children": []
+        },
+        {
+          "title": "Intune RBAC Hardener",
+          "source": "generated/agents/intune-rbac-hardener.md",
+          "route": "agents/intune-rbac-hardener",
+          "path": "agents/intune-rbac-hardener",
+          "children": []
+        },
+        {
           "title": "Offboarding agent",
           "source": "generated/agents/offboarding-agent.md",
           "route": "agents/offboarding-agent",
@@ -467,6 +502,10 @@
       "destination": "basics/installation"
     },
     {
+      "source": "getting-started/uninstall-and-reset",
+      "destination": "basics/uninstall-and-reset"
+    },
+    {
       "source": "getting-started/first-run",
       "destination": "basics/first-run"
     },
@@ -513,6 +552,10 @@
     {
       "source": "trust/local-first",
       "destination": "trust-model/local-first"
+    },
+    {
+      "source": "trust/network-calls",
+      "destination": "trust-model/network-calls"
     },
     {
       "source": "trust/authentication",
@@ -577,6 +620,14 @@
     {
       "source": "generated/agents/intune-device-posture-auditor",
       "destination": "agents/intune-device-posture-auditor"
+    },
+    {
+      "source": "generated/agents/intune-rbac-auditor",
+      "destination": "agents/intune-rbac-auditor"
+    },
+    {
+      "source": "generated/agents/intune-rbac-hardener",
+      "destination": "agents/intune-rbac-hardener"
     },
     {
       "source": "generated/agents/offboarding-agent",

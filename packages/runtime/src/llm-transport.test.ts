@@ -12,7 +12,7 @@ describe("model clients with a host transport", () => {
       urls.push(String(input));
       throw new Error("refused by transport");
     }) as typeof fetch;
-    await assert.rejects(createOllamaLlm({ endpoint: "http://127.0.0.1:11434", defaultModel: "m", fetchImpl }).complete({ prompt: "x" }), /refused by transport/);
+    await assert.rejects(createOllamaLlm({ refreshModelFamily: false, endpoint: "http://127.0.0.1:11434", defaultModel: "m", fetchImpl }).complete({ prompt: "x" }), /refused by transport/);
     await assert.rejects(createLmStudioLlm({ endpoint: "http://127.0.0.1:1234/v1", defaultModel: "m", fetchImpl }).complete({ prompt: "x" }), /refused by transport/);
     assert.deepEqual(urls, ["http://127.0.0.1:11434/api/chat", "http://127.0.0.1:1234/v1/chat/completions"]);
   });
@@ -43,7 +43,7 @@ async function drain(llm: { stream(options: { prompt: string; signal?: AbortSign
 
 describe("model clients name a stalled stream", () => {
   for (const [label, create] of [
-    ["Ollama", (fetchImpl: typeof fetch) => createOllamaLlm({ endpoint: "http://127.0.0.1:11434", defaultModel: "m", timeoutMs: 50, fetchImpl })],
+    ["Ollama", (fetchImpl: typeof fetch) => createOllamaLlm({ refreshModelFamily: false, endpoint: "http://127.0.0.1:11434", defaultModel: "m", timeoutMs: 50, fetchImpl })],
     ["LM Studio", (fetchImpl: typeof fetch) => createLmStudioLlm({ endpoint: "http://127.0.0.1:1234/v1", defaultModel: "m", timeoutMs: 50, fetchImpl })],
   ] as const) {
     it(`${label}: a timeout mid-stream is model-timeout, a caller stop is model-cancelled`, async () => {
@@ -53,7 +53,7 @@ describe("model clients name a stalled stream", () => {
       const timer = setTimeout(() => controller.abort(), 10);
       try {
         const slow = label === "Ollama"
-          ? createOllamaLlm({ endpoint: "http://127.0.0.1:11434", defaultModel: "m", timeoutMs: 60_000, fetchImpl: stallingChat(line) })
+          ? createOllamaLlm({ refreshModelFamily: false, endpoint: "http://127.0.0.1:11434", defaultModel: "m", timeoutMs: 60_000, fetchImpl: stallingChat(line) })
           : createLmStudioLlm({ endpoint: "http://127.0.0.1:1234/v1", defaultModel: "m", timeoutMs: 60_000, fetchImpl: stallingChat(line) });
         await assert.rejects(drain(slow, controller.signal), (error: unknown) => llmErrorCode(error) === "model-cancelled");
       } finally {
@@ -78,7 +78,7 @@ function stallingError(status: number, honoursAbort: boolean): typeof fetch {
 
 describe("model clients bound an error response whose body stays open", () => {
   const clients = {
-    Ollama: (fetchImpl: typeof fetch, timeoutMs: number) => createOllamaLlm({ endpoint: "http://127.0.0.1:11434", defaultModel: "m", timeoutMs, fetchImpl }),
+    Ollama: (fetchImpl: typeof fetch, timeoutMs: number) => createOllamaLlm({ refreshModelFamily: false, endpoint: "http://127.0.0.1:11434", defaultModel: "m", timeoutMs, fetchImpl }),
     "LM Studio": (fetchImpl: typeof fetch, timeoutMs: number) => createLmStudioLlm({ endpoint: "http://127.0.0.1:1234/v1", defaultModel: "m", timeoutMs, fetchImpl }),
   };
   for (const [label, create] of Object.entries(clients)) {
