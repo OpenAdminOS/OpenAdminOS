@@ -6,6 +6,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
+- Added Agent Network to the roadmap for questions, read-only task requests and feedback between admins’ agents.
+
 - Clear expired and consumed pairing tokens, and explain when a stopped pool needs its GGUF file selected again.
 
 - Added a dev screenshot of the trust strip for the Your machines pool.
@@ -57,7 +59,11 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
+- Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
+
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
+
+- Design for data policy and the personal agent: data classes masked or blocked per provider tier with the counts shown under answers, and an agent the admin names, grants access to, teaches skills in SKILL.md format and approves learning for (`docs/mockups/34-data-policy.html`, `docs/mockups/35-personal-agent.html`, plan in `tasks/data-policy-and-personal-agent.md`). Not built yet.
 
 - Added the off-by-default `macosMcp.browserElementPicks` managed policy for read-only browser picks in Nova.
 
@@ -137,6 +143,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Security
 
+- Updated Vite, Next.js and supporting dependencies to address critical advisories in the desktop, website and video build tools.
 - Hardened desktop and portal control with stricter action confirmations, file opening, capture checks, and portal connection handling.
 
 ## [0.8.1] - 2026-12-04
