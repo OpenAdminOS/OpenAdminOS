@@ -61,7 +61,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Both standalone desktop helpers now require an explicit tool allowlist and a writable local audit log. Audit failures withhold results and block further calls.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
-- Check the standalone helper version, platform tool catalog and Windows executable architecture before packaging dry-run artifacts.
+- Validate standalone MCP versions, tool catalogs, required permissions and audit settings, Windows PE architecture and each macOS slice before packaging.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.

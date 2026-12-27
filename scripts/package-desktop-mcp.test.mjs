@@ -137,6 +137,11 @@ test("--dry-run builds deterministic archives and references their exact hashes"
     assert.deepEqual(bundle[`bin/${binary}`].content, inputs[rid]);
     const manifest = JSON.parse(bundle["manifest.json"].content);
     assert.equal(manifest.version, version);
+    for (const key of ["tools", "audit_log"]) {
+      assert.equal(manifest.user_config[key].required, true);
+      assert.equal(Object.hasOwn(manifest.user_config[key], "default"), false);
+    }
+    assert.equal(manifest.user_config.exclude_tools.required, false);
     for (const name of ["desktop_element_at_point", "desktop_get_selection"]) {
       assert.equal(manifest.tools.some((tool) => tool.name === name), mac);
     }
