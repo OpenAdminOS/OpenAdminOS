@@ -1,7 +1,7 @@
 import { directFetch } from "@openadminos/runtime/direct-fetch";
 import { classifyLmStudioEndpoint, classifyOllamaEndpoint } from "@openadminos/runtime";
 
-import type { SandboxConfig } from "./config.js";
+import { assertOllamaModelTag, type SandboxConfig } from "./config.js";
 import { describe } from "./files.js";
 import { SandboxRefusal } from "./refusal.js";
 
@@ -59,10 +59,14 @@ export function isCloudModelName(name: string): boolean {
 }
 
 async function checkOllama(model: SandboxConfig["model"], fetchImpl: typeof fetch, timeoutMs: number): Promise<ModelCheck> {
+  assertOllamaModelTag(model.model);
   const base = model.endpoint.replace(/\/+$/, "");
   const tags = await probe<{ models?: Array<{ name?: string; model?: string; digest?: string; remote_host?: string; remote_model?: string }> }>(fetchImpl, `${base}/api/tags`, "Ollama", model.endpoint, timeoutMs);
   const wanted = model.model.includes(":") ? model.model : `${model.model}:latest`;
-  const entry = tags.models?.find((candidate) => candidate.name === wanted || candidate.model === wanted || candidate.name === model.model);
+  const entry = tags.models?.find((candidate) => {
+    const name = candidate.name ?? candidate.model;
+    return name === wanted || name === model.model;
+  });
   if (!entry) {
     throw new SandboxRefusal("model-not-pulled", `Ollama on this machine has no model ${model.model}. Pull it with \`ollama pull ${model.model}\`, then run again.`);
   }
