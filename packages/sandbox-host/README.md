@@ -218,13 +218,19 @@ SIGINT and SIGTERM stop the schedule, stop a run in progress and record it. A ru
 
 ## Where results are kept
 
-In `dataDir`:
+Each organization, tenant and sandbox ID has a separate folder in `dataDir/history/`, named by the SHA-256 digest of the JSON array of those three IDs in order. A new combination starts with an empty history. Unpairing preserves history. Restoring the original IDs reopens it. Earlier unpartitioned development files stay untouched and are never served to a desktop.
+
+Each history folder contains
 
 - `runs/<agent>/`: one JSON run record per run, the last 200 per agent, written atomically. Each record says where it ran (`executedOn`: sandbox id and name, organization, model and model digest; LM Studio reports no digest, so it is recorded as `unknown`).
 - `openadminos.db`: the hash-chained audit log, the same format as the desktop's.
 - `health.json`: the last run, last refusal and last delivery per agent.
+- `runs/cursor.json` and its high-water mark number run writes for `GET /v1/runs`.
+
+The root of `dataDir` contains
+
 - `sandbox.lock`: present while a host runs.
-- With pairing: `device-identity.pem`, `tls-key.pem`, `tls-certificate.pem`, `pairing.json` and `assignments.json`, all mode 0600, and `runs/cursor.json`, which numbers every run write for `GET /v1/runs`.
+- With pairing: `device-identity.pem`, `tls-key.pem`, `tls-certificate.pem`, `pairing.json` and `assignments.json`, all mode 0600.
 
 The log on stdout carries ids, reason codes and counts. It never carries tokens, secrets or tenant data.
 

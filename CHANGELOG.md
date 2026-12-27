@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.
+
 - Keep the original inference destination in Runs and run details after provider changes or machine renames.
 
 - Keep sandbox model checks and prompts on loopback even when a proxy or a custom localhost address is configured.
