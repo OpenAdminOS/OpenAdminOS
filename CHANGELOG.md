@@ -4,6 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Fixed intermittent desktop MCP tests that checked window and capture calls before the helper reported them.
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
