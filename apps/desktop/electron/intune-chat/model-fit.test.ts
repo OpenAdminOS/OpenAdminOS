@@ -142,8 +142,24 @@ describe("Model fit: classifying a failure", () => {
       classifyModelFitFailure("Error: llm.complete: This request needs about 20,100 tokens of context (20,000 for the prompt and 100 for the answer), but m accepts 16,384.", { providerId: "ollama", model: LOCAL_MODEL, isLocal: true }),
       { reason: "context-too-small", neededTokens: 20100, limitTokens: 16384, providerId: "ollama", model: LOCAL_MODEL },
     );
-    assert.equal(loopFailureIssue({ failureReason: "malformed" }, ollama, LOCAL_MODEL), undefined);
     assert.equal(loopFailureIssue({ failureReason: "context-too-small" }, claude, "claude-sonnet-5-5"), undefined);
+  });
+
+  it("offers a retry for an on-device investigation fallback only for eligible reasons", () => {
+    for (const reason of ["no-evidence", "malformed", "unfinished"] as const) {
+      const result = { failureReason: reason };
+      assert.deepEqual(loopFailureIssue(result, ollama, LOCAL_MODEL), { reason, providerId: "ollama", model: LOCAL_MODEL });
+      assert.equal(loopFailureIssue(result, claude, "claude-sonnet-5-5"), undefined);
+      assert.equal(loopFailureIssue(result, ollama, "name:cloud"), undefined);
+      assert.equal(loopFailureIssue(result, { ...ollama, remoteModels: [LOCAL_MODEL] }, LOCAL_MODEL), undefined);
+      assert.deepEqual(modelFitChoices({
+        issue: { reason, providerId: "ollama", model: LOCAL_MODEL },
+        providers: [{ ...ollama, models: [LOCAL_MODEL, "another-model", "small:3b"] }],
+      }).local.map((choice) => choice.model), ["another-model", "small:3b"]);
+    }
+    for (const failureReason of ["iteration-cap", "empty-answer", "provider-unavailable"]) {
+      assert.equal(loopFailureIssue({ failureReason }, ollama, LOCAL_MODEL), undefined);
+    }
   });
 
   it("reads the LM Studio adapter's messages and the newer Ollama forms, as the runtime words them", () => {

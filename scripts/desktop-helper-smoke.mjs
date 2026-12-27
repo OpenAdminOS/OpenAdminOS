@@ -62,7 +62,7 @@ export async function withHelper(binary, args, run) {
   }
 }
 
-export async function smokeStandalone(binary, name) {
+export async function smokeStandalone(binary, name, tools = desktopTools) {
   const { stdout } = await promisify(execFile)(resolve(binary), ["--version"], { timeout: 3000, windowsHide: true });
   assert.equal(stdout.trim(), `${name} 0.1.0`);
 
@@ -71,7 +71,7 @@ export async function smokeStandalone(binary, name) {
     await reply(1, "hello-required");
   });
 
-  for (const [args, expected] of [[[], desktopTools], [["--tools", "desktop_list_windows"], ["desktop_list_windows"]]]) {
+  for (const [args, expected] of [[[], tools], [["--tools", "desktop_list_windows"], ["desktop_list_windows"]]]) {
     await withHelper(binary, args, async ({ send, reply }) => {
       send(initialize);
       const result = await reply(1);

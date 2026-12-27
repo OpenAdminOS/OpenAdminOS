@@ -487,17 +487,22 @@ describe("sign-in errors name the registration used and the fix", () => {
     assert.match(text, /Enter the Directory \(tenant\) ID/);
   });
 
-  it("AADSTS65001 asks to grant admin consent or use the setup script", () => {
+  it("names the minimum delegated consent role and the own registration recovery", () => {
     const text = humanizeMsalError(
       msal("AADSTS65001: The user or administrator has not consented to use the application."),
       custom,
     );
     assert.match(text, /Admin consent has not been granted for your app registration/);
     assert.match(text, /Grant admin consent/);
+    assert.match(text, /at least the Cloud Application Administrator role/);
     assert.match(text, /setup script/);
     assert.match(
       humanizeMsalError(msal("AADSTS65001: not consented"), openAdminOS),
       /Admin consent is required for the OpenAdminOS app/,
+    );
+    assert.match(
+      humanizeMsalError(msal("AADSTS90094: User blocked"), openAdminOS),
+      /Admin consent is required for the OpenAdminOS app.*at least the Cloud Application Administrator role/,
     );
   });
 

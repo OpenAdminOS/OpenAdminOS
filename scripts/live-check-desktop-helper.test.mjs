@@ -10,15 +10,17 @@ const privateText = "Private window text for Sample User";
 function fakeCheck(overrides = {}) {
   const platform = overrides.platform ?? "windows";
   const image = platform === "macos" ? "com.apple.TextEdit" : "notepad.exe";
-  const blocked = platform === "macos" ? "com.apple.Terminal" : "cmd.exe";
+  const blocked = overrides.blockedImage ?? (platform === "macos" ? "com.apple.Terminal" : "cmd.exe");
+  const discardLabel = overrides.discardLabel ?? (platform === "macos" ? "Delete" : "Don't save");
   const calls = [];
   const prompts = [];
+  const lifecycle = [];
   let helperCount = 0;
-  let closedHelpers = 0;
+  const closedHelpers = new Set();
   let time = 0;
   let document;
   let confirmingDiscard = false;
-  let windowsPollsAfterClose;
+  let pollsBeforeClose;
   let launchingSession;
   let elementId = 0;
   const png = Buffer.alloc(60);
@@ -39,6 +41,7 @@ function fakeCheck(overrides = {}) {
     manualTimeoutMs: 50,
     openHelper() {
       const session = ++helperCount;
+      lifecycle.push(["open", session]);
       const windowId = `target-${session}`;
       const blockedId = `blocked-${session}`;
       return {
@@ -50,7 +53,11 @@ function fakeCheck(overrides = {}) {
           };
         },
         async permissions() { return { accessibility: "granted", screenRecording: "granted", ...overrides.permissions }; },
-        async close() { closedHelpers++; },
+        async close() {
+          assert.ok(!closedHelpers.has(session));
+          closedHelpers.add(session);
+          lifecycle.push(["close", session]);
+        },
         async reviewPending(pending) { calls.push(["review", pending]); },
         async overlay(id) { calls.push(["overlay", id]); },
         async waitForEvent(event, id) {
@@ -60,16 +67,20 @@ function fakeCheck(overrides = {}) {
         },
         async tool(name, args, options) {
           calls.push([name, args]);
+          assert.ok(!closedHelpers.has(session));
           if (options?.badNonce) throw new HelperRefusal(overrides.badNonceCode ?? "bad-nonce");
           switch (name) {
             case "desktop_list_apps":
               return { apps: [{ image, appId: image, name: privateText }] };
             case "desktop_list_windows": {
-              if (windowsPollsAfterClose !== undefined && ++windowsPollsAfterClose > overrides.closeAfterPolls) {
+              if (pollsBeforeClose !== undefined && pollsBeforeClose-- === 0) {
                 document = undefined;
               }
               const windows = [{ id: blockedId, processImage: blocked, available: false, elevated: false, title: privateText }];
-              if (document !== undefined) windows.push({ id: windowId, processImage: image, available: true, elevated: false, title: privateText });
+              if (document !== undefined) {
+                const available = !overrides.coldStart || session === launchingSession || closedHelpers.has(launchingSession);
+                windows.push({ id: windowId, processImage: image, available, elevated: false, title: privateText });
+              }
               return { windows };
             }
             case "desktop_launch":
@@ -81,7 +92,7 @@ function fakeCheck(overrides = {}) {
               if (args.windowId === blockedId) throw new HelperRefusal("blocked-app");
               assert.equal(args.windowId, windowId);
               if (confirmingDiscard) {
-                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: platform === "macos" ? "Don't Save" : "Don't save",
+                return { windowId, truncated: false, elements: [{ id: ++elementId, role: "button", name: discardLabel,
                   states: { enabled: true }, secure: false }] };
               }
               const elements = [];
@@ -113,14 +124,14 @@ function fakeCheck(overrides = {}) {
                 assert.equal(session, launchingSession);
                 assert.equal(args.key, platform === "macos" ? "Command+W" : "Alt+F4");
                 if (overrides.closeAfterPolls === undefined) confirmingDiscard = true;
-                else windowsPollsAfterClose = 0;
+                else pollsBeforeClose = overrides.closeAfterPolls;
               }
               else throw new HelperRefusal("invalid-arguments");
               break;
             case "desktop_invoke":
               assert.equal(confirmingDiscard, true);
               assert.deepEqual(args, { windowId, elementId });
-              document = undefined;
+              pollsBeforeClose = 1;
               break;
             case "desktop_capture":
               return { mimeType: "image/png", width: 120, height: 80, png: pngText };
@@ -131,8 +142,8 @@ function fakeCheck(overrides = {}) {
     },
   };
   return {
-    run: () => runLiveCheck({ ...settings, ...overrides }), calls, prompts, pngText,
-    helpers: () => [helperCount, closedHelpers],
+    run: () => runLiveCheck({ ...settings, ...overrides }), calls, prompts, pngText, lifecycle,
+    helpers: () => [helperCount, closedHelpers.size],
   };
 }
 
@@ -154,6 +165,53 @@ test("live check records helper results and a manual skip", async () => {
     assert.ok(!output.includes(fake.pngText));
     assert.ok(!output.includes(MARKER));
   }
+});
+
+for (const blockedImage of ["cmd.exe", "conhost.exe", "WindowsTerminal.exe", "OpenConsole.exe"]) {
+  test(`Windows live check confirms that ${blockedImage} is blocked`, async () => {
+    const report = await fakeCheck({ blockedImage }).run();
+    assert.equal(report.steps.find(({ id }) => id === "blocked-app")?.status, "pass");
+    assert.ok(report.refusalCodes.includes("blocked-app"));
+  });
+}
+
+test("fresh manual helpers can see cold-started Notepad after the launching helper closes", async () => {
+  const fake = fakeCheck({ coldStart: true });
+  const report = await fake.run();
+  const manualSteps = ["real-input", "overlay-stop", "session-locked", "target-closed"];
+  assert.deepEqual(report.steps.filter(({ id }) => manualSteps.includes(id)).map(({ id, status }) => [id, status]),
+    manualSteps.map((id) => [id, "pass"]));
+  assert.deepEqual(fake.helpers(), [5, 5]);
+  assert.deepEqual(fake.lifecycle.slice(0, 3), [["open", 1], ["close", 1], ["open", 2]]);
+  const before = fake.prompts.indexOf("Next check (target-closed): Close the target window. Press Enter in this window to arm it, or type s and press Enter to skip.");
+  const armed = fake.prompts.indexOf("Armed (target-closed): Close the target window. Discard any changes when prompted.");
+  assert.ok(before >= 0 && armed > before);
+});
+
+test("Windows skips cleanup with a reason when the launching helper has closed", async () => {
+  let promptCount = 0;
+  const fake = fakeCheck({ acceptClose: true, ask: async () => ++promptCount === 1 ? "ready" : "skip" });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "real-input")?.status, "pass");
+  assert.equal(report.steps.find(({ id }) => id === "target-closed")?.reason, "operator");
+  assert.deepEqual(report.steps.at(-1), { id: "cleanup", status: "skipped", durationMs: 1, reason: "launching-helper-closed" });
+  assert.ok(!fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Alt+F4"));
+  assert.match(fake.prompts.at(-1), /Close the test document by hand/);
+  assert.deepEqual(fake.helpers(), [2, 2]);
+});
+
+test("macOS keeps the launching helper open during manual checks and uses it for cleanup", async () => {
+  let promptCount = 0;
+  const fake = fakeCheck({
+    platform: "macos", acceptClose: true, closeAfterPolls: 0,
+    ask: async () => ++promptCount === 1 ? "ready" : "skip",
+  });
+  const report = await fake.run();
+  assert.equal(report.steps.find(({ id }) => id === "real-input")?.status, "pass");
+  assert.equal(report.steps.find(({ id }) => id === "target-closed")?.reason, "operator");
+  assert.equal(report.steps.at(-1)?.status, "pass");
+  assert.ok(fake.calls.some(([name, args]) => name === "desktop_key" && args.key === "Command+W"));
+  assert.deepEqual(fake.lifecycle, [["open", 1], ["open", 2], ["close", 2], ["close", 1]]);
 });
 
 test("live check types, reads back and cleans up when Notepad focuses its title bar", async () => {
@@ -203,15 +261,21 @@ test("cleanup still closes the window when clearing the editor fails", async () 
   assert.ok(clear >= 0 && close > clear);
 });
 
-for (const [platform, key] of [["windows", "Alt+F4"], ["macos", "Command+W"]]) {
-  test(`cleanup uses the launching helper and invokes discard from a fresh ${platform} snapshot`, async () => {
-    const fake = fakeCheck({ platform, acceptClose: true, ask: async () => "skip" });
+for (const [platform, key, discardLabel] of [
+  ["windows", "Alt+F4", "Don't save"],
+  ["macos", "Command+W", "Don't Save"],
+  ["macos", "Command+W", "Don’t Save"],
+  ["macos", "Command+W", "Delete"],
+]) {
+  test(`cleanup uses the launching helper and invokes "${discardLabel}" from a fresh ${platform} snapshot`, async () => {
+    const fake = fakeCheck({ platform, discardLabel, acceptClose: true, ask: async () => "skip" });
     const report = await fake.run();
     assert.equal(report.steps.at(-1)?.status, "pass");
     const close = fake.calls.findIndex(([name, args]) => name === "desktop_key" && args.key === key);
     const freshSnapshot = fake.calls.findIndex(([name], index) => index > close && name === "desktop_snapshot");
     const discard = fake.calls.findIndex(([name], index) => index > freshSnapshot && name === "desktop_invoke");
     assert.ok(close >= 0 && freshSnapshot > close && discard > freshSnapshot);
+    assert.deepEqual(fake.calls.slice(discard + 1).map(([name]) => name), Array(2).fill("desktop_list_windows"));
     assert.deepEqual(fake.helpers(), [1, 1]);
   });
 }

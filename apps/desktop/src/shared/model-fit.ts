@@ -324,9 +324,9 @@ export function modelFitLocalCandidates(
   // An unknown parameter count still permits candidates for a context failure,
   // where their reported context is what establishes whether the request fits.
   const contextFailure = issue.reason === "context-too-small";
-  const thinkingOnly = issue.reason === "thinking-only";
+  const anyOtherModel = issue.reason === "thinking-only" || issue.reason === "no-evidence" || issue.reason === "malformed" || issue.reason === "unfinished";
   const sizeUnknownContext = currentSize === undefined && contextFailure;
-  if (!thinkingOnly && currentSize === undefined && !contextFailure) return local;
+  if (!anyOtherModel && currentSize === undefined && !contextFailure) return local;
   for (const provider of providers) {
     if (!provider.isLocal || !isProviderReady(provider) || provider.modelsFromPolicy || !managedProviderAllowed(managedPolicy, provider.id)) continue;
     const locked = managedLockedModel(managedPolicy, provider.id);
@@ -334,12 +334,12 @@ export function modelFitLocalCandidates(
       if (provider.id === issue.providerId && model === issue.model) continue;
       if (!isOnDeviceModel(provider, model) || isPlaceholderModel(model) || (locked !== undefined && model !== locked)) continue;
       const size = modelSizeBillions(model);
-      if (thinkingOnly || (size !== undefined && (currentSize === undefined || size > currentSize || (contextFailure && size === currentSize)))) {
+      if (anyOtherModel || (size !== undefined && (currentSize === undefined || size > currentSize || (contextFailure && size === currentSize)))) {
         local.push({ providerId: provider.id, providerName: provider.name, isLocal: true, model });
       }
     }
   }
-  if (!thinkingOnly) {
+  if (!anyOtherModel) {
     // Closest in size first. If the failed size is unknown, check the largest first.
     local.sort((a, b) => (sizeUnknownContext ? -1 : 1) * ((modelSizeBillions(a.model) ?? 0) - (modelSizeBillions(b.model) ?? 0)));
   }

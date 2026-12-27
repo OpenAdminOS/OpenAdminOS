@@ -33,7 +33,7 @@ npm run build:macos-mcp-helper -w @openadminos/desktop
 node scripts/live-check-desktop-helper.mjs apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
 ```
 
-Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 60 seconds to respond to each prompt and 60 seconds for the expected event.
+Leave the keyboard and mouse idle during the automated steps. At each manual prompt, press Enter to arm the check and wait for the action instruction. Type `s` and press Enter to skip that check. The script allows 120 seconds to respond to each prompt and 120 seconds for the expected event.
 
 | Prompt | Expected result |
 | --- | --- |
@@ -52,13 +52,15 @@ The script writes `live-check-macos-<timestamp>.json` and a matching Markdown su
 
 TCC attributes the packaged helper to OpenAdminOS as its responsible process because the app bundle spawns it. The helper checks Accessibility and Screen Recording without prompting. Enable the required permission for OpenAdminOS in System Settings under Privacy and Security, then start a new session. Standalone builds launched for testing use the test process's permission context.
 
-Window IDs are decimal `CGWindowID` strings. The helper describes layer-zero windows of regular apps. Blocked, minimized and off-screen windows have masked titles and are unavailable. App IDs and the `image` and `processImage` fields use bundle IDs. The catalog searches `/Applications`, `/System/Applications` and `~/Applications`. Launch opens a listed app bundle and revalidates its identity. Window and element bounds use Quartz desktop coordinates, which are logical points on Retina displays. Capture dimensions and capture outlines are in image pixels.
+Window IDs are decimal `CGWindowID` strings. The helper lists layer-zero Quartz windows from regular apps. If it can read an app’s Accessibility window list (`kAXWindows`), it keeps only Quartz windows with a matching position, size and title (when Quartz supplies one). This can omit windows on other Spaces, as well as minimized or full-screen windows that the app leaves out of its Accessibility list. If the Accessibility list cannot be read, the helper falls back to Quartz. Listed windows that are blocked, hidden or off-screen are marked unavailable and their titles are masked. Accessibility snapshots and input also reject minimized windows.
+
+App IDs and the `image` and `processImage` fields use bundle IDs. The catalog searches `/Applications`, `/System/Applications` and `~/Applications`. Launch opens a listed app bundle and revalidates its identity. Window and element bounds use Quartz desktop coordinates, which are logical points on Retina displays. Capture dimensions and capture outlines are in image pixels.
 
 The helper uses window position, size and the published title when available to match a Quartz window to a unique Accessibility window. It omits secure field names and values. Input requires a current foreground snapshot, except for bringing a window forward and launching a listed app. Finder file items use live Accessibility URLs or absolute filenames and local metadata. Unresolved items require manual input. Scripts, aliases and symlinks are refused. Folders and regular files are available for the host to review. The host owns typed approval for installers and executables. Finder typing, Delete and Backspace require manual input.
 
 The frame follows the target and the Stop pill accepts clicks. The helper checks HID idle counters every 100 ms and uses private event sources for its own input. It has no Input Monitoring permission requirement. A lock, target closure, physical input during an active target, or Stop pauses native input for the rest of the host session. Review mode suppresses input and physical input reports during a local approval.
 
-Browsers are available by default. IT can still block a browser by adding its bundle ID. Terminals, scripting hosts, System Settings, security and consent UI, IDEs, password managers, and OpenAdminOS remain blocked.
+Browsers are blocked. Only the OpenAdminOS host can opt into read-only browser inspection for Nova, subject to IT blocks. Terminals, scripting hosts, System Settings, security and consent UI, IDEs, password managers, and OpenAdminOS remain blocked.
 
 ## Standalone MCP mode
 
@@ -95,7 +97,7 @@ For Claude Desktop, add this entry to `~/Library/Application Support/Claude/clau
 
 Tool filter names are case-insensitive. Command-line values take precedence over their environment defaults. Audit logs omit typed text, window titles, accessibility elements, and image bytes. If the helper cannot write the configured audit log, it reports an error and blocks further tool calls.
 
-The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client apps so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows use the same safeguards, including secure-field refusal; note that downloads opened inside browser UI are not gated by Finder's executable block. Open installers and executables manually.
+The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client apps so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows are blocked in standalone mode. Open installers and executables manually.
 
 For a standalone client, grant Accessibility and Screen Recording to the responsible app shown in System Settings.
 

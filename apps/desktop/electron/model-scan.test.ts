@@ -122,7 +122,7 @@ describe("first-launch model scan", () => {
       assert.equal(fetched, false);
       assert.equal(checked, false);
       assert.equal(probe!.state, "could-not-check");
-      assert.equal(probe!.summary, "Endpoint outside this device");
+      assert.equal(probe!.summary, "Not checked");
       assert.equal(probe!.notContacted, true, "the closing line lists it as not contacted (Muse round 3, M3)");
       assert.match(probe!.facts[0]!, /The scan only checks this device\./);
     });
@@ -133,7 +133,7 @@ describe("first-launch model scan", () => {
       const running = scanProbeFromProvider(ollamaReady(["openadminos/openadmin-8b:latest", "qwen3:8b"]));
       assert.equal(running.state, "found");
       assert.equal(running.ready, true);
-      assert.equal(running.summary, "Running, 2 models");
+      assert.equal(running.summary, "Ready");
       assert.equal(running.hasOpenAdmin8B, true);
       assert.equal(running.facts[0], "OpenAdmin 8B is on this device.");
 
@@ -149,7 +149,7 @@ describe("first-launch model scan", () => {
     it("reads hosted CLIs from their sign-in status", () => {
       assert.deepEqual(
         { ...scanProbeFromProvider(claudeReady), durationMs: undefined },
-        { providerId: "anthropic", name: "Claude Code", where: "hosted", target: "claude --version, claude auth status", models: ["claude-sonnet-5-5"], state: "found", ready: true, summary: "Signed in", facts: ["Version 2.4.0"], durationMs: undefined },
+        { providerId: "anthropic", name: "Claude Code", where: "hosted", target: "claude --version, claude auth status", models: ["claude-sonnet-5-5"], state: "found", ready: true, summary: "Ready", facts: ["Version 2.4.0"], durationMs: undefined },
       );
       const signedOut = scanProbeFromProvider({ ...catalog("openai"), status: "error", detail: "Run `codex login`.", models: [], cli: { state: "signed-out" } });
       assert.equal(signedOut.summary, "Installed, not signed in");
@@ -311,8 +311,10 @@ describe("starting a local runtime from the scan", () => {
 
   it("uses the Ollama app on macOS, ollama serve elsewhere, and lms server start for LM Studio", async () => {
     assert.deepEqual(await runtimeLaunch("ollama", { PATH: "" }, "darwin", present(["/Applications/Ollama.app"])), { command: "open", args: ["-a", "Ollama"], display: "open -a Ollama" });
-    assert.deepEqual(await runtimeLaunch("ollama", { PATH: "/opt/bin" }, "linux", present(["/opt/bin/ollama"])), { command: "/opt/bin/ollama", args: ["serve"], display: "ollama serve" });
-    assert.deepEqual(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present(["/home/a/.lmstudio/bin/lms"])), { command: "/home/a/.lmstudio/bin/lms", args: ["server", "start"], display: "lms server start" });
+    const ollama = join("/opt/bin", "ollama");
+    const lms = join("/home/a", ".lmstudio", "bin", "lms");
+    assert.deepEqual(await runtimeLaunch("ollama", { PATH: "/opt/bin" }, "linux", present([ollama])), { command: ollama, args: ["serve"], display: "ollama serve" });
+    assert.deepEqual(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present([lms])), { command: lms, args: ["server", "start"], display: "lms server start" });
     assert.equal(await runtimeLaunch("lm-studio", { PATH: "", HOME: "/home/a" }, "linux", present([])), undefined);
   });
 
@@ -487,7 +489,7 @@ describe("review round 1 on PR #175", () => {
     const empty: ProviderSummary = { ...catalog("lm-studio"), status: "connected", models: [] };
     const line = scanProbeFromProvider(empty);
     assert.equal(line.ready, false);
-    assert.equal(line.summary, "Running, no model loaded");
+    assert.equal(line.summary, "No model yet");
     assert.deepEqual(scanOutcome([empty], { activeProviderId: "ollama", providerChosenByUser: false }), { kind: "nothing" });
   });
 
@@ -1533,7 +1535,7 @@ describe("Lemonade in the scan", () => {
     assert.equal(probe!.target, "localhost:13305");
     assert.equal(probe!.state, "found");
     assert.equal(probe!.ready, true);
-    assert.equal(probe!.summary, "Running, 1 model");
+    assert.equal(probe!.summary, "Ready");
     assert.deepEqual(probe!.models, ["Qwen3-0.6B-GGUF"]);
   });
 
@@ -1554,7 +1556,7 @@ describe("Lemonade in the scan", () => {
     });
     assert.equal(fetched, false);
     assert.equal(checked, false);
-    assert.equal(probe!.summary, "Endpoint outside this device");
+    assert.equal(probe!.summary, "Not checked");
     assert.equal(probe!.notContacted, true);
   });
 
@@ -1562,7 +1564,7 @@ describe("Lemonade in the scan", () => {
     const empty = scanProbeFromProvider({ ...catalog("lemonade"), status: "connected", models: [] });
     assert.equal(empty.state, "found");
     assert.equal(empty.ready, false);
-    assert.equal(empty.summary, "Running, no chat model");
+    assert.equal(empty.summary, "No model yet");
     assert.deepEqual(empty.facts, ["Download a chat model in Lemonade, then scan again."]);
 
     const stopped = (platform: NodeJS.Platform) =>
@@ -1614,3 +1616,21 @@ async function exists(path: string): Promise<boolean> {
     return false;
   }
 }
+it("paired machines are offered without replacing the active provider", async () => {
+  const provider: ProviderSummary = {
+    ...catalog("machines"), status: "connected", models: ["pool/model-70b"],
+    remoteMachines: ["studio-pc"], modelLabels: { "pool/model-70b": "model-70b · Pooled (Preview)" },
+  };
+  const [check] = buildModelScanChecks({
+    catalog: [catalog("machines")],
+    check: (id, signal, timeoutMs) => scanProviderCheck(catalog(id), { signal, timeoutMs, machines: async () => provider }),
+  });
+  const probe = await check!.run(AbortSignal.timeout(1_000), 1_000);
+  assert.equal(probe.ready, true);
+  assert.equal(probe.where, "local");
+  assert.match(probe.facts[0]!, /studio-pc/);
+  assert.deepEqual(probe.models, provider.models);
+  assert.deepEqual(scanOutcome([provider], { activeProviderId: "ollama", providerChosenByUser: false }), {
+    kind: "local-available", providerId: "machines", model: "pool/model-70b", selectedProviderId: "ollama",
+  });
+});

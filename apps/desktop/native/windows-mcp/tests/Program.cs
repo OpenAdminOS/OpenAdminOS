@@ -348,7 +348,7 @@ var tests = new (string Name, Action Run)[]
             True(block.Image(image));
         foreach (string browser in new[] { "CHROME.EXE", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "VIVALDI.exe", "iexplore.exe" })
         {
-            True(!block.Image(browser));
+            True(block.Image(browser));
             True(new BlockList([browser]).Image(browser));
         }
         foreach (string windowClass in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "#32770" })
