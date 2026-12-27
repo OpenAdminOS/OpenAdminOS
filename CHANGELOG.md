@@ -139,6 +139,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Security
 
+- Updated Vite, Next.js and supporting dependencies to address critical advisories in the desktop, website and video build tools.
 - Hardened desktop and portal control with stricter action confirmations, file opening, capture checks, and portal connection handling.
 
 ## [0.8.1] - 2026-12-04
