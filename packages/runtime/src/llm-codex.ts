@@ -1,4 +1,11 @@
-import { cliFailure, type CliFailure } from "./cli-provider.js";
+import type { CliFailure } from "./cli-provider.js";
+import {
+  appendCodexOutputTail,
+  CodexCliError,
+  codexEventReason,
+  describeCodexFailure,
+  sanitizeCodexDiagnostic,
+} from "./codex-failure.js";
 import { cliExecutablePath, cliSpawn, killCliProcess } from "./cli-invocation.js";
 import { cliWatchdogLimits, startCliWatchdog, type CliWatchdogLimits } from "./cli-watchdog.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -93,11 +100,12 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
     defaults: { idleMs: DEFAULT_IDLE_TIMEOUT_MS, maxMs: DEFAULT_TIMEOUT_MS },
     env: { idleMs: "OPENADMINOS_CODEX_IDLE_TIMEOUT_MS", maxMs: "OPENADMINOS_CODEX_TIMEOUT_MS" },
   });
-  const binaryPathPromise = resolveCodexBinary(options.binaryPath);
+  let binaryPathPromise: Promise<string> | undefined;
 
   return {
     available: true,
     defaultModel,
+    acceptsImages: async () => true,
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
       let last: LlmStreamChunk | undefined;
       for await (const chunk of this.stream(opts)) {
@@ -112,10 +120,18 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
       const model = opts.model ?? defaultModel;
       const tempDir = await mkdtemp(join(tmpdir(), "openadminos-codex-"));
       const outputPath = join(tempDir, "last-message.txt");
-      await writeFile(outputPath, "", "utf8");
-
       try {
-        const binaryPath = await binaryPathPromise;
+        await writeFile(outputPath, "", "utf8");
+        const imagePaths = [];
+        for (const [index, image] of (opts.images ?? []).entries()) {
+          const path = join(tempDir, `capture-${index}.png`);
+          await writeFile(path, Buffer.from(image.base64, "base64"), { mode: 0o600, flag: "wx" });
+          imagePaths.push(path);
+        }
+        const binaryPath = await (binaryPathPromise ??= resolveCodexBinary(options.binaryPath).catch((error) => {
+          binaryPathPromise = undefined;
+          throw error;
+        }));
         yield* runCodexExecStream({
           binaryPath,
           homePath,
@@ -123,11 +139,12 @@ export function createCodexLlm(options: CodexProviderOptions = {}): RunLlmApi {
           outputPath,
           model,
           prompt: formatPrompt(opts),
+          imagePaths,
           limits,
           signal: opts.signal,
         });
       } finally {
-        await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+        await rm(tempDir, { recursive: true, force: true, maxRetries: 3 });
       }
     },
   };
@@ -143,31 +160,32 @@ export async function probeCodexLlm(
   const { versionResult } = binaryProbe;
 
   if (versionResult.exitCode !== 0) {
-    const detail = compactProcessMessage(versionResult.stderr || versionResult.stdout);
+    const failure = new CodexCliError(describeCodexFailure(versionResult));
     return {
       installed: versionResult.exitCode !== "spawn-error",
       ready: false,
       authPath,
       models: [],
-      detail:
-        detail ||
-        (versionResult.exitCode === "spawn-error"
-          ? "Codex CLI (`codex`) is not installed or not on PATH."
-          : `Codex CLI exited with code ${versionResult.exitCode}.`),
+      failure: failure.failure,
+      detail: failure.message,
     };
   }
 
   const version = parseVersion(versionResult.stdout || versionResult.stderr);
-  const authResult = await runProcess({
+  const { provider } = await readCodexProviderConfig(homePath);
+  const authResult = !provider || provider.requiresOpenaiAuth ? await runProcess({
     binaryPath: binaryProbe.binaryPath,
     args: ["login", "status"],
     timeoutMs: 5_000,
     ownGroup: true,
     ...(options.signal ? { signal: options.signal } : {}),
     env: { CODEX_HOME: homePath },
-  });
-  if (authResult.exitCode !== 0) {
-    const failure = cliFailure("Codex CLI", authResult.stderr || authResult.stdout || (authResult.exitCode === 1 ? "not signed in" : "request failed"));
+  }) : undefined;
+  if (authResult && authResult.exitCode !== 0) {
+    const failure = new CodexCliError(describeCodexFailure({
+      ...authResult,
+      stdout: authResult.stdout || (authResult.exitCode === 1 && !authResult.stderr ? "Not logged in." : ""),
+    }));
     return {
       failure: failure.failure,
       installed: true,
@@ -176,7 +194,7 @@ export async function probeCodexLlm(
       binaryPath: binaryProbe.binaryPath,
       authPath,
       models: [],
-      detail: failure.failure === "signed-out" ? "Codex CLI is installed. Run `codex login` in a terminal to authenticate." : failure.message,
+      detail: failure.message,
     };
   }
 
@@ -189,7 +207,9 @@ export async function probeCodexLlm(
     authPath,
     models: modelMetadata.models,
     ...(modelMetadata.defaultModel ? { defaultModel: modelMetadata.defaultModel } : {}),
-    detail: version ? `Codex CLI ${version}` : "Codex CLI is installed and authenticated.",
+    detail: provider
+      ? `Connected via ${provider.name}`
+      : version ? `Codex CLI ${version}` : "Codex CLI is installed and authenticated.",
   };
 }
 
@@ -229,8 +249,7 @@ export function createCodexProcessEnv(input: {
 async function resolveCodexBinary(preferredBinaryPath?: string): Promise<string> {
   const probe = await probeCodexBinary(preferredBinaryPath);
   if (probe.versionResult.exitCode === 0) return probe.binaryPath;
-  const detail = compactProcessMessage(probe.versionResult.stderr || probe.versionResult.stdout);
-  throw new Error(detail || "Codex CLI is not installed or not executable.");
+  throw new CodexCliError(describeCodexFailure(probe.versionResult));
 }
 
 async function probeCodexBinary(preferredBinaryPath?: string, signal?: AbortSignal): Promise<{
@@ -340,15 +359,32 @@ async function* runCodexExecStream(input: {
   outputPath: string;
   model?: string;
   prompt: string;
+  imagePaths: string[];
   limits: CliWatchdogLimits;
   signal?: AbortSignal;
 }): AsyncIterable<LlmStreamChunk> {
-  const authStore = await readCodexAuthStore(input.homePath);
+  const { authStore, provider } = await readCodexProviderConfig(input.homePath);
+  let homePath = input.homePath;
+  if (provider) {
+    // Use a private, per-request home so credentials stay out of argv and
+    // Codex loads only the selected provider, without the user's tools or instructions.
+    homePath = await mkdtemp(join(input.cwd, "home-"));
+    await writeFile(join(homePath, "config.toml"), provider.config, { mode: 0o600 });
+    if (provider.requiresOpenaiAuth) {
+      const auth = await readFile(join(input.homePath, "auth.json")).catch(missingCodexFile);
+      if (auth) await writeFile(join(homePath, "auth.json"), auth, { mode: 0o600 });
+    }
+  }
+  const env = createCodexProcessEnv({ overrides: { CODEX_HOME: homePath } });
+  if (provider?.envKey && !Object.hasOwn(env, provider.envKey)) {
+    const value = process.env[provider.envKey];
+    if (value) env[provider.envKey] = value;
+  }
   const args = [
     "exec",
     // Keep existing authentication, but do not import terminal-user agents,
     // MCP servers, plugins or hooks into an app-owned completion.
-    "--ignore-user-config",
+    ...(provider ? [] : ["--ignore-user-config"]),
     "--ignore-rules",
     ...(authStore ? ['--config', `cli_auth_credentials_store="${authStore}"`] : []),
     "--ephemeral",
@@ -375,7 +411,7 @@ async function* runCodexExecStream(input: {
       'features.in_app_browser=false',
       'features.computer_use=false',
       'features.image_generation=false',
-      'features.view_image=false',
+      `features.view_image=${input.imagePaths.length > 0}`,
       'features.memories=false',
       'features.skill_search=false',
       'features.tool_suggest=false',
@@ -385,22 +421,36 @@ async function* runCodexExecStream(input: {
       'web_search="disabled"',
       'approval_policy="never"',
     ].flatMap(value => ['--config', value]),
+    ...input.imagePaths.flatMap(path => ["-i", path]),
     "--output-last-message",
     input.outputPath,
     "-",
   ];
   const spawned = cliSpawn(input.binaryPath, args, {
     cwd: input.cwd,
-    env: createCodexProcessEnv({ overrides: { CODEX_HOME: input.homePath } }),
+    env,
     stdio: ["pipe", "pipe", "pipe"],
   });
   if (spawned.error) {
-    throw new Error(spawned.error.message);
+    throw new CodexCliError(describeCodexFailure({ exitCode: "spawn-error", stderr: spawned.error.message }));
   }
   const child = spawned.child;
 
   let stdout = "";
   let stderr = "";
+  let plainOutput = "";
+  const events: string[] = [];
+  const captureOutput = (line: string) => {
+    const event = parseCodexJsonLine(line);
+    if (!event && line.trim()) plainOutput = appendCodexOutputTail(plainOutput, line + "\n");
+    const reason = codexEventReason(event);
+    if (reason) {
+      const safe = sanitizeCodexDiagnostic(reason, input.prompt);
+      events.push(safe.length > 2048 ? safe.slice(0, 2045) + "..." : safe);
+      if (events.length > 4) events.shift();
+    }
+    return event;
+  };
   let accumulated = "";
   let tokenUsage: LlmTokenUsage | undefined;
   let yielded = false;
@@ -416,8 +466,9 @@ async function* runCodexExecStream(input: {
     input.signal?.addEventListener("abort", abortFromCaller, { once: true });
   }
   const model = input.model ?? "codex-default";
-  const closePromise = new Promise<number | null>((resolveResult, rejectResult) => {
-    child.on("error", rejectResult);
+  let spawnError: Error | undefined;
+  const closePromise = new Promise<number | null>((resolveResult) => {
+    child.on("error", (error) => { spawnError = error; });
     child.on("close", (code) => {
       closed = true;
       resolveResult(code);
@@ -430,8 +481,11 @@ async function* runCodexExecStream(input: {
   try {
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+      stderr = appendCodexOutputTail(stderr, String(chunk));
     });
+    // A CLI that rejects its arguments can close stdin before reading the prompt.
+    // Wait for its exit diagnostics instead of surfacing the pipe error.
+    child.stdin.on("error", () => undefined);
     child.stdin.end(input.prompt);
 
     if (!child.stdout) {
@@ -445,7 +499,7 @@ async function* runCodexExecStream(input: {
       const lines = stdout.split(/\r?\n/);
       stdout = lines.pop() ?? "";
       for (const line of lines) {
-        const event = parseCodexJsonLine(line);
+        const event = captureOutput(line);
         if (!event) continue;
         tokenUsage = codexTokenUsage(event) ?? tokenUsage;
         const next = extractCodexAssistantText(event);
@@ -476,7 +530,7 @@ async function* runCodexExecStream(input: {
     // The output has ended; only the hard cap bounds the wait for the exit.
     watchdog.endOutput();
 
-    tokenUsage = codexTokenUsage(parseCodexJsonLine(stdout)) ?? tokenUsage;
+    tokenUsage = codexTokenUsage(captureOutput(stdout)) ?? tokenUsage;
     const exitCode = await closePromise;
     watchdog.clear();
 
@@ -486,15 +540,14 @@ async function* runCodexExecStream(input: {
       }
       const stopped = watchdog.error();
       if (stopped) throw stopped;
-      const detail = stderr || stdout;
-      if (/unexpected argument.*--ignore-(?:user-config|rules)|unknown feature/i.test(detail)) {
-        throw new Error("Update Codex CLI to a version that supports isolated app completions, then test the provider again in Settings.");
-      }
-      throw new Error(
-        detail
-          ? `Codex CLI command failed: ${truncate(detail, 500)}`
-          : `Codex CLI command failed with code ${exitCode}.`,
-      );
+      throw new CodexCliError(describeCodexFailure({
+        exitCode: spawnError ? "spawn-error" : exitCode,
+        events,
+        stderr: spawnError?.message ?? stderr,
+        stdout: plainOutput,
+        model: input.model,
+        prompt: input.prompt,
+      }));
     }
 
     const finalText = (await readFile(input.outputPath, "utf8").catch(() => "")).trim() || accumulated.trim();
@@ -514,16 +567,55 @@ async function* runCodexExecStream(input: {
     watchdog.clear();
     input.signal?.removeEventListener("abort", abortFromCaller);
     // A consumer that stops reading early leaves no CLI behind.
-    if (!closed) child.kill("SIGKILL");
+    if (!closed) {
+      child.kill("SIGKILL");
+      if (provider || input.imagePaths.length) await closePromise;
+    }
   }
 }
 
-/** Preserve the sign-in backend without loading user tools or instructions. */
-async function readCodexAuthStore(homePath: string): Promise<string | undefined> {
-  try {
-    const root = (await readFile(join(homePath, 'config.toml'), 'utf8')).split(/^\s*\[/m)[0] ?? '';
-    return root.match(/^\s*cli_auth_credentials_store\s*=\s*["'](file|keyring|auto|ephemeral)["']/m)?.[1];
-  } catch { return undefined; }
+function missingCodexFile(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
+
+async function readCodexProviderConfig(homePath: string) {
+  const config = await readFile(join(homePath, "config.toml"), "utf8").catch(missingCodexFile) ?? "";
+  const [root = "", ...tables] = ("\n" + config).split(/(?=^[ \t]*\[\[?[^\r\n\]]+\]\]?[ \t]*(?:#.*)?\r?$)/m);
+  const authStore = root.match(/^[ \t]*cli_auth_credentials_store\s*=\s*["'](file|keyring|auto|ephemeral)["']/m)?.[1];
+  const profileName = codexConfigString(root, "profile");
+  const profile = profileName ? tables.find((table) => {
+    const path = codexTablePath(table, "profiles");
+    return path?.[0] === profileName && path[1] === "";
+  }) : undefined;
+  const id = codexConfigString(profile ?? "", "model_provider") ??
+    codexConfigString(root, "model_provider") ?? "openai";
+  if (id === "openai") return { authStore };
+
+  const providerTables = tables.filter((table) => codexTablePath(table, "model_providers")?.[0] === id);
+  const provider = providerTables.find((table) => codexTablePath(table, "model_providers")?.[1] === "") ?? "";
+  return {
+    authStore,
+    provider: {
+      name: codexConfigString(provider, "name") ?? id,
+      requiresOpenaiAuth: /^[ \t]*requires_openai_auth[ \t]*=[ \t]*true[ \t]*(?:#.*)?\r?$/m.test(provider),
+      envKey: codexConfigString(provider, "env_key"),
+      config: `model_provider = ${JSON.stringify(id)}\n${providerTables.join("")}`,
+    },
+  };
+}
+
+function codexConfigString(section: string, key: string): string | undefined {
+  const match = section.match(new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)')`, "m"));
+  return match?.[1] ?? match?.[2];
+}
+
+function codexTablePath(section: string, table: string): [string, string] | undefined {
+  const match = section.match(new RegExp(`^[ \\t]*\\[\\s*${table}\\s*\\.\\s*(?:"([^"]+)"|'([^']+)'|([\\w-]+))([^\\]\\r\\n]*)\\]`));
+  if (!match) return undefined;
+  const [, basic, literal, bare, suffix = ""] = match;
+  const key = basic ?? literal ?? bare;
+  return key ? [key, suffix.trim()] : undefined;
 }
 
 function parseCodexJsonLine(line: string): unknown | undefined {
@@ -623,17 +715,17 @@ async function runProcess(input: {
       resolveResult({
         exitCode: -1,
         stdout,
-        stderr: stderr || `Codex CLI timed out after ${input.timeoutMs}ms.`,
+        stderr: `Codex CLI timed out after ${input.timeoutMs}ms.\n${stderr}`,
       });
     }, input.timeoutMs);
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
+      stdout = appendCodexOutputTail(stdout, String(chunk));
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+      stderr = appendCodexOutputTail(stderr, String(chunk));
     });
     child.on("error", (error) => {
       if (settled) return;
@@ -665,20 +757,5 @@ function expandHome(value: string): string {
 }
 
 function parseVersion(output: string): string | undefined {
-  const trimmed = output.trim();
-  if (!trimmed) return undefined;
-  const match = trimmed.match(/\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/);
-  return match?.[1] ?? trimmed.split(/\s+/).at(-1);
-}
-
-function compactProcessMessage(value: string): string {
-  const firstLine = value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  return firstLine ? truncate(firstLine, 220) : "";
-}
-
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max)}...`;
+  return output.match(/\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/)?.[1];
 }

@@ -1,3 +1,4 @@
+import { directFetch } from "@openadminos/runtime/direct-fetch";
 import { classifyLmStudioEndpoint, classifyOllamaEndpoint } from "@openadminos/runtime";
 
 import type { SandboxConfig } from "./config.js";
@@ -16,15 +17,21 @@ export interface ModelCheck {
  * The transport for the model client: only the checked endpoint's origin,
  * and redirects fail, so a prompt never goes anywhere else.
  */
-export function pinnedModelFetch(endpoint: string, base: typeof fetch = fetch): typeof fetch {
+export function pinnedModelFetch(endpoint: string, base: typeof fetch = directFetch): typeof fetch {
   const origin = new URL(endpoint).origin;
   return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const target = new URL(href).origin;
-    if (target !== origin) {
+    const url = new URL(href);
+    const target = url.origin;
+    if (target !== origin || url.username || url.password || !classifyLmStudioEndpoint(href).isLocal) {
       throw new SandboxRefusal("model-endpoint-not-local", `A model request to ${target} was refused before it was sent. The sandbox sends prompts only to ${origin}.`);
     }
-    return base(input, { ...init, redirect: "error" });
+    const response = await base(url, { ...init, redirect: "error" });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new SandboxRefusal("model-unreachable", "The model server redirected the request. Set model.endpoint to the local server directly.");
+    }
+    return response;
   }) as typeof fetch;
 }
 
@@ -33,7 +40,7 @@ export function pinnedModelFetch(endpoint: string, base: typeof fetch = fetch): 
  * server answers, the model is pulled, and it is not a cloud model that
  * Ollama would forward to a remote host.
  */
-export async function checkLocalModel(model: SandboxConfig["model"], fetchImpl: typeof fetch = fetch, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<ModelCheck> {
+export async function checkLocalModel(model: SandboxConfig["model"], fetchImpl: typeof fetch = pinnedModelFetch(model.endpoint), timeoutMs: number = PROBE_TIMEOUT_MS): Promise<ModelCheck> {
   const trust = model.provider === "ollama" ? classifyOllamaEndpoint(model.endpoint) : classifyLmStudioEndpoint(model.endpoint);
   if (!trust.isLocal) {
     throw new SandboxRefusal(

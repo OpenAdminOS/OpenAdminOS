@@ -55,7 +55,7 @@ export interface RunPage {
   next: number;
   /** A reader keeps this with its cursor; when it changes, the cursor no longer means anything and the reader starts from 0. */
   generation: string;
-  problems: Array<{ cursor: number; runId: string; file: string; reason: "storage-corrupt"; message: string }>;
+  problems: Array<{ cursor: number; runId: string; file: string; reason: "storage-corrupt" | "run-too-large"; message: string }>;
   /** Set when the cursors started over in this process because the index and its high-water mark were both lost. */
   condition?: { code: "cursor-reset"; message: string };
 }
@@ -106,7 +106,7 @@ export class RunStore {
    * named in `problems` and passed, so the reader does not ask for the
    * same cursor forever.
    */
-  listAfter(cursor: number, limit: number): RunPage {
+  listAfter(cursor: number, limit: number, maxBytes = Infinity): RunPage {
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new RangeError("cursor must be a non-negative integer.");
     if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("limit must be a positive integer.");
     const index = this.cursorIndex();
@@ -122,21 +122,40 @@ export class RunStore {
         ? { condition: { code: "cursor-reset" as const, message: "The sandbox lost its run index and the record of the cursors it gave out, so cursors started over. Read every run again from cursor 0." } }
         : {}),
     };
+    // Count the exact JSON envelope, cursor digits, array separators and UTF-8 payload.
+    // Leave the next entry for the next page if it fits there on its own.
+    let bytes = Buffer.byteLength(JSON.stringify(page));
     for (const [runId, entry] of entries) {
-      if (page.runs.length >= limit) break;
-      page.next = entry.cursor;
+      if (page.runs.length >= limit || page.problems.length >= limit) break;
       const run = readRunFile(join(this.root, entry.agentSlug, entry.file));
+      const base = bytes + String(entry.cursor).length - String(page.next).length;
       if (run) {
-        page.runs.push({ cursor: entry.cursor, run });
-      } else {
-        page.problems.push({
-          cursor: entry.cursor,
-          runId,
-          file: `${entry.agentSlug}/${entry.file}`,
-          reason: "storage-corrupt",
-          message: `The run record ${entry.agentSlug}/${entry.file} in the sandbox data folder cannot be read. It is left in place for review on the sandbox.`,
-        });
+        const item = { cursor: entry.cursor, run };
+        const size = base + (page.runs.length ? 1 : 0) + Buffer.byteLength(JSON.stringify(item));
+        if (size <= maxBytes) {
+          page.runs.push(item);
+          bytes = size;
+          page.next = entry.cursor;
+          continue;
+        }
+        if (page.next !== cursor) break;
       }
+      const file = `${entry.agentSlug}/${entry.file}`;
+      const problem: RunPage["problems"][number] = {
+        cursor: entry.cursor, runId, file,
+        reason: run ? "run-too-large" : "storage-corrupt",
+        message: run
+          ? `Run ${file} exceeds the ${maxBytes}-byte sync limit. Review the record on the sandbox.`
+          : `The run record ${file} in the sandbox data folder cannot be read. It is left in place for review on the sandbox.`,
+      };
+      const size = base + (page.problems.length ? 1 : 0) + Buffer.byteLength(JSON.stringify(problem));
+      if (size > maxBytes) {
+        if (page.next === cursor) throw new RangeError("The page byte limit cannot fit a run problem.");
+        break;
+      }
+      page.problems.push(problem);
+      bytes = size;
+      page.next = entry.cursor;
     }
     return page;
   }

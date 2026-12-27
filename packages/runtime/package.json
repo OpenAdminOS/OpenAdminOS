@@ -1,6 +1,6 @@
 {
   "name": "@openadminos/runtime",
-  "version": "0.7.2",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./direct-fetch": {
+      "types": "./dist/direct-fetch.d.ts",
+      "import": "./dist/direct-fetch.js"
     },
     "./testing": {
       "types": "./dist/testing.d.ts",
@@ -25,13 +29,13 @@
   },
   "dependencies": {
     "@azure/msal-node": "^5.2.1",
-    "@openadminos/agent-sdk": "0.7.2",
-    "@openadminos/connector-discord": "0.7.2",
-    "@openadminos/connector-outlook": "0.7.2",
-    "@openadminos/connector-signal": "0.7.2",
-    "@openadminos/connector-slack": "0.7.2",
-    "@openadminos/connector-teams": "0.7.2",
-    "@openadminos/connector-whatsapp-web": "0.7.2",
+    "@openadminos/agent-sdk": "0.8.1",
+    "@openadminos/connector-discord": "0.8.1",
+    "@openadminos/connector-outlook": "0.8.1",
+    "@openadminos/connector-signal": "0.8.1",
+    "@openadminos/connector-slack": "0.8.1",
+    "@openadminos/connector-teams": "0.8.1",
+    "@openadminos/connector-whatsapp-web": "0.8.1",
     "js-yaml": "^4.1.1"
   },
   "optionalDependencies": {
@@ -44,6 +48,6 @@
     "typescript": "~6.0.3"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=26"
   }
 }

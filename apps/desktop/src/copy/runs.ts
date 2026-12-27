@@ -1,3 +1,4 @@
+import { providerCatalog, providerForModel, type ProviderSummary, type RunRecord } from "@openadminos/agent-sdk";
 import type { RunAttestation, RunExecutedOn } from "../shared/openAdminOS";
 
 /** Where a run executed: this desktop, or a sandbox on the customer's own infrastructure. */
@@ -52,4 +53,24 @@ export function runVerificationLabel(run: { executedOn?: RunExecutedOn; attested
 /** The Where label: absent or desktop is this computer, a sandbox shows its name. */
 export function runLocationLabel(executedOn: RunExecutedOn | undefined): string {
   return executedOn?.kind === "sandbox" ? executedOn.name : RUN_LOCATION_COPY.thisComputer;
+}
+
+/** A later model list, endpoint change or machine rename cannot relabel a saved run. */
+export function historicalRunProvider(run: RunRecord, providers: readonly ProviderSummary[]): ProviderSummary | undefined {
+  if (run.executedOn?.kind === "sandbox") return undefined;
+  const catalog = providerCatalog.find((entry) => entry.id === run.providerId);
+  const provider = providers.find((entry) => entry.id === run.providerId) ?? catalog;
+  if (!provider) return undefined;
+  const saved = run.modelLocation;
+  if (provider.id === "machines") {
+    // Older runs did not record names. Never borrow today's selected workers.
+    return { ...provider, ...saved, remoteMachinesByModel: undefined,
+      remoteMachines: saved?.remoteMachines ?? [], machinePoolSelected: saved?.machinePoolSelected };
+  }
+  if (provider.id === "ollama" && (run.ollamaCloud !== undefined || run.ollamaOffDevice)) {
+    const cloud = run.ollamaCloud === true;
+    return providerForModel({ ...provider, name: catalog?.name ?? provider.name, isLocal: !cloud && !run.ollamaOffDevice,
+      remoteModels: cloud && run.model ? [run.model] : [] }, run.model);
+  }
+  return saved ? { ...provider, ...saved, remoteModels: [] } : providerForModel(provider, run.model);
 }

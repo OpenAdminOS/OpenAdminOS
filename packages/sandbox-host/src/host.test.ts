@@ -9,7 +9,7 @@ import { ApplicationTokenError, AuditLogStore, LlmTimeoutError, type Application
 import { runRecordDigest } from "@openadminos/pairing";
 
 import { loadSandboxConfig } from "./config.js";
-import { SandboxHost, type SandboxHostDeps } from "./host.js";
+import { historyDirectory, SandboxHost, type SandboxHostDeps } from "./host.js";
 import { main } from "./main.js";
 import { appClaims, bundledHash, fakeTokenProviders, ollamaFetch, tempDir, tokenFor, writeCertificate, writeConfig, writePrivate } from "./test-support.js";
 
@@ -84,7 +84,7 @@ describe("SandboxHost", () => {
     } finally {
       await host.close();
     }
-    const types = auditTypes(config.dataDir);
+    const types = auditTypes(historyDirectory(config));
     const firstAttempt = types.indexOf("graph.request.attempted");
     assert.ok(firstAttempt > types.indexOf("sandbox.token.acquired"));
     assert.equal(types[firstAttempt + 1], "graph.request.result");
@@ -147,7 +147,7 @@ describe("SandboxHost", () => {
     } finally {
       await host.close();
     }
-    const types = auditTypes(config.dataDir);
+    const types = auditTypes(historyDirectory(config));
     assert.ok(types.indexOf("delivery.attempted") < types.indexOf("delivery.result"));
     cleanup();
   });
@@ -172,10 +172,10 @@ describe("SandboxHost run digests", () => {
       const outcome = await host.runAgent(config.agents[0]!, "schedule");
       assert.equal(outcome.kind, "completed");
       const stored = host.runsAfter(0, 10).runs.map((entry) => entry.run);
-      const finished = events(config.dataDir).filter((event) => event.type === "sandbox.run.finished");
+      const finished = events(historyDirectory(config)).filter((event) => event.type === "sandbox.run.finished");
       assert.equal(finished.length, 1);
       assert.equal(finished[0]!.details.runDigest, runRecordDigest(stored[0]));
-      assert.equal(events(config.dataDir).some((event) => event.type === "sandbox.run.rewritten"), false);
+      assert.equal(events(historyDirectory(config)).some((event) => event.type === "sandbox.run.rewritten"), false);
     } finally {
       await host.close();
       cleanup();
@@ -194,7 +194,7 @@ describe("SandboxHost run digests", () => {
       host.open();
       await host.runAgent(config.agents[0]!, "schedule");
       const stored = host.runsAfter(0, 10).runs.map((entry) => entry.run)[0]!;
-      const all = events(config.dataDir);
+      const all = events(historyDirectory(config));
       const finished = all.find((event) => event.type === "sandbox.run.finished")!;
       const rewritten = all.filter((event) => event.type === "sandbox.run.rewritten");
       assert.equal(rewritten.length, 1);
@@ -361,8 +361,8 @@ describe("SandboxHost failures before the secrets and after the run", () => {
   it("logs unreadable run files at open", () => {
     const { dir, cleanup } = tempDir();
     const config = loadSandboxConfig(writeConfig(dir));
-    mkdirSync(join(config.dataDir, "runs", "find-inactive-devices"), { recursive: true });
-    writePrivate(join(config.dataDir, "runs", "find-inactive-devices", "broken.json"), "{");
+    mkdirSync(join(historyDirectory(config), "runs", "find-inactive-devices"), { recursive: true });
+    writePrivate(join(historyDirectory(config), "runs", "find-inactive-devices", "broken.json"), "{");
     const lines: string[] = [];
     const host = new SandboxHost(config, { ...deps(), log: (_level, message, fields) => lines.push(`${String(fields?.reason)} ${message}`) });
     try {
@@ -509,11 +509,11 @@ describe("SandboxHost round two", () => {
     const holder = new SandboxHost(config, deps());
     try {
       holder.open();
-      writePrivate(join(config.dataDir, "health.json"), "{not json");
+      writePrivate(join(historyDirectory(config), "health.json"), "{not json");
       const second = new SandboxHost(config, deps());
       assert.throws(() => second.open(), (error: unknown) => (error as { reason?: string }).reason === "already-running");
-      assert.equal(readdirSync(config.dataDir).includes("health.json"), true);
-      assert.equal(readdirSync(config.dataDir).some((name) => name.startsWith("health.json.unreadable")), false);
+      assert.equal(readdirSync(historyDirectory(config)).includes("health.json"), true);
+      assert.equal(readdirSync(historyDirectory(config)).some((name) => name.startsWith("health.json.unreadable")), false);
     } finally {
       await holder.close();
       cleanup();
@@ -525,7 +525,7 @@ describe("SandboxHost round two", () => {
     const config = discordConfig(dir, { notifyOnSuccess: false, notifyOnFailure: false, failureNotice: true });
     const { sent, deliveryFetch } = counting();
     const host = new SandboxHost(config, deps({ graphFetch: graph().fetchImpl, deliveryFetch }));
-    const runsDir = join(config.dataDir, "runs");
+    const runsDir = join(historyDirectory(config), "runs");
     try {
       host.open();
       mkdirSync(runsDir, { recursive: true });
@@ -600,7 +600,7 @@ describe("SandboxHost round three", () => {
     } finally {
       await host.close();
     }
-    const store = new AuditLogStore(join(config.dataDir, "openadminos.db"));
+    const store = new AuditLogStore(join(historyDirectory(config), "openadminos.db"));
     try {
       const tokens = store.readVerified().events.filter((event) => event.type === "sandbox.token.acquired");
       assert.equal(tokens[0]?.runId, undefined, "the preflight token comes before the run");
@@ -648,7 +648,7 @@ describe("SandboxHost storage failures", () => {
     const config = loadSandboxConfig(writeConfig(dir));
     const lines: string[] = [];
     const host = new SandboxHost(config, { ...deps({ graphFetch: graph().fetchImpl }), log: (level, message, fields) => lines.push(`${level} ${String(fields?.reason)} ${message}`) });
-    const runsDir = join(config.dataDir, "runs");
+    const runsDir = join(historyDirectory(config), "runs");
     try {
       host.open();
       mkdirSync(runsDir, { recursive: true });

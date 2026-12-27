@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import type { LlmOptions, RunInitiator, RunLlmApi, RunRecord } from "@openadminos/agent-sdk";
@@ -132,6 +133,15 @@ export type RunOutcome =
   | { kind: "failed"; reason: RefusalReason; message: string; run: RunRecord }
   | { kind: "refused"; reason: RefusalReason; message: string };
 
+/** A pairing is replaceable. History belongs to the configured identities even when unpaired. */
+export function historyDirectory(config: SandboxConfig, scope: SandboxAuditContext = {
+  organizationId: config.organizationId, tenantId: config.tenantId, sandboxId: config.sandbox.id,
+}): string {
+  // Organization ids are opaque. Hash the tuple rather than using ids as path segments.
+  const key = createHash("sha256").update(JSON.stringify([scope.organizationId, scope.tenantId, scope.sandboxId])).digest("hex");
+  return join(config.dataDir, "history", key);
+}
+
 /**
  * The headless sandbox host. It runs bundled read-only agents with the
  * sandbox's own app-only identity and a model on this machine, checks
@@ -168,7 +178,7 @@ export class SandboxHost {
     assertSupportedPlatform(deps.platform);
     ensurePrivateDirectory(config.dataDir);
     this.lock = new InstanceLock(join(config.dataDir, "sandbox.lock"));
-    this.runs = new RunStore(join(config.dataDir, "runs"), undefined, () => this.now().getTime());
+    this.runs = new RunStore(join(historyDirectory(config), "runs"), undefined, () => this.now().getTime());
     useReleaseAgents();
   }
 
@@ -182,8 +192,10 @@ export class SandboxHost {
   open(): void {
     this.lock.acquire();
     try {
-      this.healthStore = new HealthStore(join(this.config.dataDir, "health.json"), this.config.sandbox.id);
-      this.audit = new AuditLogStore(join(this.config.dataDir, "openadminos.db"), this.now);
+      const history = historyDirectory(this.config);
+      ensurePrivateDirectory(history);
+      this.healthStore = new HealthStore(join(history, "health.json"), this.config.sandbox.id);
+      this.audit = new AuditLogStore(join(history, "openadminos.db"), this.now);
       if (this.health.problem) {
         this.log("error", this.health.problem, { reason: "storage-corrupt", file: "health.json" });
       }
@@ -296,22 +308,19 @@ export class SandboxHost {
   unpairOffline(): { removed: string[] } & RoleChange {
     this.lock.acquire();
     try {
-      this.audit = new AuditLogStore(join(this.config.dataDir, "openadminos.db"), this.now);
-      let pairingId: string | undefined;
+      let record: StoredPairing["record"] | undefined;
       let assignment: ScheduleAssignment | undefined;
       try {
         const pairing = readPairing(this.config.dataDir, loadOrCreateDeviceIdentity(this.config.dataDir));
-        pairingId = pairing?.record.pairingId;
+        record = pairing?.record;
         assignment = pairing ? readAssignments(this.config.dataDir, pairing.record.desktopPublicKey)?.assignment : undefined;
       } catch {
         // Damaged files are removed all the same; their roles cannot be named.
       }
       const change = this.roleChange(this.rolesFor(effectiveSchedules(this.config, assignment).schedules), this.rolesFor(effectiveSchedules(this.config, undefined).schedules));
-      this.auditEvent(this.hostContext(), "sandbox.pairing.removed", { ...(pairingId ? { pairingId } : {}), by: "unpair-flag", rolesNoLongerNeeded: change.rolesNoLongerNeeded });
+      this.recordRemoval(record, change, true);
       return { removed: removePairingFiles(this.config.dataDir), ...change };
     } finally {
-      this.audit?.close();
-      this.audit = undefined;
       this.lock.release();
     }
   }
@@ -381,7 +390,7 @@ export class SandboxHost {
   /** The config's organization or tenant is not the one the desktop paired with. */
   get bindingChanged(): boolean {
     const record = this.pairing?.record;
-    return record !== undefined && (record.organizationId !== this.config.organizationId || record.tenantId !== this.config.tenantId);
+    return record !== undefined && (record.organizationId !== this.config.organizationId || record.tenantId !== this.config.tenantId || record.sandboxId !== this.config.sandbox.id);
   }
 
   get sandboxConfig(): SandboxConfig {
@@ -448,8 +457,8 @@ export class SandboxHost {
     return { ...this.health.snapshot(), problems: [...this.pairingProblems, ...(this.assignmentProblem ? [this.assignmentProblem] : [])].map((problem) => ({ ...problem })) };
   }
 
-  runsAfter(cursor: number, limit: number): RunPage {
-    return this.runs.listAfter(cursor, limit);
+  runsAfter(cursor: number, limit: number, maxBytes?: number): RunPage {
+    return this.runs.listAfter(cursor, limit, maxBytes);
   }
 
   auditLog(): AuditLogStore {
@@ -543,7 +552,7 @@ export class SandboxHost {
    * identity check.
    */
   unpair(): { removed: string[]; auditProblem?: string } & RoleChange {
-    const pairingId = this.pairing?.record.pairingId;
+    const record = this.pairing?.record;
     const change = this.roleChange(this.rolesFor(this.schedules().schedules), this.rolesFor(effectiveSchedules(this.config, undefined).schedules));
     // The files go first: an unpair the audit log cannot record still unpairs.
     const removed = removePairingFiles(this.config.dataDir);
@@ -556,7 +565,7 @@ export class SandboxHost {
     this.refreshSchedule();
     let auditProblem: string | undefined;
     try {
-      this.auditEvent(this.hostContext(), "sandbox.pairing.removed", { ...(pairingId ? { pairingId } : {}), rolesNoLongerNeeded: change.rolesNoLongerNeeded });
+      this.recordRemoval(record, change, false);
     } catch (error) {
       auditProblem = `The sandbox was unpaired, but the audit log could not record it: ${describe(error)}`;
       this.log("error", auditProblem, { reason: "audit-failed" });
@@ -567,6 +576,30 @@ export class SandboxHost {
       { removed: removed.join(",") || "none" },
     );
     return { removed, ...change, ...(auditProblem ? { auditProblem } : {}) };
+  }
+
+  /** If the config already changed, the removal still belongs to the original pairing. */
+  private recordRemoval(record: StoredPairing["record"] | undefined, change: RoleChange, offline: boolean): void {
+    const context = record
+      ? { organizationId: record.organizationId, tenantId: record.tenantId, sandboxId: record.sandboxId }
+      : this.hostContext();
+    const details = {
+      ...(record ? { pairingId: record.pairingId } : {}),
+      ...(offline ? { by: "unpair-flag" } : {}),
+      rolesNoLongerNeeded: change.rolesNoLongerNeeded,
+    };
+    const history = historyDirectory(this.config, context);
+    if (this.audit && history === historyDirectory(this.config)) {
+      this.auditEvent(context, "sandbox.pairing.removed", details);
+      return;
+    }
+    ensurePrivateDirectory(history);
+    const audit = new AuditLogStore(join(history, "openadminos.db"), this.now);
+    try {
+      appendSandboxEvent(audit, context, "sandbox.pairing.removed", details, this.now);
+    } finally {
+      audit.close();
+    }
   }
 
   private hostContext(): SandboxAuditContext {
@@ -661,7 +694,7 @@ export class SandboxHost {
     const certificate = chooseCertificate(this.config.certificates, now);
     for (const warning of certificate.warnings) this.log("warn", warning, { agent: agentConfig.id });
     const resolved = resolveSandboxAgent(agentConfig);
-    const model = await checkLocalModel(this.config.model, this.deps.modelFetch ?? fetch);
+    const model = await checkLocalModel(this.config.model, this.deps.modelFetch);
     this.lastModel = model;
     if (agentConfig.delivery) {
       setSecrets(loadSandboxSecrets(this.config.secretsPath, new Set([agentConfig.delivery.connector])));

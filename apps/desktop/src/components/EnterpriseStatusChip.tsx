@@ -1,6 +1,6 @@
+import { useEnterpriseStatus } from "./useEnterpriseStatus";
 import { IconWarning, IconCloud } from "./icons";
 import { Tooltip } from "./ui";
-import { useEnterpriseStatus } from "./useEnterpriseStatus";
 
 /**
  * Says in the status strip when optional team features are on. Without a
@@ -13,19 +13,21 @@ export const ENTERPRISE_PROBLEM_LABEL = "Team features off";
 export function EnterpriseStatusChip() {
   const status = useEnterpriseStatus();
 
-  if (!status.active) {
-    if (!status.problem) return null;
+  if (!status?.active) {
+    if (status && !status.problem) return null;
+    const label = status ? ENTERPRISE_PROBLEM_LABEL : "Team status unavailable";
+    const message = status?.problem?.message ?? "OpenAdminOS could not read the team status. Restart OpenAdminOS to check it again.";
     return (
-      <Tooltip content={status.problem.message} side="bottom">
+      <Tooltip content={message} side="bottom">
         <span
           role="status"
-          aria-label={`${ENTERPRISE_PROBLEM_LABEL} · ${status.problem.message}`}
-          data-reason={status.problem.reason}
+          aria-label={`${label} · ${message}`}
+          data-reason={status?.problem?.reason ?? "status-unavailable"}
           tabIndex={0}
           className="app-region-no-drag flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] px-2 text-xs text-[var(--color-warning)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
         >
           <IconWarning size={11} className="shrink-0" />
-          <span className="whitespace-nowrap">{ENTERPRISE_PROBLEM_LABEL}</span>
+          <span className="whitespace-nowrap">{label}</span>
         </span>
       </Tooltip>
     );

@@ -1,13 +1,12 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { FIRST_RUN_CHAT_COPY, MODEL_SCAN_COPY, NOT_CONNECTED_COPY } from "../../copy";
+import { FIRST_RUN_CHAT_COPY, MODEL_CHOICE_COPY, MODEL_SCAN_COPY, NOT_CONNECTED_COPY } from "../../copy";
 import { copyTextToClipboard } from "../../shared/clipboard";
 import {
   AVAILABLE_SERVICES,
   BASELINE_SCOPES,
-  OPENADMINOS_APP_CLIENT_ID,
-  adminConsentUrl,
+  activeOrganizationOf,
   availableScopeSet,
   formatServiceList,
   partLabel,
@@ -23,6 +22,8 @@ import {
 import { actionLabel, actionNote, optionsFromProviders, preselect, type ChoiceOption } from "../../setup/model-choice";
 import { ModelChoiceList } from "../ModelChoiceList";
 import { useSetupFlow } from "../../setup/SetupFlowContext";
+import { useResumeFirstRun } from "../../setup/FirstRunScan";
+import { adminApprovalMessage } from "../../setup/admin-approval";
 import { useAppState } from "../../state";
 import { McpServerDialog } from "../marketplace/McpServerDialog";
 import { ServiceAccessDialog } from "../ServiceAccess";
@@ -30,6 +31,48 @@ import { ListingMark, ServiceMark } from "../ServiceMark";
 import { Button } from "../Button";
 import { useToast } from "../Toast";
 import { IconCheck, IconShield } from "../icons";
+
+export function FirstRunChatActions() {
+  const navigate = useNavigate();
+  const { state, saveFirstRunCheckpoint } = useAppState();
+  const resume = useResumeFirstRun();
+  const checkpoint = state.firstRunCheckpoint;
+  const canResume = checkpoint && (!("organizationId" in checkpoint) ||
+    checkpoint.organizationId === activeOrganizationOf(state)?.id);
+  const [dismissing, setDismissing] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function dismiss() {
+    setDismissing(true);
+    setError(false);
+    try {
+      await saveFirstRunCheckpoint(null);
+    } catch {
+      setError(true);
+    } finally {
+      setDismissing(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 space-y-3">
+      <div className="flex items-center justify-between gap-2 border-y border-[var(--color-border-soft)] py-2">
+        <h2 className="text-sm font-medium">Agents</h2>
+        <Button size="sm" variant="ghost" onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>
+      </div>
+      {canResume && resume ? (
+        <section aria-label="Resume first run" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[var(--color-surface)] p-3 ring-1 ring-inset ring-[var(--color-border-soft)]">
+          <p className="text-sm text-[var(--color-text-soft)]">Continue from the step you saved.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={dismissing} onClick={() => resume(checkpoint)}>Resume first run</Button>
+            <Button size="sm" variant="ghost" disabled={dismissing} onClick={() => void dismiss()}>Dismiss</Button>
+          </div>
+          {error ? <p role="status" className="w-full text-sm text-[var(--color-danger)]">The checkpoint could not be dismissed. Try again.</p> : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * The only setup Chat cannot work without, shown in place of the empty Chat
@@ -40,23 +83,91 @@ export function ModelChoice({
   providers,
   activeProviderId,
   onSelectProvider,
+  onChoiceDone,
 }: {
   providers: readonly ProviderSummary[];
   activeProviderId: ProviderId;
   onSelectProvider: (id: ProviderId) => Promise<void>;
+  /** A Retry, Scan again or primary action finished for this provider: the choice may close, so Chat takes over focus. */
+  onChoiceDone?: (id: ProviderId) => void;
 }) {
   const navigate = useNavigate();
-  const { refresh } = useAppState();
-  const options = optionsFromProviders(providers);
+  const { refresh, state } = useAppState();
+  const options = optionsFromProviders(providers, state.activeModelByProviderId);
   const [selected, setSelected] = useState<ProviderId | null>(null);
   const [working, setWorking] = useState<ProviderId | null>(null);
+  const [retrying, setRetrying] = useState<ProviderId | null>(null);
   const [errors, setErrors] = useState<Partial<Record<ProviderId, string>>>({});
-  const picked = selected && options.some((option) => option.providerId === selected) ? selected : preselect(options);
+  // A row whose check failed cannot be chosen, also when it was chosen before the check ran again.
+  const picked = selected && options.some((option) => option.providerId === selected && !option.unavailable) ? selected : preselect(options);
   const chosen = options.find((option) => option.providerId === picked);
   const note = actionNote(chosen);
+  const busy = working !== null || retrying !== null;
+  const [announcement, setAnnouncement] = useState("");
+  const section = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // The provider a finished Retry checked again, announced once the new rows are in.
+  const retried = useRef<{ providerId: ProviderId; name: string; failed: boolean } | null>(null);
+
+  useEffect(() => {
+    const done = retried.current;
+    if (!done || retrying !== null) return;
+    retried.current = null;
+    if (done.failed) {
+      // The error under the row is announced as an alert; focus goes back to its Retry.
+      (section.current?.querySelector<HTMLElement>(`[data-retry="${done.providerId}"]`) ?? heading.current)?.focus();
+      return;
+    }
+    const option = options.find((entry) => entry.providerId === done.providerId);
+    if (!option) {
+      // The check completed without a row to offer: say so, and keep focus in the choice.
+      setAnnouncement(MODEL_CHOICE_COPY.checkedAgainNotOffered(done.name));
+      heading.current?.focus();
+      return;
+    }
+    setAnnouncement(MODEL_SCAN_COPY.announce(option.name, option.state));
+    // The pressed Retry was disabled while checking: focus goes back to its row.
+    const target = section.current?.querySelector<HTMLElement>(option.unavailable ? `[data-retry="${done.providerId}"]` : `input[value="${done.providerId}"]`);
+    // A row without Retry (not contacted) keeps focus in the choice through its heading.
+    (target ?? heading.current)?.focus();
+  }, [options, retrying]);
+
+  // Checks only this provider again, the way selecting it does: the other
+  // rows keep their results, and an endpoint outside this device that the
+  // scan did not contact is never contacted (a full refresh would). A
+  // failed check is written under the row it was asked from.
+  const checkAgain = async (providerId: ProviderId) => {
+    setErrors(({ [providerId]: _cleared, ...rest }) => rest);
+    try {
+      const api = window.openAdminOS;
+      if (api) {
+        if (!api.recheckProvider) throw new Error(MODEL_CHOICE_COPY.checkAgainUnavailable);
+        await api.recheckProvider(providerId);
+      }
+      await refresh({ rethrow: true });
+      return true;
+    } catch (caught) {
+      setErrors((all) => ({ ...all, [providerId]: caught instanceof Error ? caught.message : String(caught) }));
+      return false;
+    }
+  };
+
+  const retry = async (option: ChoiceOption) => {
+    if (busy) return;
+    // A new announcement each time, also when the outcome is the same as the last one.
+    setAnnouncement("");
+    setRetrying(option.providerId);
+    try {
+      const checked = await checkAgain(option.providerId);
+      retried.current = { providerId: option.providerId, name: option.name, failed: !checked };
+      if (checked) onChoiceDone?.(option.providerId);
+    } finally {
+      setRetrying(null);
+    }
+  };
 
   const act = async (option: ChoiceOption) => {
-    if (working) return;
+    if (busy || option.unavailable) return;
     if (option.action === "get-model") {
       navigate("/settings/providers");
       return;
@@ -65,8 +176,7 @@ export function ModelChoice({
       // LM Studio runs without a loaded model: check the providers again once one is loaded.
       setWorking(option.providerId);
       try {
-        await window.openAdminOS?.refreshProviders?.();
-        await refresh();
+        if (await checkAgain(option.providerId)) onChoiceDone?.(option.providerId);
       } finally {
         setWorking(null);
       }
@@ -83,6 +193,7 @@ export function ModelChoice({
         }
       }
       await onSelectProvider(option.providerId);
+      onChoiceDone?.(option.providerId);
     } catch (caught) {
       setErrors((all) => ({ ...all, [option.providerId]: caught instanceof Error ? caught.message : String(caught) }));
     } finally {
@@ -90,16 +201,28 @@ export function ModelChoice({
     }
   };
   return (
-    <section aria-labelledby="model-choice-heading">
-      <h2 id="model-choice-heading" className="text-md font-medium text-[var(--color-text)]">
+    <section ref={section} aria-labelledby="model-choice-heading">
+      <h2 ref={heading} tabIndex={-1} id="model-choice-heading" className="text-md font-medium text-[var(--color-text)] focus:outline-none">
         {FIRST_RUN_CHAT_COPY.modelChoiceTitle}
       </h2>
       <p className="mt-1 text-sm text-[var(--color-text-soft)]">{MODEL_SCAN_COPY.chooseBody}</p>
       <div className="mt-4">
-        <ModelChoiceList options={options} selected={picked} onSelect={setSelected} disabled={working !== null} errors={errors} label={FIRST_RUN_CHAT_COPY.modelChoiceTitle} />
+        <ModelChoiceList
+          options={options}
+          selected={picked}
+          onSelect={setSelected}
+          disabled={busy}
+          errors={errors}
+          retrying={retrying}
+          onRetry={(id) => {
+            const option = options.find((entry) => entry.providerId === id);
+            if (option) void retry(option);
+          }}
+          label={FIRST_RUN_CHAT_COPY.modelChoiceTitle}
+        />
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Button variant="primary" size="lg" disabled={!chosen || working !== null} onClick={() => chosen && void act(chosen)}>
+        <Button variant="primary" size="lg" disabled={!chosen || chosen.unavailable || busy} onClick={() => chosen && void act(chosen)}>
           {actionLabel(chosen, activeProviderId, "chat")}
         </Button>
         <button type="button" onClick={() => navigate("/settings/providers")} className={quietLink}>
@@ -107,6 +230,9 @@ export function ModelChoice({
         </button>
       </div>
       {note ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{note}</p> : null}
+      <p role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </p>
     </section>
   );
 }
@@ -148,7 +274,7 @@ export function NoTenantChatHome({
   const navigate = useNavigate();
   const [dismissed, setDismissed] = useState(readReferencesDismissed);
   const [installing, setInstalling] = useState<string | null>(null);
-  const servers = state.mcpServers ?? [];
+  const servers = (state.mcpServers ?? []).filter((server) => server.kind !== "local");
   const suggestions = servers.filter((server) => !server.installed);
   // The list hides after the admin adds one reference or dismisses it.
   const showReferences = !dismissed && suggestions.length > 0 && !servers.some((server) => server.installed);
@@ -269,26 +395,6 @@ export function notConnectedResolved(notConnected: IntuneChatNotConnected, activ
   if (notConnected.tenantId && notConnected.tenantId !== activeTenant.id) return false;
   const available = availableScopeSet(activeTenant);
   return notConnected.partIds.every((id) => servicePartById(id)?.scopes.every((scope) => available.has(scope.name)) ?? true);
-}
-
-/** The message and admin consent link an admin who cannot consent sends to one who can. */
-export function adminApprovalMessage(notConnected: IntuneChatNotConnected, tenant: TenantRecord | undefined): string {
-  const parts = notConnected.partIds.flatMap((id) => {
-    const part = servicePartById(id);
-    return part ? [part] : [];
-  });
-  const scopes = [...new Set(parts.flatMap((part) => part.scopes.map((scope) => scope.name)))];
-  const signIn = notConnected.reason === "no-tenant" ? [...BASELINE_SCOPES] : [];
-  const services = formatServiceList(servicesOfParts(notConnected.partIds).map((service) => service.title)) || "Microsoft 365";
-  return NOT_CONNECTED_COPY.adminMessage({
-    services,
-    permissions: [...scopes, ...signIn].join(", ") || BASELINE_SCOPES.join(", "),
-    link: adminConsentUrl({
-      clientId: tenant?.appRegistration?.clientId ?? OPENADMINOS_APP_CLIENT_ID,
-      partIds: notConnected.partIds,
-      ...(tenant && notConnected.reason !== "no-tenant" ? { tenant: tenant.id } : {}),
-    }),
-  });
 }
 
 /**

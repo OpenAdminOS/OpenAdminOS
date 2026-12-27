@@ -1,0 +1,266 @@
+# yaml-language-server: $schema=../../schemas/agent-template.schema.json
+descriptor:
+  id: intune-rbac-auditor
+  name: Intune RBAC & Blast-Radius Auditor
+  description: Reviews effective Intune device access, approval coverage, and scoped hardening options.
+  version: 0.1.0
+  minAppVersion: 0.8.0
+  author:
+    name: OpenAdminOS
+    handle: openadminos
+    verified: true
+  category: devices
+  tier: agent
+  requiresEntraTier: free
+  services:
+    - intune
+    - entra
+  mode: read
+
+execution:
+  kind: script
+  sandbox: mxc
+  entrypoint: agent.mjs
+  containment: process
+  timeoutMs: 180000
+
+skills:
+  - id: read_devices
+    format: graph
+    label: Read devices
+    settings:
+      method: GET
+      path: /deviceManagement/managedDevices
+      scopes: ["DeviceManagementManagedDevices.Read.All"]
+  - id: read_device_tags
+    format: graph
+    label: Read device scope tags
+    settings:
+      method: GET
+      path: /deviceManagement/managedDevices/{id}
+      scopes: ["DeviceManagementManagedDevices.Read.All"]
+  - id: read_role_definitions
+    format: graph
+    label: Read roleDefinitions
+    settings:
+      method: GET
+      path: /deviceManagement/roleDefinitions
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_role_assignments
+    format: graph
+    label: Read roleAssignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_role_assignment
+    format: graph
+    label: Read role assignment details
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments/{id}
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_scope_tags
+    format: graph
+    label: Read scopeTags
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_scope_tag_assignments
+    format: graph
+    label: Read scope tag assignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags/{id}/assignments
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_maa_policies
+    format: graph
+    label: Read maaPolicies
+    settings:
+      method: GET
+      path: /deviceManagement/operationApprovalPolicies
+      scopes: ["DeviceManagementRBAC.Read.All"]
+  - id: read_script_policies
+    format: graph
+    label: Read scriptPolicies
+    settings:
+      method: GET
+      path: /deviceManagement/deviceManagementScripts
+      scopes: ["DeviceManagementScripts.Read.All"]
+  - id: read_remediations
+    format: graph
+    label: Read remediations
+    settings:
+      method: GET
+      path: /deviceManagement/deviceHealthScripts
+      scopes: ["DeviceManagementScripts.Read.All"]
+  - id: read_win32_apps
+    format: graph
+    label: Read win32Apps
+    settings:
+      method: GET
+      path: /deviceAppManagement/mobileApps
+      scopes: ["DeviceManagementApps.Read.All"]
+  - id: read_entra_assignments
+    format: graph
+    label: Read entraAssignments
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleAssignments
+      scopes: ["RoleManagement.Read.Directory"]
+  - id: read_entra_definitions
+    format: graph
+    label: Read entraDefinitions
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleDefinitions
+      scopes: ["RoleManagement.Read.Directory"]
+  - id: read_users
+    format: graph
+    label: Read users
+    settings:
+      method: GET
+      path: /users
+      scopes: ["User.Read.All","AuditLog.Read.All"]
+  - id: read_audit_events
+    format: graph
+    label: Read auditEvents
+    settings:
+      method: GET
+      path: /deviceManagement/auditEvents
+      scopes: ["DeviceManagementConfiguration.Read.All"]
+  - id: read_directory_audits
+    format: graph
+    label: Read directoryAudits
+    settings:
+      method: GET
+      path: /auditLogs/directoryAudits
+      scopes: ["AuditLog.Read.All"]
+  - id: read_entra_eligible
+    format: graph
+    label: Read entraEligible
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleEligibilitySchedules
+      scopes: []
+      optionalScopes: ["RoleEligibilitySchedule.Read.Directory"]
+  - id: read_entra_active
+    format: graph
+    label: Read entraActive
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleAssignmentSchedules
+      scopes: []
+      optionalScopes: ["RoleAssignmentSchedule.Read.Directory"]
+  - id: read_group_eligibility
+    format: graph
+    label: Read groupEligibility
+    settings:
+      method: GET
+      path: /identityGovernance/privilegedAccess/group/eligibilityScheduleInstances
+      scopes: []
+      optionalScopes: ["PrivilegedEligibilitySchedule.Read.AzureADGroup"]
+  - id: read_group
+    format: graph
+    label: Read group
+    settings:
+      method: GET
+      path: /groups/{id}
+      scopes: ["GroupMember.Read.All"]
+  - id: read_group_members
+    format: graph
+    label: Read groupMembers
+    settings:
+      method: GET
+      path: /groups/{id}/transitiveMembers
+      scopes: ["GroupMember.Read.All"]
+  - id: read_group_owners
+    format: graph
+    label: Read groupOwners
+    settings:
+      method: GET
+      path: /groups/{id}/owners
+      scopes: ["GroupMember.Read.All"]
+  - id: read_graph_app
+    format: graph
+    label: Read graphApp
+    settings:
+      method: GET
+      path: /servicePrincipals
+      scopes: ["Application.Read.All"]
+  - id: read_intune_grants
+    format: graph
+    label: Read intuneGrants
+    settings:
+      method: GET
+      path: /servicePrincipals/{id}/appRoleAssignedTo
+      scopes: ["Application.Read.All"]
+  - id: read_app
+    format: graph
+    label: Read app
+    settings:
+      method: GET
+      path: /servicePrincipals/{id}
+      scopes: ["Application.Read.All"]
+  - id: read_app_owners
+    format: graph
+    label: Read appOwners
+    settings:
+      method: GET
+      path: /servicePrincipals/{id}/owners
+      scopes: ["Application.Read.All"]
+  - id: summarize
+    format: llm
+    label: Summarize the computed audit figures
+    settings:
+      prompt: Summarize the audit counts and coverage gaps.
+      maxTokens: 200
+
+definition:
+  settings:
+    - id: activityWindowDays
+      label: Activity window (days)
+      type: integer
+      default: 30
+      description: Days of activity to consider, from 1 to 90.
+    - id: serverGroupIds
+      label: Server group IDs
+      type: string
+      default: ""
+      description: Comma-separated Entra object IDs.
+    - id: serverScopeTagIds
+      label: Server scope tag IDs
+      type: string
+      default: ""
+      description: Comma-separated Intune scope tag IDs.
+    - id: serverNamePattern
+      label: Server name pattern
+      type: string
+      default: ""
+      description: Device name glob, for example SRV-*.
+    - id: tier0NamePattern
+      label: Tier-0 name pattern
+      type: string
+      default: ""
+      description: Device name glob, for example DC-*.
+    - id: tier0GroupIds
+      label: Tier-0 group IDs
+      type: string
+      default: ""
+      description: Comma-separated Entra object IDs.
+    - id: breakGlass
+      label: Break-glass accounts
+      type: string
+      default: ""
+      description: Comma-separated user principal names or Entra user object IDs.
+    - id: targetDevice
+      label: Target device
+      type: string
+      default: ""
+      description: Optional managed device ID or exact device name.
+  triggers:
+    - id: manual
+      kind: manual
+  result:
+    summary: The script returns a deterministic RBAC audit and a summary of its figures.

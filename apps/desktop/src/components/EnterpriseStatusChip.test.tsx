@@ -39,6 +39,47 @@ describe("team features in the status strip", () => {
     expect(chip).toHaveAttribute("data-reason", "licence-expired");
   });
 
+  it("keeps the newest status when a startup read finishes after a change", async () => {
+    let changed!: () => void;
+    let finishStartup!: (status: EnterpriseStatus) => void;
+    const startup = new Promise<EnterpriseStatus>(resolve => { finishStartup = resolve; });
+    const getEnterpriseStatus = vi.fn<() => Promise<EnterpriseStatus>>()
+      .mockReturnValueOnce(startup)
+      .mockResolvedValue({ active: false, problem: { reason: "licence-expired", message: "Renew the licence." } });
+    renderRoute(<AppShell><div /></AppShell>, {
+      path: "*",
+      route: "/chat",
+      bridge: makeMockBridge({
+        getEnterpriseStatus,
+        onEnterpriseStatusChanged: listener => { changed = listener; return () => {}; },
+      }),
+    });
+    await waitFor(() => expect(getEnterpriseStatus).toHaveBeenCalled());
+    await act(async () => changed());
+    const off = await screen.findByRole("status", { name: /Team features off/ });
+    await act(async () => finishStartup({ active: true, label: "Team service", settingsSections: [] }));
+    expect(off).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Team service" })).not.toBeInTheDocument();
+  });
+
+  it("reports a failed status read and clears the notice on recovery", async () => {
+    let changed!: () => void;
+    const getEnterpriseStatus = vi.fn<() => Promise<EnterpriseStatus>>()
+      .mockRejectedValueOnce(new Error("IPC unavailable"))
+      .mockResolvedValue({ active: false });
+    renderRoute(<AppShell><div /></AppShell>, {
+      path: "*",
+      route: "/chat",
+      bridge: makeMockBridge({
+        getEnterpriseStatus,
+        onEnterpriseStatusChanged: listener => { changed = listener; return () => {}; },
+      }),
+    });
+    const notice = await screen.findByRole("status", { name: /Team status unavailable.*Restart OpenAdminOS/ });
+    await act(async () => changed());
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+  });
+
   it("shows the module's status entry while team features are on and follows changes", async () => {
     let status: EnterpriseStatus = {
       active: true,
