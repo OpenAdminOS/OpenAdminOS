@@ -1020,11 +1020,109 @@ it("says Run again did not continue when the run page closes before the switch l
   expect(bridge.startRun).not.toHaveBeenCalled();
 });
 
+describe("RunResult: where the run executed", () => {
+  const sandboxExecutedOn = { kind: "sandbox" as const, sandboxId: "mini-pc", name: "Mini PC", organizationId: "org-1", model: "qwen3:8b" };
+
+  const completedRun = (overrides: Parameters<typeof createAwaitingConfirmationRun>[0] = {}) =>
+    createAwaitingConfirmationRun({ id: "run-where", status: "completed", plan: undefined, finishedAt: "2026-10-10T10:01:00.000Z", ...overrides });
+
+  const renderRun = (run: ReturnType<typeof createAwaitingConfirmationRun>) => {
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+  };
+
+  const whereValue = (card: HTMLElement) => within(card).getByText("Where").nextElementSibling;
+
+  it("shows this computer when the run recorded no location", async () => {
+    renderRun(completedRun());
+    const card = await screen.findByRole("region", { name: "Run status" });
+    expect(whereValue(card)).toHaveTextContent("This computer");
+    expect(card).toHaveTextContent("Tenant data stays on this device.");
+  });
+
+  it.each([
+    [{ providerId: "machines" as const, model: "m", modelLocation: { name: "Your machines", isLocal: true, remoteMachines: ["Office GPU"] as string[] } }, "Prompts leave this device for Office GPU"],
+    [{ providerId: "ollama" as const, model: "alias", ollamaCloud: true }, "sent to ollama.com"],
+    [{ providerId: "ollama" as const, model: "alias", ollamaOffDevice: true as const }, "sent to Ollama (alias)"],
+    [{ providerId: "ollama" as const, model: "alias", ollamaCloud: false }, "Prompts use Ollama (alias) locally."],
+    [{ providerId: "lm-studio" as const, model: "m", modelLocation: { name: "LM Studio", isLocal: false } }, "sent to LM Studio (m)"],
+  ] as const)("keeps the recorded inference destination after a provider change %j", async (destination, detail) => {
+    const run = completedRun(destination);
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run], providers: [] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByRole("region", { name: "Run status" })).toHaveTextContent(detail);
+  });
+
+  it("shows this computer for a desktop run", async () => {
+    renderRun(completedRun({ executedOn: { kind: "desktop" } }));
+    const card = await screen.findByRole("region", { name: "Run status" });
+    expect(whereValue(card)).toHaveTextContent("This computer");
+  });
+
+  it("names the sandbox and its model and makes no on-device claim for a sandbox run", async () => {
+    renderRun(completedRun({ executedOn: sandboxExecutedOn }));
+    const card = await screen.findByRole("region", { name: "Run status" });
+    expect(whereValue(card)).toHaveTextContent("Mini PC");
+    expect(within(card).getByText("Ran on Mini PC · local model qwen3:8b")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/this device|No data leaves/i);
+  });
+
+  const factValue = (card: HTMLElement, label: string) => within(card).getByText(label).nextElementSibling;
+  const warningDots = (card: HTMLElement) => card.querySelectorAll(".bg-\\[var\\(--color-warning\\)\\]");
+
+  it("takes a sandbox run's locality, model server and model from the run, with no desktop provider for it", async () => {
+    renderRun(completedRun({
+      executedOn: sandboxExecutedOn,
+      // An id this desktop has no provider for.
+      providerId: "ollama-on-sandbox" as unknown as NonNullable<Parameters<typeof createAwaitingConfirmationRun>[0]>["providerId"],
+      model: "llama3.1",
+    }));
+    const card = await screen.findByRole("region", { name: "Run status" });
+    expect(factValue(card, "Provider")).toHaveTextContent("Local model on Mini PC");
+    expect(factValue(card, "Model")).toHaveTextContent("qwen3:8b");
+    expect(factValue(card, "Cost")).toHaveTextContent("Local, not billed");
+    expect(warningDots(card)).toHaveLength(0);
+    expect(card).not.toHaveTextContent(/ollama-on-sandbox|llama3\.1|leaves this device/);
+  });
+
+  it("ignores a desktop provider with the same id as a sandbox run's", async () => {
+    renderRun(completedRun({ executedOn: sandboxExecutedOn, providerId: "anthropic", model: "claude-sonnet" }));
+    const card = await screen.findByRole("region", { name: "Run status" });
+    expect(factValue(card, "Provider")).toHaveTextContent("Local model on Mini PC");
+    expect(factValue(card, "Model")).toHaveTextContent("qwen3:8b");
+    expect(warningDots(card)).toHaveLength(0);
+    expect(card).not.toHaveTextContent(/Claude Code|Hosted/);
+  });
+
+  it("names the sandbox on the review page of a sandbox run", async () => {
+    renderRun(createAwaitingConfirmationRun({ executedOn: sandboxExecutedOn }));
+    expect(await screen.findByText("Ran on Mini PC · local model qwen3:8b")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/stays on this device|No data leaves/i);
+  });
+});
+
 describe("Run with another provider after a model fit failure (mockup 36, section F)", () => {
   const CONTEXT_ERROR = "Ollama context size too small: This request needs 40,652 tokens of context, but Ollama could only give llama3.1 16,384, usually because free memory ran out.";
   const REASONING_ERROR = 'Ollama returned only reasoning from "llama3.1" and no answer. Retry, or pick a model that answers without reasoning.';
   // What the host records with such a failure, after confirming the model ran on this device.
   const FIT = { modelFit: { reason: "context-too-small" as const, providerId: "ollama" as const, model: "llama3.1", neededTokens: 40652, limitTokens: 16384 } };
+
+  it.each([
+    { agentSlug: "device-health-sample" },
+    { agentSlug: "intune-device-health" },
+    { agentSlug: "os-update-posture", executedOn: { kind: "sandbox" as const, sandboxId: "mini-pc", name: "Mini PC", organizationId: "org-1", model: "llama3.1" } },
+  ])("keeps a failed $agentSlug run out of desktop provider recovery", async (source) => {
+    const run = createAwaitingConfirmationRun({
+      ...source, status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", error: CONTEXT_ERROR, ...FIT,
+    });
+    const getModelFitContextWindow = vi.fn(async () => 65536);
+    const bridge = makeMockBridge({ getModelFitContextWindow }, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByRole("region", { name: "Run status" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "llama3.1 cannot fit this run" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run with Codex" })).toBeNull();
+    expect(getModelFitContextWindow).not.toHaveBeenCalled();
+  });
 
   it.each([
     "",

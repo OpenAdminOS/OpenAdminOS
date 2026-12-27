@@ -1,5 +1,5 @@
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
-import { isPortableSkill, providerForModel } from "@openadminos/agent-sdk";
+import { isPortableSkill } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
@@ -41,7 +41,7 @@ import {
   StatusDot,
   type MenuEntry,
 } from "../components/ui";
-import { ORGANIZATION_COPY, RERUN_COPY, pairedInferenceCopy, userFacingErrorReason } from "../copy";
+import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, historicalRunProvider, pairedInferenceCopy, runLocationLabel, userFacingErrorReason } from "../copy";
 import { Modal, ModalHeader } from "../components/Modal";
 import { createPendingIntent } from "../setup/pending-intent";
 import { useSetupFlow } from "../setup/SetupFlowContext";
@@ -50,7 +50,6 @@ import { formatAgentDisplayName } from "../shared/agent-display";
 import {
   activeOrganizationOf,
   deriveTrustState,
-  providerCatalog,
   resolveOrganizations,
   splashtopRegion,
   type ModelFitIssue,
@@ -113,35 +112,38 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const runTenant = run.tenantId
     ? state.tenants.find((tenant) => tenant.id === run.tenantId)
     : undefined;
-  // Fall back to the built-in catalog so a run whose provider entry was
-  // later removed still reports where its data went.
   const currentProvider = state.providers.find((provider) => provider.id === run.providerId);
-  const endpointProvider = currentProvider ?? providerCatalog.find((provider) => provider.id === run.providerId);
-  const runProvider = providerForModel(
-    endpointProvider && run.ollamaCloud !== undefined && run.model
-      ? { ...endpointProvider, isLocal: !run.ollamaCloud, remoteModels: run.ollamaCloud ? [run.model] : [] }
-      : endpointProvider,
-    run.model,
-  );
+  const runProvider = historicalRunProvider(run, state.providers);
   const derivedTrust = deriveTrustState({
     provider: runProvider,
     activeTenant: runTenant,
     model: run.model,
   });
   const runTrust = run.providerId === "machines" ? { ...derivedTrust, detail: pairedInferenceCopy(runProvider) } : derivedTrust;
+  // A sandbox run names the sandbox and its model; it never claims the
+  // data stayed on this device.
+  // Its locality, model and model server come from the run record, not
+  // from this desktop's providers: the host refuses a model that is not
+  // served on the sandbox itself.
+  const sandbox = run.executedOn?.kind === "sandbox" ? run.executedOn : undefined;
+  const trustDetail = sandbox ? RUN_LOCATION_COPY.ranOn(sandbox.name, sandbox.model) : runTrust.detail;
+  const runIsLocal = sandbox ? true : runTrust.isLocal;
+  const providerIsLocal = sandbox ? true : runProvider?.isLocal;
+  const providerName = sandbox ? RUN_LOCATION_COPY.sandboxProvider(sandbox.name) : runProvider?.name ?? providerNameForRun(run, state.providers);
+  const modelName = sandbox ? sandbox.model : run.model;
   const displayName = agent
     ? formatAgentDisplayName(agent)
     : agentNameForRun(run, state.installedAgents);
   const tenantName = tenantNameForRun(run, state.tenants);
   const isSystemRun = run.origin !== undefined;
   const requiresTeamReview = Boolean(
-    run.officeContext && (agent?.mode === "write" || !runTrust.isLocal),
+    run.officeContext && (agent?.mode === "write" || !runIsLocal),
   );
 
   // Team runs keep their own review. Older reasoning failures can recover the
   // issue from their saved cause or Ollama's own message.
   let modelFit: ModelFitIssue | undefined;
-  if (!isPortableSkill(run.agentSlug) && run.status === "failed" && !isSystemRun && !run.officeContext && !run.ollamaOffDevice && runProvider && isOnDeviceModel(runProvider, run.model)) {
+  if (run.status === "failed" && !sandbox && !isPortableSkill(run.agentSlug) && !isSystemRun && !run.officeContext && !run.ollamaOffDevice && runProvider && isOnDeviceModel(runProvider, run.model)) {
     if (isReasoningWithoutAnswerRun(run)) {
       if (currentProvider && isOnDeviceModel(currentProvider, run.model)) {
         modelFit = run.modelFit?.reason === "thinking-only"
@@ -337,8 +339,8 @@ function RunResultPage({ run }: { run: RunRecord }) {
         displayName={displayName}
         tenant={runTenant}
         tenantName={tenantName}
-        trustDetail={runTrust.detail}
-        providerIsLocal={runProvider?.isLocal === true}
+        trustDetail={trustDetail}
+        providerIsLocal={providerIsLocal === true}
         onBack={closeToRuns}
         onConfirm={confirmRun}
         onReject={rejectRun}
@@ -371,9 +373,10 @@ function RunResultPage({ run }: { run: RunRecord }) {
       run={run}
       displayName={displayName}
       tenantName={tenantName}
-      providerName={runProvider?.name ?? providerNameForRun(run, state.providers)}
-      providerIsLocal={runProvider?.isLocal}
-      trustDetail={runTrust.detail}
+      providerName={providerName}
+      providerIsLocal={providerIsLocal}
+      modelName={modelName}
+      trustDetail={trustDetail}
       activeTenantId={state.activeTenantId}
       organizationName={runOrganization?.name ?? tenantName}
       tenants={state.tenants}
@@ -465,6 +468,7 @@ function RunPage({
   tenantName,
   providerName,
   providerIsLocal,
+  modelName,
   trustDetail,
   activeTenantId,
   organizationName,
@@ -493,6 +497,7 @@ function RunPage({
   providerName: string;
   /** Undefined when the run recorded no provider. */
   providerIsLocal: boolean | undefined;
+  modelName: string | undefined;
   trustDetail: string;
   activeTenantId?: string;
   organizationName: string;
@@ -595,6 +600,7 @@ function RunPage({
             tenantName={tenantName}
             providerName={providerName}
             providerIsLocal={providerIsLocal}
+            modelName={modelName}
             trustDetail={trustDetail}
           />
 
@@ -929,12 +935,14 @@ function RunStatusCard({
   tenantName,
   providerName,
   providerIsLocal,
+  modelName,
   trustDetail,
 }: {
   run: RunRecord;
   tenantName: string;
   providerName: string;
   providerIsLocal: boolean | undefined;
+  modelName: string | undefined;
   trustDetail: string;
 }) {
   const live = run.status === "queued" || run.status === "running";
@@ -998,7 +1006,8 @@ function RunStatusCard({
           </p>
         ) : null}
 
-        <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-[var(--color-border-soft)] pt-4 sm:grid-cols-3 lg:grid-cols-5">
+        <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-3 border-t border-[var(--color-border-soft)] pt-4 sm:grid-cols-3 lg:grid-cols-6">
+          <RunFact label={RUN_LOCATION_COPY.label} value={runLocationLabel(run.executedOn)} />
           <RunFact label="Tenant" value={tenantName} />
           <RunFact
             label="Provider"
@@ -1008,7 +1017,7 @@ function RunStatusCard({
             }
             tone={providerIsLocal === undefined ? undefined : providerIsLocal ? "success" : "warning"}
           />
-          <RunFact label="Model" value={run.model ?? "Not recorded"} mono={Boolean(run.model)} />
+          <RunFact label="Model" value={modelName ?? "Not recorded"} mono={Boolean(modelName)} />
           <RunFact
             label="Tokens"
             value={tokens > 0 ? tokens.toLocaleString() : live ? "Counting" : "Not recorded"}

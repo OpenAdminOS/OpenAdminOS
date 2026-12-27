@@ -64,6 +64,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
+- Keep the original inference destination in Runs and run details after provider changes or machine renames.
+- Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.
 
 ### Added
 
@@ -118,6 +120,11 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
 
 - Added the Intune RBAC Hardener to review and confirm custom roles, scope tags, assignments, and approval policies.
+- Pairing protocol (`packages/pairing`, public): Ed25519 device identities, self-signed P-256 TLS certificates with an SPKI pin, 28 character pairing codes (16 from the TLS pin, 12 secret, 10 minutes, 5 attempts) with ordered scrypt-keyed HMAC proofs bound to the sandbox's organization and tenant, domain-separated signatures over canonical JSON, signed pairing records and audit checkpoints, and `verifySignedContinuation`, which accepts a sandbox's audit batch only when it ends at a checkpoint signed for the expected pairing. The audit continuation verifier hashes the stored text and refuses rows not stored as canonical JSON.
+- Runs show where each run executed: the list and run detail say This computer or the sandbox name, Filter has a Where option, and a sandbox run's detail says "Ran on <name> · local model <model>" instead of the on-device line.
+- Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
+- Sandbox pairing API (`packages/sandbox-host`): with a `pairing.listen` address on loopback, a private network, link-local, a tailnet or fd00::/8, the host serves TLS 1.3 with its own pinned certificate, shows a pairing code every 10 minutes while unpaired, pairs one desktop bound to the config's organization and tenant, and then answers only that desktop's client certificate with status, health, runs by cursor, audit rows with signed batch-end checkpoints, and unpairing; `--unpair` does the same on a stopped service.
+- Schedule assignments: a paired desktop can assign read-only schedules signed with its device key; the sandbox refuses replays, another organization or tenant, a manifest that differs from its bundled one and agents that fail the sandbox checks, runs them next to the config schedules without a restart (the config wins on a clash), and unpairing removes only the assigned ones.
 
 ### Changed
 
