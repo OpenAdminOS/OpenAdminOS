@@ -1,7 +1,4 @@
-import { useEffect, useState } from "react";
-
-import type { EnterpriseStatus } from "@openadminos/agent-sdk";
-
+import { useEnterpriseStatus } from "./useEnterpriseStatus";
 import { IconWarning, IconCloud } from "./icons";
 import { Tooltip } from "./ui";
 
@@ -14,30 +11,7 @@ import { Tooltip } from "./ui";
 export const ENTERPRISE_PROBLEM_LABEL = "Team features off";
 
 export function EnterpriseStatusChip() {
-  const [status, setStatus] = useState<EnterpriseStatus | undefined>({ active: false });
-
-  useEffect(() => {
-    const bridge = window.openAdminOS;
-    if (!bridge?.getEnterpriseStatus) return;
-    let revision = 0;
-    const refresh = () => {
-      const read = ++revision;
-      bridge.getEnterpriseStatus?.().then(
-        (next) => {
-          if (read === revision) setStatus(next);
-        },
-        () => {
-          if (read === revision) setStatus(undefined);
-        },
-      );
-    };
-    refresh();
-    const unsubscribe = bridge.onEnterpriseStatusChanged?.(refresh);
-    return () => {
-      revision++;
-      unsubscribe?.();
-    };
-  }, []);
+  const status = useEnterpriseStatus();
 
   if (!status?.active) {
     if (status && !status.problem) return null;

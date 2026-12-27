@@ -14,21 +14,29 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
     }
   },
   "files": [
     "dist",
+    "!dist/testing.*",
+    "!dist/test-support.*",
+    "!dist/**/*.test.*",
     "README.md"
   ],
   "scripts": {
-    "build": "npm run build -w @openadminos/runtime && tsc -p tsconfig.json",
-    "typecheck": "npm run build -w @openadminos/runtime && tsc -p tsconfig.json --noEmit",
+    "build": "npm run build -w @openadminos/runtime && npm run build -w @openadminos/pairing && tsc -p tsconfig.json",
+    "typecheck": "npm run build -w @openadminos/runtime && npm run build -w @openadminos/pairing && tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@openadminos/agent-sdk": "0.8.1",
     "@openadminos/connector-discord": "0.8.1",
     "@openadminos/connector-slack": "0.8.1",
+    "@openadminos/pairing": "0.8.1",
     "@openadminos/runtime": "0.8.1"
   },
   "devDependencies": {
