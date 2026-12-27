@@ -2714,9 +2714,31 @@ describe("Ollama reasoning models", () => {
     }
   });
 
+  // Let a second request see the new model while the first is still
+  // waiting for /api/show. Scheduling delays cannot decide which wins.
+  function holdFirstShow() {
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    return {
+      release,
+      async wait(request: Promise<unknown>) {
+        await Promise.race([started, request.then(() => assert.fail("Expected a sizing request"))]);
+      },
+      respond(res: ServerResponse, body: string) {
+        if (!first) return res.end(body);
+        first = false;
+        entered();
+        void resume.then(() => res.end(body));
+      },
+    };
+  }
+
   it("sizes the first send again when an upgrade seen meanwhile resolves a lone :local to another model", async () => {
     let version = "0.17.7";
-    let shows = 0;
+    const sizing = holdFirstShow();
     const sentCtx: Array<number | undefined> = [];
     const unpinned = { modelfile: "FROM llama", model_info: { "general.architecture": "llama", "llama.context_length": 131072 } };
     const pinned = { parameters: "num_ctx                        4096", model_info: { "general.architecture": "llama", "llama.context_length": 131072 } };
@@ -2731,10 +2753,7 @@ describe("Ollama reasoning models", () => {
         }
         if (req.url === "/api/ps") { res.end(JSON.stringify({ models: [] })); return; }
         if (req.url === "/api/show") {
-          shows += 1;
-          // The first request's sizing answers slowly, for the model tagged local.
-          if (shows === 1) { setTimeout(() => res.end(JSON.stringify(unpinned)), 150); return; }
-          res.end(JSON.stringify(version === "0.18.0" ? pinned : unpinned));
+          sizing.respond(res, JSON.stringify(version === "0.18.0" ? pinned : unpinned));
           return;
         }
         sentCtx.push((JSON.parse(raw) as { options?: { num_ctx?: number } }).options?.num_ctx);
@@ -2746,21 +2765,23 @@ describe("Ollama reasoning models", () => {
     try {
       const llm = createOllamaLlm({ endpoint, defaultModel: "audit:local" });
       const first = llm.complete({ prompt: "word ".repeat(18000), enforceContextWindow: true }).then(() => undefined, (error: unknown) => error);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sizing.wait(first);
       // Upgraded meanwhile; another request reads the new version.
       version = "0.18.0";
       await llm.complete({ prompt: "p" });
+      sizing.release();
       const error = await first;
       assert.ok(error instanceof ContextTooSmallError && error.failure.limitTokens === 4096, String(error));
       assert.ok(sentCtx.every((size) => size === undefined), String(sentCtx));
     } finally {
+      sizing.release();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
   it("does not refuse the first send by the old :local target's pin when an upgrade seen meanwhile resolves it to a larger one", async () => {
     let version = "0.17.7";
-    let shows = 0;
+    const sizing = holdFirstShow();
     const sentCtx: Array<number | undefined> = [];
     const unpinned = { parameters: "num_ctx                        4096", model_info: { "general.architecture": "llama", "llama.context_length": 131072 } };
     const pinned = { parameters: "num_ctx                        32768", model_info: { "general.architecture": "llama", "llama.context_length": 131072 } };
@@ -2775,10 +2796,7 @@ describe("Ollama reasoning models", () => {
         }
         if (req.url === "/api/ps") { res.end(JSON.stringify({ models: [] })); return; }
         if (req.url === "/api/show") {
-          shows += 1;
-          // The first request's sizing answers slowly, for the model tagged local.
-          if (shows === 1) { setTimeout(() => res.end(JSON.stringify(unpinned)), 150); return; }
-          res.end(JSON.stringify(version === "0.18.0" ? pinned : unpinned));
+          sizing.respond(res, JSON.stringify(version === "0.18.0" ? pinned : unpinned));
           return;
         }
         sentCtx.push((JSON.parse(raw) as { options?: { num_ctx?: number } }).options?.num_ctx);
@@ -2790,14 +2808,16 @@ describe("Ollama reasoning models", () => {
     try {
       const llm = createOllamaLlm({ endpoint, defaultModel: "audit:local" });
       const first = llm.complete({ prompt: "word ".repeat(18000), enforceContextWindow: true }).then(() => undefined, (error: unknown) => error);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sizing.wait(first);
       // Upgraded meanwhile; another request reads the new version.
       version = "0.18.0";
       await llm.complete({ prompt: "p" });
+      sizing.release();
       // The default tag's 32,768 pin holds the request; the tagged model's 4,096 does not refuse it.
       assert.equal(await first, undefined);
       assert.equal(sentCtx.length, 2);
     } finally {
+      sizing.release();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
@@ -3491,7 +3511,7 @@ describe("Ollama reasoning models", () => {
 
   it("sends the think value known right before the send, after a list read that applied while it was sized", async () => {
     let installed = { digest: "sha256:llama", family: "llama" };
-    let shows = 0;
+    const sizing = holdFirstShow();
     const sent: unknown[] = [];
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       let raw = "";
@@ -3503,11 +3523,7 @@ describe("Ollama reasoning models", () => {
         }
         if (req.url === "/api/ps") { res.end(JSON.stringify({ models: [] })); return; }
         if (req.url === "/api/show") {
-          shows += 1;
-          const answer = JSON.stringify({ model_info: { "general.architecture": "llama", "llama.context_length": 131072 } });
-          // The first request's sizing lookup is slow.
-          if (shows === 1) setTimeout(() => res.end(answer), 150);
-          else res.end(answer);
+          sizing.respond(res, JSON.stringify({ model_info: { "general.architecture": "llama", "llama.context_length": 131072 } }));
           return;
         }
         sent.push((JSON.parse(raw) as { think?: unknown }).think);
@@ -3520,13 +3536,15 @@ describe("Ollama reasoning models", () => {
       const llm = createOllamaLlm({ endpoint, defaultModel: "swap-report:latest" });
       // Long enough that the request is sized before it is sent.
       const first = llm.complete({ prompt: "word ".repeat(18000) });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sizing.wait(first);
       // The name now holds a gpt-oss copy, which a second request reads.
       installed = { digest: "sha256:oss", family: "gptoss" };
       await llm.complete({ prompt: "p" });
+      sizing.release();
       await first;
       assert.deepEqual(sent, ["low", "low"]);
     } finally {
+      sizing.release();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

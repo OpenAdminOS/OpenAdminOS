@@ -5,6 +5,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ## [Unreleased]
 
 - Electron and runtime tests now isolate provider CLIs and network requests, and desktop smoke tests fail on any attempt to contact a service outside their fixtures.
+- Stabilize provider tests for changing Ollama models and variable prompt sizes.
 
 - The website leads with sovereign local AI and agents for IT across the homepage hero, page metadata, social image, and footer.
 
