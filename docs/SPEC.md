@@ -1258,7 +1258,10 @@ The floating bubble asks for confirmation before every start and
 explains that Nova can hear playback from other apps and tabs. Start requires
 confirmation that the user may capture the call and has informed participants.
 The bubble keeps capture status and **Stop** visible while suggestions are being
-prepared or read. Suggestions appear as plain text within the bubble.
+prepared or read. Stop clears the displayed suggestion immediately. If the
+host does not confirm that capture ended, the bubble reports an unknown
+capture status and offers another stop attempt or closing the window.
+Suggestions appear as plain text within the bubble.
 
 
 ### Nova screen questions

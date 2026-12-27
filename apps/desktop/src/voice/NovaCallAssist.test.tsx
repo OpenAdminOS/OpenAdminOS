@@ -51,6 +51,33 @@ it("requires fresh consent, reconciles capture state, and discards late events a
   expect(screen.getByRole("button", { name: "Start capture" })).toBeDisabled();
 });
 
+it("keeps Stop available until the host confirms playback capture ended", async () => {
+  let attempts = 0;
+  const bridge = makeMockBridge({
+    novaCall: async ({ action }) => {
+      if (action === "start") return { state: "capturing", canSuggest: true, suggesting: false, answer: "Private text", revision: 1 };
+      if (action === "stop") {
+        if (++attempts === 1) throw new Error("IPC unavailable");
+        return { state: "stopped", canSuggest: false, suggesting: false, revision: 2 };
+      }
+      return { state: "idle", canSuggest: false, suggesting: false, revision: 0 };
+    },
+  });
+  vi.stubGlobal("openAdminOS", bridge);
+  render(<NovaCallAssist close={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: "Start capture" }));
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm.*Stop again/i);
+  expect(screen.queryByText("Private text")).toBeNull();
+  expect(screen.queryByText("Call assist stopped.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await screen.findByText("Call assist stopped.")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("resyncs a cleared session after wake even if the stop event was missed", async () => {
   let wake = () => {};
   let view: NovaCallUpdate = { state: "idle", canSuggest: false, suggesting: false, revision: 0 };

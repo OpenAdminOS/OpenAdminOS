@@ -3,6 +3,8 @@ import type { NovaCallRequest, NovaCallUpdate, NovaCallView } from "@openadminos
 import { Button } from "../components/ui";
 
 const idle: NovaCallView = { state: "idle", canSuggest: false, suggesting: false };
+const capturing = (view: NovaCallView) => ["starting", "waiting-audio", "capturing", "reconnecting"].includes(view.state);
+const stopError = "Nova could not confirm that capture ended. Select Stop again or close the Nova window.";
 const endedMessage = {
   permission: "Allow OpenAdminOS in Privacy & Security → Screen & System Audio Recording. Choose the system audio option, then start again.",
   failed: "Nova could not restore system audio. Check your Mac audio output, then start again.",
@@ -20,6 +22,7 @@ export function NovaCallAssist({ close }: { close: () => void }) {
   const [confirming, setConfirming] = useState(true);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
+  const [stopState, setStopState] = useState<"pending" | "uncertain">();
   const panel = useRef<HTMLElement>(null);
   const agreement = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
@@ -27,7 +30,12 @@ export function NovaCallAssist({ close }: { close: () => void }) {
   const stopping = useRef(false);
 
   const adopt = useCallback((next?: NovaCallUpdate) => {
-    if (!next || next.revision < revision.current || stopping.current) return;
+    if (!next || next.revision < revision.current) return;
+    if (stopping.current) {
+      if (capturing(next)) return;
+      stopping.current = false;
+      setStopState(undefined);
+    }
     revision.current = next.revision;
     setView(next);
   }, []);
@@ -38,7 +46,9 @@ export function NovaCallAssist({ close }: { close: () => void }) {
       const stamp = generation.current;
       void api?.novaCall?.({ action: "status" }).then(next => {
         if (generation.current === stamp) adopt(next);
-      }).catch(() => {});
+      }).catch(() => {
+        if (generation.current === stamp) setError("Nova could not check capture status. Close the Nova window and reopen it.");
+      });
     };
     sync();
     const unsubscribeResume = api?.onAppStateChanged?.(({ reason }) => {
@@ -49,30 +59,35 @@ export function NovaCallAssist({ close }: { close: () => void }) {
   }, [api, adopt]);
 
   async function action(request: NovaCallRequest) {
-    if (!api?.novaCall) return;
     const stamp = generation.current;
     setError("");
     try {
+      if (!api?.novaCall) throw new Error("Close the Nova window and reopen it to use call assist.");
       const next = await api.novaCall(request);
-      if (request.action === "stop") stopping.current = false;
-      if (generation.current === stamp) adopt(next);
+      if (generation.current !== stamp) return;
+      adopt(next);
+      if (request.action === "stop" && stopping.current) setStopState("uncertain");
     } catch (caught) {
       if (generation.current !== stamp) return;
+      if (request.action === "stop") {
+        if (stopping.current) setStopState("uncertain");
+        return;
+      }
       const message = caught instanceof Error ? caught.message : String(caught);
       setError(message.replace(/^Error invoking remote method ['"][^'"]+['"]: (?:\w*Error: )?/, ""));
     } finally {
-      if (request.action === "stop") stopping.current = false;
       if (generation.current === stamp && request.action === "start") setWorking(false);
     }
   }
 
-  const active = working || ["starting", "waiting-audio", "capturing", "reconnecting"].includes(view.state);
+  const active = working || !!stopState || capturing(view);
   useEffect(() => {
     if (confirming) agreement.current?.focus();
     else panel.current?.querySelector<HTMLButtonElement>("[data-call-focus]")?.focus();
   }, [confirming, active]);
   const recovery = view.state in endedMessage ? endedMessage[view.state as keyof typeof endedMessage] : "";
-  const status = view.state === "reconnecting" ? "Reconnecting audio" : view.state === "capturing"
+  const status = stopState === "pending" ? "Stopping capture" : stopState === "uncertain" ? "Capture status unknown"
+    : view.state === "reconnecting" ? "Reconnecting audio" : view.state === "capturing"
     ? "Capturing Mac playback" : view.state === "waiting-audio" ? "Waiting for Mac playback" : "Starting call assist";
 
   return <section ref={panel} className="nova-call-assist" aria-label="Call assist">
@@ -108,9 +123,10 @@ export function NovaCallAssist({ close }: { close: () => void }) {
               <Button variant="primary" size="sm" disabled={!view.canSuggest || view.suggesting} onClick={() => void action({ action: "suggest" })}>
                 {view.suggesting ? "Preparing answer" : "Suggest answer"}
               </Button>
-              <Button data-call-focus size="sm" variant="secondary" onClick={() => {
+              <Button data-call-focus size="sm" variant="secondary" disabled={stopState === "pending"} onClick={() => {
                 stopping.current = true;
-                setView({ ...idle, state: "stopped" });
+                setStopState("pending");
+                setView(idle);
                 setWorking(false);
                 generation.current++;
                 void action({ action: "stop" });
@@ -137,8 +153,8 @@ export function NovaCallAssist({ close }: { close: () => void }) {
             </div>
           </>
         )}
-        {error && <p className="nova-call-error" role="alert">{error}</p>}
       </>
     )}
+    {(stopState === "uncertain" || error) && <p className="nova-call-error" role="alert">{stopState === "uncertain" ? stopError : error}</p>}
   </section>;
 }
