@@ -425,6 +425,39 @@ describe("schedule card: where it runs", () => {
     expect(reason).toHaveTextContent("Turn on Automatic runs first; a schedule can move only once it exists here.");
   });
 
+  it("keeps a short desktop interval editable and waits for a saved 15-minute interval before offering a sandbox", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const invokeEnterpriseUi = vi.fn<Invoke>(async () => ({ notice: { type: "notice", tone: "neutral", title: "Saved", message: "Saved." } }));
+    const bridge = makeMockBridge({ getEnterpriseStatus: async () => statusWith(), invokeEnterpriseUi });
+    const card = (intervalSeconds: number) => (
+      <AgentScheduleCard agent={createMockAgent({ id: agent.id, schedule: { organizationId: "org-contoso", enabled: true, intervalSeconds } })} onChange={onChange} />
+    );
+    const { rerender } = renderWithAppState(card(60), { bridge });
+    const target = await screen.findByRole("radio", { name: /Office mini PC/ });
+    expect(target).toBeDisabled();
+    expect(target).toHaveAccessibleDescription(/Save an interval from 15 minutes to 31 days/);
+    expect(screen.getByRole("spinbutton")).toHaveValue(1);
+    await user.click(screen.getByRole("radio", { name: "15m" }));
+    expect(target).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save interval" }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ intervalSeconds: 900 }));
+    expect(invokeEnterpriseUi).not.toHaveBeenCalled();
+    rerender(card(900));
+    expect(target).toBeEnabled();
+    await user.click(target);
+    await waitFor(() => expect(invokeEnterpriseUi).toHaveBeenCalledWith("sandboxes.schedule", { kind: "schedule", agentId: agent.id, targetId: "mini-pc", intervalSeconds: 900 }));
+  });
+
+  it("allows moving back with a one-minute desktop schedule", async () => {
+    const bridge = makeMockBridge({ getEnterpriseStatus: async () => statusWith({ [agent.id]: "mini-pc" }) });
+    renderWithAppState(<AgentScheduleCard agent={createMockAgent({ id: agent.id, schedule: { organizationId: "org-contoso", enabled: false, intervalSeconds: 60 } })} onChange={vi.fn()} />, { bridge });
+    expect(await screen.findByRole("radio", { name: /This computer/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Office mini PC/ })).toBeChecked();
+    expect(screen.queryByText(/^Scheduled model/)).toBeNull();
+    expect(screen.queryByText(/Runs on this device/)).toBeNull();
+  });
+
   it("holds the card's own controls while a move runs, and sends the saved interval", async () => {
     const user = userEvent.setup();
     let answer!: (value: unknown) => void;

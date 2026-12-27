@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { ENTERPRISE_UI_LIMITS } from "@openadminos/enterprise/ui";
 import type { RunAttestation, RunRecord, SecretAccessor } from "@openadminos/agent-sdk";
 import type {
   EnterpriseOrganization,
@@ -74,8 +75,6 @@ export const SYNC_LIMITS = Object.freeze({
 export type SyncLimits = { readonly [K in keyof typeof SYNC_LIMITS]: number };
 const RUNS_PAGE = 100;
 const AUDIT_BATCH = 500;
-const MIN_INTERVAL_SECONDS = 900;
-const MAX_INTERVAL_SECONDS = 31 * 86_400;
 const MAX_MESSAGE = 300;
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 /** The sandbox host's own rule for sandbox ids. */
@@ -725,7 +724,7 @@ export class SandboxService implements EnterpriseSandboxes {
       if (!agent) {
         throw new Refusal("agent-not-read-only", `${clipId(entry.agentId)} is not a bundled read-only agent. A sandbox runs read-only agents only; changes stay on the desktop with diff confirmation.`);
       }
-      if (!Number.isSafeInteger(entry.intervalSeconds) || entry.intervalSeconds < MIN_INTERVAL_SECONDS || entry.intervalSeconds > MAX_INTERVAL_SECONDS) {
+      if (!Number.isSafeInteger(entry.intervalSeconds) || entry.intervalSeconds < ENTERPRISE_UI_LIMITS.minIntervalSeconds || entry.intervalSeconds > ENTERPRISE_UI_LIMITS.maxIntervalSeconds) {
         throw new Refusal("assignment-interval-invalid", `The interval for ${clipId(entry.agentId)} is ${entry.intervalSeconds} seconds; it is 15 minutes to 31 days.`);
       }
       return { agentId: agent.id, templateSha256: agent.manifestSha256, intervalSeconds: entry.intervalSeconds };

@@ -136,8 +136,8 @@ export interface EnterprisePlacementStore {
 }
 
 export interface EnterpriseLocalSchedules {
-  /** Whether the agent has a schedule on this computer, on or off. */
-  has(agentId: string): Promise<boolean>;
+  /** The saved interval on this computer, even if disabled, or undefined when no schedule exists. */
+  intervalOf(agentId: string): Promise<number | undefined>;
   /** The organization the agent's schedule on this computer belongs to, for the host alone. */
   organizationOf(agentId: string): Promise<string | undefined>;
   /** Turns the agent's schedule on this computer off or back on, keeping its organization, interval and settings; false when it has none. */
@@ -278,7 +278,11 @@ export function createEnterpriseHost(options: CreateEnterpriseHostOptions): Ente
       const local = input.kind === "schedule" ? capabilities.localSchedules : undefined;
       if (input.kind === "schedule" && local) {
         try {
-          noScheduleHere = !(await local.has(input.agentId));
+          const savedInterval = await local.intervalOf(input.agentId);
+          noScheduleHere = savedInterval === undefined;
+          if (!noScheduleHere && input.targetId !== "this-computer" && input.intervalSeconds !== savedInterval) {
+            return danger("The schedule did not move", "The requested interval differs from the saved schedule.", "Reopen the schedule and save an interval from 15 minutes to 31 days before moving it.");
+          }
         } catch (error) {
           options.log("error", "enterprise: the schedule here could not be read before a move", { agentId: input.agentId, error: errorMessage(error) });
           return danger("The schedule here could not be read", "The app could not read the schedule here, so nothing moved.", "Try again. If it keeps failing, restart OpenAdminOS.");
@@ -890,8 +894,9 @@ function checkAssignmentEntries(entries: unknown): readonly EnterpriseSandboxAss
     }
     const fields = entry as Record<string, unknown>;
     const intervalSeconds = fields.intervalSeconds;
-    if (typeof intervalSeconds !== "number" || !Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1) {
-      throw new EnterpriseHostError("invalid-value", "intervalSeconds must be a positive whole number.");
+    if (typeof intervalSeconds !== "number" || !Number.isSafeInteger(intervalSeconds) ||
+        intervalSeconds < ENTERPRISE_UI_LIMITS.minIntervalSeconds || intervalSeconds > ENTERPRISE_UI_LIMITS.maxIntervalSeconds) {
+      throw new EnterpriseHostError("invalid-value", "A sandbox interval must be a whole number of seconds from 15 minutes to 31 days.");
     }
     return Object.freeze({
       agentId: checkShortText(fields.agentId, ENTERPRISE_LIMITS.maxAgentIdLength, "agent id"),

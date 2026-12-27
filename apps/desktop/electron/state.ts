@@ -7233,8 +7233,8 @@ export class AppStateStore {
     schedule: AgentScheduleInput | null,
   ): Promise<AppState> {
     const updatedAt = new Date().toISOString();
-    // A schedule that is moving to or from another place is not deleted midway.
-    if (schedule === null && this.movingSchedules.size > 0) {
+    // Keep the saved interval stable while the module is moving the schedule.
+    if (this.movingSchedules.size > 0) {
       const agent = (await this.listAgents()).find((entry) => entry.slug === slug || entry.id === slug);
       if (agent && (this.movingSchedules.has(agent.id) || this.movingSchedules.has(agent.slug))) {
         throw new ScheduleMoveInProgressError(agent.name);
@@ -7380,10 +7380,10 @@ export class AppStateStore {
     return persisted.installedAgents.find((entry) => entry.id === agentId || entry.slug === agentId)?.schedule?.organizationId;
   }
 
-  /** Whether an agent has a schedule on this computer, on or off. */
-  async hasAgentSchedule(agentId: string): Promise<boolean> {
+  /** The interval used for a move must be the one saved here, even if the schedule is disabled. */
+  async agentScheduleInterval(agentId: string): Promise<number | undefined> {
     const persisted = await this.read();
-    return persisted.installedAgents.some((entry) => (entry.id === agentId || entry.slug === agentId) && entry.schedule !== undefined);
+    return persisted.installedAgents.find((entry) => entry.id === agentId || entry.slug === agentId)?.schedule?.intervalSeconds;
   }
 
   /**

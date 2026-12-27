@@ -32,9 +32,11 @@ export const ENTERPRISE_UI_LIMITS = Object.freeze({
   maxPhraseLength: 80,
   maxUiActions: 32,
   maxCurrentTargets: 500,
-  /** The schedule bounds of the app: one minute to 31 days. */
-  minIntervalSeconds: 60,
+  /** Sandbox assignments and moves use the host's limits. Moving back keeps the desktop's interval. */
+  minIntervalSeconds: 15 * 60,
   maxIntervalSeconds: 31 * 86_400,
+  minLocalIntervalSeconds: 60,
+  maxLocalIntervalSeconds: 365 * 86_400,
 });
 
 /**
@@ -343,11 +345,15 @@ export function checkUiActionInput(value: unknown): EnterpriseUiActionInput {
   if (fields.kind === "schedule") {
     only(fields, ["kind", "agentId", "targetId", "intervalSeconds"], "action input");
     if (typeof fields.agentId !== "string" || !AGENT_ID.test(fields.agentId)) invalid("The agent id is not an agent id.");
+    const targetId = id(fields.targetId, "schedule target");
     const interval = fields.intervalSeconds;
-    if (typeof interval !== "number" || !Number.isSafeInteger(interval) || interval < L.minIntervalSeconds || interval > L.maxIntervalSeconds) {
-      invalid("intervalSeconds is a whole number from 60 to 31 days.");
+    const local = targetId === "this-computer";
+    const min = local ? L.minLocalIntervalSeconds : L.minIntervalSeconds;
+    const max = local ? L.maxLocalIntervalSeconds : L.maxIntervalSeconds;
+    if (typeof interval !== "number" || !Number.isSafeInteger(interval) || interval < min || interval > max) {
+      invalid(local ? "Choose an interval from one minute to 365 days." : "Save an interval from 15 minutes to 31 days before moving this schedule to a sandbox.");
     }
-    return Object.freeze({ kind: "schedule", agentId: fields.agentId, targetId: id(fields.targetId, "schedule target"), intervalSeconds: interval });
+    return Object.freeze({ kind: "schedule", agentId: fields.agentId, targetId, intervalSeconds: interval });
   }
   return invalid("An action input is a button or a schedule choice.");
 }

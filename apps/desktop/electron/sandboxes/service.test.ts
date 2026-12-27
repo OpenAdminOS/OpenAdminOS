@@ -693,6 +693,20 @@ describe("SandboxService integrity failures", () => {
 });
 
 describe("SandboxService assignments and unpairing", () => {
+  it("rejects a sub-minimum assignment locally and sends a 15-minute assignment over TLS", async () => {
+    const h = await paired();
+    try {
+      const assign = (intervalSeconds: number) => h.desk.service.assign("mini-pc", [{ agentId: "os-update-posture", intervalSeconds }]);
+      const before = h.desk.requests.length;
+      assert.equal(code(await assign(899)), "assignment-interval-invalid");
+      assert.equal(h.desk.requests.length, before);
+      assert.deepEqual(value(await assign(900)).assigned, ["os-update-posture"]);
+      assert.equal(h.sandbox.host.scheduledAgent("os-update-posture")?.agent.intervalSeconds, 900);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("assigns read-only agents with a rising version and reports roles that fall away", async () => {
     const h = await paired();
     try {

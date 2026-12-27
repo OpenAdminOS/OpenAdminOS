@@ -14,7 +14,7 @@ import { useAppState } from "../state";
 import { SCHEDULE_ORGANIZATION_COPY, userFacingErrorReason } from "../copy";
 import { providerForModel, resolveOrganizations, resolveRunModel } from "../shared/openAdminOS";
 import { useToast } from "./Toast";
-import { alsoRunsOnFor, currentTargetFor, uncertainFor } from "@openadminos/enterprise/ui";
+import { alsoRunsOnFor, currentTargetFor, ENTERPRISE_UI_LIMITS, uncertainFor } from "@openadminos/enterprise/ui";
 import { EnterpriseNotice, invokeUiAction, ModuleUiBoundary } from "./EnterpriseUi";
 import { useEnterpriseStatus } from "./useEnterpriseStatus";
 import type { EnterpriseScheduleTargetView, EnterpriseUiNoticeView, SchedulePlacementView, SchedulePlacementsView } from "@openadminos/agent-sdk";
@@ -42,6 +42,9 @@ export function AgentScheduleCard({
   // While a move runs, nothing here changes the schedule: the main process is moving it.
   const [moving, setMoving] = useState(false);
   const locked = elsewhere !== undefined || moving;
+  // A local provider and cost forecast describe only schedules that can run here.
+  const showLocalModel = !elsewhere && !where?.alsoRunsOnLabel && !where?.uncertain &&
+    !placements.placements[agent.id] && (!placements.held || placements.held.released.includes(agent.id));
   const { state } = useAppState();
   const endpoint = state.providers.find((provider) => provider.id === state.activeProviderId);
   const reviewModel = resolveRunModel({ provider: endpoint, activeModelByProviderId: state.activeModelByProviderId, preferredModel: agent.preferredModel }).model;
@@ -155,7 +158,7 @@ export function AgentScheduleCard({
         }
       />
 
-      {enabled && reviewed ? (
+      {showLocalModel && enabled && reviewed ? (
         <div className="space-y-2 text-sm text-[var(--color-text-muted)]">
           <p>Scheduled model {reviewed.model ?? "Provider default"} · {reviewedProvider}</p>
           {schedule?.lastSkipReason ? (
@@ -169,7 +172,7 @@ export function AgentScheduleCard({
             Use {reviewModel ?? "provider default"} · {reviewProvider?.name}
           </Button>
         </div>
-      ) : reviewProvider ? (
+      ) : showLocalModel && reviewProvider ? (
         <p className="text-sm text-[var(--color-text-muted)]">
           Scheduled model {reviewModel ?? "Provider default"} · {reviewProvider.name}
         </p>
@@ -224,11 +227,11 @@ export function AgentScheduleCard({
         </div>
       ) : null}
 
-      {draftSeconds >= 60 ? (
+      {showLocalModel && (draftSeconds >= 60 ? (
         <ScheduleUsageForecast agent={agent} intervalSeconds={draftSeconds} />
       ) : (
         <p className="text-xs text-[var(--color-text-muted)]">Enter an interval of at least one minute to see expected usage.</p>
-      )}
+      ))}
       {enabled && !elsewhere && draftSeconds !== currentSeconds && (
         <Button size="sm" variant="secondary" disabled={busy || locked || draftSeconds < 60}
           onClick={() => void apply(buildSchedule(draftSeconds))}>
@@ -429,7 +432,8 @@ export const SCHEDULE_TARGET_COPY = {
   legend: "Where it runs",
   thisComputer: "This computer",
   thisComputerDetail: "Runs here while OpenAdminOS is open.",
-  needsInterval: "Choose an interval of at least one minute first.",
+  needsInterval: "Choose an interval from one minute to 365 days first.",
+  sandboxInterval: "Save an interval from 15 minutes to 31 days before moving this schedule to a sandbox.",
   provenance: "Places other than this computer are provided by the team features module.",
   moduleBadge: "Team features",
   bothTitle: (label: string) => `Turned on here and on ${label}`,
@@ -556,7 +560,9 @@ function ScheduleTargetRow({
   const [notice, setNotice] = useState<EnterpriseUiNoticeView | undefined>();
   const [busy, setBusy] = useState<string | undefined>();
   const reasonPrefix = useId();
-  const tooShort = intervalSeconds < 60;
+  const limits = ENTERPRISE_UI_LIMITS;
+  const invalidLocal = !Number.isSafeInteger(intervalSeconds) || intervalSeconds < limits.minLocalIntervalSeconds || intervalSeconds > limits.maxLocalIntervalSeconds;
+  const invalidSandbox = !Number.isSafeInteger(intervalSeconds) || intervalSeconds < limits.minIntervalSeconds || intervalSeconds > limits.maxIntervalSeconds;
 
   const choose = async (targetId: string) => {
     if (targetId === where.current) return;
@@ -580,7 +586,7 @@ function ScheduleTargetRow({
           ? undefined
           : where.alsoRunsOnLabel
             ? SCHEDULE_TARGET_COPY.removeFromConfiguration(where.alsoRunsOnLabel)
-            : tooShort
+            : invalidLocal
               ? SCHEDULE_TARGET_COPY.needsInterval
               : undefined,
     },
@@ -593,7 +599,7 @@ function ScheduleTargetRow({
           ? undefined
           : !hasSchedule
             ? SCHEDULE_TARGET_COPY.needsSchedule
-            : where.blockedReason ?? target.disabledReason ?? (tooShort ? SCHEDULE_TARGET_COPY.needsInterval : undefined),
+            : where.blockedReason ?? target.disabledReason ?? (invalidSandbox ? SCHEDULE_TARGET_COPY.sandboxInterval : undefined),
     })),
   ];
   return (

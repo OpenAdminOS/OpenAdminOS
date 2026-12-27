@@ -506,7 +506,9 @@ describe("createEnterpriseHost", () => {
     }
     assertError(() => host.sandboxes.pair({ address: "", code: "x", organizationId: "org-1" }), "invalid-value");
     assertError(() => host.sandboxes.pair(null as never), "invalid-value");
-    assertError(() => host.sandboxes.assign("mini-pc", [{ agentId: "a", intervalSeconds: 1.5 }]), "invalid-value");
+    for (const intervalSeconds of [1.5, 899, 31 * 86_400 + 1]) {
+      assertError(() => host.sandboxes.assign("mini-pc", [{ agentId: "a", intervalSeconds }]), "invalid-value");
+    }
     assertError(() => host.sandboxes.assign("mini-pc", Array.from({ length: 51 }, () => ({ agentId: "a", intervalSeconds: 900 }))), "invalid-value");
     assert.deepEqual(calls.slice(1), ["mini-pc", ["mini-pc", [{ agentId: "find-inactive-devices", intervalSeconds: 3600 }]]]);
   });
@@ -637,7 +639,7 @@ describe("createEnterpriseHost", () => {
       log: () => undefined,
       capabilities: {
         localSchedules: {
-          has: async () => hasLocal,
+          intervalOf: async () => hasLocal ? 3600 : undefined,
           organizationOf: async () => "org-contoso",
           setEnabled: async (agentId, enabled) => {
             if (failLocal) throw new Error("state.json is read-only");
@@ -666,6 +668,15 @@ describe("createEnterpriseHost", () => {
       replies.push(reply);
       return reply;
     };
+
+    // A forged or stale interval cannot move the schedule, even if it is in range.
+    const stale = await ipc.invoke("openadminos-enterprise-ui:sandboxes.schedule", {
+      kind: "schedule", agentId: "find-inactive-devices", targetId: "mini-pc", intervalSeconds: 900,
+    }) as { notice: { message: string } };
+    assert.match(stale.notice.message, /differs from the saved schedule/);
+    assert.equal(moves.length, 0);
+    assert.equal(local.length, 0);
+    assert.equal(controller.snapshot().scheduleTargets?.current, undefined);
 
     // Moved and reported: the schedule here is turned off, in place.
     const moved = await choose("mini-pc");
@@ -781,7 +792,7 @@ describe("createEnterpriseHost", () => {
       ipc,
       storage: new MemoryStorage(),
       log: (_level, message) => logs.push(message),
-      capabilities: { localSchedules: { has: async () => { throw new Error("state.json is locked"); }, organizationOf: async () => "org-contoso", setEnabled: async () => true } },
+      capabilities: { localSchedules: { intervalOf: async () => { throw new Error("state.json is locked"); }, organizationOf: async () => "org-contoso", setEnabled: async () => true } },
     });
     let asked = 0;
     controller.host.registerUiAction("sandboxes.schedule", async () => {
@@ -833,7 +844,7 @@ describe("createEnterpriseHost", () => {
       capabilities: {
         organizations: { list: async () => [{ id: "org-contoso", name: "Contoso", tenantId: "t1" }, { id: "org-fabrikam", name: "Fabrikam", tenantId: "t2" }] },
         localSchedules: {
-          has: async () => true,
+          intervalOf: async () => 3600,
           organizationOf: async (agentId) => organizationOfSchedule[agentId],
           setEnabled: async (agentId, enabled) => {
             local.push([agentId, enabled]);
@@ -895,7 +906,7 @@ describe("createEnterpriseHost", () => {
       ipc,
       storage: new MemoryStorage(),
       log: () => undefined,
-      capabilities: { localSchedules: { has: async () => true, organizationOf: async () => "org-contoso", setEnabled: async (agentId, enabled) => (local.push([agentId, enabled]), true) } },
+      capabilities: { localSchedules: { intervalOf: async () => 3600, organizationOf: async () => "org-contoso", setEnabled: async (agentId, enabled) => (local.push([agentId, enabled]), true) } },
     });
     let asked = 0;
     controller.host.registerUiAction("sandboxes.schedule", async () => {
@@ -978,7 +989,7 @@ describe("createEnterpriseHost", () => {
           begin: (agentId, placement) => calls.push(`begin ${agentId} ${placement.targetId} ${placement.reason}`),
           settle: (agentId, outcome) => calls.push(`settle ${agentId} ${typeof outcome === "string" ? outcome : `${outcome.targetId} ${outcome.reason}`}`),
         },
-        localSchedules: { has: async () => true, organizationOf: async () => "org-contoso", setEnabled: async () => true },
+        localSchedules: { intervalOf: async () => 3600, organizationOf: async () => "org-contoso", setEnabled: async () => true },
       },
     });
     const targets = [{ id: "mini-pc", label: "Office mini PC", organizationId: "org-contoso" }];
@@ -1025,7 +1036,7 @@ describe("createEnterpriseHost", () => {
       log: () => undefined,
       capabilities: {
         placements: { publish: () => undefined, begin: () => { throw new Error("disk full"); }, settle: () => undefined },
-        localSchedules: { has: async () => true, organizationOf: async () => "org-contoso", setEnabled: async () => true },
+        localSchedules: { intervalOf: async () => 3600, organizationOf: async () => "org-contoso", setEnabled: async () => true },
       },
     });
     controller.host.registerUiAction("sandboxes.schedule", async () => {
@@ -1055,7 +1066,7 @@ describe("createEnterpriseHost", () => {
           },
           settle: () => undefined,
         },
-        localSchedules: { has: async () => true, organizationOf: async () => "org-contoso", setEnabled: async () => true },
+        localSchedules: { intervalOf: async () => 3600, organizationOf: async () => "org-contoso", setEnabled: async () => true },
       },
     });
     controller.host.registerUiAction("sandboxes.schedule", async () => {
@@ -1091,7 +1102,7 @@ describe("createEnterpriseHost", () => {
           },
         },
         localSchedules: {
-          has: async () => true,
+          intervalOf: async () => 3600,
           organizationOf: async () => "org-contoso",
           setEnabled: async (agentId, enabled) => {
             local.push([agentId, enabled]);
@@ -1161,7 +1172,7 @@ describe("createEnterpriseHost", () => {
             if (outcome === "here") throw new Error("The app has not finished reading its installed agents, so this schedule still does not run here. Try again in a moment.");
           },
         },
-        localSchedules: { has: async () => true, organizationOf: async () => "org-contoso", setEnabled: async () => true },
+        localSchedules: { intervalOf: async () => 3600, organizationOf: async () => "org-contoso", setEnabled: async () => true },
       },
     });
     const targets = [{ id: "mini-pc", label: "Office mini PC", organizationId: "org-contoso" }];

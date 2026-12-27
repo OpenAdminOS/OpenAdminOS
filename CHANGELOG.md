@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Require a saved interval of 15 minutes to 31 days for sandbox schedules while keeping the desktop’s interval when moving back.
+
 - Reject mismatched sandbox audit batches before saving them and split large sync replies by encoded size.
 
 - Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.

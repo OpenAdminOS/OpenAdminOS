@@ -4858,7 +4858,7 @@ async function startEnterprise(userDataDir: string): Promise<void> {
           },
           // The host turns the schedule here off or on after a module moved it; the module never reaches this.
           localSchedules: {
-            has: (agentId) => store.hasAgentSchedule(agentId),
+            intervalOf: (agentId) => store.agentScheduleInterval(agentId),
             organizationOf: (agentId) => store.agentScheduleOrganization(agentId),
             setEnabled: (agentId, enabled) => store.setAgentScheduleEnabled(agentId, enabled),
             beginMove: (agentId) => store.beginScheduleMove(agentId),

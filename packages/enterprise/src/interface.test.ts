@@ -239,8 +239,10 @@ describe("enterprise interface", () => {
         maxPhraseLength: 80,
         maxUiActions: 32,
         maxCurrentTargets: 500,
-        minIntervalSeconds: 60,
+        minIntervalSeconds: 900,
         maxIntervalSeconds: 2678400,
+        minLocalIntervalSeconds: 60,
+        maxLocalIntervalSeconds: 31536000,
       },
     );
     assert.ok(Object.isFrozen(enterprise.ENTERPRISE_UI_LIMITS));

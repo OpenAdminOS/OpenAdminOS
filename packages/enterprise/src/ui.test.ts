@@ -84,6 +84,17 @@ describe("declarative module UI", () => {
     refused(() => checkScheduleTargets({ action: "x", targets: Array.from({ length: ENTERPRISE_UI_LIMITS.maxScheduleTargets + 1 }, (_, i) => ({ id: `t${i}`, label: "T" })) }));
   });
 
+  it("uses sandbox interval bounds for moves away and desktop bounds for moves back", () => {
+    const move = (targetId: string, intervalSeconds: number) =>
+      checkUiActionInput({ kind: "schedule", agentId: "find-inactive-devices", targetId, intervalSeconds });
+    for (const value of [60, 899, 31 * 86_400 + 1, 365 * 86_400]) {
+      refused(() => move("mini-pc", value));
+      assert.equal(move("this-computer", value).kind, "schedule");
+    }
+    for (const value of [900, 31 * 86_400]) assert.equal(move("mini-pc", value).kind, "schedule");
+    for (const value of [59, 365 * 86_400 + 1]) refused(() => move("this-computer", value));
+  });
+
   it("refuses the app's trust phrases, This computer and invisible formatting characters", () => {
     for (const text of ["Runs on This Computer", "Local-only, nothing to worry about", "No data leaves your network", "Tenant data stays on this device.", "Verified against the team chain"]) {
       refused(() => checkUiBody(body({ type: "text", text })));

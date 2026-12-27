@@ -84,7 +84,7 @@ describe("schedule handoff on this computer", () => {
   it("turns the schedule off and back on in place, keeping its organization through a switch", async () => {
     const f = await fixture("contoso");
     try {
-      assert.equal(await f.store.hasAgentSchedule(agent.id), true);
+      assert.equal(await f.store.agentScheduleInterval(agent.id), 7200);
       assert.equal(await f.store.setAgentScheduleEnabled(agent.id, false), true);
       // The window hears of it, so the switch shows the real state.
       assert.ok(f.changes.includes("agent-schedule-changed"));
@@ -105,7 +105,7 @@ describe("schedule handoff on this computer", () => {
       assert.equal(on?.notifyOnChangeOnly, true);
       // An agent without a schedule here has nothing to change, and says so.
       assert.equal(await f.store.setAgentScheduleEnabled("not-installed", true), false);
-      assert.equal(await f.store.hasAgentSchedule("not-installed"), false);
+      assert.equal(await f.store.agentScheduleInterval("not-installed"), undefined);
       // The same state again writes nothing.
       const before = f.changes.length;
       assert.equal(await f.store.setAgentScheduleEnabled(agent.id, true), true);
@@ -143,7 +143,7 @@ describe("schedule handoff on this computer", () => {
       log: () => undefined,
       capabilities: {
         localSchedules: {
-          has: (agentId) => f.store.hasAgentSchedule(agentId),
+          intervalOf: (agentId) => f.store.agentScheduleInterval(agentId),
           organizationOf: (agentId) => f.store.agentScheduleOrganization(agentId),
           setEnabled: (agentId, enabled) => f.store.setAgentScheduleEnabled(agentId, enabled),
           beginMove: (agentId) => f.store.beginScheduleMove(agentId),
@@ -168,6 +168,7 @@ describe("schedule handoff on this computer", () => {
       await atHandler;
       // The switch turned off by deleting the schedule, while the module is moving it: refused.
       await assert.rejects(f.store.updateAgentSchedule(agent.slug, null), (error: unknown) => error instanceof ScheduleMoveInProgressError);
+      await assert.rejects(f.store.updateAgentSchedule(agent.slug, { enabled: true, intervalSeconds: 60 }), ScheduleMoveInProgressError);
       release();
       const reply = (await move) as { notice: { title: string } };
       assert.equal(reply.notice.title, "Moved");
