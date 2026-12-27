@@ -61,7 +61,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Added standalone stdio support to both desktop helpers with tool filters, optional local audit logging and the existing browser blocks.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
-- Matched dry-run package versions to the native helpers, smoke tested final binaries on every target, and recorded signing and notarization status in the artifact summary.
+- Check the standalone helper version, platform tool catalog and Windows executable architecture before packaging dry-run artifacts.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
