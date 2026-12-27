@@ -101,7 +101,10 @@ test. It blocks unregistered executable launches and requires every request
 through Fetch and Node's HTTP and HTTPS clients to use a test-owned server,
 an explicit stub, or an HTTPS origin declared by an opt-in live MCP test.
 Fetch validation tests fail on any attempt to dispatch a request. Retrieval
-and speech tests explicitly register HTTP fixtures for direct connections.
+and speech tests and the portable skill explicitly register HTTP fixtures
+for direct connections. PowerShell integration tests opt into the offline
+bubblewrap or Docker Desktop launcher for the duration of a test. Direct
+PowerShell invocation and general sandbox commands remain blocked.
 For those fixtures the guard checks the agent options and supplies its own
 non-pooling agent so a caller cannot redirect the connection.
 Tests handle redirects explicitly so each destination is checked. The preload

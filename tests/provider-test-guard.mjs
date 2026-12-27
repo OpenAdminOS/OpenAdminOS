@@ -8,6 +8,7 @@ import http from "node:http";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { isIP, Server } from "node:net";
+import { userInfo } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath, urlToHttpOptions } from "node:url";
@@ -37,6 +38,7 @@ const nativeFetch = globalThis.fetch;
 const refusedOrigins = new Set();
 const liveMcpOrigins = new Set();
 const smokeOrigins = new Map();
+let powerShellIsolation = false;
 const unexpected = [];
 let recordViolation;
 let reported = 0;
@@ -50,6 +52,34 @@ export function assertProviderTestGuardActive() {
 export function registerProviderFixtureDirectory(directory) {
   assertProviderTestGuardActive();
   directories.add(realpathSync(directory));
+}
+
+// These integration tests run the real offline sandbox. Never register its
+// parent directory as a fixture (that would allow every binary in /usr/bin).
+export function allowPowerShellIsolation() {
+  assertProviderTestGuardActive();
+  powerShellIsolation = true;
+}
+
+function isPowerShellIsolation(method, command, argv, options) {
+  if (!powerShellIsolation || !Array.isArray(argv) || !options?.env) return false;
+  const isScript = method === "spawn" &&
+    isDeepStrictEqual(argv.slice(-5, -1), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+  if (process.platform === "linux") {
+    return isScript && command === "/usr/bin/bwrap" && Object.keys(options.env).length === 0 &&
+      argv[0] === "--unshare-all" && argv.includes("--clearenv") &&
+      argv.at(-7) === "--" && argv.at(-6) === "/opt/microsoft/powershell/7/pwsh";
+  }
+  const windows = process.platform === "win32";
+  const docker = windows ? "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"
+    : "/Applications/Docker.app/Contents/Resources/bin/docker";
+  const socket = windows ? "npipe:////./pipe/dockerDesktopLinuxEngine" : "unix://" + userInfo().homedir + "/.docker/run/docker.sock";
+  if (command !== docker || argv[0] !== "--host" || argv[1] !== socket || argv[2] !== "--config" ||
+      !/^openadminos-pwsh-[a-f0-9-]{36}$/.test(argv[6])) return false;
+  if (method === "execFile") return argv.length === 7 && argv[4] === "rm" && argv[5] === "--force";
+  return isScript && argv[4] === "run" && argv[5] === "--name" && argv.includes("--pull=never") &&
+    argv.includes("--network=none") && argv.at(-6) === "/usr/bin/pwsh" &&
+    /^mcr\.microsoft\.com\/dotnet\/sdk@sha256:[a-f0-9]{64}$/.test(argv.at(-9));
 }
 
 export function waitForProviderFixtureSpawn(executable) {
@@ -159,7 +189,7 @@ function guardCommand(method, call, receiver, args, { promisified = false } = {}
   }
 
   const allowed = node && realAbsolutePath(command) === node ? isFixtureNodeInvocation(argv) : isFixture(command);
-  if (!allowed) throw failure();
+  if (!allowed && !isPowerShellIsolation(method, command, argv, options)) throw failure();
   const result = Reflect.apply(call, receiver, normalized);
   if (method === "spawn" && fixtureSpawnObservers.size > 0) {
     const path = realAbsolutePath(command);
@@ -407,6 +437,7 @@ export function installProviderTestGuard() {
   afterEach(() => {
     restoreOverrides();
     directories.clear();
+    powerShellIsolation = false;
     fixtureSpawnObservers.clear();
     refusedOrigins.clear();
     liveMcpOrigins.clear();

@@ -84,6 +84,15 @@ it("allows both loopback addresses on a dual-stack fixture", async (t) => {
   assert.match(stdout, /^# pass 1$/m);
 });
 
+it("keeps unrestricted sandbox and PowerShell commands blocked in skill tests", async () => {
+  const { code, stdout, stderr } = await runFixture("skill-isolation", "");
+  assert.equal(code, 1, stdout + stderr);
+  assert.match(stdout, /failureType: 'hookFailed'/);
+  for (const executable of ["bwrap", "pwsh", "docker", "docker.exe"]) {
+    assert.ok(stdout.includes(executable), stdout);
+  }
+});
+
 it("preserves spawn options when the argument array is omitted, undefined or null", async () => {
   const { code, stdout, stderr } = await runFixture("spawn-options", "");
   assert.equal(code, 0, stdout + stderr);

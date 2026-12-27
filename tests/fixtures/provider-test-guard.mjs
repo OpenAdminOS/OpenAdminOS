@@ -12,7 +12,7 @@ import { after, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Agent as FetchAgent } from "undici";
-import { createDirectHttpFixture, fetchWithoutNetwork, registerProviderFixtureDirectory } from "../provider-test-guard.mjs";
+import { allowPowerShellIsolation, createDirectHttpFixture, fetchWithoutNetwork, registerProviderFixtureDirectory } from "../provider-test-guard.mjs";
 
 const { PROVIDER_GUARD_CASE: scenario, PROVIDER_GUARD_ORIGIN: origin } = process.env;
 
@@ -63,6 +63,18 @@ if (scenario === "fetch") {
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+} else if (scenario === "skill-isolation") {
+  it("allows no general command execution in a skill test", () => {
+    allowPowerShellIsolation();
+    for (const [command, args] of [
+      ["/usr/bin/bwrap", ["--version"]],
+      ["/opt/microsoft/powershell/7/pwsh", ["-NoProfile", "-Command", "exit 0"]],
+      ["/Applications/Docker.app/Contents/Resources/bin/docker", ["--version"]],
+      ["C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe", ["--version"]],
+    ]) {
+      assert.throws(() => spawn(command, args, { env: {} }), /Blocked spawn outside provider fixtures/);
     }
   });
 } else if (scenario === "spawn-options" || scenario === "spawn-shell") {
