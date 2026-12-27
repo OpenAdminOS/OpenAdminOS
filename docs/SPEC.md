@@ -3404,8 +3404,11 @@ pages or more than 100,000 rows.
 
 An installed entry's slash command, a run from Agents and **Run again**
 all open manual review. Show the data source, permission, isolation status,
-on-device model and editable question before starting. Keep the question
-with that run. Exclude both entries from schedules, report delivery, Agent
+on-device model and editable question before starting. Carry the question
+from the slash command into review and keep it with that run. If the host
+refuses to start, keep the question, clear the model and its locality
+assurance, refresh the available models and require a new selection.
+Exclude both entries from schedules, report delivery, Agent
 Team and multi-organization batches. Only an explicitly selected on-device
 model may run the skill. Verify locality again before sending, including
 Ollama aliases. For a `:local` suffix, check both the listed tag and the tag

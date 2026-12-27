@@ -193,6 +193,66 @@ describe("Portable PowerShell skill", () => {
     expect(bridge.setActiveModel).not.toHaveBeenCalled();
   });
 
+  it.each(["moved to the cloud", "was removed", "could not be rechecked"])("requires a fresh model choice when an alias %s after review", async change => {
+    const user = userEvent.setup();
+    const question = "Which devices were offline for 45 days?";
+    const provider = { ...mockProviders[0]!, models: ["llama3.1", "alias"] };
+    let state = createMockAppState({
+      ...guest, installedAgents: [sample], providers: [provider], activeModelByProviderId: { ollama: "alias" },
+    });
+    let finishRecheck!: () => void;
+    const checking = new Promise<void>(resolve => { finishRecheck = resolve; });
+    const bridge = makeMockBridge({
+      getAppState: vi.fn(async () => state),
+      recheckProvider: vi.fn(async () => {
+        await checking;
+        if (change === "could not be rechecked") throw new Error("Ollama is unavailable.");
+        state = { ...state, providers: [change === "was removed" ? { ...provider, models: ["llama3.1"] } : { ...provider, remoteModels: ["alias"] }] };
+      }),
+      refreshProviders: vi.fn(async () => {
+        state = { ...state, providers: [{ ...provider, models: ["llama3.1"] }] };
+      }),
+    }, state);
+    vi.mocked(bridge.startRun).mockRejectedValueOnce(new Error("Could not verify the selected model on this device."));
+    renderSkill(bridge, `/agents/${sample.slug}/confirm`);
+    const review = within(await screen.findByRole("dialog", { name: "Review run" }));
+    const input = review.getByRole("textbox", { name: "Question for this run" });
+    const start = review.getByRole("button", { name: "Start run" });
+    await user.clear(input);
+    await user.type(input, question);
+    expect(review.getByText("Your question and the results stay on this device.")).toBeVisible();
+    await user.click(start);
+    expect(await review.findByText(/Could not verify the selected model/)).toBeVisible();
+    expect(bridge.recheckProvider).toHaveBeenCalledExactlyOnceWith("ollama");
+    expect(bridge.refreshProviders).not.toHaveBeenCalled();
+    expect(review.queryByText("Your question and the results stay on this device.")).toBeNull();
+    expect(review.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(start).toBeDisabled();
+    finishRecheck();
+    if (change === "could not be rechecked") {
+      expect(await review.findByText(/Ollama is unavailable/)).toBeVisible();
+      expect(review.queryByRole("option", { name: /alias/ })).toBeNull();
+      await user.click(review.getByRole("button", { name: "Open provider settings" }));
+      const settings = within(await screen.findByRole("dialog", { name: "Provider settings" }));
+      await user.click(settings.getByRole("button", { name: "Refresh providers" }));
+      await user.click(settings.getByRole("button", { name: "Return to run review" }));
+    }
+    const refreshed = within(await screen.findByRole("dialog", { name: "Review run" }));
+    const models = await refreshed.findByRole("combobox", { name: "On-device model" });
+    expect(models).toHaveDisplayValue("Choose an on-device model");
+    expect(refreshed.queryByRole("option", { name: /alias/ })).toBeNull();
+    const retry = refreshed.getByRole("button", { name: "Start run" });
+    expect(retry).toBeDisabled();
+    expect(refreshed.getByRole("textbox", { name: "Question for this run" })).toHaveValue(question);
+    await user.selectOptions(models, "Ollama · llama3.1");
+    expect(retry).toBeEnabled();
+    await user.click(retry);
+    expect(await screen.findByText("Started the reviewed run")).toBeVisible();
+    expect(bridge.startRun).toHaveBeenLastCalledWith(sample.slug, expect.objectContaining({
+      providerId: "ollama", model: "llama3.1", expectedOllamaCloud: false, requireOnDeviceModel: true, skillQuestion: question,
+    }));
+  });
+
   it("offers provider setup without sending a question to a hosted model", async () => {
     const user = userEvent.setup();
     const bridge = makeMockBridge({}, createMockAppState({
@@ -207,13 +267,26 @@ describe("Portable PowerShell skill", () => {
     expect(bridge.startRun).not.toHaveBeenCalled();
   });
 
-  it("prefills a slash command in the review without sending the question to Chat", async () => {
+  it.each([
+    { agent: sample, action: "Send" },
+    { agent: live, action: "Enter" },
+    { agent: sample, action: "select then Enter" },
+  ])("closes the picker and prefills a slash command question for $agent.slug with $action", async ({ agent, action }) => {
     const user = userEvent.setup();
-    const bridge = makeMockBridge({}, createMockAppState({ ...guest, installedAgents: [sample] }));
+    const bridge = makeMockBridge({}, createMockAppState({ ...guest, installedAgents: [agent] }));
     renderSkill(bridge, "/chat");
     const input = await screen.findByRole("combobox", { name: /Ask about your Microsoft 365 tenant/ });
-    await user.type(input, "/device-health-sample Show devices offline for 45 days");
-    await user.click(screen.getByRole("button", { name: "Send" }));
+    if (action === "select then Enter") {
+      await user.type(input, "/device-h");
+      await user.click(screen.getByRole("option", { name: /Device health/ }));
+    } else {
+      await user.type(input, `/${agent.slug} `);
+    }
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    await user.type(input, "Show devices offline for 45 days");
+    expect(screen.queryByRole("listbox", { name: "Agents and saved queries" })).toBeNull();
+    if (action === "Send") await user.click(screen.getByRole("button", { name: "Send" }));
+    else await user.keyboard("{Enter}");
     const review = within(await screen.findByRole("dialog", { name: "Review run" }));
     expect(review.getByRole("textbox", { name: "Question for this run" })).toHaveValue("Show devices offline for 45 days");
     expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();

@@ -2559,11 +2559,8 @@ function ChatComposer({
   const suggestionHintId = `chat-suggestion-${placement}`;
   const [activePickerIndex, setActivePickerIndex] = useState(0);
   const query = value.startsWith("/") ? value.slice(1).trim().toLocaleLowerCase() : "";
-  const hasAgentToken = installedAgents.some((agent) =>
-    value
-      .toLocaleLowerCase()
-      .startsWith(`/${formatAgentDisplayName(agent).toLocaleLowerCase()} `),
-  );
+  const agentMatch = matchComposerAgent(value, installedAgents);
+  const hasAgentToken = Boolean(agentMatch && (agentMatch.extraInstructions || /\s$/u.test(value)));
   const matchingAgents = installedAgents.filter((agent) => {
     const name = formatAgentDisplayName(agent).toLocaleLowerCase();
     return !query || name.includes(query) || agent.slug.toLocaleLowerCase().includes(query);
@@ -2589,8 +2586,13 @@ function ChatComposer({
   }, [textareaRef, value]);
 
   useEffect(() => {
-    setPickerOpen(value.startsWith("/") && !hasAgentToken);
-    setActivePickerIndex(0);
+    // Reset only when the command changes. Scheduling redundant updates for
+    // every keystroke can hit React's update limit during fast input.
+    const show = value.startsWith("/") && !hasAgentToken;
+    if (pickerOpen !== show) setPickerOpen(show);
+    if (activePickerIndex !== 0) setActivePickerIndex(0);
+    // Escape and arrow keys change the picker without editing the command.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasAgentToken, value]);
 
   const pickEntry = (index: number) => {

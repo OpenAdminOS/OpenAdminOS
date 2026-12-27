@@ -125,6 +125,7 @@ type PendingRun = RunChoice & {
   expectedProviderDestination?: string;
   destinationFailed?: true;
   startRefused?: true;
+  skillModelState?: "stale" | "unselected";
 };
 
 function manifestLoadErrorCopy(error: string, recovery: string): string {
@@ -278,7 +279,9 @@ export default function AgentDetail({
   const onDeviceRerun = pendingFitLike && (pendingRunChoice?.safeguards?.onDevice === true || pendingEndpoint?.isLocal === true);
   const onDeviceProvider = onDeviceRerun && pendingEndpoint ? onDeviceRerunProvider(pendingEndpoint) : undefined;
   const pendingModel =
-    (pendingFitLike || skillSlug) && pendingRunChoice?.model
+    pendingRunChoice?.skillModelState
+      ? undefined
+      : (pendingFitLike || skillSlug) && pendingRunChoice?.model
       ? pendingRunChoice.model
       : pendingFitLike && pendingEndpoint && !onDeviceRerun
       ? hostedModelFitModel(pendingEndpoint, state.activeModelByProviderId)
@@ -308,7 +311,7 @@ export default function AgentDetail({
     }
   };
 
-  const skillModels = skillSlug ? skillModelOptions(state) : [];
+  const skillModels = skillSlug && pendingRunChoice?.skillModelState !== "stale" ? skillModelOptions(state) : [];
   const providerReady = isRunProviderReady(pendingProvider) && (!skillSlug ||
     skillModels.some(item => item.providerId === pendingProviderId && item.model === pendingModel));
   const blockedProvider = state.providers.find(provider => provider.id === providerFix?.blockedProviderId);
@@ -317,14 +320,21 @@ export default function AgentDetail({
   }, [blockedProvider]);
 
   const applyProviderSelection = (providerId: ProviderId, model?: string | null) => {
+    if (pendingRunChoice?.skillModelState && !skillModels.some(item => item.providerId === providerId && item.model === model)) return;
     if (skillSlug) setRunError(null);
     setPendingRun(current => current && !current.runForRealOfRunId ? {
       ...current,
       providerId,
       model: model ?? undefined,
+      skillModelState: undefined,
       expectedProviderDestination: undefined,
       destinationFailed: undefined,
     } : current);
+  };
+
+  const refreshReviewedProviders = async () => {
+    await refresh({ rethrow: true });
+    setPendingRun(current => current?.skillModelState === "stale" ? { ...current, skillModelState: "unselected" } : current);
   };
 
   const queueRunPreflight = useCallback((choice: RunChoice = {}) => {
@@ -509,7 +519,22 @@ export default function AgentDetail({
       if (guidedRun) guidedRun.onStarted(run);
       else navigate(`/runs/${run.id}`);
     } catch (error) {
-      setRunError(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      setRunError(message);
+      // The host may have found that a local alias moved to the cloud. Hide the old
+      // catalog immediately and require an explicit choice after checking it again.
+      if (skillSlug) {
+        setPendingRun(current => current === choice ? { ...current, model: undefined, skillModelState: "stale" } : current);
+        try {
+          const api = window.openAdminOS;
+          if (!api?.recheckProvider) throw new Error("Provider checks are unavailable.");
+          await api.recheckProvider(pendingProviderId);
+          await refreshReviewedProviders();
+        } catch (recheckError) {
+          const detail = recheckError instanceof Error ? recheckError.message : String(recheckError);
+          setRunError(`${message} ${detail} Refresh providers in provider settings, then choose an on-device model.`);
+        }
+      }
       // A refused model fit start is not retried from this review: where the provider is reached may
       // have changed to a place this review does not show. A fresh review reads it again.
       if (fitLike) setPendingRun((current) => (current === choice ? { ...current, startRefused: true } : current));
@@ -1411,7 +1436,7 @@ export default function AgentDetail({
             <Button variant="secondary" onClick={async () => {
               try {
                 await window.openAdminOS?.refreshProviders?.();
-                await refresh({ rethrow: true });
+                await refreshReviewedProviders();
               } catch (error) {
                 toast.error(error instanceof Error ? error.message : String(error));
               }
@@ -3308,7 +3333,9 @@ function RunPreflightModal({
         body: startError,
         ...(fitHint || !canStart || !settingsCanStart ? {} : { primary: { label: "Try again", onClick: onConfirm } }),
         ...(onOpenProviderSettings ? { secondary: { label: "Open provider settings", onClick: onOpenProviderSettings } } : {}),
-        hint: fitHint ?? "Fix the reason above, then try again.",
+        hint: fitHint ?? (skill && !providerReady
+          ? starting ? "Checking on-device models…" : "Choose an on-device model to start."
+          : "Fix the reason above, then try again."),
       }
     : !activeTenant && !serviceFree
       ? {
