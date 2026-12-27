@@ -60,6 +60,13 @@ class FieldError extends SandboxRefusal {
   }
 }
 
+/** Ollama can interpret :local as a routing suffix and resolve :latest even when a literal :local tag exists. */
+export function assertOllamaModelTag(name: string): void {
+  if (/:local$/i.test(name.trim())) {
+    throw new FieldError("model.model", "cannot end in :local. Ollama may use :latest instead, which can run in the cloud. Choose an explicit installed tag such as llama3.1:8b.");
+  }
+}
+
 /** Reads and validates the config. Every problem names the field. */
 export function loadSandboxConfig(path: string): SandboxConfig {
   const absolute = resolve(path);
@@ -128,6 +135,7 @@ export function parseSandboxConfig(value: unknown, path: string): SandboxConfig 
   }
   if (endpointUrl.username || endpointUrl.password) throw new FieldError("model.endpoint", "must not contain a user name or password.");
   const modelName = string(model.model, "model.model");
+  if (model.provider === "ollama") assertOllamaModelTag(modelName);
   let timeoutSeconds: number | undefined;
   if (model.timeoutSeconds !== undefined) {
     timeoutSeconds = integer(model.timeoutSeconds, "model.timeoutSeconds", 30, 3_600);
