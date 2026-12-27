@@ -15,15 +15,17 @@ internal sealed class AuditLog(string path)
     {
         var fullPath = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        try
-        {
-            return new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-        }
+        FileStream file;
+        try { file = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.Read); }
         catch (IOException)
         {
             Thread.Sleep(15);
-            return new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            file = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.Read);
         }
+        // Reject non-file targets such as the Windows NUL device.
+        if (file.CanSeek) return file;
+        file.Dispose();
+        throw Unavailable();
     }
 
     internal static void Write(FileStream file, string tool, long started, JsonElement args, JsonNode? data, string? code)

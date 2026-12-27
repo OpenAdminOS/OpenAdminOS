@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -24,9 +24,13 @@ function within(promise, message, milliseconds = 3000) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
-export async function withHelper(binary, args, run) {
-  const env = Object.fromEntries(Object.entries(process.env)
+function cleanEnvironment() {
+  return Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !["OAOS_MCP_TOOLS", "OAOS_MCP_EXCLUDE_TOOLS", "OAOS_MCP_AUDIT_LOG"].includes(key.toUpperCase())));
+}
+
+export async function withHelper(binary, args, run, environment = {}) {
+  const env = { ...cleanEnvironment(), ...environment };
   const child = spawn(resolve(binary), args, { stdio: ["pipe", "pipe", "inherit"], windowsHide: true, env });
   const exited = once(child, "close");
   void exited.catch(() => {});
@@ -64,6 +68,32 @@ export async function withHelper(binary, args, run) {
   }
 }
 
+export async function verifyStartup(binary, directory) {
+  const run = flags => promisify(execFile)(resolve(binary), flags, {
+    timeout: 5000, windowsHide: true, env: cleanEnvironment(),
+  });
+  const { stdout } = await run(["--help"]);
+  assert.match(stdout, /--tools .*--audit-log/);
+  const grant = ["--tools", "desktop_list_windows"];
+  const log = ["--audit-log", resolve(directory, "startup.jsonl")];
+  for (const [flags, message] of [
+    [[], /--tools/],
+    [["serve", ...log], /--tools/],
+    [["--tools", " , ", ...log], /--tools/],
+    [[...grant, "--exclude-tools", "desktop_list_windows", ...log], /--tools/],
+    [grant, /--audit-log/],
+    [[...grant, "--audit-log", directory], /audit log/i],
+    [["--host", ...grant, ...log], /--host cannot/],
+  ]) {
+    await assert.rejects(run(flags), error => {
+      assert.equal(error.code, 2);
+      assert.equal(error.stdout, "");
+      assert.match(error.stderr.split("\n")[0], message);
+      return true;
+    });
+  }
+}
+
 export async function smokeStandalone(binary, name, tools = desktopTools) {
   const { stdout } = await promisify(execFile)(resolve(binary), ["--version"], { timeout: 3000, windowsHide: true });
   assert.equal(stdout.trim(), `${name} 0.1.0`);
@@ -75,6 +105,7 @@ export async function smokeStandalone(binary, name, tools = desktopTools) {
 
   const directory = await mkdtemp(resolve(tmpdir(), "oaos-mcp-smoke-"));
   try {
+    await verifyStartup(binary, directory);
     const audit = resolve(directory, "audit.jsonl");
     const restricted = ["--tools", "desktop_list_windows", "--audit-log", audit];
     const hello = { oaos: "hello", nonce: "A".repeat(43), blockedApps: [], parentPid: process.pid };
@@ -96,30 +127,53 @@ export async function smokeStandalone(binary, name, tools = desktopTools) {
     assert.equal(entry.mode, "standalone");
     assert.equal(entry.tool, "desktop_list_apps");
     assert.equal(entry.code, "unknown-tool");
+
+    // An audit path can become unwritable after startup. Restoring it cannot
+    // silently resume a session whose audit has failed.
+    await withHelper(binary, [], async ({ send, reply }) => {
+      send(initialize);
+      await reply(1);
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+      assert.deepEqual((await reply(2)).tools.map(tool => tool.name), ["desktop_list_windows"]);
+      await rm(audit);
+      await mkdir(audit);
+      for (const id of [3, 4]) {
+        send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "desktop_find", arguments: {} } });
+        await reply(id, "audit-log-unavailable");
+        if (id === 3) await rm(audit, { recursive: true });
+      }
+    }, {
+      OAOS_MCP_TOOLS: "desktop_list_windows,desktop_find",
+      OAOS_MCP_EXCLUDE_TOOLS: "desktop_find",
+      OAOS_MCP_AUDIT_LOG: audit,
+    });
+
+    for (const expected of [tools, ["desktop_list_windows"]]) {
+      const args = ["--tools", expected.join(","), "--audit-log", audit];
+      await withHelper(binary, args, async ({ send, reply }) => {
+        send(initialize);
+        const result = await reply(1);
+        assert.equal(result.protocolVersion, "2025-06-18");
+        assert.deepEqual(result.serverInfo, { name, version: "0.1.0" });
+        assert.deepEqual(result.capabilities, { tools: {}, logging: {} });
+        assert.equal(result.instructions.includes("desktop_focus"), expected.includes("desktop_focus"));
+        send({ jsonrpc: "2.0", method: "notifications/initialized" });
+        send({ jsonrpc: "2.0", id: 2, method: "ping" });
+        assert.deepEqual(await reply(2), {});
+        send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
+        const { tools } = await reply(3);
+        assert.deepEqual(tools.map(({ name }) => name).sort(), expected);
+        for (const { annotations } of tools) {
+          for (const key of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+            assert.equal(typeof annotations?.[key], "boolean");
+          }
+        }
+      });
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 
-  for (const [args, expected] of [[[], tools], [["--tools", "desktop_list_windows"], ["desktop_list_windows"]]]) {
-    await withHelper(binary, args, async ({ send, reply }) => {
-      send(initialize);
-      const result = await reply(1);
-      assert.equal(result.protocolVersion, "2025-06-18");
-      assert.deepEqual(result.serverInfo, { name, version: "0.1.0" });
-      assert.deepEqual(result.capabilities, { tools: {}, logging: {} });
-      assert.match(result.instructions, /desktop_focus/);
-      send({ jsonrpc: "2.0", method: "notifications/initialized" });
-      send({ jsonrpc: "2.0", id: 2, method: "ping" });
-      assert.deepEqual(await reply(2), {});
-      send({ jsonrpc: "2.0", id: 3, method: "tools/list" });
-      const { tools } = await reply(3);
-      assert.deepEqual(tools.map(({ name }) => name).sort(), expected);
-      for (const { annotations } of tools) {
-        for (const key of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
-          assert.equal(typeof annotations?.[key], "boolean");
-        }
-      }
-    });
-  }
   console.log(`${name} passed strict host and standalone MCP smoke checks.`);
 }

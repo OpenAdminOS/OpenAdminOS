@@ -50,12 +50,12 @@ The script writes `live-check-windows-<timestamp>.json` and a matching Markdown 
 
 ## Standalone MCP mode
 
-Point your client at the local helper binary. Without `--host`, the helper accepts a standard MCP `initialize` request over stdio. A private hello cannot switch modes or change the launch filters and audit settings. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
+Configure the local helper with an explicit tool allowlist and a writable JSONL audit file. Standalone startup refuses missing settings and any list left empty after exclusions. The helper accepts a standard MCP `initialize` request over stdio. A private hello cannot switch modes or change the launch filters and audit settings. The client handles approvals and decides where tool results go. Captures appear as PNG images in clients that support image results.
 
-In Claude Code, run the following command with the actual binary path.
+In Claude Code, run the following command with your binary and audit paths. Use a private local directory for the log.
 
 ```sh
-claude mcp add --transport stdio oaos-desktop -- "C:\Tools\oaos-windows-mcp.exe" --tools desktop_list_windows,desktop_snapshot,desktop_find
+claude mcp add --transport stdio oaos-desktop -- "C:\Tools\oaos-windows-mcp.exe" --tools desktop_list_windows,desktop_snapshot,desktop_find --audit-log "C:\Users\admin\AppData\Local\OpenAdminOS\logs\claude.jsonl"
 ```
 
 For Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.json`. For Cursor, use `.cursor/mcp.json` in your project or `~/.cursor/mcp.json` for all projects. Restart the client after editing its configuration.
@@ -65,7 +65,7 @@ For Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.js
   "mcpServers": {
     "oaos-desktop": {
       "command": "C:\\Tools\\oaos-windows-mcp.exe",
-      "args": ["--tools", "desktop_list_windows,desktop_snapshot,desktop_find"]
+      "args": ["--tools", "desktop_list_windows,desktop_snapshot,desktop_find", "--audit-log", "C:\\Users\\admin\\AppData\\Local\\OpenAdminOS\\logs\\claude.jsonl"]
     }
   }
 }
@@ -74,16 +74,16 @@ For Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.js
 | Argument | Behavior |
 | --- | --- |
 | `serve` | Optional first argument. |
-| `--tools <csv>` | Allow only the listed tools. Falls back to `OAOS_MCP_TOOLS`. |
+| `--tools <csv>` | Required. Allow only the listed tools. Falls back to `OAOS_MCP_TOOLS`. |
 | `--exclude-tools <csv>` | Remove the listed tools after applying the allowlist. Falls back to `OAOS_MCP_EXCLUDE_TOOLS`. |
-| `--audit-log <path>` | Append one JSON line per call, including an outcome and a SHA-256 hash for captures. Falls back to `OAOS_MCP_AUDIT_LOG`. |
+| `--audit-log <path>` | Required. Append one JSON line per call, including an outcome and a SHA-256 hash for captures. Falls back to `OAOS_MCP_AUDIT_LOG`. |
 | `--version` or `-v` | Print the helper version and exit. |
 | `--help` or `-h` | Print usage and exit. |
 | `--host` | Require the OpenAdminOS hello and nonce. Uses host policy and rejects standalone flags. |
 
-Tool filter names are case-insensitive. Command-line values take precedence over their environment defaults. Audit logs omit typed text, window titles, accessibility elements, and image bytes. If the helper cannot write the configured audit log, it reports an error and blocks further tool calls.
+Tool filter names are case-insensitive. Command-line values take precedence over their environment defaults. Audit logs omit typed text, window titles, accessibility elements, and image bytes. If the helper cannot write the configured audit log, it withholds the result and blocks further calls until restart. A tool may already have run. Check the target before retrying.
 
-The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client processes so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. After unlocking if needed, confirm with the user before calling `desktop_focus` to resume. Browser windows are blocked in standalone mode. Open installers and executables manually.
+The native frame and Stop control appear when the helper sends input to a window. Standalone mode also blocks windows belonging to the helper's ancestor MCP client processes so an agent cannot approve its own permission prompts. Physical input, Stop, screen lock, or target closure pauses further input. If `desktop_focus` is enabled, unlock the screen and confirm with the user before using it to resume. Browser windows are blocked in standalone mode. Open installers and executables manually.
 
 ## OpenAdminOS host protocol
 

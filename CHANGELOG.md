@@ -59,7 +59,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
-- Added standalone stdio support to both desktop helpers with tool filters, optional local audit logging and the existing browser blocks.
+- Both standalone desktop helpers now require an explicit tool allowlist and a writable local audit log. Audit failures withhold results and block further calls.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
 
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
