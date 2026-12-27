@@ -599,7 +599,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
         delete exchange.requestId;
       }
       const message = isTimeout
-        ? `Graph request timed out after ${input.timeoutMs}ms: ${input.url}`
+        ? `Graph request timed out after ${input.timeoutMs}ms${response ? " while reading the response" : ""}: ${input.url}`
         : `Graph request failed (${input.url}): ${describe(error)}`;
       // Timeouts and dropped connections are the common failure on a
       // laptop that sleeps, roams between networks, or sits behind a
@@ -628,7 +628,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
             },
           );
         }
-        await sleep(backoffMs(input.retryBackoffMs, attempt));
+        await sleep(backoffMs(input.retryBackoffMs, attempt), input.signal);
         continue;
       }
       if (input.log) {
@@ -730,7 +730,7 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
 
     if (retryable && attempt < input.maxRetries) {
       const retryAfter = parseRetryAfter(response.headers.get("retry-after")) ?? 2;
-      await sleep(retryAfter * 1000);
+      await sleep(retryAfter * 1000, input.signal);
       continue;
     }
 
@@ -948,8 +948,19 @@ function backoffMs(base: number, attempt: number): number {
   return Math.min(base * 8, base * 2 ** (attempt - 1));
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error(GRAPH_REQUEST_CANCELLED));
+  return new Promise((resolvePromise, rejectPromise) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectPromise(new Error(GRAPH_REQUEST_CANCELLED));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolvePromise();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function describe(error: unknown): string {
