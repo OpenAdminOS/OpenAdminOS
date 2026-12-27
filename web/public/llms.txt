@@ -42,6 +42,7 @@ License: MIT
 - How to ask questions about your Intune and Entra tenant in plain language, without writing Graph queries: https://www.openadminos.com/blog/ask-intune-entra-questions-plain-language-without-graph-queries
 - How to give an AI agent read-only access to your tenant and keep write access separate: https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate
 - Does an AI admin app need a client secret or application permissions in your tenant?: https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions
+- How do I make an AI agent show a diff and ask for confirmation before it changes my tenant?: https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant
 
 ## Product facts
 

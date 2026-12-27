@@ -5,9 +5,10 @@ seo_title: "Give an AI agent read-only tenant access"
 slug: "give-ai-agent-read-only-tenant-access-keep-write-separate"
 description: "How OpenAdminOS keeps read and write access to a Microsoft 365 tenant apart: read scopes at connect, write scopes only when a write agent runs, your own roles as the ceiling, and diff confirmation (with a typed phrase for destructive changes)."
 published_at: "2026-12-26"
-updated_at: "2026-12-26"
+updated_at: "2026-12-27"
 primary_keyword: "AI agent read-only access to tenant"
 secondary_keywords:
+  - "revoke AI admin app access Microsoft 365 tenant"
   - "read-only Microsoft Graph permissions AI agent"
   - "separate read and write access Intune"
   - "least privilege AI agent Entra"
@@ -76,6 +77,8 @@ Even with the write scope granted and a role that allows the change, a write age
 - **Risk flags.** A local rule check flags things like Conditional Access and privileged role changes, destructive device actions and deletions. Danger flags require an extra review checkbox before Apply is available. A plan without flags still needs your review.
 - **Per run, per tenant.** Dry runs are available only for write agents started manually, while schedules and Agent Team assignments continue to use their normal run flow. Across tenants, write agents still need per-run plan review and typed confirmation, and there is no confirm-all-tenants shortcut.
 
+For the plan, diff, confirm, execute and record pattern in more detail, see [How to make an AI agent show a diff and ask for confirmation before it changes your tenant](https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant).
+
 ## Tenant Chat is read-only on its own
 
 If you only want to ask questions, you do not need a write agent at all. Tenant Chat never performs Graph writes and never triggers connector delivery. A question that implies a change is answered as a question about current state. See [How to ask questions about your Intune and Entra tenant in plain language](https://www.openadminos.com/blog/ask-intune-entra-questions-plain-language-without-graph-queries) for how it works and how to read its **What ran** trace.
@@ -105,6 +108,45 @@ When a write agent asks for a scope:
 - Read what it asks for on the run review and on Microsoft's consent screen. Ask whether the scope matches the change.
 - Sign in as an account that has the role the change needs, and no broader one.
 - At the confirmation, read the diff and the risk flags. Type the phrase yourself. Do not approve a plan you cannot fully stand behind.
+
+## How to revoke an AI admin app's access to your Microsoft 365 tenant
+
+Remove its consent in the Microsoft Entra admin center. Disconnecting the tenant inside OpenAdminOS is not enough on its own: it deletes the organization's local data and tokens from the device, but it changes nothing in the tenant. The enterprise application (and your own app registration, if you created one) and the admin consent stay, and tokens that were already issued stay valid until they expire. Resetting or uninstalling the desktop app does not remove tenant consent either. This section follows the OpenAdminOS authentication documentation and the Microsoft Learn pages listed below, all read on 2026-12-27.
+
+### Step 1: disconnect in the app
+
+Disconnecting an organization stops everything still working for it, removes its account and tokens from the local cache and deletes its local data. Multi-tenant chats and jobs that include the organization are deleted whole, including results for the other organizations in them. Local configuration audit entries are kept. This ends the app's use of the tenant on that device. It does not remove the consent in your tenant, so continue with step 2.
+
+### Step 2: remove the consent in the Entra admin center
+
+Which enterprise application you open depends on how the tenant was connected.
+
+- **Published OpenAdminOS app:** open the Entra admin center, go to **Enterprise apps**, select OpenAdminOS, and delete it or remove its permissions under **Permissions**. The enterprise application is shared by every OpenAdminOS user in the tenant, so doing this signs out every admin who uses it, not only you.
+- **Your own app registration:** go to **Enterprise apps**, select your registration by its name or application (client) ID, and remove the granted permissions or delete it. Delete the registration itself under **App registrations** if nothing else uses it.
+
+Microsoft describes the two actions in its own documentation:
+
+- To revoke permissions, Microsoft says to browse to **Entra ID** > **Enterprise apps** > **All applications**, select the application, select **Permissions**, and open the **Admin consent** tab. Choose the permission, select the **...** control for it, and select **Revoke permission**. Microsoft states that you can revoke permissions granted by admins for your entire organization. The roles it lists for this are Cloud Application Administrator and Application Administrator.
+- To delete the application, Microsoft says to browse to **Entra ID** > **Enterprise apps | All applications**, select the application, open **Properties** under **Manage**, select **Delete**, and then select **Yes** to confirm. Microsoft lists Cloud Application Administrator, Application Administrator, or Owner of the service principal as the roles for deleting an enterprise application. A deleted enterprise application stays in a suspended state in the recycle bin for 30 days, during which it can be restored, and is then hard deleted automatically.
+- Before deleting, Microsoft suggests considering deactivation: "Deactivation prevents token issuance and user sign-in while preserving the application configuration", which it describes as suited to investigation, security incidents or temporary suspension.
+
+Two limits from Microsoft's page matter here. Revoking a granted permission "doesn't stop users from re-consenting to the application's requested permissions", so if you want to block consent altogether, review how users consent to applications in your tenant. And the portal cannot revoke permissions on the **User consent** tab; Microsoft points to Microsoft Graph or PowerShell for those. OpenAdminOS needs tenant-wide admin consent for its service scopes, which is the kind of grant the **Admin consent** tab covers; if any individual user-consented scopes appear on the **User consent** tab, revoke them with Microsoft Graph or PowerShell, or delete the enterprise application. Portal labels change, so if your portal looks different, follow Microsoft's current page.
+
+### Step 3: revoke user sessions
+
+In the Entra admin center, browse to **Entra ID** > **Users** > **All users**, select the user, and on the user **Overview** page select **Revoke sessions**. This invalidates the user's refresh tokens so the app cannot silently obtain new tokens. Keep token lifetimes in mind: Microsoft documents that Entra access tokens last 1 hour by default before authorization policies are reevaluated (Continuous Access Evaluation can invalidate access tokens sooner where supported), and notes that revoking sessions can take a few minutes to take effect.
+
+### Step 4: check
+
+If you removed permissions rather than deleting the application, open its **Permissions** page again and confirm that none remain. In both cases, check the Entra sign-in logs, filtered by the application name (`OpenAdminOS` for the published app, or your own registration's name), for new sign-ins.
+
+Microsoft Learn pages read on 2026-12-27:
+
+- `https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions`
+- `https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/delete-application-portal`
+- `https://learn.microsoft.com/en-us/entra/identity/users/users-revoke-access`
+
+For the security-review view of the same topic, including the checklist, see [Does an AI admin app need a client secret or application permissions in your tenant?](https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions).
 
 ## Limits to be honest about
 
@@ -140,6 +182,10 @@ No. There is no trust-this-agent bypass and no skip toggle. Every write run paus
 ### Does disconnecting a tenant remove the app's access?
 
 Not in the tenant. Disconnecting deletes the organization's local data and tokens, but the app registration and admin consent stay in the tenant. To remove access, revoke the permissions or delete the enterprise application in the Entra admin center, and revoke the user's sessions to end tokens already issued.
+
+### How do I revoke an AI admin app's access to my Microsoft 365 tenant?
+
+Disconnect the tenant in OpenAdminOS to delete its local data and tokens, then remove the consent in the Microsoft Entra admin center: **Entra ID** > **Enterprise apps** > **All applications**, select the app, and revoke its permissions or delete it. Microsoft lists Cloud Application Administrator and Application Administrator as the roles for revoking permissions (and adds Owner of the service principal for deleting the enterprise app). Then select **Revoke sessions** on the user's **Overview** page to invalidate refresh tokens; Entra access tokens last 1 hour by default unless Continuous Access Evaluation ends them sooner. Revoking does not stop users from consenting again unless you also control how consent works in your tenant.
 
 ### Is read-only access safe to give a hosted model?
 
