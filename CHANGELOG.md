@@ -59,7 +59,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
-- Added standalone stdio support to both desktop helpers with tool filters, optional local audit logging and the existing browser blocks.
+- Both standalone desktop helpers now require an explicit tool allowlist and a writable local audit log. Audit failures withhold results and block further calls.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
 - Check the standalone helper version, platform tool catalog and Windows executable architecture before packaging dry-run artifacts.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
