@@ -6,8 +6,7 @@ import { copyTextToClipboard } from "../../shared/clipboard";
 import {
   AVAILABLE_SERVICES,
   BASELINE_SCOPES,
-  OPENADMINOS_APP_CLIENT_ID,
-  adminConsentUrl,
+  activeOrganizationOf,
   availableScopeSet,
   formatServiceList,
   partLabel,
@@ -23,6 +22,8 @@ import {
 import { actionLabel, actionNote, optionsFromProviders, preselect, type ChoiceOption } from "../../setup/model-choice";
 import { ModelChoiceList } from "../ModelChoiceList";
 import { useSetupFlow } from "../../setup/SetupFlowContext";
+import { useResumeFirstRun } from "../../setup/FirstRunScan";
+import { adminApprovalMessage } from "../../setup/admin-approval";
 import { useAppState } from "../../state";
 import { McpServerDialog } from "../marketplace/McpServerDialog";
 import { ServiceAccessDialog } from "../ServiceAccess";
@@ -30,6 +31,48 @@ import { ListingMark, ServiceMark } from "../ServiceMark";
 import { Button } from "../Button";
 import { useToast } from "../Toast";
 import { IconCheck, IconShield } from "../icons";
+
+export function FirstRunChatActions() {
+  const navigate = useNavigate();
+  const { state, saveFirstRunCheckpoint } = useAppState();
+  const resume = useResumeFirstRun();
+  const checkpoint = state.firstRunCheckpoint;
+  const canResume = checkpoint && (!("organizationId" in checkpoint) ||
+    checkpoint.organizationId === activeOrganizationOf(state)?.id);
+  const [dismissing, setDismissing] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function dismiss() {
+    setDismissing(true);
+    setError(false);
+    try {
+      await saveFirstRunCheckpoint(null);
+    } catch {
+      setError(true);
+    } finally {
+      setDismissing(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 space-y-3">
+      <div className="flex items-center justify-between gap-2 border-y border-[var(--color-border-soft)] py-2">
+        <h2 className="text-sm font-medium">Agents</h2>
+        <Button size="sm" variant="ghost" onClick={() => navigate("/marketplace?kind=agents")}>Browse agents</Button>
+      </div>
+      {canResume && resume ? (
+        <section aria-label="Resume first run" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[var(--color-surface)] p-3 ring-1 ring-inset ring-[var(--color-border-soft)]">
+          <p className="text-sm text-[var(--color-text-soft)]">Continue from the step you saved.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={dismissing} onClick={() => resume(checkpoint)}>Resume first run</Button>
+            <Button size="sm" variant="ghost" disabled={dismissing} onClick={() => void dismiss()}>Dismiss</Button>
+          </div>
+          {error ? <p role="status" className="w-full text-sm text-[var(--color-danger)]">The checkpoint could not be dismissed. Try again.</p> : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * The only setup Chat cannot work without, shown in place of the empty Chat
@@ -40,14 +83,17 @@ export function ModelChoice({
   providers,
   activeProviderId,
   onSelectProvider,
+  onChoiceDone,
 }: {
   providers: readonly ProviderSummary[];
   activeProviderId: ProviderId;
   onSelectProvider: (id: ProviderId) => Promise<void>;
+  /** A Retry, Scan again or primary action finished for this provider: the choice may close, so Chat takes over focus. */
+  onChoiceDone?: (id: ProviderId) => void;
 }) {
   const navigate = useNavigate();
-  const { refresh } = useAppState();
-  const options = optionsFromProviders(providers);
+  const { refresh, state } = useAppState();
+  const options = optionsFromProviders(providers, state.activeModelByProviderId);
   const [selected, setSelected] = useState<ProviderId | null>(null);
   const [working, setWorking] = useState<ProviderId | null>(null);
   const [retrying, setRetrying] = useState<ProviderId | null>(null);
@@ -74,7 +120,7 @@ export function ModelChoice({
     }
     const option = options.find((entry) => entry.providerId === done.providerId);
     if (!option) {
-      // The check completed without a row to offer (signed out, not installed): say so, and keep focus in the choice.
+      // The check completed without a row to offer: say so, and keep focus in the choice.
       setAnnouncement(MODEL_CHOICE_COPY.checkedAgainNotOffered(done.name));
       heading.current?.focus();
       return;
@@ -114,6 +160,7 @@ export function ModelChoice({
     try {
       const checked = await checkAgain(option.providerId);
       retried.current = { providerId: option.providerId, name: option.name, failed: !checked };
+      if (checked) onChoiceDone?.(option.providerId);
     } finally {
       setRetrying(null);
     }
@@ -129,7 +176,7 @@ export function ModelChoice({
       // LM Studio runs without a loaded model: check the providers again once one is loaded.
       setWorking(option.providerId);
       try {
-        await checkAgain(option.providerId);
+        if (await checkAgain(option.providerId)) onChoiceDone?.(option.providerId);
       } finally {
         setWorking(null);
       }
@@ -146,6 +193,7 @@ export function ModelChoice({
         }
       }
       await onSelectProvider(option.providerId);
+      onChoiceDone?.(option.providerId);
     } catch (caught) {
       setErrors((all) => ({ ...all, [option.providerId]: caught instanceof Error ? caught.message : String(caught) }));
     } finally {
@@ -226,7 +274,7 @@ export function NoTenantChatHome({
   const navigate = useNavigate();
   const [dismissed, setDismissed] = useState(readReferencesDismissed);
   const [installing, setInstalling] = useState<string | null>(null);
-  const servers = state.mcpServers ?? [];
+  const servers = (state.mcpServers ?? []).filter((server) => server.kind !== "local");
   const suggestions = servers.filter((server) => !server.installed);
   // The list hides after the admin adds one reference or dismisses it.
   const showReferences = !dismissed && suggestions.length > 0 && !servers.some((server) => server.installed);
@@ -347,26 +395,6 @@ export function notConnectedResolved(notConnected: IntuneChatNotConnected, activ
   if (notConnected.tenantId && notConnected.tenantId !== activeTenant.id) return false;
   const available = availableScopeSet(activeTenant);
   return notConnected.partIds.every((id) => servicePartById(id)?.scopes.every((scope) => available.has(scope.name)) ?? true);
-}
-
-/** The message and admin consent link an admin who cannot consent sends to one who can. */
-export function adminApprovalMessage(notConnected: IntuneChatNotConnected, tenant: TenantRecord | undefined): string {
-  const parts = notConnected.partIds.flatMap((id) => {
-    const part = servicePartById(id);
-    return part ? [part] : [];
-  });
-  const scopes = [...new Set(parts.flatMap((part) => part.scopes.map((scope) => scope.name)))];
-  const signIn = notConnected.reason === "no-tenant" ? [...BASELINE_SCOPES] : [];
-  const services = formatServiceList(servicesOfParts(notConnected.partIds).map((service) => service.title)) || "Microsoft 365";
-  return NOT_CONNECTED_COPY.adminMessage({
-    services,
-    permissions: [...scopes, ...signIn].join(", ") || BASELINE_SCOPES.join(", "),
-    link: adminConsentUrl({
-      clientId: tenant?.appRegistration?.clientId ?? OPENADMINOS_APP_CLIENT_ID,
-      partIds: notConnected.partIds,
-      ...(tenant && notConnected.reason !== "no-tenant" ? { tenant: tenant.id } : {}),
-    }),
-  });
 }
 
 /**

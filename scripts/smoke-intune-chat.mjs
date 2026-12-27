@@ -33,11 +33,8 @@ try {
   pipeProcess(renderer, "renderer");
   await waitForSmokeServer(renderer, rendererUrl, 20_000);
 
-  providerIsolation = await isolateSmokeProviders(rendererUrl);
+  providerIsolation = await isolateSmokeProviders({ origins: [rendererUrl] });
   const electronArgs = ["apps/desktop"];
-  // Linux CI containers cannot install Electron's helper as root-owned setuid.
-  // This flag is confined to the synthetic smoke process, never the packaged app.
-  if (process.platform === "linux") electronArgs.push("--no-sandbox");
   electron = spawn(electronBinary, electronArgs, {
     cwd: root,
     env: {

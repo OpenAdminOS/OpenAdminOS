@@ -1,3 +1,4 @@
+import { agentSettingError } from "@openadminos/agent-sdk";
 import {
   createContext,
   useCallback,
@@ -6,9 +7,11 @@ import {
   useMemo,
   useState,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 
 import {
+  activeOrganizationOf,
   type ConnectTenantOptions,
   deriveTrustState,
   providerCatalog,
@@ -20,12 +23,13 @@ import {
   type AgentUpdateReview,
   type AgentDiscordDelivery,
   type AgentOutlookDelivery,
-  type AgentSchedule,
+  type AgentScheduleInput,
   type AgentSignalDelivery,
   type AgentSlackDelivery,
   type AgentTeamsDelivery,
   type AgentWhatsAppWebDelivery,
   type AppState,
+  type FirstRunCheckpoint,
   type OpenAdminOSApi,
   type ProviderId,
   type RegistryAgentSummary,
@@ -36,6 +40,8 @@ import {
   type TenantRecord,
 } from "../shared/openAdminOS";
 
+type TenantConnected = (tenant: TenantRecord, organizationId: string | null) => void;
+
 interface AppStateContextValue {
   state: AppState;
   registryAgents: RegistryAgentSummary[];
@@ -44,6 +50,7 @@ interface AppStateContextValue {
   /** Reads app state again. With `rethrow`, a failed read also rejects, so the caller can show it where it was asked for. */
   refresh: (options?: { rethrow?: boolean }) => Promise<void>;
   refreshRegistry: () => Promise<void>;
+  saveFirstRunCheckpoint: (checkpoint: FirstRunCheckpoint | null) => Promise<void>;
   setRegistrySource: (
     url: string,
     options?: { confirmExternalSource?: boolean },
@@ -59,13 +66,13 @@ interface AppStateContextValue {
   dismissProviderAutoSelectNotice: () => Promise<void>;
   dismissManagedPolicyNotice: () => Promise<void>;
   setActiveModel: (providerId: ProviderId, model: string | null) => Promise<void>;
+  setAutomaticNetworkRequestsEnabled: (enabled: boolean) => Promise<void>;
   setRegistryInstallCountsEnabled: (enabled: boolean) => Promise<void>;
-  setUsageTelemetryEnabled: (enabled: boolean) => Promise<void>;
   startRun: (agentSlug: string, options?: StartRunOptions) => Promise<RunRecord>;
   confirmRun: (runId: string, phrase: string) => Promise<RunRecord>;
   rejectRun: (runId: string) => Promise<RunRecord>;
   cancelRun: (runId: string) => Promise<RunRecord>;
-  connectTenant: (options?: ConnectTenantOptions) => Promise<TenantRecord | undefined>;
+  connectTenant: (options?: ConnectTenantOptions, onConnected?: TenantConnected) => Promise<TenantRecord | undefined>;
   /** Resolves with the new state, so callers can show a tenant probe warning. */
   addTenantAccess: (tenantId: string, partIds: string[]) => Promise<AppState>;
   /** Resolves with the new state, so callers can show a tenant probe warning. */
@@ -78,7 +85,7 @@ interface AppStateContextValue {
   getRequestedScopes: () => Promise<RequestedScope[]>;
   setActiveTenant: (id: string) => Promise<void>;
   /** Make an organization active, or choose "No organization" with null. */
-  setActiveOrganization: (id: string | null) => Promise<void>;
+  setActiveOrganization: (id: string | null, onActivated?: (id: string | null) => void) => Promise<void>;
   renameOrganization: (id: string, name: string) => Promise<void>;
   assignAgentSchedule: (slug: string, organizationId: string) => Promise<void>;
   dismissOrganizationMigrationNotice: () => Promise<void>;
@@ -96,7 +103,7 @@ interface AppStateContextValue {
   ) => Promise<void>;
   updateAgentSchedule: (
     slug: string,
-    schedule: AgentSchedule | null,
+    schedule: AgentScheduleInput | null,
   ) => Promise<void>;
   updateAgentTeamsDelivery: (
     slug: string,
@@ -165,6 +172,7 @@ function createFallbackState(activeProviderId: ProviderId): AppState {
     lastRegistryRefresh: null,
     registryRefreshError: null,
     registrySource: "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents",
+    automaticNetworkRequestsEnabled: true,
     registryInstallCountsEnabled: true,
   };
 }
@@ -176,12 +184,27 @@ function getOpenAdminOSApi(): OpenAdminOSApi | undefined {
 const AppStateContext = createContext<AppStateContextValue | undefined>(undefined);
 
 export function AppStateProvider({ children }: AppStateProviderProps) {
-  const [state, setState] = useState<AppState>(() =>
+  const [state, setStateSnapshot] = useState<AppState>(() =>
     createFallbackState(fallbackActiveProviderId),
   );
+  const setState = useCallback((next: SetStateAction<AppState>) => {
+    setStateSnapshot(current => {
+      const updated = typeof next === "function" ? next(current) : next;
+      // Mutation replies can omit the main process shortcut status.
+      if (updated.novaRegisteredShortcut === undefined && current.novaRegisteredShortcut !== undefined)
+        return { ...updated, novaRegisteredShortcut: current.novaRegisteredShortcut };
+      return updated;
+    });
+  }, []);
   const [registryAgents, setRegistryAgents] = useState<RegistryAgentSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+
+  const saveFirstRunCheckpoint = useCallback(async (checkpoint: FirstRunCheckpoint | null) => {
+    const api = getOpenAdminOSApi();
+    if (!api?.saveFirstRunCheckpoint) throw new Error("The first run checkpoint could not be saved. Reopen OpenAdminOS and try again.");
+    setState(await api.saveFirstRunCheckpoint(checkpoint));
+  }, [setState]);
 
   const refreshRegistry = useCallback(async () => {
     const api = getOpenAdminOSApi();
@@ -432,6 +455,14 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     }
   }, []);
 
+  const setAutomaticNetworkRequestsEnabled = useCallback(async (enabled: boolean) => {
+    const api = getOpenAdminOSApi();
+    if (!api) throw new Error("Automatic network settings are unavailable in this build.");
+    const nextState = await api.setAutomaticNetworkRequestsEnabled(enabled);
+    setState(nextState);
+    setRegistryAgents(nextState.registryAgents);
+  }, []);
+
   const setRegistryInstallCountsEnabled = useCallback(async (enabled: boolean) => {
     const api = getOpenAdminOSApi();
     if (!api) {
@@ -445,28 +476,6 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     setError(null);
     try {
       const nextState = await api.setRegistryInstallCountsEnabled(enabled);
-      setState(nextState);
-      setRegistryAgents(nextState.registryAgents);
-    } catch (caughtError) {
-      const settingsError = toError(caughtError);
-      setError(settingsError);
-      throw settingsError;
-    }
-  }, []);
-
-  const setUsageTelemetryEnabled = useCallback(async (enabled: boolean) => {
-    const api = getOpenAdminOSApi();
-    if (!api?.setUsageTelemetryEnabled) {
-      const fallbackError = new Error(
-        "Usage telemetry settings are unavailable in this build.",
-      );
-      setError(fallbackError);
-      throw fallbackError;
-    }
-
-    setError(null);
-    try {
-      const nextState = await api.setUsageTelemetryEnabled(enabled);
       setState(nextState);
       setRegistryAgents(nextState.registryAgents);
     } catch (caughtError) {
@@ -535,7 +544,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     return api.getRequestedScopes();
   }, []);
 
-  const connectTenant = useCallback(async (options?: ConnectTenantOptions) => {
+  const connectTenant = useCallback(async (options?: ConnectTenantOptions, onConnected?: TenantConnected) => {
     const api = getOpenAdminOSApi();
     if (!api) {
       const fallbackError = new Error(
@@ -547,10 +556,11 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     setError(null);
     try {
       const nextState = await api.connectTenant(options);
+      const tenant = nextState.tenants.find((entry) => entry.id === nextState.activeTenantId);
+      if (tenant && onConnected) onConnected(tenant, activeOrganizationOf(nextState)?.id ?? null);
       setState(nextState);
       setRegistryAgents(nextState.registryAgents);
-      const id = nextState.activeTenantId;
-      return id ? nextState.tenants.find((tenant) => tenant.id === id) : undefined;
+      return tenant;
     } catch (caughtError) {
       const tenantError = toError(caughtError);
       setError(tenantError);
@@ -644,12 +654,13 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
     }
   }, []);
 
-  const setActiveOrganization = useCallback(async (id: string | null) => {
+  const setActiveOrganization = useCallback(async (id: string | null, onActivated?: (id: string | null) => void) => {
     const api = getOpenAdminOSApi();
     if (!api) return;
     setError(null);
     try {
       const nextState = await api.setActiveOrganization(id);
+      onActivated?.(activeOrganizationOf(nextState)?.id ?? null);
       setState(nextState);
       setRegistryAgents(nextState.registryAgents);
     } catch (caughtError) {
@@ -750,16 +761,14 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
         setState(nextState);
         setRegistryAgents(nextState.registryAgents);
       } catch (caughtError) {
-        const settingsError = toError(caughtError);
-        setError(settingsError);
-        throw settingsError;
+        throw new Error(agentSettingError(caughtError).message);
       }
     },
     [],
   );
 
   const updateAgentSchedule = useCallback(
-    async (slug: string, schedule: AgentSchedule | null) => {
+    async (slug: string, schedule: AgentScheduleInput | null) => {
       const api = getOpenAdminOSApi();
       if (!api) {
         const fallbackError = new Error(
@@ -1210,6 +1219,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       error,
       refresh,
       refreshRegistry,
+      saveFirstRunCheckpoint,
       setRegistrySource,
       installAgent,
       uninstallAgent,
@@ -1219,8 +1229,8 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       setActiveProvider,
       dismissProviderAutoSelectNotice,
       dismissManagedPolicyNotice,
+      setAutomaticNetworkRequestsEnabled,
       setRegistryInstallCountsEnabled,
-      setUsageTelemetryEnabled,
       startRun,
       confirmRun,
       rejectRun,
@@ -1278,6 +1288,7 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       loading,
       refresh,
       refreshRegistry,
+      saveFirstRunCheckpoint,
       registryAgents,
       rejectRun,
       preflightAgentDraft,
@@ -1287,8 +1298,8 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       setActiveProvider,
       dismissProviderAutoSelectNotice,
       dismissManagedPolicyNotice,
+      setAutomaticNetworkRequestsEnabled,
       setRegistryInstallCountsEnabled,
-      setUsageTelemetryEnabled,
       setRegistrySource,
       setActiveTenant,
       setActiveOrganization,

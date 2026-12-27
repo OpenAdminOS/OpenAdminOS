@@ -18,7 +18,7 @@ function runFixture(scenario, origin, proxyEnv = {}) {
   delete env.NODE_TEST_CONTEXT;
   const imports = scenario === "proxy" ? ["--import", proxyPreload] : [];
   return new Promise((resolve) => {
-    execFile(process.execPath, [...imports, "--import", preload, "--test", fixture], {
+    execFile(process.execPath, [...imports, "--import", preload, "--test", "--test-reporter=tap", fixture], {
       env,
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
   });
@@ -36,6 +36,7 @@ it("blocks unregistered loopback requests through fetch, node:http and node:http
   try {
     for (const [scenario, diagnostic] of [
       ["fetch", /Blocked fetch outside test HTTP servers/],
+      ["no-dispatch", /Unexpected dispatch during Fetch validation/],
       ["http", /Blocked node:http\.request outside test HTTP servers/],
       ["https", /Blocked node:https\.get outside test HTTP servers/],
       ["alias", /Blocked node:http\.request outside test HTTP servers: http:\/\/localhost\.localdomain/],
@@ -147,17 +148,62 @@ it("accepts a file URL for a registered fork entry", async () => {
   assert.match(stdout, /^# pass 1$/m);
 });
 
+it("reports a caught smoke violation even when the Office model fixture is reachable", async (t) => {
+  let requests = 0;
+  const foreign = createServer((_request, response) => {
+    requests++;
+    response.end("foreign");
+  });
+  await new Promise((resolve) => foreign.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => foreign.close(resolve)));
+  const isolation = await isolateSmokeProviders({ ollamaModel: "fixture-model" });
+  const env = { ...isolation.env, OPENADMINOS_OFFICE_SMOKE: "1", OPENADMINOS_SCREENSHOT_CAPTURE: "1" };
+  // Simulate Electron's process.type before requiring its main-process preload.
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS;
+  const smoke = `
+    process.type = "browser";
+    require(${JSON.stringify(fileURLToPath(new URL("./smoke-provider-preload.cjs", import.meta.url)))});
+    (async () => {
+      const tags = await fetch(process.env.OPENAGENTS_OLLAMA_URL + "/api/tags");
+      console.log((await tags.json()).models[0].name);
+      try { await fetch("http://127.0.0.1:${foreign.address().port}/outside"); }
+      catch { console.log("caught"); }
+    })();
+  `;
+  try {
+    const result = await new Promise((resolve) => {
+      execFile(process.execPath, ["-e", smoke], { env }, (error, stdout, stderr) =>
+        resolve({ code: error?.code, stdout, stderr }));
+    });
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stdout, /fixture-model\s+caught/);
+    assert.equal(requests, 0);
+  } finally {
+    await assert.rejects(isolation.close(), /Electron smoke provider guard violations:.*Blocked fetch.*\/outside/s);
+  }
+});
+
+it("requires both files in a Node --import launch to belong to registered fixtures", async () => {
+  const { code, stdout, stderr } = await runFixture("node-import", "");
+  assert.equal(code, 1, stdout + stderr);
+  assert.match(stdout, /failureType: 'hookFailed'/);
+  assert.match(stdout, /Blocked spawnSync outside provider fixtures/);
+});
+
 it("rejects transport overrides for an approved origin without connecting to another listener", async () => {
   let connections = 0;
   const listener = createServer((_request, response) => response.end("unexpected request"));
   listener.on("connection", () => { connections += 1; });
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   try {
-    const { code, stdout, stderr } = await runFixture("route-overrides", `http://127.0.0.1:${listener.address().port}`);
-    assert.equal(code, 1, stdout + stderr);
-    assert.match(stdout, /failureType: 'hookFailed'/);
-    for (const key of ["agent", "lookup", "createConnection", "socketPath", "socket", "_defaultAgent", "dispatcher"]) {
-      assert.ok(stdout.includes(`outside test HTTP servers: ${key} override`), stdout);
+    for (const scenario of ["route-overrides", "direct-overrides"]) {
+      const { code, stdout, stderr } = await runFixture(scenario, `http://127.0.0.1:${listener.address().port}`);
+      assert.equal(code, 1, stdout + stderr);
+      assert.match(stdout, /failureType: 'hookFailed'/);
+      for (const key of ["agent", "lookup", "createConnection", "socketPath", "socket", "_defaultAgent", "dispatcher"]) {
+        assert.ok(stdout.includes(`outside test HTTP servers: ${key} override`), stdout);
+      }
     }
     assert.equal(connections, 0);
   } finally {
@@ -306,6 +352,8 @@ it("probes the renderer directly, never through a proxy the runner inherited", a
 it("drops inherited smoke and capture launch flags from the Electron environment", async () => {
   const inherited = ["OPENADMINOS_SCREENSHOT_CAPTURE", "OPENADMINOS_OFFICE_SMOKE", "OPENADMINOS_FIRST_RUN_CAPTURE",
     "OPENADMINOS_INTUNE_CHAT_SMOKE", "OPENADMINOS_SUPPORT_BUNDLE_EXPORT_PATH",
+    "OPENADMINOS_REDACTION_CAPTURE", "OPENADMINOS_MODEL_FIT_CAPTURE", "OPENADMINOS_DEVICE_CONTROL_CAPTURE",
+    "OPENADMINOS_HARDENER_UNDO_BEFORE", "OPENADMINOS_MACHINES_CAPTURE", "OPENADMINOS_RBAC_CAPTURE",
     "OPENADMINOS_CLAUDE_CODE_BINARY", "OPENADMINOS_CODEX_BINARY", "OPENADMINOS_COPILOT_BINARY",
     "OPENADMINOS_GEMINI_BINARY", "OPENADMINOS_APPLE_FOUNDATION_HELPER"];
   const saved = Object.fromEntries(inherited.map((name) => [name, process.env[name]]));

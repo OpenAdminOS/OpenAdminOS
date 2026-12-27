@@ -14,7 +14,6 @@
 import { execFileSync } from "node:child_process";
 import { tsImport } from "tsx/esm/api";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -28,7 +27,7 @@ import { fileURLToPath } from "node:url";
 
 import { load as parseYaml } from "js-yaml";
 
-import { buildDocsSite, parseSummary } from "./docs-site-routes.mjs";
+import { buildDocsSite, parseSummary, stripHtmlComments } from "./docs-site-routes.mjs";
 
 const { DEFAULT_WRITE_MAX_ACTIONS } = await tsImport("../packages/agent-sdk/src/write-limits.ts", import.meta.url);
 const {
@@ -163,6 +162,7 @@ function collectManifestDetails(manifest) {
         method: settings.method ?? "GET",
         path: settings.path ?? "",
         scopes: skillScopes,
+        optionalScopes: Array.isArray(settings.optionalScopes) ? settings.optionalScopes : [],
       });
     }
 
@@ -247,8 +247,12 @@ function agentPage(agent) {
   } else {
     lines.push("| Step | Graph call | Scopes |", "| --- | --- | --- |");
     for (const call of details.graphCalls) {
+      const scopes = [
+        ...call.scopes.map(scope => `\`${mdEscape(scope)}\``),
+        ...call.optionalScopes.map(scope => `\`${mdEscape(scope)}\` (optional)`),
+      ];
       lines.push(
-        `| ${mdEscape(call.label ?? call.id)} | \`${mdEscape(call.method)} ${mdEscape(call.path)}\` | ${call.scopes.map((scope) => `\`${mdEscape(scope)}\``).join("<br>")} |`,
+        `| ${mdEscape(call.label ?? call.id)} | \`${mdEscape(call.method)} ${mdEscape(call.path)}\` | ${scopes.join("<br>")} |`,
       );
     }
     lines.push("");
@@ -641,6 +645,7 @@ function summaryPage(agents) {
 
 - [Overview](README.md)
 - [Installation](getting-started/installation.md)
+- [Uninstall and reset](getting-started/uninstall-and-reset.md)
 - [First run](getting-started/first-run.md)
 - [Connect a tenant](getting-started/connect-tenant.md)
 - [Organizations and Connections](getting-started/organizations.md)
@@ -654,6 +659,7 @@ function summaryPage(agents) {
 - [Entra](generated/services/entra.md)
 - [Defender](generated/services/defender.md)
 - [Splashtop](services/splashtop.md)
+- [Sophos Central (Preview)](services/sophos-central.md)
 - [Planned services](services/planned.md)
 - [Permissions by service](generated/reference/permissions-by-service.md)
 - [Roles](guides/roles.md)
@@ -671,6 +677,7 @@ function summaryPage(agents) {
 ## Trust model
 
 - [Local-first guarantee](trust/local-first.md)
+- [Network calls](trust/network-calls.md)
 - [Authentication and permissions](trust/authentication.md)
 - [Hosted providers](trust/hosted-providers.md)
 - [Write confirmation](trust/write-confirmation.md)
@@ -724,7 +731,7 @@ function writeWebDocsMirror() {
     }
     const to = join(webDocsRoot, page.source);
     ensureDir(dirname(to));
-    copyFileSync(from, to);
+    writeFileSync(to, stripHtmlComments(readFileSync(from, "utf8")));
   }
 
   const manifest = {

@@ -3,7 +3,13 @@ import type { ManagedPolicyStatus, ProviderId } from "@openadminos/agent-sdk";
 import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { registerProviderFixtureDirectory } from "../../../tests/provider-test-guard.mjs";
+import { registerProviderFixtureDirectory, stubLoopbackConnectionRefused } from "../../../tests/provider-test-guard.mjs";
+
+/** Model-fit and confirmation checks can re-read the local server even with a stubbed provider list. */
+export function stubStoppedOllama(): void {
+  stubLoopbackConnectionRefused();
+  process.env.OPENAGENTS_OLLAMA_URL = "http://127.0.0.1:9";
+}
 
 export async function fakeCli(directory: string, name: string, body: string): Promise<string> {
   const binary = join(directory, name);

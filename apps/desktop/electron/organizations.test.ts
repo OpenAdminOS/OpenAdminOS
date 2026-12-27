@@ -133,14 +133,13 @@ async function makeStore(state: Record<string, unknown>) {
   const filePath = join(dir, "state.json");
   const raw = `${JSON.stringify(state, null, 2)}\n`;
   await writeFile(filePath, raw, "utf8");
-  const store = createTestAppStateStore({ filePath, tokenStore, statsApiUrl: "", userDataPath: dir, providerListFactory: () => [] });
+  const store = createTestAppStateStore({ filePath, tokenStore, statsApiUrl: "", userDataPath: dir });
   const internal = store as unknown as {
     read(): Promise<Record<string, unknown> & { organizations: OrganizationRecord[]; installedAgents: AgentSummary[] }>;
   };
   return {
     store,
     filePath,
-    raw,
     read: () => internal.read(),
     file: async () => JSON.parse(await readFile(filePath, "utf8")) as Record<string, unknown> & {
       organizations?: OrganizationRecord[];
@@ -187,8 +186,11 @@ describe("organization migration", () => {
       assert.deepEqual(state.tenants.map((tenant) => tenant.id), [woodgrove.id, fabrikam.id]);
       assert.equal(state.tenants[1]?.appRegistration?.label, "Fabrikam OpenAdminOS");
       assert.equal(state.savedAppRegistrations?.length, 1);
-      // Reading does not touch the file.
-      assert.equal(await readFile(fixture.filePath, "utf8"), fixture.raw);
+      // The first-load model destination migration also persists the organization move.
+      const written = await fixture.file();
+      assert.deepEqual(written.organizations, state.organizations);
+      assert.equal(scheduleOf(written.installedAgents, "find-inactive-devices")?.modelDestination?.providerId, "ollama");
+      assert.equal(scheduleOf(written.installedAgents, "compliance-overview")?.enabled, false);
     } finally {
       await fixture.close();
     }
@@ -1009,7 +1011,7 @@ describe("connector tests from No organization (Muse round 4)", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-no-org-connector-"));
     const statePath = join(dir, "state.json");
     await writeFile(statePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [] }));
-    const store = createTestAppStateStore({ filePath: statePath, tokenStore, userDataPath: dir, statsApiUrl: "", providerListFactory: () => [] });
+    const store = createTestAppStateStore({ filePath: statePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
     try {
       await assert.rejects(store.testConnector("teams"), (error: Error) => {
         assert.equal(error.message, NO_MICROSOFT_365_ORGANIZATION("testing this connector"));

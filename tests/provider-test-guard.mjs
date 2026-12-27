@@ -11,7 +11,7 @@ import { isIP, Server } from "node:net";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath, urlToHttpOptions } from "node:url";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 
 const overrides = [
@@ -32,9 +32,11 @@ const proxyOverrides = [...proxyKeys, ...proxyKeys.map((key) => key.toLowerCase(
 const directories = new Set();
 const fixtureSpawnObservers = new Map();
 const servers = new Map();
+const directServers = new WeakSet();
+const nativeFetch = globalThis.fetch;
 const refusedOrigins = new Set();
 const liveMcpOrigins = new Set();
-const smokeOrigins = new Set();
+const smokeOrigins = new Map();
 const unexpected = [];
 let recordViolation;
 let reported = 0;
@@ -98,6 +100,19 @@ function blocked(message) {
   return new Error(message);
 }
 
+function isFixtureNodeInvocation(argv) {
+  if (!Array.isArray(argv)) return false;
+  if (argv[0] !== "--import") return isFixture(argv[0]);
+  // Script agents start with a file URL for their exit hook, then the entrypoint.
+  // Both must be files in registered fixtures. Never accept bare modules or eval.
+  try {
+    const hook = new URL(argv[1]);
+    return hook.protocol === "file:" && isFixture(fileURLToPath(hook)) && isFixture(argv[2]);
+  } catch {
+    return false;
+  }
+}
+
 function guardCommand(method, call, receiver, args, { promisified = false } = {}) {
   const [command, second, third] = args;
   const node = realAbsolutePath(process.execPath);
@@ -143,7 +158,7 @@ function guardCommand(method, call, receiver, args, { promisified = false } = {}
     return Reflect.apply(call, receiver, [executable, ...normalized.slice(1)]);
   }
 
-  const allowed = node && realAbsolutePath(command) === node ? Array.isArray(argv) && isFixture(argv[0]) : isFixture(command);
+  const allowed = node && realAbsolutePath(command) === node ? isFixtureNodeInvocation(argv) : isFixture(command);
   if (!allowed) throw failure();
   const result = Reflect.apply(call, receiver, normalized);
   if (method === "spawn" && fixtureSpawnObservers.size > 0) {
@@ -172,6 +187,25 @@ function guardChildren() {
   }
 }
 
+// Exercise native Fetch validation (blocked ports, cancelled signals) without
+// a network path. Even a caught dispatch attempt fails the whole process.
+export function fetchWithoutNetwork(input, init) {
+  assertProviderTestGuardActive();
+  return nativeFetch(input, {
+    ...init,
+    dispatcher: { dispatch() { throw blocked("Unexpected dispatch during Fetch validation"); } },
+  });
+}
+
+// Retrieval and local speech use private agents to avoid the system proxy.
+// Opt in only the specific HTTP fixtures that exercise this path.
+export function createDirectHttpFixture(...args) {
+  assertProviderTestGuardActive();
+  const server = http.createServer(...args);
+  directServers.add(server);
+  return server;
+}
+
 function trackTestServers() {
   const listen = Server.prototype.listen;
   Server.prototype.listen = function (...args) {
@@ -195,16 +229,17 @@ function checkHttpTarget(method, url, path = url.pathname) {
     const cause = Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" });
     throw method === "fetch" ? new TypeError("fetch failed", { cause }) : cause;
   }
-  if (liveMcpOrigins.has(url.origin) || smokeOrigins.has(url.origin)) return;
+  if (liveMcpOrigins.has(url.origin)) return {};
+  if (smokeOrigins.has(url.origin)) return smokeOrigins.get(url.origin);
 
   for (const [server, { protocol, host, ipv6Only }] of servers) {
     const address = server.address();
     if (!server.listening || !address || typeof address === "string" || protocol !== url.protocol) continue;
     const port = url.port || (protocol === "https:" ? "443" : "80");
     if (port !== String(address.port)) continue;
-    if (host === "localhost" && url.hostname === host) return address.address;
+    if (host === "localhost" && url.hostname === host) return { direct: directServers.has(server), boundAddress: address.address };
     if (url.hostname === new URL(`${protocol}//${urlHost(address.address)}`).hostname ||
-        (address.address === "::" && (url.hostname === "[::1]" || (!ipv6Only && url.hostname === "127.0.0.1")))) return;
+        (address.address === "::" && (url.hostname === "[::1]" || (!ipv6Only && url.hostname === "127.0.0.1")))) return { direct: directServers.has(server) };
   }
   throw blocked(`Blocked ${method} outside test HTTP servers: ${url.origin}${path}`);
 }
@@ -230,13 +265,24 @@ function checkedNodeRequest(method, protocol, agent, args) {
   const host = urlHost(options.hostname || options.host || "localhost");
   const port = options.port || options.defaultPort || agent.defaultPort || 80;
   const origin = new URL(`${options.protocol || protocol}//${host}:${port}`);
-  const boundAddress = checkHttpTarget(method, origin, String(options.path ?? "/").split("?")[0]);
+  const { direct, boundAddress } = checkHttpTarget(method, origin, String(options.path ?? "/").split("?")[0]);
 
   for (const key of ["lookup", "createConnection", "socketPath", "socket", "_defaultAgent"]) {
     if (options[key] != null) throw blocked(`Blocked ${method} outside test HTTP servers: ${key} override`);
   }
   if (options.agent != null && options.agent !== agent) {
-    throw blocked(`Blocked ${method} outside test HTTP servers: agent override`);
+    // Never pass a caller's agent to Node. A direct fixture may request a
+    // fresh, non-pooling connection, with no custom routing or other options.
+    const supplied = options.agent;
+    const fresh = new http.Agent({ keepAlive: false });
+    if (!direct || protocol !== "http:" ||
+        Object.getPrototypeOf(supplied) !== http.Agent.prototype ||
+        supplied.createConnection !== http.Agent.prototype.createConnection ||
+        supplied.addRequest !== http.Agent.prototype.addRequest ||
+        !isDeepStrictEqual({ ...supplied.options, keepAlive: supplied.options?.keepAlive ?? false }, { ...fresh.options })) {
+      throw blocked(`Blocked ${method} outside test HTTP servers: agent override`);
+    }
+    agent = fresh;
   }
   if (boundAddress) {
     options.lookup = pinnedLookup(boundAddress);
@@ -263,11 +309,10 @@ function guardHttp({ directHttpAgent, directHttpsAgent, directDispatcher }) {
     },
   });
 
-  const fetch = globalThis.fetch;
   const pinnedDispatchers = new Map();
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    const boundAddress = checkHttpTarget("fetch", url);
+    const { boundAddress } = checkHttpTarget("fetch", url);
     const options = { ...init };
     if (options.dispatcher != null && options.dispatcher !== directDispatcher) {
       throw blocked("Blocked fetch outside test HTTP servers: dispatcher override");
@@ -282,7 +327,7 @@ function guardHttp({ directHttpAgent, directHttpsAgent, directDispatcher }) {
       }
       dispatcher = pinnedDispatchers.get(boundAddress);
     }
-    return fetch(input, { ...options, dispatcher, redirect: redirect === "follow" ? "error" : redirect });
+    return nativeFetch(input, { ...options, dispatcher, redirect: redirect === "follow" ? "error" : redirect });
   };
 }
 
@@ -336,13 +381,13 @@ function installGuard() {
   });
 }
 
-export function installSmokeProviderGuard({ origins, onBlocked }) {
+export function installSmokeProviderGuard({ origins, modelOrigin, onBlocked }) {
   assert.ok(!installed, "The provider guard is already installed.");
   for (const origin of origins) {
     const url = new URL(origin);
     assert.equal(url.protocol, "http:");
     assert.equal(url.hostname, "127.0.0.1");
-    smokeOrigins.add(url.origin);
+    smokeOrigins.set(url.origin, { direct: url.origin === modelOrigin });
   }
   recordViolation = onBlocked;
   installGuard();

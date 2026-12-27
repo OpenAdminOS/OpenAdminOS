@@ -441,6 +441,43 @@ describe("Nova settings in the store", () => {
     };
   }
 
+  it("persists a system shortcut, records a configuration event, and restores the default", async () => {
+    const fixture = await makeStore();
+    try {
+      await fixture.store.handleNovaProfile({ action: "save", patch: { globalShortcut: "Alt+Control+F9" } });
+      const read = () => fixture.store.handleNovaProfile({ action: "get" });
+      assert.equal((await read()).effective.globalShortcut, "Control+Alt+F9");
+      assert.equal(JSON.parse(await readFile(fixture.statePath, "utf8")).novaProfile.globalShortcut, "Control+Alt+F9");
+      assert.deepEqual((await fixture.recorded()).find(event => event.type === "nova.settings-changed")?.details, { changed: ["globalShortcut"], via: "settings" });
+      await fixture.store.handleNovaProfile({ action: "save", patch: { globalShortcut: null } });
+      assert.equal((await read()).effective.globalShortcut, null);
+      await fixture.store.handleNovaProfile({ action: "save", patch: { globalShortcut: "Control+Alt+Space" } });
+      assert.equal((await read()).effective.globalShortcut, undefined);
+      await assert.rejects(fixture.store.handleNovaProfile({ action: "save", patch: { globalShortcut: "Space" } }), /Use Ctrl/);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("opts in to a distinct picker shortcut and leaves it off for existing profiles", async () => {
+    const fixture = await makeStore();
+    const save = (patch: import("@openadminos/agent-sdk").NovaProfilePatch) => fixture.store.handleNovaProfile({ action: "save", patch });
+    const read = () => fixture.store.handleNovaProfile({ action: "get" });
+    try {
+      assert.equal((await read()).effective.elementPickerShortcut, null);
+      await assert.rejects(save({ elementPickerShortcut: "Alt+Control+Space" }), /need different shortcuts/);
+      await assert.rejects(save({ elementPickerShortcut: "Super+Space" }), /reserved/);
+      await save({ elementPickerShortcut: "Shift+Alt+Control+Space" });
+      assert.equal((await read()).effective.elementPickerShortcut, "Control+Alt+Shift+Space");
+      await assert.rejects(save({ globalShortcut: "Control+Alt+Shift+Space" }), /need different shortcuts/);
+      assert.equal((await read()).effective.globalShortcut, undefined);
+      await save({ elementPickerShortcut: null });
+      assert.equal((await read()).effective.elementPickerShortcut, null);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it("records Nova changes as configuration events and exports the full instruction text", async () => {
     const fixture = await makeStore();
     try {
@@ -558,6 +595,54 @@ describe("Nova settings in the store", () => {
       assert.equal(view.effective.instructions, "IT text.");
       assert.deepEqual(view.effective.allowedVoiceModes, ["local"]);
       await assert.rejects(fixture.store.handleNovaProfile({ action: "delete" }), /do not know this request/);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("uses only device instructions for an explicit null profile scope", async () => {
+    const fixture = await makeStore();
+    try {
+      const organizationId = (await fixture.store.getAppState()).activeOrganizationId!;
+      await fixture.store.handleNovaProfile({ action: "save", patch: { instructions: "Device instructions.", addendum: { organizationId, text: "Organization instructions." } } });
+      assert.equal((await fixture.store.novaProfile()).effective.addendum, "Organization instructions.");
+      const profile = (await fixture.store.novaProfile(null)).effective;
+      assert.equal(profile.instructions, "Device instructions.");
+      assert.equal(profile.addendum, "");
+      assert.equal(profile.organizationId, undefined);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("stores no-organization consent in Chat and rebuilds its audit event after an audit write failure", async t => {
+    const fixture = await makeStore();
+    const audit = fixture.store["auditLog"];
+    const input = {
+      sessionId: "public-session", acknowledgedAt: "2026-11-12T10:00:00.000Z",
+      voiceModel: "gpt-live-1", reasoningProviderId: "ollama" as const,
+      includesProfile: false, includesMemory: false,
+    };
+    try {
+      const append = t.mock.method(audit, "appendOrKeep", () => { throw new Error("Audit disk unavailable"); });
+      const pending = t.mock.method(audit, "pendingPersisted", () => false);
+      assert.throws(() => fixture.store.recordNovaVoiceConsent(input), /could not record your consent/);
+      const [record] = fixture.store["requireIntelligenceStore"]().listHostedProviderConsentAuditEvents();
+      assert.ok(record);
+      assert.equal(record.tenantId, null);
+      assert.equal(record.payload.organizationScope, "none");
+      assert.deepEqual(record.payload.tenantIds, []);
+      append.mock.restore();
+      pending.mock.restore();
+
+      await fixture.store.recordAuditLogAtStartup();
+      const exported = await fixture.store.exportAuditLog({ format: "json" });
+      const document = JSON.parse(exported.content);
+      const consent = document.events.find((event: { type: string }) => event.type === "hosted-provider.consent");
+      assert.equal(consent?.tenantId, undefined);
+      assert.equal(consent?.actor.kind, "local-admin");
+      assert.equal(consent?.details.organizationScope, "none");
+      assert.equal(consent?.details.sessionId, input.sessionId);
     } finally {
       await fixture.close();
     }

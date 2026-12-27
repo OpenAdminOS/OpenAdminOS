@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { get as httpGet } from "node:http";
-import { createServer } from "node:net";
+import { createServer, get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +23,15 @@ const SMOKE_LAUNCH_VARIABLES = new Set([
   "OPENADMINOS_LANDING_CAPTURE",
   "OPENADMINOS_WEBSITE_CAPTURE",
   "OPENADMINOS_BRAND_CAPTURE",
+  "OPENADMINOS_DEVICE_CONTROL_CAPTURE",
+  "OPENADMINOS_MACHINES_CAPTURE",
+  "OPENADMINOS_HARDENER_SETTINGS_CAPTURE",
+  "OPENADMINOS_HARDENER_UNDO_CAPTURE",
+  "OPENADMINOS_HARDENER_UNDO_BEFORE",
+  "OPENADMINOS_RBAC_CAPTURE",
+  "OPENADMINOS_REDACTION_CAPTURE",
+  "OPENADMINOS_MODEL_FIT_CAPTURE",
+  "OPENADMINOS_MODEL_FIT_CAPTURE_BASELINE",
   "OPENADMINOS_CAPTURE_EXTERNAL_URL",
   "OPENADMINOS_SUPPORT_BUNDLE_EXPORT_PATH",
 ]);
@@ -98,24 +106,31 @@ export function waitForSmokeServer(child, url, timeoutMs) {
   });
 }
 
-export async function isolateSmokeProviders(...origins) {
+export async function isolateSmokeProviders({ origins = [], ollamaModel } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "openadminos-smoke-guard-"));
   const logPath = join(directory, "violations.jsonl");
-  // Keep the endpoint reserved throughout the smoke run. Provider fallback
-  // probes get a closed connection from this smoke-owned fixture.
-  const unavailable = createServer((socket) => socket.destroy());
+  // Agent Team verifies its local model before using the in-memory answer
+  // fixture. Keep the port reserved and refuse every other model request.
+  const modelServer = createServer((request, response) => {
+    if (ollamaModel && request.method === "GET" && request.url === "/api/tags") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ models: [{ name: ollamaModel, model: ollamaModel }] }));
+    } else {
+      request.socket.destroy();
+    }
+  });
   const closeServer = () => new Promise((resolve, reject) => {
-    unavailable.close((error) => error ? reject(error) : resolve());
+    modelServer.close((error) => error ? reject(error) : resolve());
   });
   try {
     await new Promise((resolve, reject) => {
-      unavailable.once("error", reject);
-      unavailable.listen(0, "127.0.0.1", () => {
-        unavailable.off("error", reject);
+      modelServer.once("error", reject);
+      modelServer.listen(0, "127.0.0.1", () => {
+        modelServer.off("error", reject);
         resolve();
       });
     });
-    const endpoint = `http://127.0.0.1:${unavailable.address().port}`;
+    const endpoint = `http://127.0.0.1:${modelServer.address().port}`;
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       // Inherited smoke and capture launch flags would change which code path
@@ -156,7 +171,7 @@ export async function isolateSmokeProviders(...origins) {
     };
   } catch (error) {
     try {
-      if (unavailable.listening) await closeServer();
+      if (modelServer.listening) await closeServer();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

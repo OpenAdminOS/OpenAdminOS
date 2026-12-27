@@ -1,7 +1,38 @@
 /** Synthetic end-to-end Office checks, invoked only by the unpackaged screenshot harness. */
 import type { BrowserWindow } from "electron";
+import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
+
+export async function withOfficeSmokeOllama(model: string, run: () => Promise<void>): Promise<void> {
+  // The model factory supplies answers in memory. Agent Team still reads the
+  // installed model list over HTTP before it sends to an on-device Ollama model.
+  const server = createServer((request, response) => {
+    if (request.method !== "GET" || request.url !== "/api/tags") {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ models: [{ name: model, model }] }));
+  });
+  const endpoint = process.env.OPENAGENTS_OLLAMA_URL;
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  await listening;
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Office smoke Ollama fixture did not bind a TCP port.");
+    process.env.OPENAGENTS_OLLAMA_URL = `http://127.0.0.1:${address.port}`;
+    await run();
+  } finally {
+    if (endpoint === undefined) delete process.env.OPENAGENTS_OLLAMA_URL;
+    else process.env.OPENAGENTS_OLLAMA_URL = endpoint;
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+}
 
 export async function runOfficeSmoke(
   window: BrowserWindow,
@@ -161,20 +192,21 @@ export async function runOfficeSmoke(
   await evaluate(
     `Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Edit').click()`,
   );
-  await wait(`Boolean(document.querySelector('.office-editor'))`);
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await wait(`Boolean(document.querySelector('[role="dialog"][aria-label="Edit teammate"] .office-editor button[type="submit"]'))`);
   // Headless Electron can hold CSS animations at their first frame. Use the
   // same finite-animation completion as the existing screenshot harness.
   await evaluate(`(() => {
     for (const animation of document.getAnimations()) {
       if (animation.effect?.getTiming().iterations !== Infinity) animation.finish();
     }
-    const d = document.querySelector('[role="dialog"]');
+    const d = document.querySelector('[role="dialog"][aria-label="Edit teammate"]');
+    const form = d?.querySelector('.office-editor .team-editor-body');
+    const submit = d?.querySelector('.office-editor button[type="submit"]');
+    if (!d || !form || !submit) throw new Error('The teammate editor closed before the layout check.');
     const bounds = d.getBoundingClientRect();
     if (getComputedStyle(d).opacity !== '1' || bounds.top < 0 || bounds.bottom > innerHeight) throw new Error('Persona editor is not visible inside the viewport.');
-    const form = document.querySelector('.office-editor');
     form.scrollTop = form.scrollHeight;
-    const save = form.querySelector('button[type="submit"]').getBoundingClientRect();
+    const save = submit.getBoundingClientRect();
     if (save.bottom > bounds.bottom + 2) throw new Error('Persona save button is clipped: '+JSON.stringify({save:save.toJSON(),dialog:bounds.toJSON(),scroll:form.scrollTop,height:form.clientHeight,full:form.scrollHeight}));
     form.scrollTop = 0;
   })()`);

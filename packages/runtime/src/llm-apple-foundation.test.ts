@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerProviderFixtureDirectory } from "../../../tests/provider-test-guard.mjs";
 
 import {
   APPLE_FOUNDATION_MODEL_ID,
@@ -65,6 +68,15 @@ describe("listAppleFoundationHelperCandidates", () => {
 });
 
 describe("createAppleFoundationLlm", () => {
+  it("refuses images before starting the text-only helper", async () => {
+    const llm = createAppleFoundationLlm({ helperPath: "/does/not/need/to/exist" });
+    assert.equal(await llm.acceptsImages?.(APPLE_FOUNDATION_MODEL_ID), false);
+    await assert.rejects(llm.complete({
+      prompt: "Describe the image.",
+      images: [{ mimeType: "image/png", base64: "c2FtcGxl" }],
+    }), /image input is unavailable/i);
+  });
+
   it("rejects model overrides because Apple exposes only the system model", async () => {
     const llm = createAppleFoundationLlm({
       helperPath: "/does/not/need/to/exist",
@@ -80,4 +92,25 @@ describe("createAppleFoundationLlm", () => {
       }
     }, /only exposes the system language model/);
   });
+});
+
+it("keeps the Apple Foundation helper request text-only", { skip: process.platform === "win32" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "oaos-apple-text-"));
+  try {
+    registerProviderFixtureDirectory(dir);
+    const helperPath = join(dir, "helper");
+    await writeFile(helperPath, `#!/usr/bin/env node
+const body = require("node:fs").readFileSync(0, "utf8");
+console.log(JSON.stringify({ type: "chunk", delta: body, accumulated: body, done: true }));
+`, { mode: 0o700 });
+    const llm = createAppleFoundationLlm({ helperPath });
+    const options = { prompt: "Describe the window", system: "Only supplied evidence" };
+    const baseline = await llm.complete(options);
+    const empty = await llm.complete({ ...options, images: [] });
+    assert.equal(await llm.acceptsImages?.(), false);
+    assert.deepEqual(empty, baseline);
+    assert.deepEqual(JSON.parse(baseline.text), { command: "stream", system: options.system, prompt: options.prompt });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

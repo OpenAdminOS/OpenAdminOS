@@ -13,6 +13,7 @@ import {
 } from "../test/test-utils";
 import {
   DEFAULT_AZURE_OPENAI_API_VERSION,
+  type RetrievalStatus,
   type SetAzureOpenAIProviderConfigInput,
 } from "../shared/openAdminOS";
 import { PROVIDER_DETECTION_COPY } from "../copy";
@@ -42,6 +43,48 @@ describe("Settings provider section", () => {
     expect(view.queryByRole("button", { name: "Install guide" })).toBeNull();
   });
 
+  it.each([
+    {
+      name: "an off-device endpoint",
+      overrides: { checkFailed: true, notContacted: true as const },
+      label: "Not checked",
+      toneClass: "text-[var(--color-text-soft)]",
+    },
+    {
+      name: "an embedding-only runtime",
+      overrides: {},
+      label: "No model yet",
+      toneClass: "text-[var(--color-text-soft)]",
+    },
+    {
+      name: "a failed provider check",
+      overrides: { checkFailed: true },
+      label: "Could not check",
+      toneClass: "text-[var(--color-danger)]",
+    },
+  ])("uses the display status badge tone for $name", async ({ overrides, label, toneClass }) => {
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers",
+      bridge: makeMockBridge({}, createMockAppState({
+        providers: [{ ...provider("ollama"), status: "error", models: [], ...overrides }],
+      })),
+    });
+    const heading = await screen.findByRole("heading", { name: "Providers" });
+    const view = within(heading.closest("section") as HTMLElement);
+    expect(view.getByText(label)).toHaveClass(toneClass);
+  });
+
+  it("shows the same installed and signed-out status as the first-run scan", async () => {
+    const signedOut = { ...provider("openai"), status: "error" as const, cli: { state: "signed-out" as const }, models: [] };
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers",
+      bridge: makeMockBridge({}, createMockAppState({ providers: [signedOut] })),
+    });
+    expect(await screen.findByText("Installed, not signed in")).toBeVisible();
+  });
+
   it("names how to start a stopped Lemonade in its details, and no detail for a connected provider", async () => {
     const user = userEvent.setup();
     const hint = "Start it with sudo launchctl kickstart -k system/ai.lemonadeserver.server, then scan again.";
@@ -62,6 +105,19 @@ describe("Settings provider section", () => {
       await user.click(screen.getByRole("button", { name: `Show details for ${connected.name}` }));
       expect(screen.queryByText(connected.detail!)).toBeNull();
     }
+  });
+
+  it("shows a ready Ollama's capability warning in the provider row", async () => {
+    const capabilityWarning = "Some model capabilities could not be verified. Ollama answered with a redirect to another address.";
+    const ollama = { ...provider("ollama"), status: "connected" as const, capabilityWarning };
+    renderRoute(<Settings />, {
+      path: "/settings/:section?",
+      route: "/settings/providers",
+      bridge: makeMockBridge({}, createMockAppState({ providers: [ollama] })),
+    });
+    expect(await screen.findByText(capabilityWarning)).toBeVisible();
+    const row = screen.getByRole("radio", { name: "Set Ollama active" }).closest("label")!.parentElement!;
+    expect(within(row).getByText("Ready")).toBeInTheDocument();
   });
 
   it("stores the Chat answer font as a device-local General preference", async () => {
@@ -176,6 +232,18 @@ describe("Settings provider section", () => {
     await waitFor(() => expect(bridge.setActiveModel).toHaveBeenCalledWith("copilot", "fusion-standard"));
   });
 
+  it("names the custom Codex model provider in the connected details", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({}, createMockAppState({
+      activeProviderId: "ollama",
+      providers: [{ ...provider("openai"), status: "connected", detail: "Connected via CLIProxyAPI",
+        cli: { state: "ready", version: "0.175.0", binaryPath: "/example/bin/codex" } }],
+    }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
+    await user.click(await screen.findByRole("button", { name: /^Show details for / }));
+    expect(screen.getByText("Connected via CLIProxyAPI")).toBeInTheDocument();
+  });
+
   it("requires a real Gemini test and shows CLI diagnostics before activation", async () => {
     const user = userEvent.setup();
     const bridge = makeMockBridge({
@@ -186,7 +254,7 @@ describe("Settings provider section", () => {
         cli: { state: "check-required", version: "0.59.0", binaryPath: "/example/bin/gemini" } }],
     }));
     renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
-    expect(await screen.findByText("Test required")).toBeInTheDocument();
+    expect(await screen.findByText("Installed, sign-in not confirmed")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show details for Google Gemini" }));
     expect(screen.getByText("/example/bin/gemini")).toBeInTheDocument();
     expect(screen.getByText("0.59.0")).toBeInTheDocument();
@@ -297,6 +365,7 @@ describe("Settings provider section", () => {
     };
     const legacyClient = {
       id: "client-old",
+      deviceControl: false,
       name: "Codex",
       createdAt: "2026-08-20T10:00:00.000Z",
       needsPairing: true as const,
@@ -311,6 +380,7 @@ describe("Settings provider section", () => {
     };
     const claude = {
       id: "client-1",
+      deviceControl: false,
       name: "Claude Code",
       createdAt: "2026-08-28T10:00:00.000Z",
     };
@@ -513,9 +583,10 @@ describe("Settings provider section", () => {
     const providerView = within(providersSection as HTMLElement);
     expect(providerView.getByText("Ollama")).toBeInTheDocument();
     expect(providerView.getByText("Codex")).toBeInTheDocument();
-    expect(providerView.getAllByText("Connected")).toHaveLength(2);
+    expect(providerView.getAllByText("Ready")).toHaveLength(2);
     expect(providerView.getAllByText("Active")).toHaveLength(5);
-    expect(providerView.getAllByText("Not installed")).toHaveLength(3);
+    expect(providerView.getAllByText("Not installed")).toHaveLength(2);
+    expect(providerView.getByText("Not configured")).toBeInTheDocument();
     expect(providerView.queryByText("Coming soon")).not.toBeInTheDocument();
     expect(providerView.getByText("Prompts leave this device through Codex; location set by your account")).toBeInTheDocument();
     expect(providerView.getByText("Prompts go to Azure OpenAI · location set by your deployment type")).toBeInTheDocument();
@@ -578,7 +649,7 @@ describe("Settings provider section", () => {
     expect(screen.queryByRole("region", { name: PROVIDER_DETECTION_COPY.detectedLabel })).not.toBeInTheDocument();
   });
 
-  it("renders an available inactive provider with a neutral status", async () => {
+  it("shows an unavailable inactive provider", async () => {
     renderRoute(<Settings />, {
       path: "/settings/:section?",
       route: "/settings/providers",
@@ -590,9 +661,10 @@ describe("Settings provider section", () => {
       ),
     });
 
-    const available = await screen.findByText("Available");
-    expect(available).toHaveClass("text-[var(--color-text-soft)]");
-    expect(available).not.toHaveClass("text-[var(--color-warning)]");
+    const picker = await screen.findByRole("radio", { name: "Set Apple Intelligence active" });
+    const badge = within(picker.closest("label")!.parentElement!).getByText("Unavailable");
+    expect(badge).toHaveClass("text-[var(--color-text-soft)]");
+    expect(badge).not.toHaveClass("text-[var(--color-warning)]");
   });
 
   it("saves Azure OpenAI settings without displaying the stored key", async () => {
@@ -794,36 +866,64 @@ describe("Settings provider section", () => {
     expect(screen.getByText(/10 local history rows removed/i)).toBeInTheDocument();
   });
 
-  it("keeps usage telemetry off by default and supports preview and test actions", async () => {
+  it("starts with all privacy switches on and pauses downloads and counts when automatic requests are off", async () => {
     const user = userEvent.setup();
-    const bridge = makeMockBridge();
-
-    renderRoute(<Settings />, {
-      path: "/settings/:section?",
-      route: "/settings/privacy",
-      bridge,
+    const bridge = makeMockBridge({
+      installRetrievalIndex: vi.fn(async () => ({ available: true })),
     });
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/privacy", bridge });
 
-    const telemetrySwitch = await screen.findByRole("switch", {
-      name: "Usage telemetry",
-    });
-    expect(telemetrySwitch).toHaveAttribute("aria-checked", "false");
-    await user.click(screen.getByText("Show exact ping JSON preview"));
-    expect(await screen.findByText(/openadminos-usage-1/)).toBeInTheDocument();
+    const network = await screen.findByRole("switch", { name: "Automatic network requests" });
+    const counts = screen.getByRole("switch", { name: "Registry install counts" });
+    const docs = screen.getByRole("switch", { name: "Automatically install the documentation index" });
+    await waitFor(() => expect(docs).toHaveAttribute("aria-checked", "true"));
+    expect(network).toHaveAttribute("aria-checked", "true");
+    expect(counts).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText(/Schedules, tenant cache refreshes, connector deliveries and model checks you set up still run/)).toBeVisible();
 
-    await user.click(telemetrySwitch);
+    await user.click(docs);
+    expect(bridge.setRetrievalAutoInstall).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(docs).toHaveAttribute("aria-checked", "false"));
+    await user.click(network);
+    expect(bridge.setAutomaticNetworkRequestsEnabled).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(network).toHaveAttribute("aria-checked", "false"));
+    expect(counts).toBeDisabled();
+    expect(docs).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Download index" }));
+    expect(bridge.installRetrievalIndex).toHaveBeenCalledWith({ source: "download" });
 
-    await waitFor(() => {
-      expect(bridge.setUsageTelemetryEnabled).toHaveBeenCalledWith(true);
-      expect(telemetrySwitch).toHaveAttribute("aria-checked", "true");
-    });
+    await user.click(network);
+    await waitFor(() => expect(counts).toBeEnabled());
+    expect(counts).toHaveAttribute("aria-checked", "true");
+    expect(docs).toHaveAttribute("aria-checked", "false");
+  });
 
-    await user.click(screen.getByRole("button", { name: "Send a test ping" }));
+  it("shows the privacy switches locked by IT policy", async () => {
+    const bridge = makeMockBridge({}, createMockAppState({
+      automaticNetworkRequestsEnabled: false,
+      registryInstallCountsEnabled: false,
+      managedPolicy: {
+        files: [],
+        values: { automaticNetworkRequests: "off", registryInstallCounts: "off" },
+        sources: { automaticNetworkRequests: "machine", registryInstallCounts: "machine" },
+        locked: ["automaticNetworkRequests", "registryInstallCounts"],
+        issues: [],
+      },
+    }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/privacy", bridge });
 
-    await waitFor(() => {
-      expect(bridge.sendUsageTelemetryTest).toHaveBeenCalledTimes(1);
-    });
-    expect(screen.getByText("Test ping sent.")).toBeInTheDocument();
+    const network = await screen.findByRole("switch", { name: "Automatic network requests" });
+    const counts = screen.getByRole("switch", { name: "Registry install counts" });
+    const docs = screen.getByRole("switch", { name: "Automatically install the documentation index" });
+    for (const control of [network, counts, docs]) {
+      expect(control).toHaveAttribute("aria-checked", "false");
+      expect(control).toBeDisabled();
+    }
+    for (const control of [network, counts]) {
+      const row = control.closest(".setting-row");
+      expect(row).not.toBeNull();
+      expect(within(row as HTMLElement).getByText("Set by your IT department")).toBeVisible();
+    }
   });
 
   it("states in About that product names and logos belong to their owners", async () => {
@@ -854,6 +954,36 @@ describe("Settings provider section", () => {
     await user.click(screen.getByRole("button", { name: "Check for updates" }));
     expect(await screen.findByText("Up to date on the nightly channel.")).toBeInTheDocument();
     expect(bridge.checkForUpdatesNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks for updates from About while automatic checks are paused", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({
+      checkForUpdatesNow: vi.fn(async () => ({ status: "not-available" as const })),
+    }, createMockAppState({ automaticNetworkRequestsEnabled: false }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/about", bridge });
+    const check = await screen.findByRole("button", { name: "Check for updates" });
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(screen.getByText("Automatic checks are paused in Settings > Privacy. You can still check here.")).toBeVisible();
+    await user.click(check);
+    expect(await screen.findByText("Up to date on the stable channel.")).toBeVisible();
+    expect(bridge.checkForUpdatesNow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [true, "Paused"],
+    [false, "Disabled"],
+  ])("shows registry counts with preference %s as %s when automatic requests are off", async (countsEnabled, status) => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({}, createMockAppState({
+      automaticNetworkRequestsEnabled: false,
+      registryInstallCountsEnabled: countsEnabled,
+    }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/about", bridge });
+    await user.click(await screen.findByText("Readiness diagnostics"));
+    const detail = screen.getByText("Sends the agent slug, app version, and platform for aggregate public registry stats.");
+    expect(detail).toBeVisible();
+    expect(within(detail.parentElement as HTMLElement).getByText(status)).toBeVisible();
   });
 
   it("shows the update channel in Privacy only once it is known", async () => {
@@ -927,6 +1057,64 @@ describe("Settings provider section", () => {
     expect(await screen.findByRole("alert", { name: "" })).toHaveTextContent(message);
   });
 
+  it("shows an embedding check failure without an index and says when Ollama is unreachable", async () => {
+    const message = "Ollama answered with a redirect to another address. Check Ollama's local endpoint, then refresh.";
+    const bridge = makeMockBridge({
+      getRetrievalStatus: vi.fn(async () => ({
+        available: false, ollamaReachable: true, embeddingModelInstalled: false, embeddingModelError: message,
+      })),
+      refreshRetrievalIndex: vi.fn(async () => ({
+        available: false, ollamaReachable: false, embeddingModelInstalled: false,
+      })),
+    });
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/privacy", bridge });
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByText(/Ollama not reachable/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Check for index" }));
+    expect(await screen.findByText(/Ollama not reachable/)).toBeVisible();
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
+  it("says the embedding model downloads on its own while Ollama answers and it is missing (PR #206 review round 1, Muse)", async () => {
+    const bridge = makeMockBridge({
+      getRetrievalStatus: vi.fn(async () => ({ available: false, ollamaReachable: true, embeddingModelInstalled: false })),
+    });
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/privacy", bridge });
+    expect(await screen.findByText("The embedding model is not installed yet. OpenAdminOS downloads it through Ollama at launch.")).toBeVisible();
+    expect(screen.queryByText(/setting above/)).toBeNull();
+  });
+
+  it("never runs a Refresh and an index install at once, so neither reply replaces the other's (PR #206 review rounds 3 and 4)", async () => {
+    let answerRefresh: (status: RetrievalStatus) => void = () => undefined;
+    let answerInstall: (status: RetrievalStatus) => void = () => undefined;
+    const missing: RetrievalStatus = { available: false, reason: "The documentation index is not installed.", ollamaReachable: true, embeddingModelInstalled: true };
+    const bridge = makeMockBridge({
+      getRetrievalStatus: vi.fn(async () => missing),
+      refreshRetrievalIndex: vi.fn(() => new Promise<RetrievalStatus>((resolve) => {
+        answerRefresh = resolve;
+      })),
+      installRetrievalIndex: vi.fn(() => new Promise<RetrievalStatus>((resolve) => {
+        answerInstall = resolve;
+      })),
+    });
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/privacy", bridge });
+    await screen.findByText(missing.reason!);
+    const refresh = screen.getByRole("button", { name: "Check for index" });
+    const fromFolder = screen.getByRole("button", { name: /^Install from folder/ });
+
+    await userEvent.click(refresh);
+    await waitFor(() => expect(fromFolder).toBeDisabled());
+    await act(async () => answerRefresh(missing));
+    await waitFor(() => expect(fromFolder).toBeEnabled());
+
+    await userEvent.click(fromFolder);
+    await waitFor(() => expect(refresh).toBeDisabled());
+    await act(async () => answerInstall({ available: true, version: "2026-11-01", chunkCount: 12, ollamaReachable: true, embeddingModelInstalled: true }));
+    await waitFor(() => expect(screen.queryByText(missing.reason!)).toBeNull());
+    expect(bridge.refreshRetrievalIndex).toHaveBeenCalledTimes(1);
+    expect(bridge.installRetrievalIndex).toHaveBeenCalledTimes(1);
+  });
+
   it("shows an unavailable retrieval reason and checks for a refreshed index", async () => {
     const user = userEvent.setup();
     const reason = "The local Microsoft documentation index is not installed.";
@@ -963,3 +1151,39 @@ function ConnectionsLocation() {
   const location = useLocation();
   return <div data-testid="location">{location.pathname + location.search}</div>;
 }
+
+it("requires inline confirmation before enabling a paired client's device control", async () => {
+  const state = createMockAppState();
+  const client = {
+    id: "client_sample", name: "Sample Client", deviceControl: false, createdAt: "2026-08-20T10:00:00.000Z",
+  };
+  const status = {
+    enabled: true, running: true, port: 47_891, listeningPort: 47_891, clients: [client],
+  };
+  const setGatewayClientDeviceControl = vi.fn(async (_id: string, enabled: boolean) => ({
+    ...status, clients: [{ ...client, deviceControl: enabled }],
+  }));
+  const bridge = makeMockBridge({
+    getGatewayStatus: async () => status,
+    enableGateway: vi.fn(),
+    disableGateway: vi.fn(),
+    pairGatewayClient: vi.fn(),
+    revokeGatewayClient: vi.fn(),
+    setGatewayClientDeviceControl,
+  }, state);
+  renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/gateway", bridge });
+  const toggle = await screen.findByRole("switch", { name: "Device control for Sample Client" });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(toggle);
+  expect(screen.getByText("Sample Client can ask to control portals and apps on this device. Each session needs your Allow in OpenAdminOS, and every action waits for your confirmation.")).toBeInTheDocument();
+  expect(setGatewayClientDeviceControl).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: /^Cancel$/ }));
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(toggle);
+  await userEvent.click(screen.getByRole("button", { name: "Enable device control" }));
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+  expect(setGatewayClientDeviceControl).toHaveBeenLastCalledWith(client.id, true);
+  await userEvent.click(toggle);
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+  expect(setGatewayClientDeviceControl).toHaveBeenLastCalledWith(client.id, false);
+});

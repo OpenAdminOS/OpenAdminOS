@@ -2,19 +2,33 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import type { AppStateStore } from "../state.js";
+import { stubStoppedOllama } from "../../tests/provider-cli-fixtures.js";
 import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
+import { approvalProvider } from "./service.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { RunGraphApi, RunLlmApi } from "@openadminos/agent-sdk";
 import type { TokenCacheStorage } from "@openadminos/runtime";
 import { TENANT_DATA_INSTRUCTIONS } from "@openadminos/runtime";
 import { partIdsFor, providerCatalog, qualifyScope, requestedScopes } from "@openadminos/agent-sdk";
 
+beforeEach(stubStoppedOllama);
+
 const tokenStore: TokenCacheStorage = {
   read: async () => "",
   write: async () => undefined,
 };
+
+it("names paired machines in device control approval metadata", () => {
+  assert.deepEqual(approvalProvider({
+    id: "machines", name: "Your machines", description: "", status: "connected",
+    isLocal: true, models: ["routed/model"], remoteMachines: ["Studio PC"],
+  }), {
+    name: "Your machines", kind: "local",
+    destination: "Prompts leave this device for Studio PC over an encrypted link.",
+  });
+});
 
 describe("Intune Chat host service", () => {
   it("refreshes Graph cache, builds an answer pack, and persists chat messages", async () => {
@@ -139,7 +153,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -252,7 +265,6 @@ describe("Intune Chat host service", () => {
     const graphRequests: string[] = [];
     let modelCalls = 0;
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -334,7 +346,6 @@ describe("Intune Chat host service", () => {
 
     const prompts: string[] = [];
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -443,7 +454,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -487,7 +497,7 @@ describe("Intune Chat host service", () => {
     }
   });
 
-  it("falls back to deterministic streaming when agentic protocol repair fails", async () => {
+  it("stores a failed answer when local agentic protocol repair fails without a cache match", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-host-"));
     const now = "2026-06-01T10:00:00.000Z";
     const statePath = join(dir, "state.json");
@@ -549,7 +559,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -568,20 +577,20 @@ describe("Intune Chat host service", () => {
         () => undefined,
       );
 
-      assert.equal(result.assistantMessage.status, "completed");
-      assert.equal(result.assistantMessage.content, "Deterministic answer.");
-      assert.match(result.assistantMessage.engineNotice ?? "", /malformed tool JSON/i);
+      assert.equal(result.assistantMessage.status, "failed");
+      assert.match(result.assistantMessage.content, /^The local model did not return a valid tool request\./);
+      assert.equal(result.assistantMessage.engineNotice, undefined);
       assert.equal(result.assistantMessage.toolTrace?.length ?? 0, 0);
       const saved = await store.getIntuneChatMessages(result.conversation.id);
-      assert.equal(saved[1]?.content, "Deterministic answer.");
-      assert.match(saved[1]?.engineNotice ?? "", /malformed tool JSON/i);
+      assert.equal(saved[1]?.content, result.assistantMessage.content);
+      assert.equal(saved[1]?.status, "failed");
     } finally {
       store.close();
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("keeps fallback aggregates on the pre-investigation snapshot after a mid-investigation refresh", async () => {
+  it("keeps hosted fallback aggregates on the pre-investigation snapshot after a mid-investigation refresh", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-host-"));
     const now = "2026-06-01T10:00:00.000Z";
     const statePath = join(dir, "state.json");
@@ -589,8 +598,9 @@ describe("Intune Chat host service", () => {
       statePath,
       JSON.stringify(
         {
-          activeProviderId: "ollama",
-          activeModelByProviderId: { ollama: "agg-model" },
+          activeProviderId: "anthropic",
+          providerChosenByUser: true,
+          activeModelByProviderId: { anthropic: "agg-model" },
           installedAgents: [],
           runs: [],
           tenants: [
@@ -671,19 +681,23 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
       statsApiUrl: "",
       graphFactory: () => graph,
       llmFactory: () => llm,
+      providerListFactory: () => providerCatalog.map((provider) => provider.id === "anthropic"
+        ? { ...provider, status: "available", models: [llm.defaultModel!] } : provider),
     });
 
     try {
       await store.setChatInvestigationMode("always-agentic");
       const result = await store.streamIntuneChatMessage(
-        { content: "Which users should I review?" },
+        {
+          content: "Which users should I review?",
+          hostedProviderConsent: { tenantId: "tenant-1", providerId: "anthropic", model: llm.defaultModel, acknowledgedAt: new Date().toISOString() },
+        },
         () => undefined,
       );
 
@@ -727,7 +741,7 @@ describe("Intune Chat host service", () => {
     }
   });
 
-  it("keeps non-streaming fallback aggregates on the pre-investigation snapshot", async () => {
+  it("keeps non-streaming hosted fallback aggregates on the pre-investigation snapshot", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-host-"));
     const now = "2026-06-01T10:00:00.000Z";
     const statePath = join(dir, "state.json");
@@ -735,8 +749,9 @@ describe("Intune Chat host service", () => {
       statePath,
       JSON.stringify(
         {
-          activeProviderId: "ollama",
-          activeModelByProviderId: { ollama: "agg-model-sync" },
+          activeProviderId: "anthropic",
+          providerChosenByUser: true,
+          activeModelByProviderId: { anthropic: "agg-model-sync" },
           installedAgents: [],
           runs: [],
           tenants: [
@@ -819,19 +834,21 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
       statsApiUrl: "",
       graphFactory: () => graph,
       llmFactory: () => llm,
+      providerListFactory: () => providerCatalog.map((provider) => provider.id === "anthropic"
+        ? { ...provider, status: "available", models: [llm.defaultModel!] } : provider),
     });
 
     try {
       await store.setChatInvestigationMode("always-agentic");
       const result = await store.sendIntuneChatMessage({
         content: "Which users should I review?",
+        hostedProviderConsent: { tenantId: "tenant-1", providerId: "anthropic", model: llm.defaultModel, acknowledgedAt: new Date().toISOString() },
       });
 
       assert.equal(result.assistantMessage.status, "completed");
@@ -923,7 +940,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1065,7 +1081,6 @@ describe("Intune Chat host service", () => {
 
     const graphRequests: string[] = [];
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1168,7 +1183,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1274,7 +1288,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1362,7 +1375,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1471,7 +1483,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1569,7 +1580,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1613,7 +1623,6 @@ describe("Intune Chat host service", () => {
     seed.close();
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1692,7 +1701,6 @@ describe("Intune Chat host service", () => {
     };
 
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1751,7 +1759,6 @@ describe("Graph cache refresh concurrency and cancellation", () => {
       "utf8",
     );
     return createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath: statePath,
       tokenStore,
       userDataPath: dir,
@@ -1850,14 +1857,14 @@ it('renders device lists and app counts from SQLite and recognizes an installed 
     requests.push(path);
     if (path === '/deviceManagement/managedDevices') return {value:[{id:'a',deviceName:'Device A',complianceState:'noncompliant'},{id:'b',deviceName:'Device B',complianceState:'noncompliant'},{id:'c',deviceName:'Compliant device',complianceState:'compliant'}]};
     if (path === '/deviceAppManagement/mobileApps') return {value:[
-      {id:'app-mac-pkg',displayName:'Mac PKG','@odata.type':'#microsoft.graph.macOSPkgApp'},
-      {id:'app-mac-dmg',displayName:'Mac DMG','@odata.type':'#microsoft.graph.macOSDmgApp'},
-      {id:'app-win',displayName:'Win32 app','@odata.type':'#microsoft.graph.win32LobApp'},
+      {id:'app-mac-pkg',displayName:'Mac PKG','@odata.type':'#microsoft.graph.macOSPkgApp',assignments:[]},
+      {id:'app-mac-dmg',displayName:'Mac DMG','@odata.type':'#microsoft.graph.macOSDmgApp',assignments:[]},
+      {id:'app-win',displayName:'Win32 app','@odata.type':'#microsoft.graph.win32LobApp',assignments:[]},
     ]};
     if (path === '/deviceManagement/detectedApps') return {value:[{id:'detected-a',displayName:'Detected app A'},{id:'detected-b',displayName:'Detected app B'}]};
     return {value:[]};
   }};
-  const store = createTestAppStateStore({providerListFactory: () => [...providerCatalog], filePath,tokenStore,userDataPath:dir,statsApiUrl:'',graphFactory:()=>graph,llmFactory:()=>{throw new Error('These requests must not invoke the reasoning model');}});
+  const store = createTestAppStateStore({filePath,tokenStore,userDataPath:dir,statsApiUrl:'',graphFactory:()=>graph,llmFactory:()=>{throw new Error('These requests must not invoke the reasoning model');}});
   try {
     const report = await store.streamIntuneChatMessage({content:'Show all the non-compliant devices as a list'}, ()=>{});
     assert.match(report.assistantMessage.content, /- Device A/);
@@ -1908,7 +1915,6 @@ it("answers an ungranted area deterministically without calling Graph", async ()
   let graphCalls = 0;
   let llmCalls = 0;
   const store = createTestAppStateStore({
-    providerListFactory: () => [...providerCatalog],
     filePath,
     tokenStore,
     userDataPath: dir,
@@ -1978,7 +1984,6 @@ it("names a service that is not connected instead of a scope", async () => {
   let graphCalls = 0;
   let llmCalls = 0;
   const store = createTestAppStateStore({
-    providerListFactory: () => [...providerCatalog],
     filePath,
     tokenStore,
     userDataPath: dir,
@@ -2044,7 +2049,6 @@ it("treats a partly granted Defender part as not connected in Chat", async () =>
   let graphCalls = 0;
   let llmCalls = 0;
   const store = createTestAppStateStore({
-    providerListFactory: () => [...providerCatalog],
     filePath,
     tokenStore,
     userDataPath: dir,
@@ -2108,7 +2112,6 @@ for (const path of ["send", "stream"] as const) {
     );
     const graphPaths: string[] = [];
     const store = createTestAppStateStore({
-      providerListFactory: () => [...providerCatalog],
       filePath,
       tokenStore,
       userDataPath: dir,
@@ -2132,6 +2135,7 @@ for (const path of ["send", "stream"] as const) {
       }),
     });
     try {
+      await store.setChatInvestigationMode("always-deterministic");
       const input = { content: "Show devices with security alerts" };
       const result = path === "send"
         ? await store.sendIntuneChatMessage(input)
@@ -2150,3 +2154,54 @@ for (const path of ["send", "stream"] as const) {
     }
   });
 }
+
+it("saves a complete structured list on the chat answer", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openadminos-structured-list-"));
+  const filePath = join(dir, "state.json");
+  const tenantId = "synthetic-tenant";
+  const createdAt = "2026-11-24T06:39:00.000Z";
+  await writeFile(filePath, JSON.stringify({
+    activeProviderId: "ollama",
+    activeModelByProviderId: { ollama: "mock-chat" },
+    activeTenantId: tenantId,
+    tenants: [{ id: tenantId, displayName: "Sample Lab", username: "admin@sample.invalid",
+      homeAccountId: "synthetic-account", addedAt: createdAt }],
+    runs: [],
+  }));
+  const rows = Array.from({ length: 216 }, (_, index) => ({
+    id: `device-${index}`,
+    deviceName: `LAB-WIN-${index}`,
+    operatingSystem: "Windows",
+    complianceState: "noncompliant",
+  }));
+  const graph: RunGraphApi = {
+    listManagedDevices: async () => [],
+    retireManagedDevice: async () => { throw new Error("Unexpected write"); },
+    request: async ({ path }) => ({ value: path === "/deviceManagement/managedDevices" ? rows : [] }),
+  };
+  const store = createTestAppStateStore({
+    filePath, tokenStore, userDataPath: dir, statsApiUrl: "", graphFactory: () => graph,
+    llmFactory: () => { throw new Error("A structured list does not need the model"); },
+  });
+  let closed = false;
+  try {
+    const result = await store.streamIntuneChatMessage({ content: "List all noncompliant Windows devices" }, () => {});
+    const table = result.assistantMessage.dataTables?.[0];
+    assert.equal(table?.totalCount, 216, result.assistantMessage.content);
+    assert.equal(new Set(table?.rows.map(row => row[table.columns.indexOf("id")])).size, 216);
+    assert.doesNotMatch(result.assistantMessage.content, /Report the count|host|query_cache/i);
+    assert.match(result.assistantMessage.content, /Open the cached results below or export them as CSV/);
+    store.close();
+    closed = true;
+    const reopened = createTestAppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
+    try {
+      const messages = await reopened.getIntuneChatMessages(result.conversation.id);
+      assert.deepEqual(messages.at(-1)?.dataTables, [table]);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    if (!closed) store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

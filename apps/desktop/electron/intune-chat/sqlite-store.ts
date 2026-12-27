@@ -1,3 +1,4 @@
+import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
@@ -72,7 +73,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected">;
+type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -161,7 +162,7 @@ interface SettingRow {
 
 export interface HostedProviderConsentAuditRecord {
   id: string;
-  tenantId: string;
+  tenantId: string | null;
   source: string;
   payload: Record<string, unknown>;
   createdAt: string;
@@ -318,6 +319,8 @@ export interface GraphCacheQueryResult {
   resource: GraphCacheResourceKind;
   totalCount: number;
   returnedRows: number;
+  hasMore: boolean;
+  nextOffset: number | null;
   limit: number;
   rows: { row: unknown; refreshedAt?: string }[];
 }
@@ -409,6 +412,7 @@ export class IntelligenceSqliteStore {
   private readonly graphInvalidatedAt = new Map<string, string>();
   // Identity values of the cached rows per tenant, built on the first MCP
   // call and dropped whenever that tenant's cache changes.
+  private readonly tenantRedactionValues = new Map<string, RedactionValue[]>();
   private readonly tenantIdentityIndexes = new Map<string, TenantValueIndex>();
 
   constructor(dbPath: string) {
@@ -749,6 +753,7 @@ export class IntelligenceSqliteStore {
     this.assertTenantWritable(input.tenantId, "graph cache");
     const snapshotId = `${input.resource}-${input.refreshedAt}-${randomUUID().slice(0, 8)}`;
     this.tenantIdentityIndexes.delete(input.tenantId);
+    this.tenantRedactionValues.delete(input.tenantId);
     this.db.exec("BEGIN");
     try {
       const normalizedRows = input.rows.map((row) => ({
@@ -1253,18 +1258,7 @@ export class IntelligenceSqliteStore {
         { field: "@odata.type", expression: odataType },
         {
           field: "appPlatform",
-          expression: `CASE
-            WHEN ${odataType} IS NULL THEN NULL
-            WHEN lower(${odataType}) LIKE '%macos%' THEN 'macOS'
-            WHEN lower(${odataType}) LIKE '%android%' THEN 'Android'
-            WHEN lower(${odataType}) LIKE '%win32%'
-              OR lower(${odataType}) LIKE '%windows%'
-              OR lower(${odataType}) LIKE '%winget%'
-              OR lower(${odataType}) LIKE '%microsoftstoreforbusiness%'
-              OR lower(${odataType}) LIKE '%officesuiteapp%' THEN 'Windows'
-            WHEN lower(${odataType}) LIKE '%ios%' THEN 'iOS'
-            ELSE ${odataType}
-          END`,
+          expression: graphCacheFieldSql("appPlatform"),
         },
       );
     }
@@ -2144,6 +2138,7 @@ export class IntelligenceSqliteStore {
 
   clearGraphCache(tenantId: string): void {
     this.tenantIdentityIndexes.delete(tenantId);
+    this.tenantRedactionValues.delete(tenantId);
     this.db.exec("BEGIN");
     try {
       this.db
@@ -2185,6 +2180,7 @@ export class IntelligenceSqliteStore {
       .map((row) => row.id);
 
     this.tenantIdentityIndexes.delete(tenantId);
+    this.tenantRedactionValues.delete(tenantId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const table of [
@@ -2302,12 +2298,21 @@ export class IntelligenceSqliteStore {
     resources: GraphCacheResourceKind[];
     searchTerms: string[];
     limitPerResource: number;
+    /** Field filters per resource, applied before the text match and its fallback. */
+    filters?: Partial<Record<GraphCacheResourceKind, GraphCacheQueryPredicate[]>>;
   }): Record<GraphCacheResourceKind, unknown[]> {
     const out = {} as Record<GraphCacheResourceKind, unknown[]>;
     for (const resource of input.resources) {
       const terms = input.searchTerms.filter((term) => term.length >= 3);
-      const where: string[] = ["tenant_id = ?", "resource = ?"];
-      const args: (string | number)[] = [input.tenantId, resource];
+      const base: string[] = ["tenant_id = ?", "resource = ?"];
+      const baseArgs: (string | number)[] = [input.tenantId, resource];
+      for (const predicate of input.filters?.[resource] ?? []) {
+        const built = buildGraphCachePredicateSql(predicate);
+        base.push(built.sql);
+        baseArgs.push(...built.args);
+      }
+      const where = [...base];
+      const args = [...baseArgs];
       for (const term of terms.slice(0, 5)) {
         where.push("search_text LIKE ?");
         args.push(`%${term}%`);
@@ -2327,11 +2332,11 @@ export class IntelligenceSqliteStore {
           .prepare(
             `SELECT raw_json
              FROM graph_resources
-             WHERE tenant_id = ? AND resource = ?
+             WHERE ${base.join(" AND ")}
              ORDER BY COALESCE(last_seen_at, refreshed_at) DESC
              LIMIT ?`,
           )
-          .all(input.tenantId, resource, input.limitPerResource) as unknown as ResourceRow[];
+          .all(...baseArgs, input.limitPerResource) as unknown as ResourceRow[];
         parsed = fallback.map((row) => readJson<unknown>(row.raw_json, {}));
       }
       out[resource] = parsed;
@@ -2382,6 +2387,57 @@ export class IntelligenceSqliteStore {
    * The identity values of the cache as one index, built once per tenant
    * and rebuilt after the tenant's cache changes. Callers must not add to it.
    */
+  readChatRedactionMap(conversationId: string): RedactionEntry[] {
+    const row = this.db.prepare("SELECT entries_json FROM chat_redaction_maps WHERE conversation_id = ?")
+      .get(conversationId) as { entries_json: string } | undefined;
+    return row ? JSON.parse(row.entries_json) as RedactionEntry[] : [];
+  }
+
+  saveChatRedactionMap(conversationId: string, entries: RedactionEntry[]): void {
+    this.assertConversationWritable(conversationId, "redaction map");
+    this.db.prepare(`INSERT INTO chat_redaction_maps (conversation_id, entries_json) VALUES (?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET entries_json = excluded.entries_json`)
+      .run(conversationId, JSON.stringify(entries));
+  }
+
+  readGatewayRedactionMap(tenantId: string, clientId: string): RedactionEntry[] {
+    const row = this.db.prepare("SELECT entries_json FROM gateway_redaction_maps WHERE tenant_id = ? AND client_id = ?")
+      .get(tenantId, clientId) as { entries_json: string } | undefined;
+    return row ? JSON.parse(row.entries_json) as RedactionEntry[] : [];
+  }
+
+  saveGatewayRedactionMap(tenantId: string, clientId: string, entries: RedactionEntry[]): void {
+    this.db.prepare(`INSERT INTO gateway_redaction_maps (tenant_id, client_id, entries_json) VALUES (?, ?, ?)
+      ON CONFLICT(tenant_id, client_id) DO UPDATE SET entries_json = excluded.entries_json`)
+      .run(tenantId, clientId, JSON.stringify(entries));
+  }
+
+  pruneGatewayRedactionMaps(tenantId?: string, clientIds: readonly string[] = []): void {
+    this.db.prepare(`DELETE FROM gateway_redaction_maps
+      WHERE tenant_id != ? OR client_id NOT IN (SELECT value FROM json_each(?))`)
+      .run(tenantId ?? "", JSON.stringify(clientIds));
+  }
+
+  redactionValues(tenantId: string): RedactionValue[] {
+    const cached = this.tenantRedactionValues.get(tenantId);
+    if (cached) return cached;
+    const values: RedactionValue[] = [];
+    const rows = this.db.prepare("SELECT resource, raw_json FROM graph_resources WHERE tenant_id = ?")
+      .iterate(tenantId) as Iterable<{ resource: string; raw_json: string }>;
+    const seen = new Set<string>();
+    for (const row of rows) {
+      collectRedactionValues(readJson<unknown>(row.raw_json, {}), row.resource, value => {
+        const key = `${value.kind}:${value.value.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          values.push(value);
+        }
+      });
+    }
+    this.tenantRedactionValues.set(tenantId, values);
+    return values;
+  }
+
   tenantIdentityValues(tenantId: string): TenantValueIndex {
     const cached = this.tenantIdentityIndexes.get(tenantId);
     if (cached) return cached;
@@ -2412,13 +2468,69 @@ export class IntelligenceSqliteStore {
     }
   }
 
+  browseGraphCache(
+    input: import("@openadminos/agent-sdk").GraphCachePageRequest,
+  ): import("@openadminos/agent-sdk").GraphCachePage {
+    const search = input.search?.trim().toLowerCase() ?? "";
+    const limit = Math.max(1, Math.min(200, input.limit));
+    const filter = search
+      ? "tenant_id = ? AND resource = ? AND instr(COALESCE(NULLIF(search_text, ''), lower(raw_json)), ?) > 0"
+      : "tenant_id = ? AND resource = ?";
+    const args = search ? [input.tenantId, input.resource, search] : [input.tenantId, input.resource];
+    const { total } = this.db.prepare(
+      `SELECT COUNT(*) AS total FROM graph_resources WHERE ${filter}`,
+    ).get(...args) as { total: number };
+    const offset = input.offset < total
+      ? input.offset
+      : Math.max(0, Math.floor((total - 1) / limit) * limit);
+    const rows = this.db.prepare(
+      `SELECT graph_id, display_name, user_principal_name
+       FROM graph_resources WHERE ${filter}
+       ORDER BY lower(COALESCE(display_name, graph_id)), graph_id
+       LIMIT ? OFFSET ?`,
+    ).all(...args, limit, offset) as unknown as Array<{
+      graph_id: string;
+      display_name: string | null;
+      user_principal_name: string | null;
+    }>;
+    return {
+      offset,
+      total,
+      rows: rows.map((row) => ({
+        id: row.graph_id,
+        name: row.display_name,
+        user: row.user_principal_name,
+      })),
+    };
+  }
+
+  readGraphCacheRow(
+    input: import("@openadminos/agent-sdk").GraphCacheDetailRequest,
+  ): import("@openadminos/agent-sdk").GraphCacheDetail {
+    const row = this.db.prepare(
+      "SELECT raw_json FROM graph_resources WHERE tenant_id = ? AND resource = ? AND graph_id = ?",
+    ).get(input.tenantId, input.resource, input.id) as { raw_json: string } | undefined;
+    if (!row) return { status: "missing" };
+
+    try {
+      const data: unknown = JSON.parse(row.raw_json);
+      const maxLength = 64 * 1024;
+      const json = row.raw_json.length > maxLength ? row.raw_json : JSON.stringify(data, null, 2);
+      return { status: "ready", json: json.slice(0, maxLength), truncated: json.length > maxLength };
+    } catch {
+      return { status: "unreadable" };
+    }
+  }
+
   queryGraphCache(input: {
     tenantId: string;
     resource: GraphCacheResourceKind;
     filters?: GraphCacheQueryPredicate[];
     sort?: { field: string; direction?: "asc" | "desc" };
     limit?: number;
+    offset?: number;
   }): GraphCacheQueryResult {
+    const offset = input.offset ?? 0;
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 25)));
     const where: string[] = ["tenant_id = ?", "resource = ?"];
     const args: Array<string | number> = [input.tenantId, input.resource];
@@ -2437,14 +2549,20 @@ export class IntelligenceSqliteStore {
       SELECT raw_json, refreshed_at, COUNT(*) OVER () AS total_count
       FROM graph_resources
       WHERE ${where.join(" AND ")}
-      ORDER BY ${sortField} ${sortDirection}
-      LIMIT ?`;
+      ORDER BY ${sortField} ${sortDirection}, graph_id ASC
+      LIMIT ? OFFSET ?`;
     const rows = this.db
       .prepare(sql)
-      .all(...args, limit) as unknown as QueryCacheRow[];
+      .all(...args, limit, offset) as unknown as QueryCacheRow[];
+    const totalCount = rows[0]?.total_count ?? (offset > 0
+      ? (this.db.prepare(`SELECT COUNT(*) AS n FROM graph_resources WHERE ${where.join(" AND ")}`).get(...args) as { n: number }).n
+      : 0);
+    const hasMore = offset + rows.length < totalCount;
     return {
       resource: input.resource,
-      totalCount: rows[0]?.total_count ?? 0,
+      totalCount,
+      hasMore,
+      nextOffset: hasMore ? offset + rows.length : null,
       returnedRows: rows.length,
       limit,
       rows: rows.map((row) => ({
@@ -2454,11 +2572,134 @@ export class IntelligenceSqliteStore {
     };
   }
 
+  /**
+   * Exact counts under filters, computed in SQL over every cached row of
+   * one resource. `groupBy` fields are each counted separately within the
+   * filtered set. `ids` restricts the count to earlier matched rows, so a
+   * follow-up narrows the previous result instead of starting over. With
+   * `listLimit`, the matching rows are returned too, at most that many.
+   */
+  countGraphCache(input: {
+    tenantId: string;
+    resource: GraphCacheResourceKind;
+    filters?: GraphCacheQueryPredicate[];
+    groupBy?: string[];
+    ids?: string[];
+    listLimit?: number;
+  }): { total: number; groups: Record<string, Record<string, number>>; rows?: unknown[] } {
+    const where: string[] = ["tenant_id = ?", "resource = ?"];
+    const args: Array<string | number> = [input.tenantId, input.resource];
+    for (const predicate of input.filters ?? []) {
+      const built = buildGraphCachePredicateSql(predicate);
+      where.push(built.sql);
+      args.push(...built.args);
+    }
+    if (input.ids) {
+      where.push("graph_id IN (SELECT value FROM json_each(?))");
+      args.push(JSON.stringify(input.ids));
+    }
+    const clause = where.join(" AND ");
+    const total = (this.db
+      .prepare(`SELECT COUNT(*) AS total FROM graph_resources WHERE ${clause}`)
+      .get(...args) as unknown as { total: number } | undefined)?.total ?? 0;
+    const groups: Record<string, Record<string, number>> = {};
+    for (const field of input.groupBy ?? []) {
+      const expression = graphCacheFieldSql(field);
+      // JSON booleans read back as 1 and 0; the bucket keeps true and false.
+      const bucketSql = expression.startsWith("json_extract(")
+        ? `CASE json_type(${expression.slice("json_extract(".length, -1)}) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(${expression} AS TEXT) END`
+        : `CAST(${expression} AS TEXT)`;
+      const buckets = this.db
+        .prepare(`SELECT COALESCE(${bucketSql}, 'not reported') AS bucket, COUNT(*) AS count FROM graph_resources WHERE ${clause} GROUP BY bucket ORDER BY count DESC, bucket ASC`)
+        .all(...args) as unknown as Array<{ bucket: string; count: number }>;
+      groups[field] = Object.fromEntries(buckets.map((entry) => [entry.bucket, entry.count]));
+    }
+    if (input.listLimit === undefined) return { total, groups };
+    const rows = this.db
+      .prepare(`SELECT raw_json FROM graph_resources WHERE ${clause} ORDER BY lower(COALESCE(display_name, graph_id)) ASC, graph_id ASC LIMIT ?`)
+      .all(...args, Math.max(0, Math.floor(input.listLimit))) as unknown as ResourceRow[];
+    return { total, groups, rows: rows.map((row) => readJson<unknown>(row.raw_json, {})) };
+  }
+
+  /**
+   * Cached rows whose display name appears in a text as a whole word, ignoring case: the devices a question
+   * names, kept in its sample rows whatever filters the question's words set. Names shorter than three
+   * characters never match on their own. SQL keeps ASCII names that occur in the text (its lower() folds ASCII
+   * only) and every name with other characters; the case-insensitive match is then done here with full Unicode
+   * folding, so "Élodie’s iPhone" is found as typed in any case without reading every device name.
+   */
+  findGraphRowsNamedIn(input: { tenantId: string; resource: GraphCacheResourceKind; text: string; limit: number }): Array<{ id: string; name: string }> {
+    const text = foldName(input.text);
+    const rows = this.db
+      .prepare(`SELECT graph_id, display_name FROM graph_resources
+        WHERE tenant_id = ? AND resource = ? AND display_name IS NOT NULL AND length(display_name) BETWEEN 3 AND ?
+          AND (instr(lower(?), lower(display_name)) > 0 OR display_name GLOB '*[^ -~]*')`)
+      // A name stored decomposed ("E" plus a combining accent) is longer than it reads: the bound is the text's
+      // decomposed length.
+      .all(input.tenantId, input.resource, [...text.normalize("NFD")].length, input.text) as unknown as Array<{ graph_id: string; display_name: string }>;
+    const wordChar = /[\p{L}\p{M}\p{N}-]/u;
+    return rows
+      .filter((row) => {
+        // A name must stand as its own word: "PC-1" is not found inside "PC-12".
+        const name = foldName(row.display_name);
+        for (let index = text.indexOf(name); index >= 0; index = text.indexOf(name, index + 1)) {
+          const before = text[index - 1];
+          const after = text[index + name.length];
+          if ((!before || !wordChar.test(before)) && (!after || !wordChar.test(after))) return true;
+        }
+        return false;
+      })
+      .sort((a, b) => b.display_name.length - a.display_name.length || a.display_name.localeCompare(b.display_name))
+      .slice(0, Math.max(1, Math.floor(input.limit)))
+      .map((row) => ({ id: row.graph_id, name: row.display_name }));
+  }
+
+  /**
+   * Cached rows whose display name is exactly this name, ignoring case with full Unicode folding (SQLite's
+   * lower() folds ASCII only); more than one means the name is shared. Spacing and punctuation must match.
+   */
+  findGraphRowsNamed(input: { tenantId: string; resource: GraphCacheResourceKind; name: string; limit: number }): Array<{ id: string; name: string }> {
+    const wanted = foldName(input.name);
+    const rows = this.db
+      .prepare(`SELECT graph_id, display_name FROM graph_resources
+        WHERE tenant_id = ? AND resource = ? AND display_name IS NOT NULL AND length(display_name) BETWEEN ? AND ?
+        ORDER BY display_name ASC`)
+      // The length only narrows the scan; a name stored decomposed is longer than it reads, so the bound has room.
+      .all(input.tenantId, input.resource, Math.ceil([...input.name.normalize("NFC")].length / 2), [...input.name.normalize("NFD")].length * 2) as unknown as Array<{ graph_id: string; display_name: string }>;
+    return rows
+      .filter((row) => foldName(row.display_name) === wanted)
+      .slice(0, Math.max(1, Math.floor(input.limit)))
+      .map((row) => ({ id: row.graph_id, name: row.display_name }));
+  }
+
+  /** The structured result of the last tenant answer in a conversation, for follow-ups. */
+  getChatResultContext(conversationId: string): unknown {
+    const row = this.db
+      .prepare(`SELECT result_json FROM chat_result_context WHERE conversation_id = ?`)
+      .get(conversationId) as { result_json: string } | undefined;
+    return row ? readJson<unknown>(row.result_json, undefined) : undefined;
+  }
+
+  setChatResultContext(conversationId: string, result: unknown, now: string): void {
+    this.assertConversationWritable(conversationId, "chat result");
+    if (result === undefined) {
+      this.db.prepare(`DELETE FROM chat_result_context WHERE conversation_id = ?`).run(conversationId);
+      return;
+    }
+    this.db
+      .prepare(`INSERT INTO chat_result_context (conversation_id, result_json, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(conversation_id) DO UPDATE SET result_json = excluded.result_json, updated_at = excluded.updated_at`)
+      .run(conversationId, JSON.stringify(result), now);
+  }
+
   readManagedDevicesLastSyncBefore(input: {
     tenantId: string;
     thresholdIso: string;
     limit: number;
+    /** Field filters the question names, such as its OS, applied before the limit. */
+    filters?: GraphCacheQueryPredicate[];
   }): unknown[] {
+    const extra = (input.filters ?? []).map((predicate) => buildGraphCachePredicateSql(predicate));
     const rows = this.db
       .prepare(
         `SELECT raw_json
@@ -2466,11 +2707,12 @@ export class IntelligenceSqliteStore {
          WHERE tenant_id = ?
            AND resource = 'managedDevices'
            AND last_seen_at IS NOT NULL
-           AND last_seen_at < ?
+           AND julianday(last_seen_at) < julianday(?)
+           ${extra.map((built) => `AND ${built.sql}`).join(" ")}
          ORDER BY last_seen_at ASC
          LIMIT ?`,
       )
-      .all(input.tenantId, input.thresholdIso, input.limit) as unknown as ResourceRow[];
+      .all(input.tenantId, input.thresholdIso, ...extra.flatMap((built) => built.args), input.limit) as unknown as ResourceRow[];
     return rows.map((row) => readJson<unknown>(row.raw_json, {}));
   }
 
@@ -3271,7 +3513,7 @@ export class IntelligenceSqliteStore {
       )
       .all() as Array<{
         id: string;
-        tenant_id: string;
+        tenant_id: string | null;
         source: string;
         payload_json: string;
         created_at: string;
@@ -3515,6 +3757,18 @@ export class IntelligenceSqliteStore {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS gateway_redaction_maps (
+        tenant_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        entries_json TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, client_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS chat_redaction_maps (
+        conversation_id TEXT PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
+        entries_json TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS chat_conversations (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -3559,6 +3813,12 @@ export class IntelligenceSqliteStore {
         conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
         value TEXT NOT NULL,
         PRIMARY KEY (conversation_id, value)
+      );
+
+      CREATE TABLE IF NOT EXISTS chat_result_context (
+        conversation_id TEXT PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
+        result_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS graph_resources (
@@ -4152,8 +4412,15 @@ function readMessage(row: MessageRow): IntuneChatMessage {
   };
 }
 
+function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): NonNullable<IntuneChatMessage["modelFit"]> {
+  const { offerId: _offerId, offerExpiresAt: _offerExpiresAt, ...rest } = issue;
+  return rest;
+}
+
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
+    ...(message.redaction ? { redaction: message.redaction } : {}),
+    ...(message.dataTables?.length ? { dataTables: message.dataTables } : {}),
     ...(message.questionKind ? { questionKind: message.questionKind } : {}),
     ...(message.steps?.length ? { steps: message.steps } : {}),
     ...(message.documentationSources?.length ? { documentationSources: message.documentationSources } : {}),
@@ -4162,6 +4429,9 @@ function answerMetaJson(message: IntuneChatMessage): string | null {
     ...(message.tenantContext ? { tenantContext: true } : {}),
     ...(message.privatePrompt ? { privatePrompt: true } : {}),
     ...(message.notConnected ? { notConnected: message.notConnected } : {}),
+    // The offer id is in memory only and single use; a stored answer keeps the reason, not the offer.
+    ...(message.modelFit ? { modelFit: withoutLiveOffer(message.modelFit) } : {}),
+    ...(message.switchedFrom ? { switchedFrom: message.switchedFrom } : {}),
   };
   return Object.keys(meta).length > 0 ? JSON.stringify(meta) : null;
 }
@@ -4525,6 +4795,7 @@ function isInvestigationToolName(value: unknown): value is IntuneChatInvestigati
   return (
     value === "list_cached_resources" ||
     value === "query_cache" ||
+    value === "count_cached" ||
     value === "graph_get" ||
     value === "refresh_resource" ||
     value === "web_search" ||
@@ -4542,6 +4813,11 @@ function buildGraphCachePredicateSql(predicate: GraphCacheQueryPredicate): {
 } {
   const field = graphCacheFieldSql(predicate.field);
   const value = predicate.value;
+  // Timestamps are compared as times, not text: "12:00:00Z" sorts after "12:00:00.500Z" as text though it is earlier.
+  if (["lt", "lte", "gt", "gte"].includes(predicate.op) && typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
+    const op = { lt: "<", lte: "<=", gt: ">", gte: ">=" }[predicate.op as "lt" | "lte" | "gt" | "gte"];
+    return { sql: `julianday(${field}) ${op} julianday(?)`, args: [value] };
+  }
   switch (predicate.op) {
     case "eq":
       return value === null ? { sql: `${field} IS NULL`, args: [] } : { sql: `${field} = ?`, args: [sqlScalar(value)] };
@@ -4569,7 +4845,9 @@ function buildGraphCachePredicateSql(predicate: GraphCacheQueryPredicate): {
       if (!Array.isArray(value)) {
         throw new Error("query_cache predicate 'in' requires an array value.");
       }
-      const values = value.slice(0, 20).map(sqlScalar);
+      // A longer list is refused, never cut: a count over a cut list would be stated as exact.
+      if (value.length > 20) throw new Error("query_cache predicate 'in' takes at most 20 values.");
+      const values = value.map(sqlScalar);
       if (values.length === 0) return { sql: "1 = 0", args: [] };
       return {
         sql: `${field} IN (${values.map(() => "?").join(", ")})`,
@@ -4592,6 +4870,21 @@ function sqlScalar(value: unknown): string | number {
 
 function graphCacheFieldSql(field: string): string {
   const normalized = field.trim();
+  if (normalized === "appPlatform") {
+    const odataType = graphCacheFieldSql("@odata.type");
+    return `CASE
+      WHEN ${odataType} IS NULL THEN NULL
+      WHEN lower(${odataType}) LIKE '%macos%' THEN 'macOS'
+      WHEN lower(${odataType}) LIKE '%android%' THEN 'Android'
+      WHEN lower(${odataType}) LIKE '%win32%'
+        OR lower(${odataType}) LIKE '%windows%'
+        OR lower(${odataType}) LIKE '%winget%'
+        OR lower(${odataType}) LIKE '%microsoftstoreforbusiness%'
+        OR lower(${odataType}) LIKE '%officesuiteapp%' THEN 'Windows'
+      WHEN lower(${odataType}) LIKE '%ios%' THEN 'iOS'
+      ELSE ${odataType}
+    END`;
+  }
   if (normalized === "@odata.type") {
     return "json_extract(raw_json, '$.\"@odata.type\"')";
   }
@@ -4679,4 +4972,9 @@ function randomSyntheticId(value: unknown): string {
     hash = (hash * 31 + json.charCodeAt(i)) >>> 0;
   }
   return `row-${hash.toString(16)}`;
+}
+
+/** A display name compared ignoring case: Unicode lower case of its composed form. Spacing and punctuation stay. */
+function foldName(name: string): string {
+  return name.normalize("NFC").toLowerCase();
 }

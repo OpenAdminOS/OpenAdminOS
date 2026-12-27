@@ -1,3 +1,4 @@
+import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate, type ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { createHash } from "node:crypto";
 import {
   OPENADMINOS_CLIENT_ID,
@@ -10,10 +11,12 @@ import {
   AVAILABLE_SERVICES,
   GRAPH_CACHE_LOG_ROW_LIMIT,
   GRAPH_CACHE_LOG_WINDOW_DAYS,
-  graphAccessDenialFromError,
+  errorComesFromGraph,
+  graphAccessDenialFromStoredText,
   graphAccessDenialText,
   SAVED_APP_REGISTRATION_LIMIT,
   servicesForScopes,
+  storedGraphAccessDenial,
   type GraphAccessDenial,
   type ServiceId,
   type SavedAppRegistration,
@@ -55,7 +58,9 @@ import {
   staleManagedDeviceSyncThresholdDays,
   thresholdIsoDaysBefore,
 } from "./intune-chat/planner.js";
+import { DEVICE_FIELD_WORDS, deviceRowFilters, QUESTION_WORDS } from "./intune-chat/structured-question.js";
 import { withAgentCompatibility } from "./agent-draft-helpers.js";
+import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
 
 
 
@@ -81,6 +86,7 @@ export function entryToRegistrySummary(
     registryId: entry.id,
     name: entry.name,
     description: entry.description,
+    changes: typeof entry.changes === "string" ? entry.changes.slice(0, 300) : undefined,
     version: entry.version,
     mode: entry.mode,
     category: entry.category as RegistryAgentSummary["category"],
@@ -106,16 +112,44 @@ export function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 
 
 
-export function humanizeScheduledRunError(message: string, accessDenial?: GraphAccessDenial): string {
+/**
+ * Earlier versions stored an accessDenial for any 403, including one from a
+ * model server, a vendor API, or an MCP server, and a scheduled start failure
+ * saved its Graph advice as the summary. Drops such a denial on load and
+ * rewrites that summary from the error.
+ */
+export function withoutMisclassifiedGraphDenial(run: RunRecord): RunRecord {
+  if (!run.accessDenial || typeof run.error !== "string" || storedGraphAccessDenial(run.accessDenial, run.error)) return run;
+  const { accessDenial, ...rest } = run;
+  return run.summary?.trim() === graphAccessDenialText(accessDenial).trim()
+    ? { ...rest, summary: humanizeScheduledRunError(run.error) }
+    : rest;
+}
+
+/**
+ * `checked` is true when the failure was classified from its typed error, so
+ * its text is not read for a Graph denial.
+ */
+export function humanizeScheduledRunError(message: string, accessDenial?: GraphAccessDenial, checked = false): string {
   const raw = message.trim();
+  if (isOllamaKeptContextFailure(raw)) {
+    return "Ollama failed with a kept context size. Rerun the schedule to try without it. If it fails again, free memory or pick a smaller model in Settings > LLM Providers.";
+  }
   const lower = raw.toLowerCase();
-  if (accessDenial) return graphAccessDenialText(accessDenial);
-  const unknownDenial = graphAccessDenialFromError(raw);
+  // A denial stored by an earlier version for a 403 that did not come from
+  // Microsoft Graph (a model server, a vendor API, an MCP server, or a
+  // "403 MiB" in what Ollama said) is ignored.
+  const storedDenial = storedGraphAccessDenial(accessDenial, raw);
+  if (storedDenial) return graphAccessDenialText(storedDenial);
+  const unknownDenial = checked ? undefined : graphAccessDenialFromStoredText(raw);
   if (unknownDenial) return graphAccessDenialText(unknownDenial);
-  if (lower.includes("graph request failed") && lower.includes("fetch failed")) {
+  // Only a message that Graph code wrote gets Graph advice; a provider error
+  // can quote "Graph request failed" in a body it appends.
+  const fromGraph = errorComesFromGraph(raw);
+  if (fromGraph && lower.includes("graph request failed") && lower.includes("fetch failed")) {
     return "Microsoft Graph request failed. Check network or VPN connectivity, then rerun the schedule.";
   }
-  if (lower.includes("graph request failed") && (lower.includes("401") || lower.includes("unauthorized"))) {
+  if (fromGraph && lower.includes("graph request failed") && (lower.includes("401") || lower.includes("unauthorized"))) {
     return "Microsoft Graph rejected the request because the tenant sign-in expired. Reconnect the tenant, then rerun the schedule.";
   }
   if (lower.includes("no active tenant") || lower.includes("tenant required")) {
@@ -345,11 +379,18 @@ export function humanizeMsalError(
   if (error instanceof Error && error.name === "TenantConnectCancelledError") {
     return "Sign-in was cancelled. Nothing was connected.";
   }
+  // A reset in progress says so itself; it is not a sign-in failure.
+  if (error instanceof Error && (error.name === "DataFolderSealedError" || raw.startsWith("OpenAdminOS is resetting"))) {
+    return raw;
+  }
   if (error instanceof Error && error.name === "TenantConnectTimeoutError") {
     return "Microsoft sign-in timed out after five minutes. Start again when you are ready.";
   }
   if (lower.includes("user_cancelled") || lower.includes("cancelled by user")) {
     return "Sign-in was cancelled in the browser. Try again from Connections.";
+  }
+  if (hasAadstsCode(lower, "65004") || (lower.includes("access_denied") && !lower.includes("aadsts"))) {
+    return "Microsoft did not grant the requested permissions. Nothing was changed.";
   }
   if (hasAadstsCode(lower, "50011") || hasAadstsCode(lower, "500113")) {
     return app.custom
@@ -384,12 +425,13 @@ export function humanizeMsalError(
   }
   if (
     hasAadstsCode(lower, "65001") ||
+    hasAadstsCode(lower, "90094") ||
     lower.includes("consent") ||
     lower.includes("requires admin")
   ) {
     return app.custom
-      ? `Admin consent has not been granted for ${app.name}. In Entra, open the registration, go to API permissions, and select Grant admin consent. Or create a new registration with the setup script in the connect dialog. Then try again.`
-      : `Admin consent is required for ${app.name} in this tenant. Have a Global Administrator sign in once and approve the requested permissions, then try again.`;
+      ? `Admin consent has not been granted for ${app.name}. An admin with at least the Cloud Application Administrator role can open the registration in Entra, go to API permissions, and select Grant admin consent. You can also create a registration with the setup script in the connect dialog. Then try again.`
+      : `Admin consent is required for ${app.name} in this tenant. Ask an admin with at least the Cloud Application Administrator role to approve the requested permissions, then try again.`;
   }
   if (hasAadstsCode(lower, "50020") || lower.includes("user account") || lower.includes("not exist")) {
     return "That account doesn't exist in this tenant. Pick a directory account during sign-in instead of a personal Microsoft account.";
@@ -814,6 +856,7 @@ export function buildMultiTenantSummary(
 
 
 export function buildMultiTenantDossierMarkdown(input: {
+  timestampLocale?: ChatDateTimeLocale;
   prompt: string;
   providerName: string;
   model?: string;
@@ -825,7 +868,7 @@ export function buildMultiTenantDossierMarkdown(input: {
   const lines = [
     "# Multi-tenant Chat dossier",
     "",
-    `Generated: ${input.generatedAt}`,
+    `Generated: ${formatChatDateTime(new Date(input.generatedAt), { ...input.timestampLocale, year: "numeric" }) ?? "unknown"}`,
     `Provider: ${input.providerName}${input.model ? ` · ${input.model}` : ""}`,
     `Query: ${input.prompt}`,
     "",
@@ -846,7 +889,7 @@ export function buildMultiTenantDossierMarkdown(input: {
   ];
   for (const tenant of input.comparisons) {
     lines.push(
-      `| ${tenant.tenantName} | ${tenant.status} | ${tenant.windowsDevices} | ${tenant.compliant} | ${tenant.nonCompliant} | ${tenant.unknown} | ${tenant.lastRefresh ?? "unknown"} |`,
+      `| ${tenant.tenantName} | ${tenant.status} | ${tenant.windowsDevices} | ${tenant.compliant} | ${tenant.nonCompliant} | ${tenant.unknown} | ${formatCacheRefreshTime(tenant.lastRefresh ?? "", input.timestampLocale) ?? "unknown"} |`,
     );
   }
   lines.push("", "## Device Rows", "");
@@ -854,7 +897,7 @@ export function buildMultiTenantDossierMarkdown(input: {
   lines.push("| --- | --- | --- | --- | --- | --- | --- |");
   for (const row of input.rows) {
     lines.push(
-      `| ${row.tenantName} | ${row.deviceName} | ${row.complianceState} | ${row.operatingSystem} | ${row.osVersion ?? ""} | ${row.lastSyncDateTime ?? ""} | ${row.owner ?? ""} |`,
+      `| ${row.tenantName} | ${row.deviceName} | ${row.complianceState} | ${row.operatingSystem} | ${row.osVersion ?? ""} | ${formatDeviceSyncDate(row.lastSyncDateTime ?? "", input.timestampLocale) ?? "unknown"} | ${row.owner ?? ""} |`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -946,19 +989,50 @@ export function readPlannedChatRows(
     limitPerResource: number;
   },
 ): Record<GraphCacheResourceKind, unknown[]> {
+  // OS and compliance state named in the question filter the device rows on their fields.
+  // Question words ("how", "many") match nothing a row is named for; ANDed as text they only emptied the match.
+  const deviceFilters = deviceRowFilters(input.question);
+  const terms = input.searchTerms.filter((term) => !QUESTION_WORDS.has(term));
+  const others = input.resources.filter((resource) => resource !== "managedDevices");
   const rows = store.readGraphRows({
     tenantId: input.tenantId,
-    resources: input.resources,
-    searchTerms: input.searchTerms,
+    resources: others,
+    searchTerms: terms,
     limitPerResource: input.limitPerResource,
   });
+  if (input.resources.includes("managedDevices")) {
+    // The device words the field filters replace leave the text match of device rows.
+    rows.managedDevices = store.readGraphRows({
+      tenantId: input.tenantId,
+      resources: ["managedDevices"],
+      searchTerms: terms.filter((term) => !DEVICE_FIELD_WORDS.has(term)),
+      limitPerResource: input.limitPerResource,
+      ...(deviceFilters.length > 0 ? { filters: { managedDevices: deviceFilters } } : {}),
+    }).managedDevices;
+  }
   const staleSyncDays = staleManagedDeviceSyncThresholdDays(input.question);
   if (staleSyncDays !== undefined && input.resources.includes("managedDevices")) {
     rows.managedDevices = store.readManagedDevicesLastSyncBefore({
       tenantId: input.tenantId,
       thresholdIso: thresholdIsoDaysBefore(input.generatedAt, staleSyncDays),
       limit: input.limitPerResource,
+      ...(deviceFilters.length > 0 ? { filters: deviceFilters } : {}),
     });
+  }
+  // A device the question names stays in the samples whatever its words filter on: in "is Windows-Lab compliant"
+  // the OS and the state are about that device, which may be a noncompliant Mac. Without filters too: a name the
+  // text search cannot tokenize ("上海总部") would otherwise be one row among many and fall out of the pack.
+  if (input.resources.includes("managedDevices")) {
+    const named = store.findGraphRowsNamedIn({ tenantId: input.tenantId, resource: "managedDevices", text: input.question, limit: 5 });
+    if (named.length > 0) {
+      const namedRows = store.countGraphCache({ tenantId: input.tenantId, resource: "managedDevices", filters: [{ field: "id", op: "in", value: named.map((entry) => entry.id) }], listLimit: named.length }).rows ?? [];
+      // Every named row goes first, also one already sampled further down, so no cap after this drops it.
+      const namedIds = new Set(namedRows.map((row) => (row as { id?: unknown }).id));
+      const others = (rows.managedDevices ?? []).filter((row) => !namedIds.has(row && typeof row === "object" ? (row as { id?: unknown }).id : undefined));
+      // Marked, so a model reading the samples does not take a named device for one that matched the filters.
+      const marked = namedRows.map((row) => (row && typeof row === "object" ? { ...(row as Record<string, unknown>), namedInQuestion: true } : row));
+      rows.managedDevices = [...marked, ...others].slice(0, Math.max(input.limitPerResource, namedRows.length));
+    }
   }
   return rows;
 }
@@ -1084,6 +1158,7 @@ export async function fetchGraphCachePages(
   const thorough = complete || limited;
   const rowCap = limited ? rowLimit : complete ? Infinity : GRAPH_CACHE_ROW_LIMIT;
   const pageCap = thorough ? Infinity : GRAPH_CACHE_PAGE_LIMIT;
+  const countRequested = request.query?.["$count"] === "true" || /[?&]\$count=true(?:&|$)/i.test(request.path);
 
   while (nextRequest && pages < pageCap && rows.length < rowCap) {
     signal?.throwIfAborted();
@@ -1098,7 +1173,9 @@ export async function fetchGraphCachePages(
     });
     signal?.throwIfAborted();
     const page = unwrapGraphCollectionPage(response);
-    if (totalCount === undefined && page.totalCount !== undefined) {
+    // Some Intune collections (mobileApps) return an unsolicited
+    // `@odata.count` of 0. Only a count the request asked for is a total.
+    if (countRequested && totalCount === undefined && page.totalCount !== undefined) {
       totalCount = page.totalCount;
     }
     pages += 1;
@@ -1146,7 +1223,8 @@ export async function fetchGraphCachePages(
     // nextLink would otherwise be reported as complete while rows were
     // dropped, which is a silent truncation.
     pageLimitReached: Boolean(pendingNextLink) || truncated,
-    ...(totalCount !== undefined ? { totalCount } : {}),
+    // A total below the rows actually received cannot be the tenant total.
+    ...(totalCount !== undefined && totalCount >= rows.length ? { totalCount } : {}),
   };
 }
 
@@ -1375,16 +1453,16 @@ export function withSelfTrainingOverlay(base: RunLlmApi, overlay: string): RunLl
     get defaultModel() {
       return base.defaultModel;
     },
-    complete: (options) =>
-      base.complete({
-        ...options,
-        system: composeSystem(options.system),
-      }),
+    get streamsIncrementally() {
+      return base.streamsIncrementally;
+    },
+    ...(base.contextWindow ? { contextWindow: (model?: string) => base.contextWindow!(model) } : {}),
+    ...(base.acceptsImages ? { acceptsImages: (model?: string) => base.acceptsImages!(model) } : {}),
+    // The run's size check counts this, so it sees the request as sent.
+    systemSuffix: [base.systemSuffix, overlay].filter(Boolean).join("\n\n"),
+    complete: (options) => base.complete({ ...options, system: composeSystem(options.system) }),
     async *stream(options) {
-      yield* base.stream({
-        ...options,
-        system: composeSystem(options.system),
-      });
+      yield* base.stream({ ...options, system: composeSystem(options.system) });
     },
   };
 }
@@ -1473,6 +1551,7 @@ export function resourcesFromToolTrace(
     const params = (entry.params ?? {}) as Record<string, unknown>;
     if (
       entry.tool === "query_cache" ||
+      entry.tool === "count_cached" ||
       entry.tool === "refresh_resource" ||
       entry.tool === "query_drift"
     ) {

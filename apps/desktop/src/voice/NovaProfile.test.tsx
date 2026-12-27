@@ -15,12 +15,12 @@ function effective(overrides: Partial<EffectiveNovaProfile> = {}): EffectiveNova
     instructions: "",
     instructionsSource: "none",
     addendum: "",
-    capabilities: { webSearch: true, startAgents: true, navigation: true },
+    capabilities: { webSearch: true, startAgents: true, navigation: true, screenQuestions: true },
     connectorSends: {},
     memoryEnabled: true,
     memoryPaused: false,
     shortcuts: [],
-    locked: { voiceMode: false, instructions: false, capabilities: { webSearch: false, startAgents: false, navigation: false }, connectorSends: false, memory: false },
+    locked: { voiceMode: false, instructions: false, capabilities: { webSearch: false, startAgents: false, navigation: false, screenQuestions: false }, connectorSends: false, memory: false },
     ...overrides,
   };
 }
@@ -298,7 +298,7 @@ it("keeps the links of a local answer after its speech ends, until the next answ
   const user = userEvent.setup();
   act(() => openNovaShortcut("Morning check"));
   await user.click(await screen.findByRole("button", { name: "Start Nova" }));
-  await waitFor(() => expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "speak", sessionId: "local-session" })));
+  await waitFor(() => expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "speak", sessionId: "local-session" }), undefined, expect.any(Function)));
   expect(await screen.findByRole("button", { name: "Review Retire devices" })).toBeInTheDocument();
   const audio = document.querySelector("audio")!;
   await waitFor(() => expect(audio.onended).toBeTypeOf("function"));
@@ -309,4 +309,103 @@ it("keeps the links of a local answer after its speech ends, until the next answ
   // A new session clears it.
   await user.click(screen.getByRole("button", { name: "Start Nova" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Review Retire devices" })).not.toBeInTheDocument());
+});
+
+it("keeps captured text in a preview until the admin consents and sends", async () => {
+  const novaScreen = vi.fn<NonNullable<typeof window.openAdminOS>["novaScreen"]>(async request => {
+    if (request.action === "capture") return {
+      status: "preview", id: "preview", thumbnail: "data:image/png;base64,", text: "Encryption: Off",
+      destination: "Screen text goes to OpenAI for reasoning", consentProvider: "OpenAI",
+    };
+    return { status: "answered", text: "Encryption is off." };
+  });
+  const bridge = makeMockBridge({ novaScreen });
+  renderRoute(<Nova bubble />, { bridge, route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await user.type(await screen.findByRole("textbox", { name: "Ask Nova" }), "What’s on my screen?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  expect(novaScreen).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Look at screen" }));
+  const send = await screen.findByRole("button", { name: "Send" });
+  expect(send).toBeDisabled();
+  await user.clear(screen.getByRole("textbox", { name: "Screen text" }));
+  await user.type(screen.getByRole("textbox", { name: "Screen text" }), "BitLocker: Off");
+  await user.click(screen.getByRole("checkbox", { name: "Allow sending this screen text to OpenAI" }));
+  await user.click(send);
+  expect(novaScreen).toHaveBeenLastCalledWith({
+    action: "send", id: "preview", question: "What’s on my screen?", text: "BitLocker: Off", consent: true,
+  });
+  expect(await screen.findByText("Encryption is off.")).toBeInTheDocument();
+});
+
+it("opens the main-panel preview from the explicit screen button and preserves it after a provider error", async () => {
+  const novaScreen = vi.fn<NonNullable<typeof window.openAdminOS>["novaScreen"]>(async request => {
+    if (request.action === "capture") return {
+      status: "preview", id: "panel-preview", thumbnail: "data:image/png;base64,", text: "Encryption: Off",
+      destination: "Screen text stays on this device",
+    };
+    throw new Error("Check the reasoning provider in Settings, then retry Send.");
+  });
+  renderRoute(<Nova />, { bridge: makeMockBridge({ novaScreen }), route: "/cache", path: "/cache" });
+  act(openNovaPanel);
+  const user = userEvent.setup();
+  await user.type(await screen.findByRole("textbox", { name: "Type a question" }), "Why is BitLocker off?");
+  expect(novaScreen).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Look at screen" }));
+  const question = await screen.findByRole("textbox", { name: /^Question$/ });
+  expect(question).toHaveValue("Why is BitLocker off?");
+  const ocr = screen.getByRole("textbox", { name: "Screen text" });
+  await user.clear(ocr);
+  await user.paste("é".repeat(701));
+  const send = screen.getByRole("button", { name: "Send" });
+  expect(send).toBeDisabled();
+  await user.clear(ocr);
+  await user.type(ocr, "Reviewed portal text");
+  await user.click(send);
+  expect(await screen.findByText(/retry Send/)).toBeInTheDocument();
+  expect(ocr).toHaveValue("Reviewed portal text");
+  expect(question).toHaveValue("Why is BitLocker off?");
+  expect(send).toBeEnabled();
+});
+
+it("offers another selection when OCR finds no text", async () => {
+  const novaScreen = vi.fn<NonNullable<typeof window.openAdminOS>["novaScreen"]>(async request =>
+    request.action === "capture" ? {
+      status: "preview", id: "empty", thumbnail: "", text: "", destination: "Screen text stays on this device", emptyOcr: true,
+    } : { status: "cancelled" });
+  renderRoute(<Nova bubble />, { bridge: makeMockBridge({ novaScreen }), route: "/cache", path: "/cache" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Look at screen" }));
+  expect(await screen.findByText("No text found in this area.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Select again" }));
+  expect(novaScreen.mock.calls.map(([request]) => request)).toEqual([
+    { action: "capture" }, { action: "discard", id: "empty" }, { action: "capture" },
+  ]);
+});
+
+it("routes only explicit screen phrasing from the panel question field", async () => {
+  const novaScreen = vi.fn(async () => ({ status: "cancelled" as const }));
+  const bridge = makeMockBridge({
+    novaScreen,
+    nova: vi.fn(async request => {
+      if (request.action === "start") return { sessionId: "typed" };
+      if (request.action === "answer") return { text: "A normal answer." };
+      return {};
+    }),
+  });
+  renderRoute(<Nova />, { bridge, route: "/cache", path: "/cache" });
+  act(openNovaPanel);
+  const user = userEvent.setup();
+  const question = await screen.findByRole("textbox", { name: "Type a question" });
+  expect(screen.queryByRole("textbox", { name: "Question about your screen" })).not.toBeInTheDocument();
+  await user.type(question, "Why is BitLocker off?{Enter}");
+  await waitFor(() => expect(bridge.nova).toHaveBeenCalledWith(
+    expect.objectContaining({ action: "answer", text: "Why is BitLocker off?" }), expect.any(Function),
+  ));
+  expect(novaScreen).not.toHaveBeenCalled();
+  await user.type(question, "Look at my screen{Enter}");
+  expect(await screen.findByText("Select Look at screen to choose an area.")).toBeVisible();
+  expect(novaScreen).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Look at screen" }));
+  expect(novaScreen).toHaveBeenCalledWith({ action: "capture" });
 });

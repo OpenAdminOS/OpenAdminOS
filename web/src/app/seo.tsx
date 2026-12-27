@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
+
+import { GITHUB_URL, SITE_URL } from "~/lib/site-urls";
+
+export { GITHUB_URL, SITE_URL };
 
 export const SITE_NAME = "OpenAdminOS";
-export const SITE_URL = "https://www.openadminos.com";
 export const SITE_HOME_URL = `${SITE_URL}/`;
-export const GITHUB_URL = "https://github.com/OpenAdminOS/OpenAdminOS";
 export const DOCS_URL = "https://docs.openadminos.com/";
 export const ROADMAP_URL = "https://roadmap.openadminos.com/";
 export const LINKEDIN_URL = "https://www.linkedin.com/company/openadminos/";
@@ -45,9 +48,9 @@ export const LEGAL_ENTITY_ADDRESS_LINES = [
 ] as const;
 
 export const HOME_TITLE =
-  "OpenAdminOS - Local AI agents for IT administration";
+  "OpenAdminOS - Sovereign local AI and agents for IT";
 export const HOME_DESCRIPTION =
-  "Open-source desktop app for IT admins. Run agents with local models and approve every change. Supports Microsoft 365, Intune, and Entra today.";
+  "Open-source desktop app for IT admins. Local models process tenant data on your machine, and you approve every change. For Microsoft 365, Intune, and Entra.";
 
 export const SOCIAL_IMAGE_PATH = "/opengraph-image.png";
 export const TWITTER_IMAGE_PATH = "/twitter-image.png";
@@ -101,10 +104,12 @@ export function pageMetadata({
   };
 }
 
-export function JsonLd({ data }: { data: unknown }) {
+export async function JsonLd({ data }: { data: unknown }) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <script
       type="application/ld+json"
+      nonce={nonce}
       dangerouslySetInnerHTML={{
         __html: JSON.stringify(data).replace(/</g, "\\u003c"),
       }}
@@ -128,6 +133,11 @@ export function organizationSchema() {
     url: SITE_HOME_URL,
     logo: absoluteUrl("/apple-icon.png"),
     sameAs: [GITHUB_URL, LINKEDIN_URL, DOCS_URL],
+    parentOrganization: {
+      "@type": "Organization",
+      name: LEGAL_ENTITY_SHORT_NAME,
+      url: "https://ugurlabs.com",
+    },
     address: {
       "@type": "PostalAddress",
       ...LEGAL_ENTITY_ADDRESS,

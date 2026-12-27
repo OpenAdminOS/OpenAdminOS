@@ -15,5 +15,5 @@
     "noUnusedParameters": true
   },
   "include": ["electron/**/*.ts", "electron/**/*.mts", "electron/**/*.cts", "src/shared/**/*.ts"],
-  "exclude": ["**/*.test.ts", "**/*.test.tsx"]
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "**/*.fixture.ts"]
 }

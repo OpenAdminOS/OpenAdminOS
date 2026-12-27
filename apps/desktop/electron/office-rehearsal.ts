@@ -121,7 +121,7 @@ export async function runOfficeRehearsal(
     );
     await select(ids.chief);
     const evidence = await evaluate<any>(
-      `(async()=>{const s=await window.openAdminOS.getAppState();const m=s.office.missions.find(m=>m.personaId==='${ids.chief}'&&m.handoffId);const run=s.runs.find(r=>m.runIds.includes(r.id));if(run.agentSlug!=='team-script-draft'||!run.officeContext.evidence.length)throw new Error('Missing bounded delegation or evidence');if(!m.skippedAgentSlugs.includes('team-evidence-review'))throw new Error('Chief did not skip redundant review');return {handoffs:s.office.handoffs.length,plannedTasks:m.agentSlugs,skippedTasks:m.skippedAgentSlugs,sourceReferences:run.officeContext.evidence.length};})()`,
+      `(async()=>{const s=await window.openAdminOS.getAppState();const m=s.office.missions.find(m=>m.personaId==='${ids.chief}'&&m.handoffId);const run=s.runs.find(r=>m.runIds.includes(r.id));if(run.agentSlug!=='team-script-draft'||!run.officeContext.evidence.length)throw new Error('Missing bounded delegation or evidence');if(!m.skippedAgentSlugs.includes('team-evidence-review'))throw new Error('Chief did not skip redundant review. '+m.planningReason);return {handoffs:s.office.handoffs.length,plannedTasks:m.agentSlugs,skippedTasks:m.skippedAgentSlugs,sourceReferences:run.officeContext.evidence.length};})()`,
     );
     await frame(join(outputDir, "rehearsal-delegation.png"));
     await evaluate(
@@ -178,6 +178,7 @@ export async function runOfficeRehearsal(
   if (overflow) throw new Error("Office page overflows at 200% zoom");
   await frame(join(outputDir, "office-zoom-200.png"));
   window.webContents.setZoomFactor(1);
+  let hiddenMotion: string;
   await window.webContents.debugger.attach("1.3");
   try {
     await window.webContents.debugger.sendCommand(
@@ -213,6 +214,8 @@ export async function runOfficeRehearsal(
     await wait(
       `document.hidden && document.querySelector('.team-office')?.dataset.motion==='off'`,
     );
+    hiddenMotion = await evaluate<string>(`document.querySelector('.team-office').dataset.motion`);
+    if (hiddenMotion !== "off") throw new Error("Hidden window kept ambient motion running");
     window.show();
     await wait(
       `!document.hidden && document.querySelector('.team-office')?.dataset.motion==='on'`,
@@ -231,7 +234,7 @@ export async function runOfficeRehearsal(
           : "Animation-frame samples unavailable; no FPS claim.",
         recordingFrames: frames,
         environment: `Electron on ${process.platform}; record desktop/session context separately`,
-      hiddenMotion: "off",
+        hiddenMotion,
         resumedMotion: "on",
         zoom200Overflow: overflow,
       },

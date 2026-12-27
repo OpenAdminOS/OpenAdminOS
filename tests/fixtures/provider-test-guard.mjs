@@ -12,7 +12,7 @@ import { after, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Agent as FetchAgent } from "undici";
-import { registerProviderFixtureDirectory } from "../provider-test-guard.mjs";
+import { createDirectHttpFixture, fetchWithoutNetwork, registerProviderFixtureDirectory } from "../provider-test-guard.mjs";
 
 const { PROVIDER_GUARD_CASE: scenario, PROVIDER_GUARD_ORIGIN: origin } = process.env;
 
@@ -103,9 +103,35 @@ if (scenario === "fetch") {
       await rm(directory, { recursive: true, force: true });
     }
   });
-} else if (scenario === "route-overrides") {
+} else if (scenario === "node-import") {
+  it("requires a registered hook and a registered entrypoint", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "provider-guard-import-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    registerProviderFixtureDirectory(directory);
+    const hook = join(directory, "exit hook.mjs");
+    const entry = join(directory, "entry.mjs");
+    await writeFile(hook, "globalThis.loaded = true;");
+    await writeFile(entry, "process.exit(globalThis.loaded ? 23 : 0);");
+    const url = pathToFileURL(hook).href;
+    assert.equal(spawnSync(process.execPath, ["--import", url, entry]).status, 23);
+    for (const args of [
+      ["--import", "node:fs", entry],
+      ["--import", "data:text/javascript,void+0", entry],
+      ["--import", import.meta.url, entry],
+      ["--import", url, "-e", "void 0"],
+      ["--import", url, process.execPath],
+    ]) {
+      assert.throws(() => spawnSync(process.execPath, args), /Blocked spawnSync outside provider fixtures/);
+    }
+  });
+} else if (scenario === "no-dispatch") {
+  it("reports any attempt to dispatch a validation-only Fetch", async () => {
+    await assert.rejects(fetchWithoutNetwork(origin), /fetch failed/);
+  });
+} else if (scenario === "route-overrides" || scenario === "direct-overrides") {
   it("rejects options that can route an approved origin elsewhere", async () => {
-    const fixture = createServer((_request, response) => response.end("fixture"));
+    const listen = scenario === "direct-overrides" ? createDirectHttpFixture : createServer;
+    const fixture = listen((_request, response) => response.end("fixture"));
     await new Promise((resolve) => fixture.listen(0, "127.0.0.1", resolve));
     const url = new URL(`http://127.0.0.1:${fixture.address().port}/health`);
     const destination = new URL(origin);
@@ -132,6 +158,8 @@ if (scenario === "fetch") {
     try {
       for (const [key, value] of [
         ["agent", agent],
+        ["agent", new HttpAgent({ lookup: reroute })],
+        ["agent", new HttpAgent({ proxyEnv: { HTTP_PROXY: origin } })],
         ["lookup", () => assert.fail("lookup override called")],
         ["createConnection", reroute],
         ["socketPath", "/unregistered-provider.sock"],

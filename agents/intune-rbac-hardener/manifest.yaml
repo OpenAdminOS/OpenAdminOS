@@ -1,0 +1,340 @@
+# yaml-language-server: $schema=../../schemas/agent-template.schema.json
+descriptor:
+  id: intune-rbac-hardener
+  name: Intune RBAC Hardener
+  description: >-
+    Creates safer Intune admin roles, scope tags and approval rules.
+    A default run adds one role: Server Operations (No Wipe).
+  version: 0.1.4
+  minAppVersion: 0.8.2-nightly.20261208120000
+  changes: "Review and undo eligible custom roles, role assignments, and approval policies created by a completed run."
+  author:
+    name: OpenAdminOS
+    handle: openadminos
+    verified: true
+  category: devices
+  tier: agent
+  requiresEntraTier: free
+  services:
+    - intune
+    - entra
+  mode: write
+  writeLimits:
+    maxActions: 8
+execution:
+  kind: script
+  sandbox: mxc
+  entrypoint: agent.mjs
+  containment: process
+  timeoutMs: 180000
+skills:
+  - id: read_role_definitions
+    format: graph
+    label: Read roleDefinitions
+    settings:
+      method: GET
+      path: /deviceManagement/roleDefinitions
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_role_assignments
+    format: graph
+    label: Read roleAssignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_role_assignment
+    format: graph
+    label: Read role assignment details
+    settings:
+      method: GET
+      path: /deviceManagement/roleAssignments/{id}
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_scope_tags
+    format: graph
+    label: Read scopeTags
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_scope_tag_assignments
+    format: graph
+    label: Read scope tag assignments
+    settings:
+      method: GET
+      path: /deviceManagement/roleScopeTags/{id}/assignments
+      scopes: [DeviceManagementRBAC.Read.All]
+  - id: read_maa_policies
+    format: graph
+    label: Read maaPolicies
+    settings:
+      method: GET
+      path: /deviceManagement/operationApprovalPolicies
+      scopes:
+        - DeviceManagementRBAC.Read.All
+  - id: read_entra_assignments
+    format: graph
+    label: Read entraAssignments
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleAssignments
+      scopes:
+        - RoleManagement.Read.Directory
+  - id: read_entra_definitions
+    format: graph
+    label: Read entraDefinitions
+    settings:
+      method: GET
+      path: /roleManagement/directory/roleDefinitions
+      scopes:
+        - RoleManagement.Read.Directory
+  - id: read_users
+    format: graph
+    label: Read users
+    settings:
+      method: GET
+      path: /users
+      scopes:
+        - User.Read.All
+  - id: read_group
+    format: graph
+    label: Read group
+    settings:
+      method: GET
+      path: /groups/{id}
+      scopes:
+        - GroupMember.Read.All
+  - id: read_group_members
+    format: graph
+    label: Read groupMembers
+    settings:
+      method: GET
+      path: /groups/{id}/transitiveMembers
+      scopes:
+        - GroupMember.Read.All
+  - id: read_direct_group_members
+    format: graph
+    label: Read direct approver group members
+    settings:
+      method: GET
+      path: /groups/{id}/members
+      scopes:
+        - GroupMember.Read.All
+  - id: create_role
+    format: write
+    label: Create role
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create role
+        request:
+          method: POST
+          path: /deviceManagement/roleDefinitions
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_assignment
+    format: write
+    label: Create assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create assignment
+        request:
+          method: POST
+          path: /deviceManagement/roleAssignments
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_tag
+    format: write
+    label: Create tag
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create tag
+        request:
+          method: POST
+          path: /deviceManagement/roleScopeTags
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_auto_assignment
+    format: write
+    label: Create auto assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create auto assignment
+        request:
+          method: POST
+          path: /deviceManagement/roleScopeTags/{createdScopeTagId}/assign
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: create_policy
+    format: write
+    label: Create policy
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Apply the reviewed RBAC changes.
+      confirmationPhrase: APPLY {{ actions | size }} RBAC CHANGES
+      actionTemplate:
+        label: Create policy
+        request:
+          method: POST
+          path: /deviceManagement/operationApprovalPolicies
+      scopes:
+        - DeviceManagementRBAC.ReadWrite.All
+  - id: delete_policy
+    format: write
+    label: Delete approval policy
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete approval policy
+        request:
+          method: DELETE
+          path: /deviceManagement/operationApprovalPolicies/{operationApprovalPolicy-id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_assignment
+    format: write
+    label: Delete role assignment
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete role assignment
+        request:
+          method: DELETE
+          path: /deviceManagement/roleAssignments/{deviceAndAppManagementRoleAssignment-id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: delete_role
+    format: write
+    label: Delete role
+    settings:
+      kind: graph-write
+      source: broker
+      summary: Remove the reviewed RBAC objects.
+      confirmationPhrase: DELETE {{ actions | size }} RBAC OBJECTS
+      actionTemplate:
+        label: Delete role
+        request:
+          method: DELETE
+          path: /deviceManagement/roleDefinitions/{roleDefinition-id}
+      scopes: [DeviceManagementRBAC.ReadWrite.All]
+  - id: summarize
+    format: llm
+    label: Summarize the verified change counts
+    settings:
+      prompt: Explain the verified counts without proposing other changes.
+      maxTokens: 120
+definition:
+  settings:
+    - id: steps
+      label: Hardening steps
+      type: string
+      default: server-operations-role
+      required: true
+      multiple: true
+      options:
+        - value: server-operations-role
+          label: Server Operations (No Wipe) role
+          description: A custom role for routine server work without wipe or retire.
+        - value: workstation-helpdesk-role
+          label: Workstation Helpdesk role
+          description: Creates a custom helpdesk role and limits its assignment to selected workstations.
+        - value: servers-scope-tag
+          label: Servers scope tag
+          description: Creates a scope tag and assigns it automatically to the server device group.
+        - value: maa-deviceAction
+          label: Approval for device actions
+          description: Requires a second admin to approve protected device actions.
+        - value: maa-script
+          label: Approval for scripts
+          description: Requires a second admin to approve protected script changes.
+        - value: maa-role
+          label: Approval for roles
+          description: "Configure last: a wrong approver group can block further role changes."
+    - id: memberGroupIds
+      label: Helpdesk member groups
+      type: string
+      default: ''
+      picker: entra-group
+      multiple: true
+      description: Administrators who will receive the Helpdesk role.
+      showWhen: &helpdesk { setting: steps, includes: workstation-helpdesk-role }
+      requiredWhen: *helpdesk
+    - id: workstationGroupId
+      label: Workstation device group
+      type: string
+      default: ''
+      picker: entra-group
+      showWhen: *helpdesk
+      requiredWhen: *helpdesk
+    - id: workstationScopeTagId
+      label: Workstation scope tag
+      type: string
+      default: ''
+      picker: intune-scope-tag
+      description: Choose an existing tag other than Default.
+      showWhen: *helpdesk
+      requiredWhen: *helpdesk
+    - id: serverDeviceGroupId
+      label: Server device group
+      type: string
+      default: ''
+      picker: entra-group
+      showWhen: &serverTag { setting: steps, includes: servers-scope-tag }
+      requiredWhen: *serverTag
+    - id: approverGroupIds
+      label: Approver groups
+      type: string
+      default: ''
+      picker: entra-group
+      multiple: true
+      description: Select groups with at least two distinct enabled human approvers. Roles approval requires two qualified direct members in each group.
+      showWhen: &approval { setting: steps, includes: [maa-deviceAction, maa-script, maa-role] }
+      requiredWhen: *approval
+    - id: policyPlatform
+      label: Approval policy platform
+      type: string
+      default: windows10AndLater
+      showWhen: *approval
+      requiredWhen: *approval
+      options:
+        - { value: windows10AndLater, label: Windows 10 and later }
+        - { value: windows81AndLater, label: Windows 8.1 and later }
+        - { value: windows10X, label: Windows 10X }
+        - { value: androidDeviceAdministrator, label: Android device administrator }
+        - { value: androidEnterprise, label: Android Enterprise }
+        - { value: iOSiPadOS, label: iOS and iPadOS }
+        - { value: macOS, label: macOS }
+        - { value: notApplicable, label: Not applicable }
+    - id: breakGlass
+      label: Break-glass accounts
+      type: string
+      default: ''
+      picker: entra-user
+      multiple: true
+      description: Protect emergency access accounts from changes to group access.
+  triggers:
+    - id: manual
+      kind: manual

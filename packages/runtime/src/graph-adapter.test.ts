@@ -5,9 +5,11 @@ import { createHash } from "node:crypto";
 import {
   auditGraphWritesFetch,
   createGraphAdapter,
+  GRAPH_REQUEST_CANCELLED,
   GraphWriteAuditError,
   GraphWriteUnauditedError,
   isGraphHost,
+  type GraphAdapterLogger,
   type GraphWriteAuditSink,
 } from "./graph-adapter.js";
 import { GraphAccessDeniedError } from "@openadminos/agent-sdk";
@@ -295,6 +297,85 @@ describe("createGraphAdapter", () => {
 });
 
 describe("createGraphAdapter transient network faults", () => {
+  function stalledResponse(signal: AbortSignal, status: number, onRead?: () => void): Response {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+      },
+      pull() {
+        onRead?.();
+      },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status });
+  }
+
+  for (const status of [200, 403]) {
+    it(`times out and retries a stalled HTTP ${status} body`, { timeout: 5000 }, async () => {
+      const warnings: string[] = [];
+      let attempts = 0;
+      const adapter = createGraphAdapter({
+        tokenProvider: async () => "t",
+        timeoutMs: 200,
+        maxRetries: 1,
+        retryBackoffMs: 0,
+        log: (level, message) => { if (level === "warn") warnings.push(message); },
+        fetchImpl: async (_url, init) => {
+          attempts += 1;
+          assert.ok(init?.signal);
+          return stalledResponse(init.signal, status);
+        },
+      });
+
+      const start = performance.now();
+      await assert.rejects(adapter.request({ method: "GET", path: "/deviceManagement/roleDefinitions" }), {
+        message: /^Graph request timed out after 200ms/,
+      });
+      assert.ok(performance.now() - start < 5000);
+      assert.equal(attempts, 2);
+      assert.equal(warnings.length, 2);
+      assert.match(warnings[0], /retrying after timeout/);
+      assert.match(warnings[1], /timeout/);
+    });
+  }
+
+  it("reports caller cancellation during a stalled body read", { timeout: 5000 }, async () => {
+    const controller = new AbortController();
+    let attempts = 0;
+    const adapter = createGraphAdapter({
+      tokenProvider: async () => "t",
+      signal: controller.signal,
+      timeoutMs: 2000,
+      maxRetries: 1,
+      retryBackoffMs: 0,
+      fetchImpl: async (_url, init) => {
+        attempts += 1;
+        assert.ok(init?.signal);
+        return stalledResponse(init.signal, 200, () => controller.abort());
+      },
+    });
+
+    await assert.rejects(adapter.request({ method: "GET", path: "/deviceManagement/roleDefinitions" }), {
+      message: GRAPH_REQUEST_CANCELLED,
+    });
+    assert.equal(attempts, 1);
+  });
+
+  it("parses a completed JSON response and logs its completion", async () => {
+    const logs: Parameters<GraphAdapterLogger>[] = [];
+    const body = { value: [{ id: "role" }] };
+    const adapter = createGraphAdapter({
+      tokenProvider: async () => "t",
+      fetchImpl: mockFetch([jsonResponse(body)], []),
+      log: (...entry) => logs.push(entry),
+    });
+
+    assert.deepEqual(await adapter.request({ method: "GET", path: "/deviceManagement/roleDefinitions" }), body);
+    const completion = logs.at(-1);
+    assert.equal(completion?.[0], "info");
+    assert.match(completion[1], /GET \/deviceManagement\/roleDefinitions .* 200/);
+    assert.equal((completion[2]?.graphCall as { phase: string }).phase, "end");
+  });
+
   it("retries an idempotent GET after a dropped connection and succeeds", async () => {
     const calls: RecordedCall[] = [];
     const adapter = createGraphAdapter({
