@@ -206,6 +206,11 @@ it("rejects transport overrides for an approved origin without connecting to ano
   listener.on("connection", () => { connections += 1; });
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   try {
+    const pairing = await runFixture("sandbox-pairing", `https://127.0.0.1:${listener.address().port}`);
+    assert.equal(pairing.code, 1, pairing.stdout + pairing.stderr);
+    assert.match(pairing.stdout, /failureType: 'hookFailed'/);
+    assert.match(pairing.stdout, /Blocked sandbox request outside test TLS servers/);
+    assert.match(pairing.stdout, /createConnection override/);
     for (const scenario of ["route-overrides", "direct-overrides"]) {
       const { code, stdout, stderr } = await runFixture(scenario, `http://127.0.0.1:${listener.address().port}`);
       assert.equal(code, 1, stdout + stderr);

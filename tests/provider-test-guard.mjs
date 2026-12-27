@@ -11,6 +11,7 @@ import { isIP, Server } from "node:net";
 import { userInfo } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { afterEach, beforeEach } from "node:test";
+import { TLSSocket } from "node:tls";
 import { fileURLToPath, urlToHttpOptions } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
@@ -39,6 +40,7 @@ const refusedOrigins = new Set();
 const liveMcpOrigins = new Set();
 const smokeOrigins = new Map();
 let powerShellIsolation = false;
+let sandboxPairing = false;
 const unexpected = [];
 let recordViolation;
 let reported = 0;
@@ -59,6 +61,11 @@ export function registerProviderFixtureDirectory(directory) {
 export function allowPowerShellIsolation() {
   assertProviderTestGuardActive();
   powerShellIsolation = true;
+}
+
+export function allowSandboxPairing() {
+  assertProviderTestGuardActive();
+  sandboxPairing = true;
 }
 
 function isPowerShellIsolation(method, command, argv, options) {
@@ -291,6 +298,28 @@ function checkedNodeRequest(method, protocol, agent, args) {
     : { ...input };
   const callback = hasUrl && typeof overrides !== "function" ? args[2] : overrides;
 
+  // The pairing client checks the TLS pin before giving node:http the
+  // connected socket. Bind the request to that exact socket and only if
+  // its peer is the test's own HTTPS listener. Never forward a dialer.
+  if (sandboxPairing && method === "node:http.request" && !hasUrl &&
+      typeof options.createConnection === "function" &&
+      Object.keys(options).every(key => ["method", "path", "headers", "createConnection"].includes(key))) {
+    const host = options.headers?.host;
+    const ownListener = [...servers].some(([server, { protocol }]) => {
+      const address = server.address();
+      return protocol === "https:" && server.listening && address?.address === "127.0.0.1" &&
+        host === "127.0.0.1:" + address.port;
+    });
+    if (ownListener) {
+      const socket = options.createConnection();
+      if (socket instanceof TLSSocket && !socket.destroyed && socket.getProtocol() === "TLSv1.3" &&
+          socket.remoteAddress === "127.0.0.1" && host === "127.0.0.1:" + socket.remotePort) {
+        return [{ ...options, createConnection: () => socket }, callback];
+      }
+    }
+    throw blocked("Blocked sandbox request outside test TLS servers");
+  }
+
   // Match the connection options used by Node, including URL overrides and defaults.
   const host = urlHost(options.hostname || options.host || "localhost");
   const port = options.port || options.defaultPort || agent.defaultPort || 80;
@@ -438,6 +467,7 @@ export function installProviderTestGuard() {
     restoreOverrides();
     directories.clear();
     powerShellIsolation = false;
+    sandboxPairing = false;
     fixtureSpawnObservers.clear();
     refusedOrigins.clear();
     liveMcpOrigins.clear();

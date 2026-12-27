@@ -133,6 +133,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 ### Changed
 
 - Electron and runtime tests now isolate provider CLIs and network requests, and desktop smoke tests fail on any attempt to contact a service outside their fixtures.
+- Sandbox pairing tests verify the local HTTPS listener and connected TLS socket before sending requests.
 - Run Electron smoke tests in Chromium's namespace sandbox without depending on the runner's Chrome installation.
 - Wait for the new Chat draft to finish resetting before typing in the Electron smoke test.
 - Stabilize provider tests for changing Ollama models and variable prompt sizes.

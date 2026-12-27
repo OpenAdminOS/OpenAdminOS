@@ -102,11 +102,15 @@ through Fetch and Node's HTTP and HTTPS clients to use a test-owned server,
 an explicit stub, or an HTTPS origin declared by an opt-in live MCP test.
 Fetch validation tests fail on any attempt to dispatch a request. Retrieval
 and speech tests and the portable skill explicitly register HTTP fixtures
-for direct connections. PowerShell integration tests opt into the offline
-bubblewrap or Docker Desktop launcher for the duration of a test. Direct
-PowerShell invocation and general sandbox commands remain blocked.
-For those fixtures the guard checks the agent options and supplies its own
-non-pooling agent so a caller cannot redirect the connection.
+for direct connections. For those fixtures the guard checks the agent
+options and supplies its own non-pooling agent so a caller cannot
+redirect the connection.
+PowerShell integration tests opt into the offline bubblewrap or Docker
+Desktop launcher for the duration of a test. Direct PowerShell invocation
+and general sandbox commands remain blocked. Pairing tests may reuse a
+pinned TLS 1.3 socket only for their own loopback HTTPS listener. The guard
+checks the listener before requesting the socket and verifies that the
+connected peer matches the listener.
 Tests handle redirects explicitly so each destination is checked. The preload
 clears proxy settings and replaces inherited HTTP agents and the global Fetch
 dispatcher with direct connections for the lifetime of the test process.

@@ -9,7 +9,8 @@ import type { TokenCacheStorage } from "@openadminos/runtime";
 
 import { latestScheduledRunForAgent } from "./companion-schedules.js";
 import { ranOnThisDesktop, storedSandboxRunDigest } from "./sandbox-runs.js";
-import { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
+import type { AppStateStore } from "./state.js";
 import { TenantClosedError } from "./tenant-lifecycle.js";
 
 const tokenStore: TokenCacheStorage = { read: async () => "", write: async () => undefined };
@@ -55,7 +56,7 @@ describe("AppStateStore for paired sandboxes", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-state-sandbox-"));
     const filePath = join(dir, "state.json");
     await writeFile(filePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [run("run-desktop")], tenants: [tenant], activeTenantId: tenant.id }));
-    const store = new AppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
+    const store = createTestAppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
     try {
       const organizations = await store.listConnectedOrganizations();
       assert.equal(organizations.length, 1);
@@ -127,7 +128,7 @@ describe("AppStateStore for paired sandboxes", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-state-sandbox-"));
     const filePath = join(dir, "state.json");
     await writeFile(filePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [tenant], activeTenantId: tenant.id }));
-    const store = new AppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
+    const store = createTestAppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
     try {
       await assert.rejects(store.importSandboxRuns([run("run-x", onSandbox("mini-pc", "org-other"))]), (error: unknown) => error instanceof TenantClosedError);
       await assert.rejects(
@@ -149,7 +150,7 @@ describe("AppStateStore for paired sandboxes", () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-state-sandbox-"));
     const filePath = join(dir, "state.json");
     await writeFile(filePath, JSON.stringify({ activeProviderId: "ollama", installedAgents: [], runs: [], tenants: [tenant], activeTenantId: tenant.id }));
-    const first = new AppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
+    const first = createTestAppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
     let written: Awaited<ReturnType<AppStateStore["importSandboxRuns"]>>;
     try {
       written = await first.importSandboxRuns([run("run-c", onSandbox("mini-pc"))]);
@@ -158,7 +159,7 @@ describe("AppStateStore for paired sandboxes", () => {
     }
     assert.equal(written.length, 1);
     // A new store reads state.json again, with its normalization.
-    const store = new AppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
+    const store = createTestAppStateStore({ filePath, tokenStore, userDataPath: dir, statsApiUrl: "" });
     try {
       const stored = (await store.getRun("run-c"))!;
       assert.equal(stored.usage, null);

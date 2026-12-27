@@ -12,7 +12,7 @@ import { after, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Agent as FetchAgent } from "undici";
-import { allowPowerShellIsolation, createDirectHttpFixture, fetchWithoutNetwork, registerProviderFixtureDirectory } from "../provider-test-guard.mjs";
+import { allowPowerShellIsolation, allowSandboxPairing, createDirectHttpFixture, fetchWithoutNetwork, registerProviderFixtureDirectory } from "../provider-test-guard.mjs";
 
 const { PROVIDER_GUARD_CASE: scenario, PROVIDER_GUARD_ORIGIN: origin } = process.env;
 
@@ -139,6 +139,28 @@ if (scenario === "fetch") {
 } else if (scenario === "no-dispatch") {
   it("reports any attempt to dispatch a validation-only Fetch", async () => {
     await assert.rejects(fetchWithoutNetwork(origin), /fetch failed/);
+  });
+} else if (scenario === "sandbox-pairing") {
+  it("only requests an existing socket for a test-owned loopback HTTPS listener", async (t) => {
+    allowSandboxPairing();
+    const plain = createServer();
+    const tls = createHttpsServer();
+    for (const server of [plain, tls]) {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      t.after(() => new Promise(resolve => server.close(resolve)));
+    }
+    const host = `127.0.0.1:${tls.address().port}`;
+    const httpHost = `127.0.0.1:${plain.address().port}`;
+    const fake = t.mock.fn(() => ({ remoteAddress: "127.0.0.1", remotePort: tls.address().port, getProtocol: () => "TLSv1.3" }));
+    const attempt = target => request({ method: "GET", path: "/", headers: { host: target }, createConnection: fake });
+    for (const target of [new URL(origin).host, httpHost, host + "/", `localhost:${tls.address().port}`]) {
+      assert.throws(() => attempt(target), /Blocked sandbox request outside test TLS servers/);
+    }
+    assert.throws(() => request(`http://${httpHost}/`, { createConnection: fake }), /createConnection override/);
+    assert.equal(fake.mock.callCount(), 0);
+    assert.throws(() => attempt(host), /Blocked sandbox request outside test TLS servers/);
+    assert.equal(fake.mock.callCount(), 1);
   });
 } else if (scenario === "route-overrides" || scenario === "direct-overrides") {
   it("rejects options that can route an approved origin elsewhere", async () => {
