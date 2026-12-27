@@ -12,6 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   assertRunCanApply,
   assessWritePlanSafely,
+  loadAgentModule,
   loadAgentManifestPreview,
   createQueuedRun,
   executeApply,
@@ -23,6 +24,7 @@ import {
 } from "@openadminos/runtime";
 import {
   agentCallsNoServiceApi,
+  isPortableSkill,
   contextTooSmallFromError,
   agentServiceIds,
   formatServiceList,
@@ -406,14 +408,14 @@ export interface RunServiceHost {
   serialize<T>(task: () => Promise<T>): Promise<T>;
   listProviders(): Promise<ProviderSummary[]>;
   /** A fresh check that this provider runs this model on this device (model fit reruns). */
-  verifyOnDeviceModel?(providerId: ProviderId, model: string | undefined): Promise<boolean>;
+  verifyOnDeviceModel?(providerId: ProviderId, model: string | undefined, direct?: boolean): Promise<boolean>;
   verifyLocalOllamaModel?(model: string): Promise<boolean>;
   readLocalOllamaModelCloud?(model: string, endpoint?: string): Promise<boolean | undefined>;
   providerCanRun(
     provider: ProviderSummary | undefined,
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope, localOnly?: boolean): Promise<RunLlmApi>;
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   buildGraph(
@@ -635,6 +637,24 @@ export class RunService {
       if (!agent) {
         throw new Error(`Agent is not installed: ${agentSlug}`);
       }
+      const skill = isPortableSkill(agentSlug);
+      if (skill) {
+        if (options.trigger === "schedule" || options.office || options.officeContext || options.retryOfRunId ||
+            options.runForRealOfRunId || options.undoRunId || options.dryRun || agent.mode !== "read") {
+          throw new Error("PowerShell skills require a manual review. Open the skill in Agents to run it.");
+        }
+        const question = options.skillQuestion;
+        if (typeof question !== "string" || !question.trim() || question.length > 500) {
+          throw new Error("Enter a question of up to 500 characters about device sync or compliance.");
+        }
+        // Verify the exact bundle and installed permissions before opening a
+        // service session. The runtime verifies them again when loading it.
+        await loadAgentModule(agent);
+        agent = { ...agent, settings: { question: question.trim() } };
+        options = { ...options, requireOnDeviceModel: true };
+      } else if (options.skillQuestion !== undefined) {
+        throw new Error("Only a PowerShell skill accepts a device health question.");
+      }
       // A manifest that no longer validates cannot be trusted to run,
       // manually, from Chat or from a schedule.
       const manifestError = this.host.agentManifestError?.(agent);
@@ -694,7 +714,7 @@ export class RunService {
       // installed-agent scheduled start, runs only in the organization
       // active right now.
       if (
-        (boundary.activeOrganizationOnly || agentSchedule) &&
+        (boundary.activeOrganizationOnly || agentSchedule || skill) &&
         options.tenantId !== undefined &&
         options.tenantId !== persisted.activeTenantId
       ) {
@@ -846,6 +866,11 @@ export class RunService {
         typeof options.model === "string" && options.model.length > 0
           ? options.model
           : undefined;
+      if (skill && (!options.providerId || !explicitModel || !activeProvider || activeProvider.status !== "connected" ||
+          activeProvider.modelsFromPolicy || !knownModels.includes(explicitModel) || isPlaceholderModel(explicitModel) ||
+          !isOnDeviceModel(activeProvider, explicitModel))) {
+        throw new Error("Select an available on-device model in the PowerShell skill review, then start the run again.");
+      }
       if (explicitModel) {
         if (knownModels.length > 0 && !knownModels.includes(explicitModel)) {
           const recovery =
@@ -905,7 +930,8 @@ export class RunService {
         throw new Error(`OpenAdminOS could not tell which ${activeProvider?.name ?? providerId} model this run uses, so it did not start. Choose a model, then review the run again.`);
       }
       if (options.requireOnDeviceModel) {
-        if (activeProvider?.isLocal !== true || !isOnDeviceModel(activeProvider, model) || !(await this.host.verifyOnDeviceModel?.(providerId, model))) {
+        if (activeProvider?.isLocal !== true || !isOnDeviceModel(activeProvider, model) || !(await this.host.verifyOnDeviceModel?.(providerId, model, skill))) {
+          if (skill) throw new Error("OpenAdminOS could not verify the selected model on this device. Check the local provider and review the skill again.");
           throw new Error(`OpenAdminOS could not confirm that ${model ?? activeProvider?.name ?? providerId} runs on this device, so the run did not start. Choose another model, or a hosted provider.`);
         }
         // The check reads the network; the organization this start was admitted for must still be active.
@@ -951,7 +977,7 @@ export class RunService {
       // a renderer start, and an installed-agent scheduled start, still
       // runs only in the active organization.
       if (
-        (boundary.activeOrganizationOnly || agentSchedule) &&
+        (boundary.activeOrganizationOnly || agentSchedule || skill) &&
         pinnedTenantId !== undefined &&
         pinnedTenantId !== persisted.activeTenantId
       ) {
@@ -1053,11 +1079,11 @@ export class RunService {
       } else if (inheritedEndpointBinding) {
         queuedRun.providerEndpointBinding = inheritedEndpointBinding;
       }
-      if (options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
+      if (skill || options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
       if (undoOfRunId) queuedRun.undoOfRunId = undoOfRunId;
       if (options.runForRealOfRunId) queuedRun.runForRealOfRunId = options.runForRealOfRunId;
       queuedRun.assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
-        slug: agent.slug, version: agent.version, manifest: agent.provenance?.manifestSha256,
+        slug: agent.slug, version: agent.version, manifest: agent.provenance?.skillSha256 ?? agent.provenance?.manifestSha256,
         settings: agent.settings, personaId: options.office?.personaId, officeAssessment:options.officeContext?.assessmentKey })).digest("hex");
       if (options.retryOfRunId) queuedRun.retryOfRunId = options.retryOfRunId;
       if (pinnedTenantId) queuedRun.tenantId = pinnedTenantId;
@@ -1736,7 +1762,7 @@ export class RunService {
     // since a diff can stay open while the model's alias or address changes.
     if (run.requireOnDeviceModel) {
       const provider = (await this.host.listProviders()).find((entry) => entry.id === providerId);
-      if (provider?.isLocal !== true || !(await this.host.verifyOnDeviceModel?.(providerId, model))) {
+      if (provider?.isLocal !== true || !(await this.host.verifyOnDeviceModel?.(providerId, model, isPortableSkill(run.agentSlug)))) {
         throw new Error(`OpenAdminOS could not confirm that ${model ?? provider?.name ?? providerId} still runs on this device, so nothing was sent to it. Start the run again.`);
       }
     }
@@ -1747,7 +1773,7 @@ export class RunService {
     }
     let llm: RunLlmApi;
     try {
-      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` });
+      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` }, isPortableSkill(run.agentSlug));
     } catch (error) {
       if (run.providerEndpointBinding && error instanceof Error && error.name === "ProviderEndpointChangedError") {
         throw new Error("The provider's settings changed after this run was reviewed, so nothing was sent with the new settings. Review the run again.");
@@ -1772,7 +1798,7 @@ export class RunService {
           ? (await this.host.listProviders()).find((entry) => entry.id === providerId)
           : undefined;
         const onDevice = run.requireOnDeviceModel
-          ? current?.isLocal === true && await this.host.verifyOnDeviceModel?.(providerId, model)
+          ? current?.isLocal === true && await this.host.verifyOnDeviceModel?.(providerId, model, isPortableSkill(run.agentSlug))
           : model && await verifyOllama?.(model);
         if (!onDevice) {
           throw new Error(`OpenAdminOS could not confirm that ${model ?? current?.name ?? providerId} still runs on this device, so nothing more was sent to it. Start the run again.`);
@@ -1812,10 +1838,10 @@ export class RunService {
       if (!input.run.tenantId && !agentCallsNoServiceApi(input.agent)) {
         throw new Error(noOrganizationRunCopy(input.agent));
       }
-      const selection = !input.run.tenantId
+      const selection = !input.run.tenantId || input.agent.slug === "device-health-sample"
         ? { createGraph: () => noServiceGraph(), tenantId: undefined, tenantSession: undefined }
         : await this.host.buildGraph(input.run.tenantId, input.agent.scopes, this.executionOptions(input.run, controller.signal));
-      const llm = selection.tenantId
+      const llm = selection.tenantId && !isPortableSkill(input.agent.slug)
         ? this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug)
         : baseLlm;
       const stamp = (next: RunRecord) => (selection.tenantId ? this.stampTenant(next, selection.tenantId) : next);
@@ -1835,7 +1861,7 @@ export class RunService {
         connectorSecretsFor: (connectorId) => this.host.connectorSecretsFor(connectorId),
         ...(input.run.tenantId && this.host.connectorTransport ? { connectorTransport: this.host.connectorTransport(input.run.tenantId, { runId: input.run.id, agentSlug: input.run.agentSlug, initiator: runInitiator(input.run) }) } : {}),
         confirmCapability: (info) => requestConnectorConfirmation(info, controller.signal),
-        realWrites: true,
+        realWrites: !isPortableSkill(input.agent.slug),
         onProgress: (next) => this.queueRunSnapshot(stamp(next)),
       });
     } catch (error) {
@@ -2240,6 +2266,7 @@ export class RunService {
    * when it failed, never later against changed provider settings.
    */
   private async withModelFitIssue(run: RunRecord): Promise<RunRecord> {
+    if (isPortableSkill(run.agentSlug)) return run;
     if (run.status !== "failed" || run.modelFit || run.ollamaCloud || run.ollamaOffDevice || !run.providerId || run.origin !== undefined || run.officeContext) return run;
     const reasoningOnly = run.failureCause === "reasoning-without-answer";
     if (!reasoningOnly && isOllamaKeptContextFailure(run.error, run.failureReason)) return run;

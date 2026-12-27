@@ -302,6 +302,13 @@
           "children": []
         },
         {
+          "title": "Device health PowerShell skill",
+          "source": "agents/powershell-skill.md",
+          "route": "agents/powershell-skill",
+          "path": "agents/powershell-skill",
+          "children": []
+        },
+        {
           "title": "Build your own Agent",
           "source": "agents/build-your-own-agent.md",
           "route": "agents/build-your-own-agent",

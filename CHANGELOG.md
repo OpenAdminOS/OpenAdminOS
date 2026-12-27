@@ -4,13 +4,11 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Require a saved interval of 15 minutes to 31 days for sandbox schedules while keeping the desktop’s interval when moving back.
-
-- Reject mismatched sandbox audit batches before saving them and split large sync replies by encoded size.
-
-- Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.
-
-- Keep the original inference destination in Runs and run details after provider changes or machine renames.
+- Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.
+- Check the model Ollama resolves for a `:local` tag before offering or sending an on-device request.
+- The PowerShell skill distinguishes a stopped Docker engine from a missing image and targets local Docker Desktop for setup.
+- Keep PowerShell skill questions from Chat in review and require a fresh on-device model selection after a refused start.
+- Fixed an intermittent audit test failure when adding Microsoft 365 access during the initial license check.
 
 - Keep sandbox model checks and prompts on loopback despite proxy settings or custom localhost addresses, and refuse ambiguous Ollama `:local` names.
 
@@ -66,21 +64,13 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Fixed registry validation for Intune RBAC Hardener undo.
 - Added undo for Intune RBAC objects created by the Intune RBAC Hardener, with live drift and in-use checks, destructive typed confirmation, and pending Multi Admin Approval tracking.
 - Simplified Intune RBAC Hardener configuration with named steps, directory pickers, and a tenant settings check before runs.
+- Keep the original inference destination in Runs and run details after provider changes or machine renames.
+- Isolate sandbox runs, audit and health by organization, tenant and host across unpairing and re-pairing.
+- Reject mismatched sandbox audit batches before saving them and split large sync replies by encoded size.
+- Require a saved interval of 15 minutes to 31 days for sandbox schedules while keeping the desktop’s interval when moving back.
 
 ### Added
 
-- Sandbox pairing API (`packages/sandbox-host`): with a `pairing.listen` address on loopback, a private network, link-local, a tailnet or fd00::/8, the host serves TLS 1.3 with its own pinned certificate, shows a pairing code every 10 minutes while unpaired, pairs one desktop bound to the config's organization and tenant, and then answers only that desktop's client certificate with status, health, runs by cursor, audit rows with signed batch-end checkpoints, and unpairing; `--unpair` does the same on a stopped service.
-- Schedule assignments: a paired desktop can assign read-only schedules signed with its device key; the sandbox refuses replays, another organization or tenant, a manifest that differs from its bundled one and agents that fail the sandbox checks, runs them next to the config schedules without a restart (the config wins on a clash), and unpairing removes only the assigned ones.
-- Pairing protocol (`packages/pairing`, public): Ed25519 device identities, self-signed P-256 TLS certificates with an SPKI pin, 28 character pairing codes (16 from the TLS pin, 12 secret, 10 minutes, 5 attempts) with ordered scrypt-keyed HMAC proofs bound to the sandbox's organization and tenant, domain-separated signatures over canonical JSON, signed pairing records and audit checkpoints, and `verifySignedContinuation`, which accepts a sandbox's audit batch only when it ends at a checkpoint signed for the expected pairing. The audit continuation verifier hashes the stored text and refuses rows not stored as canonical JSON.
-- Sandbox pairing on the desktop (public): the desktop pairs with a sandbox on a private address for a connected organization, checks the code against the sandbox's TLS key, verifies the signed pairing record, keeps its device key and TLS client certificate in the system keychain, verifies every audit batch against signed checkpoints, keeps those rows apart from its own audit log with one audit event per accepted batch, imports runs from an allowlist of fields, signs schedule assignments for read-only agents, and stops sync with a named reason on a chain gap, fork or rollback, an invalid checkpoint signature, a binding mismatch or a changed TLS key until the sandbox is paired again. It makes no connection on its own.
-- Run detail says "Verified against <sandbox>'s audit chain" only when the newest verified finished or rewritten event for the run names the digest of the record as received, and "Reported by <sandbox>, not verified" otherwise; the sandbox host records `sandbox.run.rewritten` with the new digest whenever it changes a finished run.
-- A schedule a team features place ran keeps not running here after a restart or with team features off: the app keeps the last reported places, the card says where it was last known to run, and Run it here takes it back after typed confirmation; when the kept places cannot be read, every schedule is held until it is taken back one by one, across restarts; every place a report names is kept, and past what the app keeps it holds every schedule and refuses new moves instead of dropping one.
-- Team features schedule places are bound to one organization each, a place that also runs an agent from its own configuration is shown and blocks any move of it, and a place that is not certain holds the schedule where it is with the module's recovery.
-- A schedule runs in one place: with a team features module offering sandboxes, the main process moves it only when the module reports the move, turning the schedule on this computer off in place (organization, interval and notifications kept) and back on when it returns; the schedule card shows where it runs, a schedule reported elsewhere while still on here shows "Turned on here and on" with Turn off here, and the scheduler does not run it here meanwhile.
-- Team features UI is declarative: a module gives Settings sections a checked body of status, text, notice, field, select, button and list elements and offers schedule targets that the agent schedule card shows under "Where it runs", and the app draws them with its own components, danger buttons always ask first, with an optional typed phrase, and every failure is shown as a notice with the reason.
-- The team features extension point lends an active module connected organizations, the bundled read-only agents and the sandbox calls, with bounded JSON and named errors, and Settings shows the sections a module registers.
-- Runs show where each run executed: the list and run detail say This computer or the sandbox name, Filter has a Where option, and a sandbox run's detail says "Ran on <name> · local model <model>" instead of the on-device line.
-- Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
 - Sandbox host (`packages/sandbox-host`): a headless service that runs bundled read-only agents on a schedule on a machine the customer runs, with its own app-only certificate identity and a local Ollama or LM Studio model; it checks the identity, agent, model and files before every run, refuses with a named reason, audits every Graph request before it is sent, keeps run records in its data folder and can send a counts-only report to Slack or Discord.
 - `graph-application` auth source in the runtime: a certificate-based client credentials token provider whose scopes are the token's `roles`, with a deny-by-default classifier that separates read-only application permissions from ones that can change the tenant.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
@@ -120,6 +110,18 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Added a read-only Intune RBAC auditor and Chat access lookup for device actions, approval coverage, and hardening steps.
 
 - Added the Intune RBAC Hardener to review and confirm custom roles, scope tags, assignments, and approval policies.
+- Pairing protocol (`packages/pairing`, public): Ed25519 device identities, self-signed P-256 TLS certificates with an SPKI pin, 28 character pairing codes (16 from the TLS pin, 12 secret, 10 minutes, 5 attempts) with ordered scrypt-keyed HMAC proofs bound to the sandbox's organization and tenant, domain-separated signatures over canonical JSON, signed pairing records and audit checkpoints, and `verifySignedContinuation`, which accepts a sandbox's audit batch only when it ends at a checkpoint signed for the expected pairing. The audit continuation verifier hashes the stored text and refuses rows not stored as canonical JSON.
+- Runs show where each run executed: the list and run detail say This computer or the sandbox name, Filter has a Where option, and a sandbox run's detail says "Ran on <name> · local model <model>" instead of the on-device line.
+- Audit log range reads in the runtime: `AuditLogStore.readRange` and `tip`, and `verifyAuditContinuation`, which checks that rows read from another log continue the chain from the last accepted row and names a gap, fork, rollback or invalid row.
+- Sandbox pairing API (`packages/sandbox-host`): with a `pairing.listen` address on loopback, a private network, link-local, a tailnet or fd00::/8, the host serves TLS 1.3 with its own pinned certificate, shows a pairing code every 10 minutes while unpaired, pairs one desktop bound to the config's organization and tenant, and then answers only that desktop's client certificate with status, health, runs by cursor, audit rows with signed batch-end checkpoints, and unpairing; `--unpair` does the same on a stopped service.
+- Schedule assignments: a paired desktop can assign read-only schedules signed with its device key; the sandbox refuses replays, another organization or tenant, a manifest that differs from its bundled one and agents that fail the sandbox checks, runs them next to the config schedules without a restart (the config wins on a clash), and unpairing removes only the assigned ones.
+- Sandbox pairing on the desktop (public): the desktop pairs with a sandbox on a private address for a connected organization, checks the code against the sandbox's TLS key, verifies the signed pairing record, keeps its device key and TLS client certificate in the system keychain, verifies every audit batch against signed checkpoints, keeps those rows apart from its own audit log with one audit event per accepted batch, imports runs from an allowlist of fields, signs schedule assignments for read-only agents, and stops sync with a named reason on a chain gap, fork or rollback, an invalid checkpoint signature, a binding mismatch or a changed TLS key until the sandbox is paired again. It makes no connection on its own.
+- Run detail says "Verified against <sandbox>'s audit chain" only when the newest verified finished or rewritten event for the run names the digest of the record as received, and "Reported by <sandbox>, not verified" otherwise; the sandbox host records `sandbox.run.rewritten` with the new digest whenever it changes a finished run.
+- The team features extension point lends an active module connected organizations, the bundled read-only agents and the sandbox calls, with bounded JSON and named errors, and Settings shows the sections a module registers.
+- A schedule a team features place ran keeps not running here after a restart or with team features off: the app keeps the last reported places, the card says where it was last known to run, and Run it here takes it back after typed confirmation; when the kept places cannot be read, every schedule is held until it is taken back one by one, across restarts; every place a report names is kept, and past what the app keeps it holds every schedule and refuses new moves instead of dropping one.
+- Team features schedule places are bound to one organization each, a place that also runs an agent from its own configuration is shown and blocks any move of it, and a place that is not certain holds the schedule where it is with the module's recovery.
+- A schedule runs in one place: with a team features module offering sandboxes, the main process moves it only when the module reports the move, turning the schedule on this computer off in place (organization, interval and notifications kept) and back on when it returns; the schedule card shows where it runs, a schedule reported elsewhere while still on here shows "Turned on here and on" with Turn off here, and the scheduler does not run it here meanwhile.
+- Team features UI is declarative: a module gives Settings sections a checked body of status, text, notice, field, select, button and list elements and offers schedule targets that the agent schedule card shows under "Where it runs", and the app draws them with its own components, danger buttons always ask first, with an optional typed phrase, and every failure is shown as a notice with the reason.
 
 ### Changed
 
@@ -163,6 +165,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - The Intune RBAC Hardener recognizes delegated approval roles with Default scope tag access and uses the Intune device and app management role type when creating roles.
 - Fixed Intune RBAC Hardener scope tag auto-assignment to use the selected security group's ID in a group assignment target.
 - The Intune RBAC Hardener requires two distinct enabled approvers for device actions and Scripts approval policies.
+- Schedules stay on hold when the app cannot access their saved placements or finds an array in place of the agent map, unless it can recover a valid backup.
 
 ### Security
 
@@ -321,7 +324,6 @@ With a model running on this device, prompts sent to that model stay on this dev
 
 ### Fixed
 
-- Schedules stay on hold when the app cannot access their saved placements or finds an array in place of the agent map, unless it can recover a valid backup.
 - Website install counts recover after an interrupted flush, even when a legacy flush ran in between.
 - Manual update checks still work while automatic checks are paused. Turning off automatic network requests cancels in-flight automatic registry refreshes.
 - Chat no longer stops at 50 rows when asked to list cached data: it states the exact count and attaches every matching row, the expanded table shows the first 200, and CSV export holds them all. Cached app data now includes assignment intent, so Chat can list apps available in Company Portal (available or required assignments); refresh the app cache once after updating. MCP gateway clients can page through cached rows.

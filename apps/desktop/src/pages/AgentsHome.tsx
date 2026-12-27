@@ -8,6 +8,7 @@ import {
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { hasLicenseShortfall } from "../components/marketplace/AgentHubList";
 import { NewAgentModal } from "../components/NewAgentModal";
+import { PortableSkillModal } from "../components/PortableSkill";
 import { SchedulesPausedNotice } from "../components/SchedulesPausedNotice";
 import { useToast } from "../components/Toast";
 import { AgentNeedChips } from "../components/AgentNeedChips";
@@ -17,6 +18,7 @@ import { isReasoningWithoutAnswerRun } from "../shared/ollama-failure";
 import {
   IconChevronDown,
   IconClock,
+  IconFlask,
   IconMarketplace,
   IconPlay,
   IconSearch,
@@ -38,12 +40,14 @@ import {
   AVAILABLE_SERVICES,
   activeOrganizationOf,
   agentServiceIds,
+  isPortableSkill,
   isServiceId,
   resolveOrganizations,
   serviceById,
   type AgentSummary,
   type ConnectorSummary,
   type InvalidAgentManifest,
+  type PortableSkillSlug,
   type RunRecord,
   type ServiceId,
 } from "../shared/openAdminOS";
@@ -82,6 +86,7 @@ export default function AgentsHome() {
   const [schedulerError, setSchedulerError] = useState<string | null>(null);
   const resumedBatchRef = useRef<string | null>(null);
   const [editingInvalid, setEditingInvalid] = useState<InvalidAgentManifest | null>(null);
+  const [skill, setSkill] = useState<PortableSkillSlug>();
   const invalidAgents = state.invalidAgents ?? [];
   const invalidEntryFor = (agent: AgentSummary | undefined) =>
     agent?.manifestError
@@ -361,6 +366,13 @@ export default function AgentsHome() {
 
   function installedAgentMenu(row: LibraryRow): MenuEntry[] {
     const editable = editableInvalid(invalidEntryFor(row.installed));
+    const slug = row.slug;
+    if (isPortableSkill(slug)) {
+      return [
+        { id: "skill", label: "View PowerShell skill", onSelect: () => setSkill(slug) },
+        { id: "uninstall", label: "Uninstall", danger: true, onSelect: () => openAgent(slug, "uninstall") },
+      ];
+    }
     return [
       ...(editable
         ? [{
@@ -516,12 +528,17 @@ export default function AgentsHome() {
             />
           </div>
         </div>
-        <div className="mb-2 flex items-center justify-between gap-3 text-xs text-[var(--color-text-muted)]">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-text-muted)]">
           <span>{rows.length} of {sourceRows.length} installed agents</span>
           <span className="flex items-center gap-2">
             {serviceFilter !== "all" ? (
               <Badge tone="info">{SERVICE_COPY.filterLabel(serviceById(serviceFilter).title)}</Badge>
             ) : null}
+            {!scheduledOnly && (
+              <Button size="sm" icon={<IconFlask size={14} />} onClick={() => setSkill("device-health-sample")}>
+                PowerShell skill
+              </Button>
+            )}
           </span>
         </div>
         {/* The persistent warning with its fix comes first; one-time notes follow as plain text. */}
@@ -687,6 +704,7 @@ export default function AgentsHome() {
         </div>
       </section>
       <NewAgentModal open={addFlow === "agent"} onClose={closeAddFlow} />
+      {skill && <PortableSkillModal initialSlug={skill} onClose={() => setSkill(undefined)} />}
       {editingInvalid ? (
         <NewAgentModal
           open

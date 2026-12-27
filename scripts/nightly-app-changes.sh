@@ -32,7 +32,9 @@ fi
 echo "Comparing with $base." >&2
 
 # Paths that never change the installed app. Everything else, including
-# agents/, packages/, apps/ and build scripts, does. The scripts listed here
+# agents/, skills/, packages/, apps/ and build scripts, does. Keep the
+# Markdown exclusion at the root. SKILL.md and its references ship with
+# the app alongside PowerShell tools and sample data. The scripts listed here
 # are contributor tooling (docs generation, screenshot capture, smoke tests,
 # QA setup, script tests) and release tooling that decides, describes, or
 # checks a release without changing what it builds. A new script counts
@@ -45,7 +47,7 @@ changed="$(git diff --name-only "$base" "$commit" -- . \
   ':(exclude)model' \
   ':(exclude)remotion' \
   ':(exclude).github' \
-  ':(exclude,glob)*.md' \
+  ':(top,exclude,glob)*.md' \
   ':(exclude)scripts/*.test.mjs' \
   ':(exclude)scripts/capture-screenshots.mjs' \
   ':(exclude)scripts/check-release-compatibility.mjs' \

@@ -418,7 +418,7 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
         ...(cachedCtx !== undefined ? { currentNumCtx: cachedCtx, ...(cachedRevision !== undefined ? { currentRevision: cachedRevision } : {}) } : {}),
         ...(opts.enforceContextWindow ? { enforce: true } : {}),
         ...(checkedShows.has(model) ? { fallbackShow: checkedShows.get(model)! } : {}),
-        timeoutMs: lookupTimeoutMs, signal,
+        timeoutMs: lookupTimeoutMs, signal, fetchImpl,
       });
       // What the request's sizing lookup saw: the first one, or the one for
       // a model that replaced it before a resend. Retries and limits use it.
@@ -1120,7 +1120,9 @@ async function ollamaServerVersion(endpoint: string, signal: AbortSignal | undef
     const response = await fetchImpl(url, { signal: controller.signal, redirect: modelServerRedirect(url) });
     if (!response.ok || isRefusedRedirect(response, url)) return undefined;
     const version = ((await response.json()) as { version?: unknown }).version;
-    if (typeof version !== "string" || version.length === 0) return undefined;
+    // Malformed metadata must not be interpreted as a pre-0.18 server
+    // where a lone :local selects the literal tag.
+    if (typeof version !== "string" || !/^v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) return undefined;
     return version;
   } catch {
     return undefined;

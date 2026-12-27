@@ -1176,6 +1176,23 @@ describe("Run with another provider after a model fit failure (mockup 36, sectio
   const FIT = { modelFit: { reason: "context-too-small" as const, providerId: "ollama" as const, model: "llama3.1", neededTokens: 40652, limitTokens: 16384 } };
 
   it.each([
+    { agentSlug: "device-health-sample" },
+    { agentSlug: "intune-device-health" },
+    { agentSlug: "os-update-posture", executedOn: { kind: "sandbox" as const, sandboxId: "mini-pc", name: "Mini PC", organizationId: "org-1", model: "llama3.1" } },
+  ])("keeps a failed $agentSlug run out of desktop provider recovery", async (source) => {
+    const run = createAwaitingConfirmationRun({
+      ...source, status: "failed", plan: undefined, providerId: "ollama", model: "llama3.1", error: CONTEXT_ERROR, ...FIT,
+    });
+    const getModelFitContextWindow = vi.fn(async () => 65536);
+    const bridge = makeMockBridge({ getModelFitContextWindow }, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByRole("region", { name: "Run status" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "llama3.1 cannot fit this run" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run with Codex" })).toBeNull();
+    expect(getModelFitContextWindow).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "",
     "The proposal could not be checked against the tenant before applying, so nothing was applied. ",
   ])("uses kept-context recovery even with a stored model fit issue: %j", async (wrapper) => {
