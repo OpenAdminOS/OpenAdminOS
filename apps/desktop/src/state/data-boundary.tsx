@@ -1,4 +1,4 @@
-import { REDACTION_CATEGORIES, activeOrganizationOf, isSophosRegionHost, providerForModel } from "@openadminos/agent-sdk";
+import { REDACTION_CATEGORIES, activeOrganizationOf, isSophosRegionHost, machineTrustDetail, providerForModel } from "@openadminos/agent-sdk";
 import {
   createContext,
   useContext,
@@ -14,12 +14,13 @@ import { LOCAL_PROMPTS_COPY, deriveToolHostsCopy, modelTrustNote, deriveTrustCop
 /** Voice runs on OpenAI's own service, not Codex; the same line as PR #175. */
 const VOICE_LOCATION_DETAIL = "Processing follows your OpenAI workspace's data residency setting.";
 import { providerModelLabel, resolveProviderDefaultModel, tenantsNamedByOrganization, type AppState } from "../shared/openAdminOS";
+import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../shared/provider-status";
 import { useAppState } from "./AppStateContext";
 
 export type DataBoundary =
   | {
       kind: "none";
-      label: "No model";
+      label: string;
       model?: undefined;
       tooltip: string;
       isVoiceHosted: false;
@@ -121,7 +122,7 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
     // in scope, and keeps a local chat model honest.
     // A hosted chat model and references stay named alongside voice.
     const chatLocal = provider?.isLocal === true;
-    const chatHosted = Boolean(provider && !provider.isLocal && ["connected", "available"].includes(provider.status));
+    const chatHosted = Boolean(provider && !provider.isLocal && providerDisplayStatus(provider) === "ready");
     const hosts = toolHostsForBoundary(state);
     const chatSentence = chatHosted && provider ? ` ${promptsGoTo(provider, Boolean(activeTenant))}.` : "";
     return {
@@ -131,19 +132,19 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
       voiceProvider: "OpenAI",
       voiceLocation: "OpenAI",
       ...(hosts ? { toolHosts: hosts.strip, toolHostsNote: hosts.composer } : {}),
-      tooltip: `${novaVoiceSentence(Boolean(activeTenant), chatLocal ? provider?.name : undefined)}${chatSentence} Nova voice audio and shared context are active.${hosts ? ` ${hosts.detail}` : ""}`,
+      tooltip: `${novaVoiceSentence(Boolean(activeTenant), chatLocal && provider?.id !== "machines" ? provider?.name : undefined)}${chatSentence} Nova voice audio and shared context are active.${provider?.id === "machines" ? ` ${machineTrustDetail(provider)}` : ""}${hosts ? ` ${hosts.detail}` : ""}`,
       isVoiceHosted: true,
     };
   }
 
-  if (!provider || !["connected", "available"].includes(provider.status)) {
+  if (!provider || providerDisplayStatus(provider) !== "ready") {
     const trust = deriveTrustCopy({
       scope: { tenantNames: activeTenant ? [activeTenant.displayName] : [] },
     });
     return {
       kind: "none",
-      label: "No model",
-      tooltip: trust.confirmBody,
+      label: provider ? PROVIDER_STATUS_LABELS[providerDisplayStatus(provider)] : "No model",
+      tooltip: provider && !provider.isLocal ? `${trust.confirmBody} ${promptsGoTo(provider)}.` : trust.confirmBody,
       isVoiceHosted: false,
     };
   }
@@ -159,13 +160,14 @@ export function deriveDataBoundary(state: AppState, voiceHosted = false): DataBo
   const toolHosts = hosts ? { toolHosts: hosts.strip, toolHostsNote: hosts.composer } : {};
   const toolDetail = hosts ? ` ${hosts.detail}` : "";
   if (provider.isLocal) {
+    const paired = provider.id === "machines";
     return {
       kind: "local",
-      label: `Local · ${provider.name}`,
+      label: paired ? trust.strip : `Local · ${provider.name}`,
       ...(model ? { model } : {}),
       ...toolHosts,
-      ...(hosts ? {} : { note: LOCAL_PROMPTS_COPY }),
-      tooltip: `${provider.name}${model ? ` using ${model}` : ""}. ${trust.storage}${toolDetail}`,
+      ...(hosts || paired ? {} : { note: LOCAL_PROMPTS_COPY }),
+      tooltip: `${paired ? `${trust.boundary} ` : `${provider.name}${model ? ` using ${model}` : ""}. `}${trust.storage}${toolDetail}`,
       isVoiceHosted: false,
     };
   }

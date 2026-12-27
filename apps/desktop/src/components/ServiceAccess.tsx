@@ -10,9 +10,11 @@ import { copyTextToClipboard } from "../shared/clipboard";
 import {
   SERVICE_PARTS,
   agentServiceIds,
+  availableScopeSet,
   formatServiceList,
   grantedParts,
   grantedScopeSet,
+  missingPartsForScopes,
   missingServicesForAgent,
   normalizeGraphScopeName,
   serviceById,
@@ -183,20 +185,24 @@ export function usesOwnRegistration(tenant: TenantRecord): boolean {
 
 /**
  * The line under an agent's permissions. A service with nothing granted
- * blocks the run; a scope a connected service has not granted is
- * requested when the run starts.
+ * or a required service part blocks the run review. Agent-only scopes
+ * can require separate consent at start.
  */
 export function agentConsentNote(
   tenant: TenantRecord | undefined,
   agent: { scopes: readonly string[]; services?: readonly ServiceId[] },
 ): string {
   if (!tenant) return SERVICE_COPY.consentNoteGeneric;
-  const missing = missingServicesForAgent(tenant, agentServiceIds(agent));
+  const services = agentServiceIds(agent);
+  const missing = missingServicesForAgent(tenant, services);
   if (missing.length > 0) {
     return SERVICE_COPY.consentNoteBlocked(
       missing.map((service) => service.title),
       tenant.displayName,
     );
+  }
+  if (missingPartsForScopes(agent.scopes, availableScopeSet(tenant), services).length > 0) {
+    return "Add the required service access from the run review before starting.";
   }
   const granted = grantedScopeSet(tenant);
   return agent.scopes.every((scope) => granted.has(normalizeGraphScopeName(scope)))
@@ -234,13 +240,17 @@ export function ServiceStatusBadge({ status }: { status: ServiceConnectionStatus
  * registration it lists the exact permissions to add, the script that adds
  * them to the existing app, the manifest snippet, and Check again.
  */
+type GuidedAccessReview = { scopes: readonly string[]; onFinishLater: () => void };
+
 export function ServiceAccessDialog({
   tenant,
   serviceId,
   serviceIds,
   initialPartIds,
+  onlyInitialParts = false,
   open,
   onClose,
+  guidedReview,
 }: {
   tenant: TenantRecord;
   serviceId: ServiceId | null;
@@ -248,8 +258,10 @@ export function ServiceAccessDialog({
   serviceIds?: readonly ServiceId[];
   /** Parts to start with. Defaults to every missing part of the services. */
   initialPartIds?: readonly string[];
+  onlyInitialParts?: boolean;
   open: boolean;
   onClose: () => void;
+  guidedReview?: GuidedAccessReview | undefined;
 }) {
   const ids = serviceIds && serviceIds.length > 0 ? [...serviceIds] : serviceId ? [serviceId] : [];
   return (
@@ -260,7 +272,9 @@ export function ServiceAccessDialog({
           tenant={tenant}
           serviceIds={ids}
           {...(initialPartIds ? { initialPartIds } : {})}
+          onlyInitialParts={onlyInitialParts}
           onClose={onClose}
+          guidedReview={guidedReview}
         />
       ) : null}
     </Modal>
@@ -271,19 +285,24 @@ function ServiceAccessBody({
   tenant,
   serviceIds,
   initialPartIds,
+  onlyInitialParts,
   onClose,
+  guidedReview,
 }: {
   tenant: TenantRecord;
   serviceIds: readonly ServiceId[];
   initialPartIds?: readonly string[];
+  onlyInitialParts: boolean;
   onClose: () => void;
+  guidedReview: GuidedAccessReview | undefined;
 }) {
   const { addTenantAccess, refreshTenantGrants } = useAppState();
   const tenantCheck = useTenantCheck(tenant.id);
   const services = serviceIds.map(serviceById);
   const titles = formatServiceList(services.map((entry) => entry.title));
   const ownRegistration = usesOwnRegistration(tenant);
-  const missing = serviceIds.flatMap((id) => missingServiceParts(tenant, id));
+  const missing = serviceIds.flatMap(id => missingServiceParts(tenant, id))
+    .filter(part => !onlyInitialParts || initialPartIds?.includes(part.id));
   const [selected, setSelected] = useState<Set<string>>(
     () =>
       new Set(
@@ -296,6 +315,9 @@ function ServiceAccessBody({
   const [result, setResult] = useState<{ tone: CheckTone; text: string } | null>(null);
   const selectedParts = missing.filter((part) => selected.has(part.id));
   const scopes = uniqueScopes(selectedParts);
+  const requiredScopes = guidedReview?.scopes.filter(scope =>
+    missing.some(part => part.scopes.some(entry => entry.name === scope)),
+  );
   const partIds = selectedParts.map((part) => part.id);
   // A check for this tenant, from here or another view, holds the actions.
   const locked = busy || tenantCheck.busy;
@@ -328,26 +350,96 @@ function ServiceAccessBody({
 
   const checkAgain = async () => {
     setResult(null);
-    setResult(checkAgainResult(await tenantCheck.run(() => refreshTenantGrants(tenant.id)), tenant.id));
+    const requiredPartIds = missing.map(part => part.id);
+    const outcome = await tenantCheck.run(() => refreshTenantGrants(tenant.id));
+    const updated = outcome.status === "done" ? outcome.value.tenants.find(entry => entry.id === tenant.id) : undefined;
+    if (onlyInitialParts && updated && !updated.tierProbeWarning &&
+      requiredPartIds.length > 0 && requiredPartIds.every(id => grantedParts(updated).some(part => part.id === id))) {
+      onClose();
+    } else {
+      setResult(checkAgainResult(outcome, tenant.id));
+    }
   };
 
   const addAccess = async () => {
     setResult(null);
     const outcome = await tenantCheck.run(() => addTenantAccess(tenant.id, partIds));
     if (outcome.status === "ended") {
-      setResult({ tone: outcome.tone, text: outcome.message });
+      const denied = /access_denied|Microsoft did not grant the requested permissions/i.test(outcome.message);
+      setResult({
+        tone: denied && guidedReview ? "warning" : outcome.tone,
+        text: denied && requiredScopes?.length
+          ? `Microsoft did not grant ${formatServiceList(requiredScopes)}. Nothing was changed.`
+          : outcome.message,
+      });
       return;
     }
-    const probe = outcome.value.tenants.find((entry) => entry.id === tenant.id)?.tierProbeWarning;
+    const updated = outcome.value.tenants.find((entry) => entry.id === tenant.id);
+    const available = updated ? availableScopeSet(updated) : new Set<string>();
+    const stillMissing = requiredScopes?.filter(scope => !available.has(scope));
+    if (stillMissing?.length) {
+      setResult({ tone: "warning", text: `Microsoft did not grant ${formatServiceList(stillMissing)}. Review the remaining permissions and try again.` });
+      return;
+    }
+    const probe = updated?.tierProbeWarning;
     // A license check that did not finish stays visible here.
     if (probe) setResult({ tone: "warning", text: SERVICE_COPY.accessAddedWithWarning(probe.message) });
     else onClose();
   };
 
+  const actions = (
+    <div className="flex flex-wrap justify-end gap-2">
+      {guidedReview ? <Button variant="ghost" disabled={locked} onClick={guidedReview.onFinishLater}>Finish later</Button> : null}
+      <Button variant="ghost" disabled={busy || tenantCheck.running} onClick={close}>
+        {missing.length === 0 ? "Close" : "Cancel"}
+      </Button>
+      {ownRegistration && tenant.appRegistration ? (
+        <>
+          <Button
+            variant="secondary"
+            disabled={busy || partIds.length === 0}
+            onClick={() =>
+              void copy("Script", () =>
+                generateRegistrationSetup({
+                  mode: "extend",
+                  clientId: tenant.appRegistration!.clientId,
+                  partIds,
+                }).script,
+              )
+            }
+          >
+            Copy script
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={busy || partIds.length === 0}
+            onClick={() =>
+              void copy("JSON snippet", () => generateRequiredResourceAccessSnippet(partIds).json)
+            }
+          >
+            Copy JSON snippet
+          </Button>
+          <Button variant="primary" disabled={locked} onClick={() => void checkAgain()}>
+            {tenantCheck.running ? tenantCheckButtonLabel(tenantCheck.progress) : SERVICE_COPY.checkAgain}
+          </Button>
+        </>
+      ) : missing.length > 0 ? (
+        <Button
+          variant="primary"
+          disabled={locked || partIds.length === 0}
+          onClick={() => void addAccess()}
+        >
+          {tenantCheck.running ? tenantCheckButtonLabel(tenantCheck.progress) : "Continue to Microsoft"}
+        </Button>
+      ) : null}
+    </div>
+  );
+
   return (
     <>
       <ModalHeader
-        title={ownRegistration ? SERVICE_COPY.addPermissionsTitle(titles) : SERVICE_COPY.addAccessTitle(titles)}
+        title={guidedReview ? "Permissions" : ownRegistration ? SERVICE_COPY.addPermissionsTitle(titles) : SERVICE_COPY.addAccessTitle(titles)}
+        focusHeading={Boolean(guidedReview)}
         subtitle={
           ownRegistration && tenant.appRegistration
             ? SERVICE_COPY.ownRegistrationSubtitle(tenant.displayName, tenant.appRegistration.clientId)
@@ -356,6 +448,13 @@ function ServiceAccessBody({
         onClose={close}
       />
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6">
+        {requiredScopes?.length ? (
+          <div className="space-y-1">
+            <p className="text-sm font-medium">Required by this agent</p>
+            <p className="break-all font-mono text-xs">{formatServiceList(requiredScopes)}</p>
+            <p className="text-sm text-[var(--color-text-muted)]">Microsoft requests the full set of permissions for each service part below.</p>
+          </div>
+        ) : null}
         {services.length === 1 ? <p className="text-sm leading-6 text-[var(--color-text-soft)]">{services[0]!.summary}</p> : null}
         {missing.length === 0 ? (
           <p role="status" className="rounded-lg bg-[var(--color-success-soft)] px-3 py-2 text-sm text-[var(--color-success)]">
@@ -373,7 +472,7 @@ function ServiceAccessBody({
                     type="checkbox"
                     aria-label={part.title}
                     checked={selected.has(part.id)}
-                    disabled={locked}
+                    disabled={locked || Boolean(guidedReview)}
                     onChange={() => toggle(part.id)}
                     className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]"
                   />
@@ -411,51 +510,9 @@ function ServiceAccessBody({
         )}
         <TenantCheckStatus tenant={tenant} className="" />
         <TenantCheckResultLine result={result} className="text-sm" />
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" disabled={busy || tenantCheck.running} onClick={close}>
-            {missing.length === 0 ? "Close" : "Cancel"}
-          </Button>
-          {ownRegistration && tenant.appRegistration ? (
-            <>
-              <Button
-                variant="secondary"
-                disabled={busy || partIds.length === 0}
-                onClick={() =>
-                  void copy("Script", () =>
-                    generateRegistrationSetup({
-                      mode: "extend",
-                      clientId: tenant.appRegistration!.clientId,
-                      partIds,
-                    }).script,
-                  )
-                }
-              >
-                Copy script
-              </Button>
-              <Button
-                variant="secondary"
-                disabled={busy || partIds.length === 0}
-                onClick={() =>
-                  void copy("JSON snippet", () => generateRequiredResourceAccessSnippet(partIds).json)
-                }
-              >
-                Copy JSON snippet
-              </Button>
-              <Button variant="primary" disabled={locked} onClick={() => void checkAgain()}>
-                {tenantCheck.running ? tenantCheckButtonLabel(tenantCheck.progress) : SERVICE_COPY.checkAgain}
-              </Button>
-            </>
-          ) : missing.length > 0 ? (
-            <Button
-              variant="primary"
-              disabled={locked || partIds.length === 0}
-              onClick={() => void addAccess()}
-            >
-              {tenantCheck.running ? tenantCheckButtonLabel(tenantCheck.progress) : "Continue to Microsoft"}
-            </Button>
-          ) : null}
-        </div>
+        {!guidedReview ? actions : null}
       </div>
+      {guidedReview ? <div className="shrink-0 border-t border-[var(--color-border-soft)] px-6 py-3">{actions}</div> : null}
     </>
   );
 }

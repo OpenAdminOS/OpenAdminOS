@@ -164,6 +164,17 @@ describe("device control in Chat", () => {
     expect(showDeviceControlConfirmation).toHaveBeenCalledExactlyOnceWith();
   });
 
+  it("shows where page text goes with paired inference", async () => {
+    const destination = "Prompts leave this device for Studio PC over an encrypted link.";
+    const request = approval({ name: "Your machines", kind: "local", destination });
+    const bridge = makeMockBridge({ listDeviceControlApprovals: async () => [request] });
+    renderWithAppState(<DeviceControlReviews conversationId="chat-1" />, { bridge });
+    const card = within(await screen.findByRole("region", { name: "Windows MCP wants to use Intune" }));
+    expect(card.getByText(destination)).toBeInTheDocument();
+    expect(card.getByText("Page text is included in the prompt sent for inference.")).toBeInTheDocument();
+    expect(card.queryByText("On this device")).toBeNull();
+  });
+
   it("counts down in the Expires row without repeating its label", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     try {

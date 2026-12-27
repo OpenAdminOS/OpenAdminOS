@@ -243,18 +243,24 @@ describe("local documentation retrieval never follows a redirect from this devic
     const endpoint = `http://127.0.0.1:${(local.address() as { port: number }).port}`;
 
     // What NODE_USE_ENV_PROXY installs: a global dispatcher (a proxy) for fetch, and proxying global agents.
-    const key = Symbol.for("undici.globalDispatcher.1");
-    const previous = (globalThis as Record<symbol, unknown>)[key];
+    // Node 22's Undici 6 reads dispatcher symbol .1, and Node 26's Undici 8 reads .2.
+    const globals = globalThis as Record<symbol, unknown>;
     let proxied = 0;
-    (globalThis as Record<symbol, unknown>)[key] = {
+    const dispatcher = {
       dispatch() {
         proxied += 1;
         throw new Error("sent to the proxy");
       },
     };
-    t.after(() => {
-      (globalThis as Record<symbol, unknown>)[key] = previous;
-    });
+    for (const key of [Symbol.for("undici.globalDispatcher.1"), Symbol.for("undici.globalDispatcher.2")]) {
+      const hadKey = Object.hasOwn(globals, key);
+      const previous = globals[key];
+      globals[key] = dispatcher;
+      t.after(() => {
+        if (hadKey) globals[key] = previous;
+        else delete globals[key];
+      });
+    }
     // addRequest is how a request joins an agent; it is not in the typings.
     t.mock.method(httpGlobalAgent as unknown as { addRequest: () => void }, "addRequest", () => {
       proxied += 1;

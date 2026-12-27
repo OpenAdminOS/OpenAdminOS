@@ -1092,6 +1092,19 @@ describe("hosted voice with a hosted chat model and references (design round rev
   });
 });
 
+it("names paired inference in the composer during hosted voice", async () => {
+  const { hostedComposerSentence } = await import("./IntuneChat");
+  const provider = {
+    id: "machines" as const, name: "Your machines", description: "", models: ["routed/model"],
+    status: "connected" as const, isLocal: true, remoteMachines: ["Studio PC"],
+  };
+  const strip = deriveDataBoundary(createMockAppState({ activeProviderId: provider.id, providers: [provider] }), true);
+  const composer = hostedComposerSentence(strip, provider, true);
+  expect(composer).toMatch(/Voice audio.*go to OpenAI/);
+  expect(composer).toContain("Prompts leave this device for Studio PC over an encrypted link.");
+  expect(composer).not.toContain("stays on this device");
+});
+
 describe("Disconnect redesign: a partial outcome is a warning (Muse 1)", () => {
   it("says the organization was removed and what is pending, then offers Retry cleanup until it finishes", async () => {
     const user = userEvent.setup();

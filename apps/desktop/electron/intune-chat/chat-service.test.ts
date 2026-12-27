@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { AppStateStore } from "../state.js";
+import { approvalProvider } from "./service.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { RunGraphApi, RunLlmApi } from "@openadminos/agent-sdk";
 import type { TokenCacheStorage } from "@openadminos/runtime";
@@ -28,6 +29,16 @@ after(() => {
     return;
   }
   process.env.OPENAGENTS_OLLAMA_URL = originalOllamaUrl;
+});
+
+it("names paired machines in device control approval metadata", () => {
+  assert.deepEqual(approvalProvider({
+    id: "machines", name: "Your machines", description: "", status: "connected",
+    isLocal: true, models: ["routed/model"], remoteMachines: ["Studio PC"],
+  }), {
+    name: "Your machines", kind: "local",
+    destination: "Prompts leave this device for Studio PC over an encrypted link.",
+  });
 });
 
 describe("Intune Chat host service", () => {
