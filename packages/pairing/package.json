@@ -1,6 +1,6 @@
 {
   "name": "@openadminos/pairing",
-  "version": "0.7.2",
+  "version": "0.8.1",
   "private": true,
   "description": "Public pairing protocol for OpenAdminOS sandboxes: device identities, pinned TLS certificates, pairing codes, domain-separated signatures and signed audit checkpoints.",
   "license": "MIT",
@@ -23,7 +23,7 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@openadminos/runtime": "0.7.2"
+    "@openadminos/runtime": "0.8.1"
   },
   "devDependencies": {
     "@types/node": "^25.8.0",
@@ -31,6 +31,6 @@
     "typescript": "~6.0.3"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=26"
   }
 }

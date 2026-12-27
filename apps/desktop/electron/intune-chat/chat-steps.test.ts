@@ -26,7 +26,7 @@ import {
   sourceExcerpt,
   validTitle,
 } from "./chat-steps.js";
-import { classifyChatQuestion, hasTenantReference, planChatContext, resolveQuestionKind } from "./planner.js";
+import { asksAboutMicrosoftRoadmap, classifyChatQuestion, hasTenantReference, planChatContext, resolveQuestionKind } from "./planner.js";
 import { isMcpQueryWriterRequest } from "./mcp-query-writer.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import { TenantValueIndex } from "./tenant-values.js";
@@ -48,6 +48,27 @@ function kind(question: string): string {
 }
 
 describe("question classification", () => {
+  it("recognizes public roadmaps without diverting roadmap authoring or renewal questions", () => {
+    for (const question of [
+      "are there any relevant roadmap items for my m365 tenant?",
+      "any roadmaps for Microsoft 365?",
+    ]) assert.equal(asksAboutMicrosoftRoadmap(question), true, question);
+    for (const question of [
+      "how do I create a roadmap for our Intune rollout in my tenant?",
+      "how can we build our own Intune rollout roadmap?",
+      "what is coming up for renewal in my tenant?",
+      "what's coming up for expiry in my tenant?",
+    ]) assert.equal(asksAboutMicrosoftRoadmap(question), false, question);
+    for (const question of [
+      "which devices are on the latest Windows feature update",
+      "what changed in my tenant",
+      "what's new in Intune for my devices",
+    ]) {
+      assert.equal(asksAboutMicrosoftRoadmap(question), false, question);
+      assert.equal(kind(question), "tenant", question);
+    }
+  });
+
   it("keeps docs questions off the tenant even when they name a platform", () => {
     for (const question of [
       "What does the microsoft learn say about defender for macos?",
@@ -409,7 +430,7 @@ describe("source labels and steps", () => {
     assert.deepEqual([done.status, done.title, done.detail], ["completed", "Asked Microsoft Learn", "microsoft_docs_search · 2 results"]);
     // A tool that reads one item by its id sent only that id, so its step names the item.
     const article = { id: "t", tool: learnTool.name, params: {}, resultSummary: "", durationMs: 1, createdAt: "", completedAt: "",
-      mcpSource: { serverId: "packr", serverName: "Splashtop Agentic Packr Docs MCP", host: "support-splashtopagenticpackr.splashtop.com", tool: "get_article", results: [{ title: "Package your own installer with AI", url: "https://a" }] } };
+      mcpSource: { serverId: "packr", serverName: "Splashtop Agentic Packr Docs", host: "support-splashtopagenticpackr.splashtop.com", tool: "get_article", results: [{ title: "Package your own installer with AI", url: "https://a" }] } };
     assert.equal(toolStepFinish(article, true).detail, "get_article · Package your own installer with AI");
     assert.equal(toolStepFinish(article).detail, "get_article · 1 result", "a search that found one result still shows its count");
     assert.equal(toolStepFinish({ ...article, mcpSource: { ...article.mcpSource, results: [{ title: "a" }, { title: "b" }] } }, true).detail, "get_article · 2 results");

@@ -1,3 +1,5 @@
+import { pairedInferenceCopy } from "../copy";
+import { OLLAMA_CLOUD_LOCATION, isRemoteBackedModel, providerForModel, type ProviderSummary } from "@openadminos/agent-sdk";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
@@ -429,7 +431,7 @@ function statusDotTone(status: RunStatus): StatusDotTone {
 
 function runDescription(
   run: RunRecord,
-  providers: { id: string; name: string; isLocal?: boolean }[],
+  providers: ProviderSummary[],
   tenants: { id: string; displayName: string }[],
 ): string {
   // A sandbox run names the model on the sandbox, never a desktop provider
@@ -441,7 +443,9 @@ function runDescription(
     : provider?.name ?? run.providerId ?? "Provider not recorded";
   const boundary = sandbox
     ? RUN_LOCATION_COPY.sandboxBoundary(sandbox.name)
-    : provider ? (provider.isLocal ? "local, stays on this device" : "hosted") : "location not recorded";
+    : run.providerId === "machines" ? pairedInferenceCopy(providerForModel(provider, run.model))
+    : run.providerId === "ollama" && (run.ollamaCloud ?? isRemoteBackedModel(provider ?? { id: "ollama" }, run.model)) ? OLLAMA_CLOUD_LOCATION
+    : provider ? ((run.ollamaCloud === false || provider.isLocal) ? "local, stays on this device" : "hosted") : "location not recorded";
   const modelName = sandbox ? sandbox.model : run.model;
   const model = modelName ? ` · ${modelName}` : "";
   return `${runLocationLabel(run.executedOn)} · ${providerName}${model} · ${boundary} · ${tenantNameForRun(run, tenants)} · ${capitalize(triggerForRun(run))}`;
@@ -457,7 +461,9 @@ export function agentNameForRun(
   agents: { slug: string; name: string }[],
 ): string {
   if (run.origin === "baseline-rollback") return "Baseline rollback";
+  if (run.origin === "sophos-change") return "Sophos Central change";
   if (run.origin === "splashtop-change") return "Splashtop change";
+  if (run.deviceControl?.clientName) return `Portal change from ${run.deviceControl.clientName}`;
   if (run.origin === "external-proposal") {
     return `External proposal from ${run.external?.clientName ?? "unknown client"}`;
   }

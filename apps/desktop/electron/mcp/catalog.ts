@@ -1,3 +1,4 @@
+import { PORTAL_IDS, PORTAL_NAMES } from "../device-control/portals.js";
 import type { McpServerAuth, McpServerSummary } from "@openadminos/agent-sdk";
 
 import type { BuiltinReference } from "./host.js";
@@ -222,7 +223,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
       get_recent_azure_updates: { filter: { param: "filter", fields: ["id", "baseId"], literal: "string" }, form: { kind: "slug" } },
     },
     queryHints: {
-      get_recent_m365_roadmaps: "Put a few title words in search, for example Intune or Microsoft Teams. filter takes only an OData expression such as products/any(p: p eq 'Microsoft Intune') or status eq 'Rolling out'; leave it out otherwise. To read past the records an earlier call listed, set skip to its offset plus the records it listed.",
+      get_recent_m365_roadmaps: "Put a few specific title words in search, for example Intune or Microsoft Teams. For a general Microsoft 365 roadmap question, omit search; M365 and Microsoft 365 name the whole roadmap. filter takes only an OData expression such as products/any(p: p eq 'Microsoft Intune') or status eq 'Rolling out'; leave it out otherwise. To read past the records an earlier call listed, set skip to its offset plus the records it listed.",
       get_recent_azure_updates: "Put a few title words in search, for example Retirement or Azure Monitor. filter takes only an OData expression such as tags/any(t: t eq 'Retirements'); leave it out otherwise. To read past the records an earlier call listed, set skip to its offset plus the records it listed.",
     },
     results: {
@@ -264,8 +265,8 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
   },
   {
     id: "splashtop-kb",
-    name: "Splashtop Docs MCP",
-    publisher: "Splashtop",
+    name: "Splashtop Docs",
+    publisher: "OpenAdminOS",
     url: SPLASHTOP_KB_URL,
     description:
       "Ask questions about Splashtop and get answers from the Splashtop documentation at support-splashtopbusiness.splashtop.com: setup, deployment, how-tos and troubleshooting for Splashtop Business, Enterprise, SOS and Remote Support. Chat finds the matching articles, reads them and answers with links to the sources. Built into OpenAdminOS: the documentation is searched directly from this device, with no sign-in.",
@@ -286,15 +287,15 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
         { title: [["title"]], requires: ["id"], url: ["url"], text: ["snippet", "body"], facts: ["updated_at", "locale"], id: ["id"] },
       ],
     },
-    operator: "Splashtop runs its Help Center on Zendesk. OpenAdminOS calls its public article search and article API from this device.",
+    operator: "OpenAdminOS builds this reference over Splashtop's public Help Center, which Splashtop runs on Zendesk. This device calls its public article search and article API.",
     policy: { label: "Splashtop privacy policy", url: "https://www.splashtop.com/legal/privacy-policy" },
     builtin: SPLASHTOP_KNOWLEDGE_BASE,
     logo: "splashtop",
   },
   {
     id: "splashtop-packr-kb",
-    name: "Splashtop Agentic Packr Docs MCP",
-    publisher: "Splashtop",
+    name: "Splashtop Agentic Packr Docs",
+    publisher: "OpenAdminOS",
     url: SPLASHTOP_PACKR_KB_URL,
     description:
       "Ask questions about Splashtop Agentic Packr and get answers from its documentation at support-splashtopagenticpackr.splashtop.com: connecting Intune, single sign-on with Entra ID, packaging installers, deployment and user experience templates, and deploying catalog apps to Intune. Chat finds the matching articles, reads them and answers with links to the sources. Built into OpenAdminOS: the documentation is searched directly from this device, with no sign-in.",
@@ -315,7 +316,7 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
         { title: [["title"]], requires: ["id"], url: ["url"], text: ["snippet", "body"], facts: ["updated_at", "locale"], id: ["id"] },
       ],
     },
-    operator: "Splashtop runs the Agentic Packr Help Center on Zendesk. OpenAdminOS calls its public article search and article API from this device.",
+    operator: "OpenAdminOS builds this reference over the public Agentic Packr Help Center, which Splashtop runs on Zendesk. This device calls its public article search and article API.",
     policy: { label: "Splashtop privacy policy", url: "https://www.splashtop.com/legal/privacy-policy" },
     builtin: SPLASHTOP_PACKR_KNOWLEDGE_BASE,
     logo: "splashtop",
@@ -367,6 +368,36 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     ],
   },
 ];
+
+type LocalMcpSummary = Extract<McpServerSummary, { kind: "local" }>;
+
+export type LocalMcpCatalogEntry = Omit<LocalMcpSummary,
+  "availableOnThisDevice" | "blockedByIt" | "installed" | "enabled" | "tools"> & {
+  id: "windows" | "macos";
+};
+
+// Device control uses the in-process portal core. The per-OS helper slices add stdio.
+export const LOCAL_MCP_CATALOG: readonly LocalMcpCatalogEntry[] = ([
+  { id: "windows", name: "Windows MCP", platform: "win32" },
+  { id: "macos", name: "macOS MCP", platform: "darwin" },
+] as const).map(({ id, name, platform }) => ({
+  id, name, platform,
+  kind: "local",
+  publisher: "OpenAdminOS",
+  readOnly: false,
+  description: "Use a managed browser to work in approved Microsoft admin portals.",
+  pitch: "Portal control from this device",
+  useFor: "Use approved portal tools only when the admin asks to use the portal or no Graph route exists.",
+  auth: "portal-sign-in",
+  surfaces: { portal: "available", desktop: platform === "win32" ? "available" : "not in this build" },
+  portals: PORTAL_IDS.map((portal) => ({ id: portal, name: PORTAL_NAMES[portal] })),
+  confirmationRules: [
+    "Allow each portal before Chat takes control.",
+    "Confirm destructive clicks before they are sent.",
+    "Review and type the confirmation phrase before a held write is applied.",
+  ],
+  dataDestination: "The managed browser connects to the selected portal. With a hosted model, page text can go to that provider after your organization's redaction settings are applied.",
+}));
 
 export function mcpCatalogEntry(id: string): McpCatalogEntry | undefined {
   return MCP_CATALOG.find((entry) => entry.id === id);

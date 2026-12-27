@@ -1,3 +1,4 @@
+import { activeModelProvider, providerForModel } from "@openadminos/agent-sdk";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type {
   AppState,
@@ -5,6 +6,8 @@ import type {
   OfficePersonaInput,
   RegistryAgentSummary,
 } from "../../shared/openAdminOS";
+import { providerModelLabel } from "../../shared/openAdminOS";
+import { modelTrustNote, pairedInferenceCopy } from "../../copy";
 import { useAppState } from "../../state";
 import { useSetupFlow } from "../../setup/SetupFlowContext";
 import { Button } from "../Button";
@@ -98,7 +101,8 @@ export function PersonaEditor({
     heading.current?.focus();
     if (content.current) content.current.scrollTop = 0;
   }, [step]);
-  const provider = state.providers.find((p) => p.id === form.providerId);
+  const endpoint = state.providers.find((p) => p.id === form.providerId);
+  const provider = providerForModel(endpoint, form.model ?? endpoint?.defaultModel ?? endpoint?.models[0]);
   const missingWorkflows = form.agentSlugs.filter(
     (slug) => !state.installedAgents.some((a) => a.slug === slug),
   );
@@ -167,11 +171,11 @@ export function PersonaEditor({
       ready: readyProvider && readyModel,
       detail:
         readyProvider && readyModel
-          ? `${provider?.name} · ${form.model ?? "Provider default"}`
+          ? `${provider?.name} · ${form.model ? providerModelLabel(provider, form.model) : "Provider default"}`
           : "Choose an available provider and model",
     },
     {
-      label: "Agent workflows",
+      label: "Agents",
       ready: form.agentSlugs.length > 0 && missingWorkflows.length === 0,
       detail: missingWorkflows.length
         ? `${missingWorkflows.length} missing`
@@ -237,7 +241,7 @@ export function PersonaEditor({
         <ModalHeader
           onClose={onClose}
           title={persona ? `Edit ${persona.name}` : "Add a teammate"}
-          subtitle="An AI teammate runs the agent workflows you assign, in your chosen tenant."
+          subtitle="An AI teammate runs the agents you assign, in your chosen tenant."
         />
         {!persona && (
           <ol className="team-setup-progress" aria-label="Setup progress">
@@ -292,7 +296,7 @@ export function PersonaEditor({
                             <strong>{role.name}</strong>
                             <span>{role.description}</span>
                             <small>
-                              Workflows:{" "}
+                              Agents:{" "}
                               {role.slugs
                                 .map(
                                   (slug) =>
@@ -327,8 +331,7 @@ export function PersonaEditor({
                           <PersonaAvatar avatar="robot" color="sage" />
                           <strong>Custom role</strong>
                           <span>
-                            Choose your own responsibility and installed agent
-                            workflows.
+                            Choose your own responsibility and installed agents.
                           </span>
                           <small>You define the work order.</small>
                         </button>
@@ -390,7 +393,7 @@ export function PersonaEditor({
                       onChange={(e) => change("responsibility", e.target.value)}
                     />
                     <small>
-                      A description for your team. The workflows below define
+                      A description for your team. The agents below define
                       what actually runs.
                     </small>
                   </label>
@@ -443,11 +446,14 @@ export function PersonaEditor({
                           }))
                         }
                       >
-                        {state.providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} · {p.isLocal ? "Local" : "Hosted"}
-                          </option>
-                        ))}
+                        {state.providers.map((entry) => {
+                          const option = entry.id === form.providerId ? provider ?? entry : activeModelProvider(entry);
+                          return (
+                            <option key={entry.id} value={entry.id}>
+                              {option.name} · {option.isLocal ? "Local" : "Hosted"}
+                            </option>
+                          );
+                        })}
                       </select>
                     </label>
                   </div>
@@ -468,7 +474,7 @@ export function PersonaEditor({
                       )}
                       {provider?.models.map((model) => (
                         <option key={model} value={model}>
-                          {model}
+                          {providerModelLabel(provider, model)}
                         </option>
                       ))}
                     </select>
@@ -479,14 +485,14 @@ export function PersonaEditor({
                       <span>{form.agentSlugs.length}/8</span>
                     </h3>
                     <p>
-                      Select workflows in execution order. Agent settings and
+                      Select agents in execution order. Agent settings and
                       delivery rules apply.
                     </p>
                     {missingWorkflows.length > 0 && (
                       <div role="status">
                         <p className="office-error">
-                          Install the missing workflows below or remove them
-                          from this assignment before saving.
+                          Install the missing agents below or remove them from
+                          this assignment before saving.
                         </p>
                         {missingWorkflows.map((slug) => {
                           const agent = registryAgents.find(
@@ -516,7 +522,7 @@ export function PersonaEditor({
                               ) : (
                                 <p>
                                   Unavailable in the current catalog. Refresh
-                                  available workflows below to retry.
+                                  available agents below to retry.
                                 </p>
                               )}
                             </div>
@@ -525,7 +531,7 @@ export function PersonaEditor({
                       </div>
                     )}
                     <details>
-                      <summary>Browse available workflows</summary>
+                      <summary>Browse available agents</summary>
                       {registryAgents
                         .filter(
                           (a) =>
@@ -546,8 +552,7 @@ export function PersonaEditor({
                         ))}
                       {registryAgents.length === 0 && (
                         <p>
-                          No catalog available. Refresh available workflows to
-                          retry.
+                          No catalog available. Refresh available agents to retry.
                         </p>
                       )}
                     </details>
@@ -558,13 +563,13 @@ export function PersonaEditor({
                       onClick={() => void refreshWorkflows()}
                     >
                       {refreshingCatalog
-                        ? "Refreshing workflows…"
-                        : "Refresh available workflows"}
+                        ? "Refreshing agents…"
+                        : "Refresh available agents"}
                     </Button>
                     {(catalogError || state.registryRefreshError) && (
                       <p role="alert" className="office-error">
                         {catalogError || state.registryRefreshError} Refresh
-                        available workflows to retry.
+                        available agents to retry.
                       </p>
                     )}
                     {state.installedAgents.map((a) => (
@@ -651,7 +656,7 @@ export function PersonaEditor({
                     </p>
                   )}
                   <p className="team-data-boundary">
-                    {provider?.isLocal
+                    {provider?.id === "machines" ? pairedInferenceCopy(provider) : provider?.isLocal
                       ? "Local provider · Tenant context stays on this device."
                       : `${provider?.name ?? "Hosted provider"} · Assigned tenant context leaves this device. You will review this before adding your teammate.`}
                   </p>
@@ -769,14 +774,17 @@ export function PersonaEditor({
                           <dt>Data destination</dt>
                           <dd>
                             {provider?.name} ·{" "}
-                            {provider?.isLocal
+                            {provider?.id === "machines" ? pairedInferenceCopy(provider) : provider?.isLocal
                               ? "Local, stays on this device"
                               : "Hosted, leaves this device"}
                           </dd>
                         </div>
                         <div>
                           <dt>Model</dt>
-                          <dd>{form.model ?? "Provider default"}</dd>
+                          <dd>
+                            {form.model ? providerModelLabel(provider, form.model) : "Provider default"}
+                            {form.model && provider && modelTrustNote(provider.id, form.model) ? <span className="block">{modelTrustNote(provider.id, form.model)}.</span> : null}
+                          </dd>
                         </div>
                         <div>
                           <dt>Schedule</dt>
