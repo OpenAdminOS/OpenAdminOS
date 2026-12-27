@@ -1255,6 +1255,13 @@ permission, or switching the organization or provider ends the session and
 clears its data. Capture also stops after five minutes without speech or one
 hour total. Start a fresh session to capture again after any of these events.
 
+On quit, Electron clears the session and blocks new capture immediately.
+Repeated quit requests share the same wait for the helper to close, including
+when the bubble already requested Stop. Electron forces termination after one
+second and ends the wait after two seconds, leaving an unconfirmed stop marked
+as such. The helper also watches for the parent process to exit independently
+of its audio queue, so a crash or a blocked queue cannot leave capture running.
+
 Call assist is off by default and requires local voice to be allowed by IT.
 On supported Macs, only Settings > Nova can enable it.
 The floating bubble asks for confirmation before every start and

@@ -41,6 +41,7 @@ type CaptureOptions = {
 /** A single capture session. Each rebuild starts a fresh stream and invalidates its predecessor. */
 export class CallCapture {
   private child?: ChildProcessWithoutNullStreams;
+  private pending: Buffer = Buffer.alloc(0);
   private retry?: ReturnType<typeof setTimeout>;
   private stopped = false;
   private started = false;
@@ -63,6 +64,7 @@ export class CallCapture {
     }
     this.stopped = true;
     clearTimeout(this.retry);
+    this.pending = Buffer.alloc(0);
     // Closing stdin requests shutdown. Only the child's close event proves
     // the tap is gone, including after the forced termination fallback.
     if (this.child) this.close(this.child);
@@ -84,7 +86,6 @@ export class CallCapture {
     let hearingAudio = false;
     let lastNonzero = 0;
     let failed = false;
-    let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let liveness: ReturnType<typeof setTimeout>;
     let stable: ReturnType<typeof setTimeout> | undefined;
     const timeouts = this.options.timeouts ?? { initial: initialTimeoutMs, recovery: recoveryTimeoutMs, silence: silenceStatusMs };
@@ -92,7 +93,7 @@ export class CallCapture {
     const clear = () => {
       clearTimeout(liveness);
       clearTimeout(stable);
-      pending = Buffer.alloc(0);
+      this.pending = Buffer.alloc(0);
     };
     const interrupt = () => {
       if (!current()) return;
@@ -125,7 +126,7 @@ export class CallCapture {
     liveness = setTimeout(interrupt, initial ? timeouts.initial : timeouts.recovery);
     child.stdout.on("data", (chunk: Buffer) => {
       if (!current()) return;
-      let data = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      let data = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
       while (current() && data.length >= frameHeaderBytes) {
         const kind = data[0];
         const size = data.readUInt16LE(1);
@@ -160,7 +161,7 @@ export class CallCapture {
         }
         data = data.subarray(frameHeaderBytes + size);
       }
-      if (current()) pending = Buffer.from(data);
+      if (current()) this.pending = Buffer.from(data);
     });
   }
 

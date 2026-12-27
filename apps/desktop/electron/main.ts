@@ -1,3 +1,4 @@
+import { beforeQuit } from "./before-quit.js";
 import { CallCapture, callCaptureExecutable } from "./nova-call-capture/capture.js";
 import { NovaCallSession } from "./nova-call-capture/session.js";
 import { NovaVad } from "./nova-speech/vad.js";
@@ -8077,7 +8078,6 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     const resyncCall = () => sendNovaWindowEvent(novaBubble, "nova-call-resumed");
     powerMonitor.on("resume", resyncCall);
     powerMonitor.on("unlock-screen", resyncCall);
-    app.once("before-quit", () => stopNovaCall());
   }
   ipcMain.handle("openadminos:nova-call", handleTrusted(async (event, request: unknown) => {
     const bubble = novaBubble;
@@ -10100,17 +10100,14 @@ if (!gotLock) {
   });
 }
 
-let deviceControlQuitStarted = false;
-app.on("before-quit", (event) => {
-  if (deviceControlQuitStarted) return;
-  const stopping = store?.stopDeviceControlForQuit();
-  if (!stopping) return;
-  event.preventDefault();
-  void stopping.catch(error => console.error("[device-control] Stop on quit failed", error)).finally(() => {
-    deviceControlQuitStarted = true;
-    app.quit();
-  });
-});
+app.on("before-quit", beforeQuit({
+  stopNovaCall: () => {
+    novaCallRevision++;
+    return novaCall?.stopForQuit();
+  },
+  stopDeviceControl: () => store?.stopDeviceControlForQuit(),
+  quit: () => app.quit(),
+}));
 
 app.on("will-quit", () => {
   deviceControlIndicator.close();

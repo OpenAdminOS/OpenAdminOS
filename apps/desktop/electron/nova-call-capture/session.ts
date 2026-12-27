@@ -91,6 +91,9 @@ export class NovaCallSession {
   private capture?: Capture;
   private stopTimer?: ReturnType<typeof setTimeout>;
   private stopReason?: NovaCallState;
+  private quitting = false;
+  private quitWait?: Promise<void>;
+  private releaseQuit?: () => void;
   private transcriber?: Transcriber;
   private generation?: Generation;
   private context?: CallContext;
@@ -122,7 +125,7 @@ export class NovaCallSession {
 
   async start(confirmed: boolean) {
     if (!confirmed) throw new Error("Confirm that you can capture the call and have informed participants.");
-    if (this.controller || this.stopReason) return;
+    if (this.quitting || this.controller || this.stopReason) return;
     const session = this.controller = new AbortController();
     this.publish("starting");
     try {
@@ -184,11 +187,26 @@ export class NovaCallSession {
     else this.finishStop();
   }
 
+  /** Join an in-flight Stop, including one requested by a closing window. */
+  stopForQuit(): Promise<void> | undefined {
+    if (this.quitting) return this.quitWait;
+    this.quitting = true;
+    this.stop();
+    if (this.capture) this.quitWait = new Promise(resolve => { this.releaseQuit = resolve; });
+    return this.quitWait;
+  }
+
   private requestStop() {
     this.publish("stopping");
     // The helper has a one-second forced termination fallback. If it still
     // has not closed, keep the session locked and let the admin retry.
-    this.stopTimer = setTimeout(() => this.publish("stop-uncertain"), 2_000);
+    this.stopTimer = setTimeout(() => {
+      // One last force-stop if the helper still hasn't closed. Releasing
+      // Electron's quit does not count as confirmation of termination.
+      if (this.quitting) this.capture?.stop();
+      if (this.capture) this.publish("stop-uncertain");
+      this.releaseQuit?.();
+    }, 2_000);
     this.capture?.stop();
   }
 
@@ -197,6 +215,7 @@ export class NovaCallSession {
     this.capture = undefined;
     const reason = this.stopReason;
     this.stopReason = undefined;
+    this.releaseQuit?.();
     this.publish(reason ?? "stopped");
   }
 

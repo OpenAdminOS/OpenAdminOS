@@ -99,6 +99,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Changed
 
+- Quitting OpenAdminOS now stops Nova call capture even when the Mac audio helper stalls.
 - Nova waits for the Mac audio helper to exit before confirming that call capture stopped.
 - On supported Macs, enable Nova call assist in Settings to start or stop playback capture and request private suggestions from the floating bubble.
 - Nova call assist can transcribe playback locally and suggest text answers from recent speech on demand.

@@ -26,7 +26,7 @@ export interface UpdateHost {
   /** Quits the app, `app.quit()`. */
   quit(): void;
   /** Registers an `app.on("before-quit")` listener. */
-  onBeforeQuit(listener: (event: { preventDefault(): void }) => void): void;
+  onBeforeQuit(listener: (event: { readonly defaultPrevented: boolean; preventDefault(): void }) => void): void;
   /** Asks whether to restart into a downloaded update now. */
   confirmRestart(version: string): Promise<boolean>;
   notify(state: UpdateState): void;
@@ -188,7 +188,9 @@ export class UpdateController {
       if (quitAfterError) host.quit();
     });
     host.onBeforeQuit((event) => {
-      if (!this.started || this.state.status !== "ready" || this.installing) return;
+      // Capture and device control retry quit after stopping. Starting now
+      // would let their retry bypass macOS update staging.
+      if (event.defaultPrevented || !this.started || this.state.status !== "ready" || this.installing) return;
       event.preventDefault();
       void this.install(true);
     });

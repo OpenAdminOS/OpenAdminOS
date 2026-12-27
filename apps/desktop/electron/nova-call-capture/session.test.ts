@@ -114,6 +114,72 @@ test("a delayed stop clears private data immediately and blocks restart until th
   assert.equal(f.stats().stopWhisper, 1);
 });
 
+test("quit clears the session immediately, waits for close and refuses further starts", async t => {
+  const f = fixture(t);
+  await f.session.start(true);
+  await f.pcm(8, 25);
+  await f.recognized("Private meeting");
+  await f.session.suggest();
+  f.stallStop();
+  const pending = f.session.stopForQuit();
+  assert.ok(pending);
+  let done = false;
+  void pending.then(() => { done = true; });
+  assert.deepEqual(f.session.view(), { state: "stopping", canSuggest: false, suggesting: false });
+  assert.equal(f.stats().stopWhisper, 1);
+  await f.pcm(8, 25);
+  assert.equal(f.stats().transcriptions, 1);
+  assert.equal(done, false);
+  assert.equal(f.session.stopForQuit(), pending);
+  f.confirmStop();
+  await pending;
+  assert.equal(f.session.view().state, "stopped");
+  await f.session.start(true);
+  assert.equal(f.stats().starts, 1);
+});
+
+test("quit joins a window's pending Stop without extending its deadline or claiming success", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await f.session.start(true);
+  f.stallStop();
+  f.session.stop();
+  t.mock.timers.tick(1_500);
+  const pending = f.session.stopForQuit();
+  assert.ok(pending);
+  assert.equal(f.stopAttempts(), 1);
+  t.mock.timers.tick(500);
+  await pending;
+  assert.equal(f.stopAttempts(), 2);
+  assert.equal(f.session.view().state, "stop-uncertain");
+  f.confirmStop();
+  assert.equal(f.session.view().state, "stopped");
+});
+
+test("quit retries an unconfirmed Stop and waits for the helper's late close", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await f.session.start(true);
+  f.stallStop();
+  f.session.stop("context-changed");
+  t.mock.timers.tick(2_000);
+  const pending = f.session.stopForQuit();
+  assert.ok(pending);
+  assert.equal(f.stopAttempts(), 2);
+  f.confirmStop();
+  await pending;
+  assert.equal(f.session.view().state, "context-changed");
+});
+
+test("quit during setup aborts the pending start without waiting for a helper that never launched", async t => {
+  const f = fixture(t);
+  const setup = f.session.start(true);
+  assert.equal(f.session.stopForQuit(), undefined);
+  await setup;
+  await f.session.start(true);
+  assert.equal(f.stats().starts, 0);
+});
+
 test("speech produces a private, manual suggestion with local reference passages", async t => {
   const f = fixture(t);
   await f.session.start(true);

@@ -313,5 +313,14 @@ guard CommandLine.arguments.count == 2,
       let executable = executablePath(parent),
       let bundle = executable.range(of: ".app/Contents/MacOS/", options: .backwards) else { exit(retry) }
 private let capture = Capture(parent: parent, appPath: String(executable[..<bundle.lowerBound]) + ".app/Contents/")
-capture.run()
+// A crash or app.exit() can bypass Electron's quit handlers. Neither stdin
+// EOF nor normal HAL teardown can make progress on a blocked capture queue.
+private let parentExit = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global(qos: .userInitiated))
+parentExit.setEventHandler { _exit(0) }
+parentExit.setRegistrationHandler {
+    // Close the race between the initial parent check and kernel registration.
+    guard getppid() == parent else { _exit(0) }
+    capture.run()
+}
+parentExit.resume()
 dispatchMain()
