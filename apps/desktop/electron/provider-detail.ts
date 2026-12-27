@@ -29,6 +29,8 @@ import {
   resolveLemonadeEndpoint,
   resolveLmStudioEndpoint,
   resolveOllamaEndpoint,
+  resolveOllamaModel,
+  ollamaModelName,
   ollamaHostEndpoint,
   type LmStudioEndpointTrust,
   type LmStudioProbeResult,
@@ -123,6 +125,29 @@ function envProxyEnabled() {
     /(?:^|\s)--use-env-proxy(?:\s|$)/.test(process.env.NODE_OPTIONS ?? "");
 }
 
+// On Ollama 0.18+ ":local" can select ":latest" even when both tags exist.
+// Check the literal tag and the runtime's resolved target. When the version
+// is unavailable the runtime assumes the newer interpretation, so both
+// possible targets must be present and local to qualify for on-device use.
+async function ollamaTagIsRemote(
+  endpoint: string,
+  model: string,
+  entries: NonNullable<OllamaTagsResponse["models"]>,
+  signal: AbortSignal,
+): Promise<boolean | undefined> {
+  const entry = entries.find(candidate => (candidate.name ?? candidate.model) === model);
+  if (!entry) return undefined;
+  if (isRemoteOllamaTag(entry, model)) return true;
+  if (!model.trim().toLowerCase().endsWith(":local")) return false;
+  const resolved = await resolveOllamaModel(endpoint, model, signal, async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    return (await fetchLoopback(url, "", init ?? {})).response;
+  });
+  if (signal.aborted) return undefined;
+  const targets = entries.filter(candidate => ollamaModelName(candidate.name ?? candidate.model ?? "") === resolved);
+  return targets.length ? targets.some(target => isRemoteOllamaTag(target, resolved)) : undefined;
+}
+
 /** True for a cloud model, false for an installed local model, undefined if unverifiable. */
 export async function readLocalOllamaModelCloud(model: string, address = resolveOllamaEndpoint(), direct = false): Promise<boolean | undefined> {
   const endpoint = address.replace(/\/$/, "");
@@ -136,8 +161,7 @@ export async function readLocalOllamaModelCloud(model: string, address = resolve
       : await fetchLocal(`${endpoint}/api/tags`, { signal: controller.signal });
     if (!response.ok) return undefined;
     const payload = (await response.json()) as OllamaTagsResponse;
-    const entry = payload.models?.find((candidate) => (candidate.name ?? candidate.model) === model);
-    return entry ? isRemoteOllamaTag(entry, model) : undefined;
+    return await ollamaTagIsRemote(endpoint, model, payload.models ?? [], controller.signal);
   } catch {
     return undefined;
   } finally {
@@ -229,7 +253,17 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
     const showController = new AbortController();
     const showTimeout = setTimeout(() => showController.abort(), deadline !== undefined ? Math.max(deadline - Date.now(), 0) : OLLAMA_SHOW_TIMEOUT_MS);
     options.signal?.addEventListener("abort", () => showController.abort(), { once: true });
-    const supported = await mapLimited(installed, OLLAMA_SHOW_CONCURRENCY, async ({ name: model, digest }) => {
+    const remote = new Set<string>();
+    const supported = await mapLimited(installed, OLLAMA_SHOW_CONCURRENCY, async entry => {
+      const { name: model, digest } = entry;
+      const cloud = endpointTrust.isLocal && model.trim().toLowerCase().endsWith(":local")
+        ? await ollamaTagIsRemote(endpoint, model, installed, showController.signal)
+        : isRemoteOllamaTag(entry, model);
+      if (cloud === undefined) {
+        unverified = true;
+        return false;
+      }
+      if (cloud) remote.add(model);
       const key = digest ? `${endpoint}\0${model}\0${digest}` : undefined;
       const known = key ? ollamaCompletionSupport.get(key) : undefined;
       if (known !== undefined) return known;
@@ -259,9 +293,7 @@ export async function checkOllama(provider: ProviderSummary, options: ScanCheckO
     }).finally(() => clearTimeout(showTimeout));
     const models = installedModels.filter((_, i) => supported[i]);
     // A remote-backed model is listed like a local one, but its prompts leave this device.
-    const remoteModels = installed
-      .filter((model) => models.includes(model.name) && isRemoteOllamaTag(model, model.name))
-      .map((model) => model.name);
+    const remoteModels = models.filter(model => remote.has(model));
     const capabilityWarning = models.length > 0 && redirectedShow
       ? `Some model capabilities could not be verified. ${redirectedShow} Check Ollama's endpoint and refresh providers.`
       : undefined;

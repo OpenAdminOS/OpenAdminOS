@@ -3408,7 +3408,9 @@ on-device model and editable question before starting. Keep the question
 with that run. Exclude both entries from schedules, report delivery, Agent
 Team and multi-organization batches. Only an explicitly selected on-device
 model may run the skill. Verify locality again before sending, including
-Ollama aliases. The model uses the reviewed instructions in `SKILL.md` to
+Ollama aliases. For a `:local` suffix, check both the listed tag and the tag
+the server actually runs. If its version is unavailable, both interpretations
+must be on device. The model uses the reviewed instructions in `SKILL.md` to
 choose one or both checks and a sync threshold in whole days from 1 to
 3,650. Reject invalid selections before reading inventory. Only aggregated
 findings may go back to the model. The report shows the tool counts, a

@@ -11,7 +11,7 @@ import { bundledDeviceHealthSkill, checkPowerShellIsolation, loadAgentModule } f
 import { exportPortableSkill } from "./portable-skill.js";
 import { AppStateStore } from "./state.js";
 import { matchAgentsToQuestion } from "./intune-chat/planner.js";
-import { checkOllama } from "./provider-detail.js";
+import { checkOllama, ollamaModelIsOnDevice } from "./provider-detail.js";
 
 const sample = "device-health-sample";
 const live = "intune-device-health";
@@ -19,7 +19,7 @@ const model = "local-test:1b";
 const question = "Which devices have not synced in 30 days?";
 const choice = { providerId: "ollama", model, skillQuestion: question } as const;
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, localModel = model) {
   const dir = await mkdtemp(join(tmpdir(), "openadminos-skill-host-"));
   const filePath = join(dir, "state.json");
   await writeFile(filePath, JSON.stringify({
@@ -28,7 +28,7 @@ async function fixture(t: TestContext) {
   }));
   const providers: ProviderSummary[] = [
     { id: "ollama", name: "Ollama", description: "", status: "connected", isLocal: true,
-      models: [model, "cloud-alias"], remoteModels: ["cloud-alias"] },
+      models: [localModel, "cloud-alias"], remoteModels: ["cloud-alias"] },
     { id: "openai", name: "OpenAI", description: "", status: "connected", isLocal: false, models: ["hosted"] },
   ];
   const store = new AppStateStore({
@@ -170,4 +170,57 @@ test("a real isolated sample run keeps protocol messages private, rejects redire
   assert.ok(!requests.includes("/refused"));
   assert.ok(requests.filter(url => url === "/api/chat").length >= 3);
   assert.equal(globalFetch.mock.callCount(), 0);
+});
+
+test("Ollama's :local suffix cannot select a remote default tag for a device check", async t => {
+  const local = "audit:local";
+  const { store } = await fixture(t, local);
+  let version: string | undefined = "0.12.11";
+  let includeDefault = true;
+  let remote = true;
+  const chats: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    if (req.url === "/api/version") return res.end(JSON.stringify({ version }));
+    if (req.url === "/api/show") return res.end(JSON.stringify({ capabilities: ["completion"] }));
+    if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [
+      { name: local },
+      ...(includeDefault ? [{ name: "audit:latest", ...(remote ? { remote_host: "https://example.invalid" } : {}) }] : []),
+    ] }));
+    if (req.url === "/api/chat") chats.push(req.url);
+    res.writeHead(404).end();
+  });
+  const previous = process.env.OPENAGENTS_OLLAMA_URL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENAGENTS_OLLAMA_URL;
+    else process.env.OPENAGENTS_OLLAMA_URL = previous;
+    server.close();
+    server.closeAllConnections();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoint = process.env.OPENAGENTS_OLLAMA_URL = "http://127.0.0.1:" + address.port;
+  const provider = (await store.listProviders())[0]!;
+  await store.installAgent(sample);
+  assert.equal(await ollamaModelIsOnDevice(local, endpoint, true), true);
+  assert.ok(!(await checkOllama(provider)).remoteModels?.includes(local));
+
+  version = "0.40.16";
+  assert.equal(await ollamaModelIsOnDevice(local, endpoint, true), false);
+  assert.ok((await checkOllama(provider)).remoteModels?.includes(local));
+  await assert.rejects(store.startRun(sample, { ...choice, model: local }), /could not verify/);
+  version = "0.not-a-version";
+  assert.equal(await ollamaModelIsOnDevice(local, endpoint, true), false);
+  version = undefined;
+  assert.equal(await ollamaModelIsOnDevice(local, endpoint, true), false);
+  includeDefault = false;
+  assert.equal(await ollamaModelIsOnDevice(local, endpoint, true), false);
+  assert.ok(!(await checkOllama(provider)).models.includes(local));
+  version = "0.40.16";
+  includeDefault = true;
+  remote = false;
+  assert.equal(await ollamaModelIsOnDevice(local, endpoint, true), true);
+  assert.deepEqual(chats, []);
 });

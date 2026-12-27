@@ -95,6 +95,7 @@ export {
   recordOllamaModelList,
   refreshOllamaModelFamily,
   resolveOllamaEndpoint,
+  resolveOllamaModel,
   ollamaModelName,
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
