@@ -1252,8 +1252,9 @@ permission, or switching the organization or provider ends the session and
 clears its data. Capture also stops after five minutes without speech or one
 hour total. Start a fresh session to capture again after any of these events.
 
-Call assist is off by default. On supported Macs, turn it on in Settings >
-Nova. The floating bubble asks for confirmation before every start and
+Call assist is off by default and requires local voice to be allowed by IT.
+On supported Macs, only Settings > Nova can enable it.
+The floating bubble asks for confirmation before every start and
 explains that Nova can hear playback from other apps and tabs. Start requires
 confirmation that the user may capture the call and has informed participants.
 The bubble keeps capture status and **Stop** visible while suggestions are being

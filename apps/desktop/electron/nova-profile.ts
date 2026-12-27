@@ -340,7 +340,7 @@ export function effectiveNovaProfile(
     ...(sendsPolicy !== undefined ? { connectorSendsPolicy: Array.isArray(sendsPolicy) ? [...sendsPolicy] : sendsPolicy } : {}),
     memoryEnabled: !memoryOff && profile?.memoryPaused !== true,
     memoryPaused: profile?.memoryPaused === true,
-    ...(profile?.callAssist ? { callAssist: true } : {}),
+    ...(profile?.callAssist && allowedVoiceModes.includes("local") ? { callAssist: true } : {}),
     shortcuts: [...(profile?.shortcuts ?? [])],
     locked: {
       voiceMode: policy?.values.novaVoiceModes !== undefined && allowedVoiceModes.length <= 1,
@@ -604,7 +604,11 @@ export function applyNovaProfilePatch(
   if (change.saveShortcut !== undefined) saveShortcut(profile, change.saveShortcut, context);
   if (change.deleteShortcut !== undefined) deleteShortcut(profile, change.deleteShortcut);
   if (change.callAssist !== undefined) {
+    if (context.via !== "settings") throw new NovaProfileError("Change call assist in Settings, Nova.");
     if (typeof change.callAssist !== "boolean") throw new NovaProfileError("Call assist must be on or off.");
+    if (change.callAssist && !managedNovaVoiceModeAllowed(policy, "local")) {
+      throw new ManagedPolicyError(novaVoiceModeNotAllowedMessage("local", allowedNovaVoiceModes(policy)));
+    }
     if (change.callAssist) profile.callAssist = true;
     else delete profile.callAssist;
   }
