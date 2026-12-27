@@ -283,6 +283,19 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
             if (tool == "unknown" || config.EnabledTools?.Contains(tool) == false)
                 throw new Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.");
             ToolCatalog.Validate(tool, toolArgs);
+            if (tool == "desktop_batch" && config.EnabledTools is { } enabled)
+            {
+                foreach (string view in DesktopExtras.Batch(toolArgs))
+                {
+                    string required = view switch
+                    {
+                        "snapshot" => "desktop_snapshot", "text" => "desktop_read", "dialog" => "desktop_file_dialog",
+                        _ => throw Refusal.Invalid(),
+                    };
+                    if (!enabled.Contains(required))
+                        throw new Refusal("unknown-tool", "Choose batch views whose individual tools are enabled.");
+                }
+            }
             validated = true;
             data = desktop!.Call(tool, toolArgs);
             response = ToolResult(tool, data, standalone: true);

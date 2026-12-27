@@ -131,6 +131,17 @@ var tests = new (string Name, Action Run)[]
             catch (Refusal error) { Equal("invalid-arguments", error.Code); }
         }
     }),
+    ("standalone batch enforces each view permission before accessing the desktop", () =>
+    {
+        var config = CliOptions.Parse(["--tools", "desktop_batch,desktop_read"], _ => null);
+        const string denied = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_batch","arguments":{"windowId":"1","reads":["text","snapshot"]}}}""";
+        string allowed = denied.Replace("[\"text\",\"snapshot\"]", "[\"text\"]");
+        var desktop = new FakeDesktop();
+        var replies = StandaloneMessages(config, desktop, initialize, initialized, denied, allowed);
+        Equal("unknown-tool", Error(replies[1]));
+        Equal(1, desktop.Calls);
+        True(replies[2]["result"] is not null);
+    }),
     ("standalone full, find and diff replies keep review metadata off both MCP encodings", () =>
     {
         var row = JsonNode.Parse("""{"id":1,"name":"report","itemPath":"private-fixture","explorerNavigation":true}""")!;
@@ -140,6 +151,8 @@ var tests = new (string Name, Action Run)[]
         {
             var data = new JsonObject { ["elements"] = new JsonArray(row.DeepClone()) };
             if (tool == "desktop_snapshot") data["diff"] = diff;
+            var batch = Protocol.ToolResult("desktop_batch", new JsonObject { ["snapshot"] = data.DeepClone() }, standalone: true);
+            True(!batch.ToJsonString().Contains("private-fixture") && !batch.ToJsonString().Contains("explorerNavigation"));
             var result = Protocol.ToolResult(tool, data, standalone: true);
             var structured = result["structuredContent"]!;
             var text = result["content"]![0]!["text"]!.GetValue<string>();

@@ -296,16 +296,7 @@ internal sealed class Desktop(Hello hello, Action<string, string?> emit) : IDesk
                         }) };
                     break;
                 case "snapshot":
-                    var published = snapshot.DeepClone();
-                    if (hello.IsStandalone)
-                    {
-                        foreach (var row in published["elements"]!.AsArray().OfType<JsonObject>())
-                        {
-                            row.Remove("itemPath");
-                            row.Remove("explorerNavigation");
-                        }
-                    }
-                    result[view] = published;
+                    result[view] = snapshot;
                     break;
             }
         }

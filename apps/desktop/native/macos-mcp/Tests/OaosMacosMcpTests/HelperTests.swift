@@ -417,6 +417,17 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(lines.append(10), Data([65]))
     }
 
+    @MainActor
+    func testStandaloneBatchRequiresEachViewPermission() async throws {
+        let client = ProtocolFixture(options: CliOptions(enabledTools: ["desktop_batch", "desktop_read"]))
+        try await client.initialize()
+        try await client.tool("desktop_batch", id: 2, ["windowId": "1", "reads": ["text", "snapshot"]])
+        try await client.tool("desktop_batch", id: 3, ["windowId": "1", "reads": ["text"]])
+        XCTAssertEqual(client.errorCode(at: 1), "unknown-tool")
+        XCTAssertEqual(client.desktop.calls, ["desktop_batch"])
+        XCTAssertNotNil(client.result(at: 2)["structuredContent"])
+    }
+
     func testStandaloneKeepsReviewMetadataOffBothMCPEncodings() throws {
         let row: JSON = ["id": 1, "name": "report", "itemPath": "private-fixture", "explorerNavigation": true]
         let baseline = SnapshotBaseline(windowID: "1", id: "base", rows: [["id": 1]])
@@ -424,6 +435,9 @@ final class HelperTests: XCTestCase {
         for tool in ["desktop_snapshot", "desktop_find"] {
             var data: JSON = ["elements": [row]]
             if tool == "desktop_snapshot" { data["diff"] = diff }
+            let batch = try Catalog.toolResult("desktop_batch", data: ["snapshot": data], standalone: true)
+            let encodedBatch = String(decoding: try JSONSerialization.data(withJSONObject: batch), as: UTF8.self)
+            XCTAssertFalse(encodedBatch.contains("private-fixture") || encodedBatch.contains("explorerNavigation"))
             let result = try Catalog.toolResult(tool, data: data, standalone: true)
             let structured = try XCTUnwrap(result["structuredContent"] as? JSON)
             let text = try XCTUnwrap((result["content"] as? [JSON])?.first?["text"] as? String)

@@ -343,10 +343,7 @@ final class Desktop: WireDesktop {
         let truncated = snapshot["truncated"] as? Bool ?? true
         var result: JSON = ["windowId": target.key]
         if reads.contains("snapshot") {
-            let publicRows = standalone ? elements.map { row in
-                row.filter { $0.key != "itemPath" && $0.key != "explorerNavigation" }
-            } : elements
-            result["snapshot"] = ["windowId": target.key, "truncated": truncated, "elements": publicRows] as JSON
+            result["snapshot"] = snapshot
         }
         if reads.contains("text") {
             result["text"] = try WindowReads.text(elements, truncated: truncated, source: "accessibility")

@@ -112,7 +112,9 @@ Window captures can include a region using `x`, `y`, `width` and `height`,
 measured from the upper-left of the window in Windows pixels or macOS points.
 The region must fit inside the window. An optional `outline` uses an element ID
 from the latest snapshot. `desktop_batch` can return distinct `snapshot`, `text`,
-and `dialog` views from one accessibility read. `desktop_file_dialog` reports
+and `dialog` views from one accessibility read. Each view also requires its
+individual tool to be enabled (`desktop_snapshot`, `desktop_read` or
+`desktop_file_dialog`, respectively). `desktop_file_dialog` reports
 recognized native dialog markers and whether the scan was truncated. For a
 separate dialog, pass the dialog's own ID from `desktop_list_windows`. For an
 attached macOS sheet, pass its host window ID. Use a fresh snapshot and the

@@ -283,6 +283,13 @@ final class WireProtocol {
                 throw Refusal("unknown-tool", "Choose one of the desktop tools returned by tools/list.")
             }
             (_, args) = try Catalog.validate(name, params["arguments"])
+            if tool == "desktop_batch", let enabled = options.enabledTools {
+                let tools = ["snapshot": "desktop_snapshot", "text": "desktop_read", "dialog": "desktop_file_dialog"]
+                guard let views = args["reads"] as? [String],
+                      views.allSatisfy({ tools[$0].map(enabled.contains) == true }) else {
+                    throw Refusal("unknown-tool", "Choose batch views whose individual tools are enabled.")
+                }
+            }
             validated = true
             let reply = try await desktop.call(tool, args: args, expectedImage: nil)
             data = reply
