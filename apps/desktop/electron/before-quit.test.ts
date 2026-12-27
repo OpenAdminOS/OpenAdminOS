@@ -1,7 +1,11 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { registerProviderFixtureDirectory } from "../../../tests/provider-test-guard.mjs";
 import { beforeQuit } from "./before-quit.js";
 import { CallCapture } from "./nova-call-capture/capture.js";
 import { NovaCallSession } from "./nova-call-capture/session.js";
@@ -14,11 +18,16 @@ function deferred() {
 
 test("quit keeps the forced termination timer alive until a stalled helper closes", { timeout: 10_000 }, async t => {
   // Only a ready frame. Simulate a blocked control queue that ignores EOF.
-  const helper = spawn(process.execPath, ["-e", `
+  const dir = await mkdtemp(join(tmpdir(), "nova-quit-"));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  registerProviderFixtureDirectory(dir);
+  const script = join(dir, "stalled-helper.cjs");
+  await writeFile(script, `
     process.stdin.resume();
     process.stdout.write(Buffer.from([1, 0, 0]));
     setTimeout(() => {}, 8000);
-  `]);
+  `);
+  const helper = spawn(process.execPath, [script]);
   const ready = deferred();
   const resumed = deferred();
   const call = new NovaCallSession({

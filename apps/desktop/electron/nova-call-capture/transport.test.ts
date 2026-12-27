@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createDirectHttpFixture as createServer } from "../../../../tests/provider-test-guard.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AppStateStore } from "../state.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 
 test("call assist verifies Ollama and sends suggestions directly, refusing cloud aliases and redirects", async t => {
   const model = "local-call:1b";
@@ -44,7 +44,7 @@ test("call assist verifies Ollama and sends suggestions directly, refusing cloud
     activeProviderId: "ollama", activeModelByProviderId: { ollama: model }, tenants: [], installedAgents: [], runs: [],
     automaticNetworkRequestsEnabled: false,
   }));
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath, userDataPath: dir, appVersion: "0.8.1", statsApiUrl: "",
     tokenStore: { read: async () => "", write: async () => undefined },
     providerListFactory: () => [{
