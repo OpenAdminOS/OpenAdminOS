@@ -1,3 +1,4 @@
+import { LlmCancelledError, LlmTimeoutError, readTextUntilAborted } from "./llm-errors.js";
 import type {
   LlmCompletion,
   LlmOptions,
@@ -164,10 +165,10 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
       const settleInstalledModel = async (): Promise<string> => {
         let installed = await resolveOllamaModel(endpoint, model, opts.signal, fetchImpl);
         for (let pass = 0; pass < 2; pass += 1) {
-          if (opts.signal?.aborted) throw new Error("Ollama request stopped by user.");
+          if (opts.signal?.aborted) throw new LlmCancelledError("Ollama request stopped by user.");
           if (options.refreshModelFamily !== false) {
             await refreshOllamaModelFamily(endpoint, installed, undefined, opts.signal, fetchImpl);
-            if (opts.signal?.aborted) throw new Error("Ollama request stopped by user.");
+            if (opts.signal?.aborted) throw new LlmCancelledError("Ollama request stopped by user.");
           }
           const now = ollamaInstalledModelNow(endpoint, model);
           if (now === installed) break;
@@ -294,17 +295,17 @@ export function createOllamaLlm(options: OllamaProviderOptions = {}): RunLlmApi 
       const errorDetail = async (response: Response): Promise<string> => {
         if (response.ok) return "";
         try {
-          return await response.text();
+          return await readTextUntilAborted(response, controller.signal);
         } catch (error) {
           throw abortError() ?? new Error(`Ollama not reachable at ${url}: ${describe(error)}`);
         }
       };
-      const stoppedByUser = () => new Error("Ollama request stopped by user.");
+      const stoppedByUser = () => new LlmCancelledError("Ollama request stopped by user.");
       const abortError = (): Error | undefined => {
         if (!controller.signal.aborted) return undefined;
         return opts.signal?.aborted
           ? stoppedByUser()
-          : new Error(`Ollama timed out after ${timeoutMs}ms at ${url}${attemptLabel}.`);
+          : new LlmTimeoutError(`Ollama timed out after ${timeoutMs}ms at ${url}${attemptLabel}.`);
       };
 
       let response: Response;

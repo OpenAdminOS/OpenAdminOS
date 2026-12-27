@@ -1,3 +1,4 @@
+import { LlmCancelledError, LlmTimeoutError, readTextUntilAborted } from "./llm-errors.js";
 import type {
   LlmCompletion,
   LlmOptions,
@@ -58,12 +59,13 @@ export interface OpenAiCompatibleServer {
    * the request for either server. Defaults to false.
    */
   stringErrors?: boolean;
-  acceptsImages?: (endpoint: string, model: string) => Promise<boolean>;
+  acceptsImages?: (endpoint: string, model: string, fetchImpl?: typeof fetch) => Promise<boolean>;
   /** Image support advertised in a server's required pre-send model list. */
   listedModelAcceptsImages?: (entry: OpenAiCompatibleModel) => boolean;
 }
 
 export interface OpenAiCompatibleFailure {
+  fetchImpl?: typeof fetch;
   endpoint: string;
   model: string;
   /** What the server said. */
@@ -153,11 +155,20 @@ export function createOpenAiCompatibleLlm(
   const requestError = (error: unknown, target: string, callerSignal: AbortSignal | undefined): Error => {
     if (error instanceof Error && error.name === "AbortError") {
       if (callerSignal?.aborted) {
-        return new Error(`${name} request stopped by user.`);
+        return new LlmCancelledError(`${name} request stopped by user.`);
       }
-      return new Error(`${name} timed out after ${timeoutMs}ms at ${target}.`);
+      return new LlmTimeoutError(`${name} timed out after ${timeoutMs}ms at ${target}.`);
     }
     return new Error(`${name} not reachable at ${target}: ${describe(error)}`);
+  };
+
+  const readErrorBody = async (response: Response, signal: AbortSignal, callerSignal?: AbortSignal) => {
+    try {
+      return await readTextUntilAborted(response, signal);
+    } catch {
+      if (signal.aborted) throw requestError(signal.reason, url, callerSignal);
+      return "";
+    }
   };
 
   const readModelList = async (signal: AbortSignal, callerSignal: AbortSignal | undefined, imageCatalog = false) => {
@@ -214,6 +225,7 @@ export function createOpenAiCompatibleLlm(
   const contextOverflow = async (detail: string, model: string, opts: LlmOptions): Promise<Error | undefined> => {
     if (!server.contextOverflowMessage) return undefined;
     const message = await server.contextOverflowMessage({
+      fetchImpl: options.fetchImpl,
       endpoint,
       model,
       detail,
@@ -221,7 +233,7 @@ export function createOpenAiCompatibleLlm(
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (message === undefined) return undefined;
-    if (opts.signal?.aborted) return new Error(`${name} request stopped by user.`);
+    if (opts.signal?.aborted) return new LlmCancelledError(`${name} request stopped by user.`);
     return new Error(message);
   };
 
@@ -231,7 +243,7 @@ export function createOpenAiCompatibleLlm(
     streamsIncrementally: true,
     async acceptsImages(model = defaultModel) {
       if (!model) return false;
-      if (!server.listedModelAcceptsImages) return (await server.acceptsImages?.(endpoint, model)) === true;
+      if (!server.listedModelAcceptsImages) return (await server.acceptsImages?.(endpoint, model, options.fetchImpl)) === true;
       if (listedImageModels) return listedImageModels.has(model);
       try {
         const catalog = await (pendingImageModels ??= readModelList(AbortSignal.timeout(1500), undefined, true)
@@ -273,32 +285,34 @@ export function createOpenAiCompatibleLlm(
         } catch (error) {
           throw requestError(error, url, opts.signal);
         }
+        if (isRefusedRedirect(response, url)) throw new Error(redirectRefusedDetail(name, url));
+        if (!response.ok) {
+          const detail = await readErrorBody(response, controller.signal, opts.signal);
+          throw (await contextOverflow(detail, model, opts)) ??
+            new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
+        }
+        const payload = (await response.json()) as ChatResponse;
+        const payloadError = errorMessage(payload, server.stringErrors ?? false);
+        if (payloadError) {
+          throw (await contextOverflow(payloadError, model, opts)) ?? new Error(`${name} error: ${payloadError}`);
+        }
+        const text = payload.choices?.[0]?.message?.content;
+        if (!text) {
+          throw new Error(`${name} returned no content.`);
+        }
+        const tokenUsage = tokenUsageFrom(payload);
+        return {
+          text,
+          model: (server.streamNamesModel ?? true) ? payload.model ?? model : model,
+          ...(tokenUsage ? { tokenUsage } : {}),
+        };
+      } catch (error) {
+        if (controller.signal.aborted && !(error instanceof LlmTimeoutError || error instanceof LlmCancelledError)) throw requestError(controller.signal.reason, url, opts.signal);
+        throw error;
       } finally {
         clearTimeout(timer);
         opts.signal?.removeEventListener("abort", abortFromCaller);
       }
-
-      if (isRefusedRedirect(response, url)) throw new Error(redirectRefusedDetail(name, url));
-      if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        throw (await contextOverflow(detail, model, opts)) ??
-          new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
-      }
-      const payload = (await response.json()) as ChatResponse;
-      const payloadError = errorMessage(payload, server.stringErrors ?? false);
-      if (payloadError) {
-        throw (await contextOverflow(payloadError, model, opts)) ?? new Error(`${name} error: ${payloadError}`);
-      }
-      const text = payload.choices?.[0]?.message?.content;
-      if (!text) {
-        throw new Error(`${name} returned no content.`);
-      }
-      const tokenUsage = tokenUsageFrom(payload);
-      return {
-        text,
-        model: (server.streamNamesModel ?? true) ? payload.model ?? model : model,
-        ...(tokenUsage ? { tokenUsage } : {}),
-      };
     },
     async *stream(opts: LlmOptions): AsyncIterable<LlmStreamChunk> {
       const model = opts.model ?? defaultModel;
@@ -317,6 +331,7 @@ export function createOpenAiCompatibleLlm(
 
       const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
       const send = options.fetchImpl ?? (images ? options.imageFetch : undefined) ?? fetch;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let response: Response;
       try {
         await ensureListed(model, Boolean(images), controller.signal, opts.signal);
@@ -331,49 +346,31 @@ export function createOpenAiCompatibleLlm(
         } catch (error) {
           throw requestError(error, url, opts.signal);
         }
-      } catch (error) {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-        throw error;
-      }
 
-      if (!response.ok) {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-        if (isRefusedRedirect(response, url)) throw new Error(redirectRefusedDetail(name, url));
-        const detail = await response.text().catch(() => "");
-        throw (await contextOverflow(detail, model, opts)) ??
-          new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
-      }
+        if (!response.ok) {
+          if (isRefusedRedirect(response, url)) throw new Error(redirectRefusedDetail(name, url));
+          const detail = await readErrorBody(response, controller.signal, opts.signal);
+          throw (await contextOverflow(detail, model, opts)) ??
+            new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
+        }
+        if (!response.body) throw new Error(`${name} response had no body to stream.`);
 
-      if (!response.body) {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", abortFromCaller);
-        throw new Error(`${name} response had no body to stream.`);
-      }
-
-      // A server can return a regular JSON error even when streaming was requested.
-      if (response.headers.get("content-type")?.includes("application/json")) {
-        try {
+        // A server can return a regular JSON error even when streaming was requested.
+        if (response.headers.get("content-type")?.includes("application/json")) {
           const payload = (await response.json()) as ChatResponse;
           const detail = errorMessage(payload, server.stringErrors ?? false);
           if (detail) throw (await contextOverflow(detail, model, opts)) ?? new Error(`${name} error: ${detail}`);
           throw new Error(`${name} returned JSON without a stream. Try again.`);
-        } finally {
-          clearTimeout(timer);
-          opts.signal?.removeEventListener("abort", abortFromCaller);
         }
-      }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-      let accumulated = "";
-      const streamNamesModel = server.streamNamesModel ?? true;
-      let actualModel = model;
-      let finalTokenUsage: LlmTokenUsage | undefined;
+        reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let accumulated = "";
+        const streamNamesModel = server.streamNamesModel ?? true;
+        let actualModel = model;
+        let finalTokenUsage: LlmTokenUsage | undefined;
 
-      try {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -430,10 +427,13 @@ export function createOpenAiCompatibleLlm(
           model: actualModel,
           ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
         };
+      } catch (error) {
+        if (controller.signal.aborted && !(error instanceof LlmTimeoutError || error instanceof LlmCancelledError)) throw requestError(controller.signal.reason, url, opts.signal);
+        throw error;
       } finally {
         clearTimeout(timer);
         opts.signal?.removeEventListener("abort", abortFromCaller);
-        reader.releaseLock();
+        reader?.releaseLock();
       }
     },
   };
