@@ -29,12 +29,16 @@ internal static class WindowCapture
             (int)Math.Ceiling((double)bottom * height / window.Height));
     }
 
-    internal static Capture Read(Target target, Rect? outline, Action revalidate)
+    internal static Capture Read(Target target, Rect? outline, Action revalidate, Rect? region = null)
     {
         if (Win32.IsIconic(target.Hwnd) || !Win32.GetWindowRect(target.Hwnd, out var bounds) ||
             !bounds.Visible || bounds.Width > MaxSourceEdge || bounds.Height > MaxSourceEdge)
             throw Failed();
-        var (width, height) = Scale(bounds.Width, bounds.Height);
+        var crop = region ?? new Rect(0, 0, bounds.Width, bounds.Height);
+        if (crop.Right > bounds.Width || crop.Bottom > bounds.Height) throw Refusal.Invalid();
+        var (width, height) = Scale(crop.Width, crop.Height);
+        var cropBounds = new Rect(bounds.Left + crop.Left, bounds.Top + crop.Top,
+            bounds.Left + crop.Right, bounds.Top + crop.Bottom);
         using var source = new Bitmap(bounds.Width, bounds.Height);
         const uint renderFullContent = 2;
         if (!PrintWindow(target.Hwnd, source.Dc, renderFullContent)) throw Failed();
@@ -43,10 +47,10 @@ internal static class WindowCapture
 
         using var scaled = new Bitmap(width, height);
         SetStretchBltMode(scaled.Dc, 4);
-        if (!StretchBlt(scaled.Dc, 0, 0, width, height, source.Dc, 0, 0, bounds.Width, bounds.Height, 0x00cc0020) ||
+        if (!StretchBlt(scaled.Dc, 0, 0, width, height, source.Dc, crop.Left, crop.Top, crop.Width, crop.Height, 0x00cc0020) ||
             !GdiFlush())
             throw Failed();
-        var drawnOutline = outline is { } element ? Outline(element, bounds, width, height) : null;
+        var drawnOutline = outline is { } element ? Outline(element, cropBounds, width, height) : null;
         if (drawnOutline is { } rectangle) DrawOutline(scaled, rectangle);
         return new("image/png", Convert.ToBase64String(Encode(scaled)), width, height, drawnOutline);
     }

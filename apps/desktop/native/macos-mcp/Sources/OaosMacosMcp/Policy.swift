@@ -21,7 +21,7 @@ struct AppPolicy {
         "com.apple.systempreferences", "com.apple.settings", "com.apple.keychainaccess",
         "com.apple.passwords", "com.apple.securityagent", "com.apple.localauthentication.uiagent",
         "com.apple.coreautha", "com.apple.loginwindow", "coreautha", "loginwindow",
-        hostBundle, "openadminos",
+        hostBundle, "openadminos", "oaos-macos-mcp",
         "dev.warp.warp-stable", "dev.warp.warp-preview", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
         "org.alacritty", "com.github.wez.wezterm", "com.microsoft.vscode", "com.microsoft.vscodeinsiders",
         "com.apple.shortcuts", "com.apple.console", "org.keepassx.keepassx", "org.keepassx.keepassxc",

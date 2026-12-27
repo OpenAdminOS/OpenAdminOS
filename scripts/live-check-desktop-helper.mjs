@@ -104,7 +104,7 @@ async function focusWindowsConsole(pid, title, signal) {
 }
 
 export function openHelper(binary, spawnHelper = spawn) {
-  const child = spawnHelper(binary, [], {
+  const child = spawnHelper(binary, ["--host"], {
     stdio: ["pipe", "pipe", "ignore"], windowsHide: true, env: { ...process.env, OAOS_LIVE_CHECK: "1" },
   });
   const lines = createInterface({ input: child.stdout });

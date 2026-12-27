@@ -1,0 +1,55 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.OpenAdminOS/desktop-mcp",
+  "description": "Native MCP helpers for Windows and macOS desktop access.",
+  "version": "0.1.0",
+  "status": "active",
+  "repository": {
+    "url": "https://github.com/OpenAdminOS/OpenAdminOS",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registry_type": "mcpb",
+      "identifier": "https://github.com/OpenAdminOS/OpenAdminOS/releases/download/desktop-mcp-v0.1.0/oaos-windows-mcp-0.1.0-win-x64.mcpb",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registry_type": "mcpb",
+      "identifier": "https://github.com/OpenAdminOS/OpenAdminOS/releases/download/desktop-mcp-v0.1.0/oaos-windows-mcp-0.1.0-win-arm64.mcpb",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registry_type": "mcpb",
+      "identifier": "https://github.com/OpenAdminOS/OpenAdminOS/releases/download/desktop-mcp-v0.1.0/oaos-macos-mcp-0.1.0-macos-universal.mcpb",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "archives": [
+        {
+          "rid": "win-x64",
+          "url": "https://github.com/OpenAdminOS/OpenAdminOS/releases/download/desktop-mcp-v0.1.0/oaos-windows-mcp-0.1.0-win-x64.zip"
+        },
+        {
+          "rid": "win-arm64",
+          "url": "https://github.com/OpenAdminOS/OpenAdminOS/releases/download/desktop-mcp-v0.1.0/oaos-windows-mcp-0.1.0-win-arm64.zip"
+        },
+        {
+          "rid": "macos-universal",
+          "url": "https://github.com/OpenAdminOS/OpenAdminOS/releases/download/desktop-mcp-v0.1.0/oaos-macos-mcp-0.1.0-macos-universal.tar.gz"
+        }
+      ]
+    }
+  }
+}

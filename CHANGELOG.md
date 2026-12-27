@@ -71,6 +71,18 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - `graph-application` auth source in the runtime: a certificate-based client credentials token provider whose scopes are the token's `roles`, with a deny-by-default classifier that separates read-only application permissions from ones that can change the tenant.
 - Added the extension point and offline licence check for optional team features. The public build includes a no-op module.
 
+- Added macOS Screen Recording and Accessibility status to desktop MCP client setup in Settings.
+- Cursor and Visual Studio Code setup in Settings pins the three read-only desktop tools and a separate local audit log for each client.
+- Added window-region captures, permission-checked batch reads, file-dialog and process inspection, clipboard controls and shortcuts that check the active macOS keyboard layout.
+
+- Added desktop MCP text, table and local OCR reads with truncation reporting for clipped source fields on both platforms.
+- Added desktop waits, native selection and verified text replacement on Windows and macOS. Text waits cannot confirm absence from clipped fields.
+- Added incremental desktop MCP snapshots and scoped searches while keeping resolved item paths and private navigation flags out of standalone results.
+- Added display inventory and reviewed window operations to Windows and macOS MCP, with native close controls reserved for the dedicated window action.
+- Both standalone desktop helpers now require an explicit tool allowlist and a writable local audit log. Concurrent helpers preserve each record, and audit failures withhold results and block further calls.
+- Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.
+- Validate standalone MCP versions, tool catalogs, required permissions and audit settings, Windows PE architecture and each macOS slice before packaging.
+
 - Notify IndexNow when new or updated blog posts go live so Bing can discover them sooner.
 
 - Design for data policy and the personal agent: data classes masked or blocked per provider tier with the counts shown under answers, and an agent the admin names, grants access to, teaches skills in SKILL.md format and approves learning for (`docs/mockups/34-data-policy.html`, `docs/mockups/35-personal-agent.html`, plan in `tasks/data-policy-and-personal-agent.md`). Not built yet.
@@ -125,6 +137,9 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
+- Fixed intermittent desktop MCP tests that checked window and capture calls before the helper reported them.
+- Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
 - Graph requests end when they are stopped while waiting to retry after a 429 or a network error, and a response body that stalls after its headers ends with the request timeout instead of waiting forever; error responses keep their earlier messages.
 - Ollama and LM Studio streams cut by their timeout or by a stop end with a named timeout or cancellation error instead of a bare "This operation was aborted".
 - An Ollama or LM Studio error response whose body stays open no longer holds a request forever: the body is read under the request timeout and the stop, which end it with the same named errors.
