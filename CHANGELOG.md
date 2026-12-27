@@ -60,7 +60,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Added
 
-- Added incremental desktop MCP snapshots and scoped accessibility searches with exact and regex matching on Windows and macOS.
+- Added incremental desktop MCP snapshots and scoped searches while keeping resolved item paths and private navigation flags out of standalone results.
 - Added display inventory and reviewed window operations to Windows and macOS MCP, with native close controls reserved for the dedicated window action.
 - Added standalone stdio support to both desktop helpers with tool filters, optional local audit logging and the existing browser blocks.
 - Added dry-run distribution builds, checksums and channel manifests for the standalone Windows x64, Windows ARM64 and universal macOS MCP helpers.

@@ -320,6 +320,26 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(lines.append(10), Data([65]))
     }
 
+    func testStandaloneKeepsReviewMetadataOffBothMCPEncodings() throws {
+        let row: JSON = ["id": 1, "name": "report", "itemPath": "private-fixture", "explorerNavigation": true]
+        let baseline = SnapshotBaseline(windowID: "1", id: "base", rows: [["id": 1]])
+        let diff = try XCTUnwrap(baseline.diff(baseID: "base", current: [row]))
+        for tool in ["desktop_snapshot", "desktop_find"] {
+            var data: JSON = ["elements": [row]]
+            if tool == "desktop_snapshot" { data["diff"] = diff }
+            let result = try Catalog.toolResult(tool, data: data, standalone: true)
+            let structured = try XCTUnwrap(result["structuredContent"] as? JSON)
+            let text = try XCTUnwrap((result["content"] as? [JSON])?.first?["text"] as? String)
+            let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON)
+            XCTAssertTrue(NSDictionary(dictionary: structured).isEqual(to: decoded))
+            XCTAssertTrue(text.contains("report"))
+            for key in ["private-fixture", "itemPath", "explorerNavigation"] { XCTAssertFalse(text.contains(key)) }
+            let host = try Catalog.toolResult(tool, data: data)
+            let rows = (host["structuredContent"] as? JSON)?["elements"] as? [JSON]
+            XCTAssertEqual(rows?.first?["itemPath"] as? String, "private-fixture")
+        }
+    }
+
     func testGenericActivationRefusesWindowCloseButtons() throws {
         XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: true, subrole: nil, role: "button", name: ""))
         XCTAssertThrowsError(try AX.requireGenericActivation(isCloseButton: false, subrole: "AXCloseButton", role: "button", name: "Fermer"))

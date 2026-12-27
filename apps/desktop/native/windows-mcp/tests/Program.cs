@@ -11,6 +11,24 @@ const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
 var tests = new (string Name, Action Run)[]
 {
+    ("standalone full, find and diff replies keep review metadata off both MCP encodings", () =>
+    {
+        var row = JsonNode.Parse("""{"id":1,"name":"report","itemPath":"private-fixture","explorerNavigation":true}""")!;
+        var diff = new SnapshotBaseline("window", "base", new JsonArray(new JsonObject { ["id"] = 1 }))
+            .Diff("base", new JsonArray(row))!;
+        foreach (var tool in new[] { "desktop_snapshot", "desktop_find" })
+        {
+            var data = new JsonObject { ["elements"] = new JsonArray(row.DeepClone()) };
+            if (tool == "desktop_snapshot") data["diff"] = diff;
+            var result = Protocol.ToolResult(tool, data, standalone: true);
+            var structured = result["structuredContent"]!;
+            var text = result["content"]![0]!["text"]!.GetValue<string>();
+            True(JsonNode.DeepEquals(structured, JsonNode.Parse(text)));
+            True(text.Contains("report") && !text.Contains("private-fixture") && !text.Contains("itemPath") && !text.Contains("explorerNavigation"));
+            var host = Protocol.ToolResult(tool, data, standalone: false);
+            Equal("private-fixture", host["structuredContent"]!["elements"]![0]!["itemPath"]!.GetValue<string>());
+        }
+    }),
     ("snapshot diff rebases unchanged IDs and patches changed rows", () =>
     {
         var old = JsonNode.Parse("""[{"id":3,"name":"root"},{"id":4,"parentId":3,"name":"old"},{"id":5,"parentId":3,"name":"removed"}]""")!.AsArray();

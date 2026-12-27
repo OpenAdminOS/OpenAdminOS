@@ -342,8 +342,27 @@ internal sealed class Protocol(Func<string?> readLine, TextWriter output, Func<H
         ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = $"{error.Message} ({error.Code})" })
     };
 
-    private static JsonObject ToolResult(string tool, JsonNode? data, bool standalone)
+    // Project the whole response before either MCP encoding, including nested diff patches.
+    // The original rows are still needed by the snapshot baseline and host action review.
+    private static void StripPrivateFields(JsonNode? value)
     {
+        if (value is JsonObject obj)
+        {
+            obj.Remove("itemPath");
+            obj.Remove("explorerNavigation");
+            foreach (var field in obj) StripPrivateFields(field.Value);
+        }
+        else if (value is JsonArray items)
+            foreach (var item in items) StripPrivateFields(item);
+    }
+
+    internal static JsonObject ToolResult(string tool, JsonNode? data, bool standalone)
+    {
+        if (standalone)
+        {
+            data = data?.DeepClone();
+            StripPrivateFields(data);
+        }
         string summary;
         var content = new JsonArray();
         JsonNode? structured = data;

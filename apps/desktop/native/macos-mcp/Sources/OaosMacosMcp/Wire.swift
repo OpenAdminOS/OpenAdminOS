@@ -249,7 +249,18 @@ enum Catalog {
         return (name, args)
     }
 
+    // Apply the same projection to full rows, diff patches and other nested results.
+    private static func publicFields(_ data: JSON) -> JSON {
+        func project(_ value: Any) -> Any {
+            if let object = value as? JSON { return publicFields(object) }
+            if let items = value as? [Any] { return items.map(project) }
+            return value
+        }
+        return data.filter { $0.key != "itemPath" && $0.key != "explorerNavigation" }.mapValues(project)
+    }
+
     static func toolResult(_ name: String, data: JSON, standalone: Bool = false) throws -> JSON {
+        let data = standalone ? publicFields(data) : data
         if standalone, name == "desktop_capture", let png = data["png"] as? String,
            let width = integer(data["width"]), let height = integer(data["height"]) {
             let content = [
