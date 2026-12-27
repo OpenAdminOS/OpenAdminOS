@@ -1,3 +1,8 @@
+/** Maximum UTF-8 JSON body accepted by the desktop for one sandbox response. */
+export const MAX_SANDBOX_REPLY_BYTES = 16 * 1024 * 1024;
+
+export { RUN_DIGEST_EVENTS, runRecordDigest } from "./run-digest.js";
+export { formatSandboxAddress, isPrivateAddress, parseSandboxAddress, type SandboxAddress } from "./address.js";
 export {
   createTlsCertificate,
   DEFAULT_TLS_VALIDITY_DAYS,

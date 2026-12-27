@@ -27,6 +27,7 @@ import {
   LICENCE_LIMITS,
   verifyLicence,
   type EnterpriseHandle,
+  type EnterpriseHostCapabilities,
   type EnterpriseHostController,
   type EnterpriseIpcRegistrar,
   type EnterpriseLogSink,
@@ -74,8 +75,9 @@ export class EnterpriseLicenceFileError extends Error {
   }
 }
 
-// TODO(ugur): settings sections reach the renderer in the status, but no
-// Settings page renders them yet; where and in what form is not decided.
+// Settings sections reach the renderer in the status. Settings shows each
+// one with its title and description only, above About; a module adds no
+// UI of its own to the free app.
 // TODO(ugur): the module runs in the main process, so the frozen host is
 // the boundary by contract and review. Decide whether it should run in a
 // utilityProcess so module code cannot import app internals at all.
@@ -125,6 +127,8 @@ export interface LoadEnterpriseOptions {
   readonly storage: EnterpriseStorageBackend;
   readonly log: EnterpriseLogSink;
   readonly onChange?: () => void;
+  /** Organizations, read-only agents and sandboxes, lent to an active module only. */
+  readonly capabilities?: EnterpriseHostCapabilities;
   /** Starts a timer and returns its cancel function; defaults to an unref'd setTimeout. */
   readonly setTimer?: (callback: () => void, delayMs: number) => () => void;
 }
@@ -278,6 +282,7 @@ export async function loadEnterprise(options: LoadEnterpriseOptions): Promise<En
     storage: options.storage,
     log: options.log,
     ...(options.onChange ? { onChange: options.onChange } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
   });
 
   let handle: EnterpriseHandle | undefined;
