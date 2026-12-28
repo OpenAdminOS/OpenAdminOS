@@ -21,6 +21,62 @@ import {
 import { readPendingIntent } from "../setup/pending-intent";
 
 describe("RunResult write confirmation", () => {
+  it("keeps a missing pending plan rejectable without offering cancellation or approval", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ plan: undefined });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    await user.click(await screen.findByRole("button", { name: "Reject plan" }));
+    expect(bridge.rejectRun).toHaveBeenCalledWith(run.id);
+    expect(bridge.cancelRun).not.toHaveBeenCalled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+  });
+
+  it("shows failed rollback progress as a partial outcome with a review action", async () => {
+    const run = createAwaitingConfirmationRun({
+      status: "failed", origin: "baseline-rollback", agentSlug: "baseline-rollback",
+      confirmedAt: "2026-10-31T12:00:00Z", summary: "Rollback stopped after applying 1 of 2 actions.",
+      result: { appliedActions: 1, totalActions: 2, failureCount: 1, unattemptedActions: 0 },
+    });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const status = await screen.findByRole("region", { name: "Run status" });
+    expect(status).toHaveTextContent("Partially applied");
+    expect(status).toHaveTextContent("applying 1 of 2 actions");
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeEnabled();
+  });
+
+  it("acknowledges a partial result locally without changing or confirming the run", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ status: "completed", confirmedAt: "2026-10-31T12:00:00Z",
+      result: { successCount: 1, failureCount: 1 } });
+    let state = createMockAppState({ runs: [run] });
+    const markRunReviewed = vi.fn(async () => {
+      state = { ...state, runs: [{ ...run, writeReview: { reviewedAt: run.confirmedAt!, homeAccountId: "a", username: "Admin" } }] };
+    });
+    const bridge = makeMockBridge({ getAppState: vi.fn(async () => state), markRunReviewed }, state);
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const panel = within(await screen.findByRole("region", { name: "Outcome review" }));
+    expect(panel.getByText("Partially applied")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Run status" })).getByText("Partially applied")).toBeInTheDocument();
+    await user.click(panel.getByRole("button", { name: "Mark reviewed" }));
+    expect(await panel.findByText(/Reviewed on this device/)).toBeInTheDocument();
+    expect(panel.getByText("Partially applied")).toBeInTheDocument();
+    expect(panel.queryByRole("button")).toBeNull();
+    expect(markRunReviewed).toHaveBeenCalledWith(run.id);
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+    expect(bridge.rejectRun).not.toHaveBeenCalled();
+  });
+
+  it("keeps local review in the original active organization", async () => {
+    const run = createAwaitingConfirmationRun({ status: "cancelled", confirmedAt: "2026-10-31T12:00:00Z", uncertainWrite: true });
+    const bridge = makeMockBridge({}, createMockAppState({ activeTenantId: "other", runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByText("Switch to the original organization to mark this run reviewed.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark reviewed" })).toBeNull();
+  });
+
   it("renders the hardener before and after rows and the expiry warning before typed confirmation", async () => {
     const plan = buildPlan(contosoHardenerEvidence(), contosoHardenerSettings);
     const run = createAwaitingConfirmationRun({ agentSlug: "intune-rbac-hardener", plan });
@@ -57,6 +113,56 @@ describe("RunResult write confirmation", () => {
   });
 
   const undoSourceId = "contoso-original";
+  it("keeps ambiguous and accepted creates out of undo and requires deliberate closure", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({
+      agentSlug: "intune-rbac-hardener", status: "completed", plan: undefined,
+      rbacVerification: { status: "unknown", attemptId: "attempt", actionId: "server-operations-role",
+        detail: "Inspect this request in Intune.", checkedAt: "2026-10-31T12:00:00Z" },
+      result: { completed: [], failed: [],
+        pending: [{ id: "p", name: "Create policy", detail: "Check pending requests." }],
+        unknown: [{ id: "r", name: "Create role", detail: "The response was lost." }],
+      },
+    });
+    const checkRbacVerification = vi.fn().mockResolvedValue(undefined);
+    const bridge = makeMockBridge({ checkRbacVerification }, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const outcomes = within(await screen.findByRole("region", { name: "Change outcomes" }));
+    expect(outcomes.getByText("Pending completion")).toBeInTheDocument();
+    expect(outcomes.getByText("Unknown effect")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark reviewed" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo changes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close as unverified" }));
+    expect(checkRbacVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm closure" }));
+    expect(checkRbacVerification).toHaveBeenCalledWith(run.id, "close");
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
+
+  it("keeps remaining access visible and requests a fresh read of only the original role", async () => {
+    const user = userEvent.setup();
+    const expected = { objectId: "role-1", displayName: "Example", allowedResourceActions: ["read"], roleScopeTagIds: ["0"] };
+    const run = createAwaitingConfirmationRun({
+      agentSlug: "intune-rbac-hardener", status: "completed", plan: undefined,
+      result: { completed: [{ kind: "role", name: "Example", objectId: "role-1" }], failed: [] },
+      rbacVerification: { status: "matched", attemptId: "attempt", actionId: "server-operations-role",
+        detail: "Role matches.", checkedAt: "2026-10-31T12:00:00Z", expected,
+        observed: { ...expected, assignmentCount: 0 },
+        access: { status: "unchanged", detail: "The same server wipe paths remain." },
+      },
+    });
+    const checkRbacVerification = vi.fn().mockRejectedValue(new Error("Switch to the original organization."));
+    const bridge = makeMockBridge({ checkRbacVerification }, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    expect(await screen.findByText("Role verified")).toBeInTheDocument();
+    expect(screen.getByText("The same server wipe paths remain.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close as unverified" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(checkRbacVerification).toHaveBeenCalledWith(run.id, "read");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Switch to the original organization.");
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
   const skipped = { id: "servers-scope-tag", label: "Servers", reason: "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags." };
 
   it.each(["tenant-1", "contoso-other"])("opens the run review first for undo in the original organization (%s)", async (activeTenantId) => {
@@ -67,6 +173,8 @@ describe("RunResult write confirmation", () => {
     const contoso = createMockAppState().tenants[0]!;
     const bridge = makeMockBridge({}, createMockAppState({
       runs: [run], activeTenantId, installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })],
+      chatRunLinks: [{ tenantId: run.tenantId!, conversationId: "chat", runId: run.id, receiptId: "missing",
+        agentSlug: run.agentSlug, missingReceipt: true }],
       tenants: [contoso, { ...contoso, id: "contoso-other", displayName: "Contoso Other" }],
     }));
     renderWithAppState(<Routes>
@@ -81,13 +189,40 @@ describe("RunResult write confirmation", () => {
       expect(review.getByText("Contoso IT")).toBeInTheDocument();
       await user.click(review.getByRole("button", { name: "Prepare changes" }));
       await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
-        undoRunId: run.id, tenantId: run.tenantId,
+        undoRunId: run.id, tenantId: run.tenantId, chatRequestId: expect.any(String),
       })));
     } else {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Undo can only run in Contoso IT, where the original run was applied. Switch to Contoso IT and try again.");
       expect(bridge.startRun).not.toHaveBeenCalled();
     }
+  });
+
+  it("starts a separate undo review in Runs when the original conversation was deleted", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({
+      id: undoSourceId, agentSlug: "intune-rbac-hardener", status: "completed", plan: undefined,
+      chatSource: { accountId: "account", conversationId: "gone", requestId: "original", fingerprint: "saved" },
+      result: { completed: [{ kind: "role", name: "Example", objectId: "role-1" }], failed: [] },
+    });
+    const bridge = makeMockBridge({}, createMockAppState({
+      runs: [run], chatRunLinks: [], installedAgents: [createMockAgent({ slug: run.agentSlug, mode: "write" })],
+    }));
+    renderWithAppState(<Routes>
+      <Route path="/runs/:id" element={<RunResult />} />
+      <Route path="/agents/:slug/confirm" element={<Agents startRunOnOpen />} />
+    </Routes>, { route: `/runs/${run.id}`, bridge });
+    await user.click(await screen.findByRole("button", { name: "Undo changes" }));
+    const review = await screen.findByRole("dialog", { name: "Review run" });
+    expect(review).toHaveTextContent("Review the removal in Runs.");
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    await user.click(within(review).getByRole("button", { name: "Prepare changes" }));
+    await waitFor(() => expect(bridge.startRun).toHaveBeenCalledOnce());
+    const options = vi.mocked(bridge.startRun).mock.calls[0]?.[1];
+    expect(options).toMatchObject({ undoRunId: run.id, tenantId: run.tenantId, undoReviewId: expect.stringMatching(/^\d{13}\./) });
+    expect(options?.chatRequestId).toBeUndefined();
+    expect(options?.source).toBeUndefined();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
   });
 
   it("shows undo diffs, skipped objects and typed confirmation", async () => {
@@ -625,6 +760,19 @@ it("shows the complete dry-run plan without Apply and starts a fresh normal run"
   expect(bridge.confirmRun).not.toHaveBeenCalled();
 });
 
+it("keeps a recoverable dry run linked when requesting Run for real", async () => {
+  const user = userEvent.setup();
+  const run = createAwaitingConfirmationRun({ status: "planned", dryRun: true, finishedAt: "2026-10-31T12:00:00Z" });
+  const bridge = makeMockBridge({}, createMockAppState({ runs: [run], chatRunLinks: [
+    { tenantId: run.tenantId!, conversationId: "chat", runId: run.id, receiptId: "missing", agentSlug: run.agentSlug, missingReceipt: true },
+  ] }));
+  renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+  await user.click(await screen.findByRole("button", { name: "Run for real" }));
+  await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith(run.agentSlug, expect.objectContaining({
+    runForRealOfRunId: run.id, tenantId: run.tenantId, chatRequestId: expect.any(String),
+  })));
+});
+
 it("keeps a model fit dry run's safeguards when Run for real opens setup", async () => {
   const user = userEvent.setup();
   window.localStorage.clear();
@@ -847,6 +995,20 @@ describe("Run again for a run from another organization (review round 2)", () =>
 describe("applying a plan from another organization (review round 3)", () => {
   const fabrikam = { ...createMockAppState().tenants[0]!, id: "tenant-2", displayName: "Fabrikam" };
 
+  it("offers a switch instead of cancelling another organization's live run", async () => {
+    const user = userEvent.setup();
+    const run = createAwaitingConfirmationRun({ status: "running", plan: undefined, tenantId: fabrikam.id });
+    const bridge = makeMockBridge({}, createMockAppState({
+      tenants: [createMockAppState().tenants[0]!, fabrikam], runs: [run],
+    }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    const change = await screen.findByRole("button", { name: "Switch to Fabrikam" });
+    expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+    await user.click(change);
+    await waitFor(() => expect(bridge.setActiveOrganization).toHaveBeenCalledWith("org-tenant-2"));
+    expect(bridge.cancelRun).not.toHaveBeenCalled();
+  });
+
   for (const [label, activeTenantId] of [["No organization", undefined], ["another organization", "tenant-2"]] as const) {
     it(`keeps Apply disabled with ${label} active and offers to switch back`, async () => {
       const user = userEvent.setup();
@@ -863,6 +1025,7 @@ describe("applying a plan from another organization (review round 3)", () => {
       expect(alert).toHaveTextContent("Contoso IT is not the active organization, so the plan cannot be applied now. The plan is kept unchanged.");
       await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), run.plan!.confirmationPhrase);
       expect(screen.getByRole("button", { name: /^Apply / })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Reject plan" })).toBeDisabled();
       expect(bridge.confirmRun).not.toHaveBeenCalled();
       await user.click(within(alert).getByRole("button", { name: "Switch to Contoso IT" }));
       await waitFor(() => expect(bridge.setActiveOrganization).toHaveBeenCalledWith("org-tenant-1"));

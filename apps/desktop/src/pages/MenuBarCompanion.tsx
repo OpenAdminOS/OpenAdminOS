@@ -223,7 +223,7 @@ export default function MenuBarCompanion() {
   };
 
   const stopChat = async () => {
-    await window.openAdminOS?.cancelIntuneChatStream(activeStreamIdRef.current ?? undefined);
+    if (activeStreamIdRef.current) await window.openAdminOS?.cancelIntuneChatStream(activeStreamIdRef.current);
   };
 
   const refreshCache = async () => {

@@ -2306,6 +2306,10 @@ it.each([false, true])("reviews a suggested write agent before starting (dry run
   await user.click(review.getByRole("button", { name: dryRun ? "Start dry run" : "Prepare changes" }));
   await waitFor(() => expect(bridge.startRun).toHaveBeenCalledWith("device-offboard", expect.objectContaining({ expectedOllamaCloud: false })));
   expect(vi.mocked(bridge.startRun).mock.calls[0]?.[1]?.dryRun).toBe(dryRun ? true : undefined);
+  expect(vi.mocked(bridge.startRun).mock.calls[0]?.[1]).toMatchObject({
+    source: { type: "intune-chat", conversationId: conversation.id, messageId: "dry-message" },
+    tenantId: conversation.tenantId, chatRequestId: expect.any(String),
+  });
 });
 
 /**

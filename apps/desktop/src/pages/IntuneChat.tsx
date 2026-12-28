@@ -1,8 +1,13 @@
+import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
+import { useChatRunEvidence } from "../state/useChatRunEvidence";
+import { ChatRunCard } from "../components/ChatRunCard";
+import { chatRunStatus } from "../shared/chat-runs";
+import { useChatAttention } from "../state/useChatAttention";
 import { novaHint } from "../shared/nova-keyboard";
 import { formatCacheRefreshTime, formatChatDateTime, formatDeviceSyncDate } from "../shared/chat-date-time";
 import { hasRememberedHostedChatConsent, rememberHostedChatConsent } from "../shared/hosted-chat-consent";
 import { OLLAMA_CLOUD_NAME, hostedOllamaDestination, type HostedOllamaDestination, isOnDeviceModel, isPortableSkill, machineTrustLabel, providerForModel } from "@openadminos/agent-sdk";
-import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { Select } from "../components/Select";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Button } from "../components/Button";
@@ -73,6 +78,7 @@ import {
   type RunMultiTenantChatInput,
   type ProviderId,
   type ProviderSummary,
+  type RunEvidenceSelection,
   type SendIntuneChatMessageInput,
   type WorkspaceDetail,
   type WorkspacePromptContextInput,
@@ -94,7 +100,7 @@ import {
   initialChatSendState,
   shouldSubmitComposerKey,
 } from "../shared/chat-send-state";
-import { clearChatDraft, readChatDraft, writeChatDraft } from "../shared/chat-drafts";
+import { chatDraftSlot, clearChatDraft, readChatDraft, readComposerDraft, writeChatDraft } from "../shared/chat-drafts";
 import { appendOnlySteps, currentStepTitle, renumberCitations, tenantNotUsed, usedTenantEvidence } from "../shared/chat-steps";
 import { endLiveChatRun, startLiveChatRun, updateLiveChatRun, useLiveChatRuns, type ChatProgressState } from "../state/live-chat-run";
 import { OPEN_NEW_CONVERSATION_EVENT } from "../shared/shortcuts";
@@ -148,6 +154,8 @@ type HostedChatConsentPrompt = {
   model?: string;
   workspaceContext?: WorkspacePromptContextInput;
   workspaceContextSummary?: WorkspacePromptContextSummary;
+  runEvidence?: RunEvidenceSelection;
+  runEvidenceOfferId?: string;
   /** Hosts of the enabled MCP servers this answer can query. */
   toolHosts?: string[];
 };
@@ -219,15 +227,58 @@ const focusRingClass =
 
 export default function IntuneChat() {
   const conversations = useConversationsOptional();
-  if (conversations) return <IntuneChatContent />;
+  if (conversations) return <ChatConversation />;
   return (
     <ConversationWorkspaceProvider>
-      <IntuneChatContent />
+      <ChatConversation />
     </ConversationWorkspaceProvider>
   );
 }
 
-function IntuneChatContent() {
+type ConversationDraft = {
+  scroll?: number;
+  workspaceId: string;
+  evidenceIds: string[];
+  noteIds: string[];
+  includeInstructions: boolean;
+};
+
+/** Composer, setup, notices and send guards belong to the visible conversation.
+ * A newly admitted turn keeps its React identity when the host assigns its ID.
+ * Leaving the conversation detaches only the view, never the main-process job. */
+function ChatConversation() {
+  const { state, loading } = useAppState();
+  const { activeConversationId } = useConversations();
+  const tenant = state.tenants.find(t => t.id === state.activeTenantId);
+  const scope = JSON.stringify([state.activeTenantId, tenant?.connectionId, tenant?.homeAccountId]);
+  // The initial fallback state has no tenant. Loading the first snapshot is
+  // not a switch and must not remount a composer that already has focus.
+  const initialScope = useRef<string | null>(null);
+  if (!loading && initialScope.current === null) initialScope.current = scope;
+  const scopeKey = !initialScope.current || scope === initialScope.current ? null : scope;
+  const drafts = useMemo(() => new Map<string, ConversationDraft>(), [scopeKey]);
+  const currentScope = useRef(scope);
+  currentScope.current = scope;
+  const [next, setNext] = useState(0);
+  const [promotion, setPromotion] = useState<{ id: string; key: number }>();
+  const key = activeConversationId === null ? next
+    : promotion?.id === activeConversationId ? promotion.key : activeConversationId;
+  return <IntuneChatContent key={JSON.stringify([scopeKey, key])}
+    drafts={drafts} inScope={() => currentScope.current === scope}
+    newDraft={() => setNext(n => n + 1)}
+    promote={(id) => {
+      if (activeConversationId !== null) return;
+      setPromotion({ id, key: next });
+      setNext(n => n + 1);
+    }} />;
+}
+
+function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
+  drafts: Map<string, ConversationDraft>;
+  inScope: () => boolean;
+  newDraft: () => void;
+  promote: (id: string) => void;
+}) {
   const navigate = useNavigate();
   const location = useLocation();
   const {
@@ -271,6 +322,8 @@ function IntuneChatContent() {
   } = useConversations();
   const [messages, setMessages] = useState<IntuneChatMessage[]>([]);
   const [input, setInput] = useState("");
+  const pendingDraftSlot = useRef<string | null>(null);
+  const draftVersion = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -329,11 +382,12 @@ function IntuneChatContent() {
   const [splitJob, setSplitJob] = useState<MultiTenantChatJob | null>(null);
   const [splitResult, setSplitResult] =
     useState<ImportMultiTenantResultToWorkspacesResult | null>(null);
-  const [attachedWorkspaceId, setAttachedWorkspaceId] = useState("");
+  const savedDraft = activeConversationId ? drafts.get(activeConversationId) : undefined;
+  const [attachedWorkspaceId, setAttachedWorkspaceId] = useState(savedDraft?.workspaceId ?? "");
   const [attachedWorkspace, setAttachedWorkspace] = useState<WorkspaceDetail | null>(null);
-  const [selectedWorkspaceEvidenceIds, setSelectedWorkspaceEvidenceIds] = useState<string[]>([]);
-  const [selectedWorkspaceNoteIds, setSelectedWorkspaceNoteIds] = useState<string[]>([]);
-  const [includeWorkspaceInstructions, setIncludeWorkspaceInstructions] = useState(true);
+  const [selectedWorkspaceEvidenceIds, setSelectedWorkspaceEvidenceIds] = useState<string[]>(savedDraft?.evidenceIds ?? []);
+  const [selectedWorkspaceNoteIds, setSelectedWorkspaceNoteIds] = useState<string[]>(savedDraft?.noteIds ?? []);
+  const [includeWorkspaceInstructions, setIncludeWorkspaceInstructions] = useState(savedDraft?.includeInstructions ?? true);
   const [pinTarget, setPinTarget] = useState<IntuneChatMessage | null>(null);
   const [pinWorkspaceId, setPinWorkspaceId] = useState("");
   const [selectedBatchAgentSlug, setSelectedBatchAgentSlug] = useState("");
@@ -350,7 +404,7 @@ function IntuneChatContent() {
   const activeStreamIdRef = useRef<string | null>(null);
   // A run keeps going after the admin leaves Chat. Its end must not bring them back.
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -364,11 +418,23 @@ function IntuneChatContent() {
   const copiedClearTimerRef = useRef<number | null>(null);
   const draftConversationRef = useRef<string | null | undefined>(undefined);
   const skipDraftWriteRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!activeConversationId) return;
+    const element = messagesScrollRef.current;
+    return () => {
+      drafts.set(activeConversationId, {
+        workspaceId: attachedWorkspaceId, evidenceIds: selectedWorkspaceEvidenceIds,
+        noteIds: selectedWorkspaceNoteIds, includeInstructions: includeWorkspaceInstructions,
+        scroll: element?.scrollTop,
+      });
+    };
+  }, [activeConversationId, drafts, attachedWorkspaceId, selectedWorkspaceEvidenceIds, selectedWorkspaceNoteIds, includeWorkspaceInstructions]);
   const [dismissedSuggestionMessageIds, setDismissedSuggestionMessageIds] = useState<string[]>([]);
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const [showScrollToLatest, setShowScrollToLatest] = useState(false);
   const followLatestRef = useRef(true);
   const restoreConversationScrollRef = useRef<string | null>(null);
+  const scrollRevision = useRef(0);
 
   // Chat names each tenant by its organization, so a rename shows here too.
   const tenants = useMemo(
@@ -378,6 +444,8 @@ function IntuneChatContent() {
   const activeTenant = state.activeTenantId
     ? tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
+  const draftKey = (id: string | null) => chatDraftSlot(id, activeTenant);
+  const activeDraftSlot = draftKey(activeConversationId);
   const endpoint = state.providers.find((entry) => entry.id === state.activeProviderId);
   const activeModel = resolveProviderDefaultModel(
     endpoint,
@@ -452,8 +520,18 @@ function IntuneChatContent() {
       ...(workspaceContextSummary.includesInstructions ? { includeInstructions: true } : {}),
     };
   };
-  // What the next send would attach, to notice a change while a model fit accept is open.
-  const currentAttachmentsKey = JSON.stringify(buildWorkspaceContextInput() ?? null);
+  const evidence = useChatRunEvidence(activeDraftSlot, activeConversationId, state.activeTenantId,
+    JSON.stringify([state.activeProviderId, activeModel, provider?.isLocal, provider?.remoteMachines]), setError);
+  const { ready: deviceAttachment, opening: openingResult } = evidence;
+  const runEvidence = deviceAttachment?.selection;
+  const currentAttachmentsKey = JSON.stringify(evidence.selection ?? buildWorkspaceContextInput() ?? null);
+  const attachResult = async (id: string, reviewAgain = false) => {
+    if (!activeConversationId || openingResult) return;
+    setError(null);
+    setFailedRequest(null);
+    await evidence.open(id, undefined, reviewAgain);
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  };
 
   useEffect(() => {
     const api = window.openAdminOS;
@@ -513,6 +591,11 @@ function IntuneChatContent() {
   // and the previous tenant's answers must not stay on screen (or keep
   // growing from stream callbacks) under the new tenant.
   const displayedTenantRef = useRef(state.activeTenantId);
+  const { decisions, findings: openFindings, links, runs: linkedRuns } = useChatAttention(state);
+  const receipts = new Map(links.filter(link => link.conversationId === activeConversationId).map(link => [link.receiptId, link]));
+  // Reload the transcript for new or repaired receipt messages only. Progress
+  // and approval changes update the cards from the existing host snapshot.
+  const receiptIds = [...receipts.values()].filter(link => !link.missingReceipt).map(link => link.receiptId).join(",");
   useEffect(() => {
     if (displayedTenantRef.current === state.activeTenantId) return;
     displayedTenantRef.current = state.activeTenantId;
@@ -529,26 +612,24 @@ function IntuneChatContent() {
       setMessages([]);
       return;
     }
-    const activeConversation = conversations.find(
-      (conversation) => conversation.id === activeConversationId,
-    );
+    // Let the initial tenant's conversation list settle before fetching a
+    // transcript. A subsequent list refresh can carry a saved answer.
+    if (!shellLoaded) return;
+    const historyConversation = conversations.find(conversation => conversation.id === activeConversationId);
     // After a tenant switch the route can still name the previous
     // tenant's conversation. Never keep (or reload) its transcript
     // under the new tenant: clear it and let the not-found state show.
     if (
-      activeConversation?.tenantId &&
+      historyConversation?.tenantId &&
       state.activeTenantId &&
-      activeConversation.tenantId !== state.activeTenantId &&
-      activeConversation.scopeKind !== "multi-tenant"
+      historyConversation.tenantId !== state.activeTenantId &&
+      historyConversation.scopeKind !== "multi-tenant"
     ) {
       setMessages([]);
       return;
     }
     const shouldRestoreScroll = restoreConversationScrollRef.current !== activeConversationId;
-    if (shouldRestoreScroll) {
-      restoreConversationScrollRef.current = activeConversationId;
-      followLatestRef.current = false;
-    }
+    if (shouldRestoreScroll) followLatestRef.current = false;
     let stale = false;
     void api
       .getIntuneChatMessages(activeConversationId)
@@ -556,16 +637,26 @@ function IntuneChatContent() {
         if (stale) return;
         setMessages(nextMessages);
         if (shouldRestoreScroll) {
+          restoreConversationScrollRef.current = activeConversationId;
+          const revision = scrollRevision.current;
           window.requestAnimationFrame(() => {
             window.requestAnimationFrame(() => {
+              if (!mountedRef.current || revision !== scrollRevision.current || followLatestRef.current) return;
+              const target = new URLSearchParams(location.search).get("message");
+              const root = messagesScrollRef.current;
+              if (root && !target && savedDraft?.scroll !== undefined) {
+                root.scrollTop = savedDraft.scroll;
+                setShowScrollToLatest(root.scrollHeight - root.scrollTop - root.clientHeight >= 56);
+                return;
+              }
               setShowScrollToLatest(
-                scrollLatestUserNearTop(messagesScrollRef.current, nextMessages),
+                scrollLatestUserNearTop(root, nextMessages, target),
               );
             });
           });
         }
-        if (activeConversation?.multiTenantJobId) {
-          const job = await api.getMultiTenantChatJob(activeConversation.multiTenantJobId);
+        if (historyConversation?.multiTenantJobId) {
+          const job = await api.getMultiTenantChatJob(historyConversation.multiTenantJobId);
           if (job?.conversationId) {
             setMultiTenantJobsByConversationId((current) => ({
               ...current,
@@ -583,22 +674,23 @@ function IntuneChatContent() {
       stale = true;
     };
     // An adopted run ending reloads the saved answer.
-  }, [activeConversationId, conversations, sending, errorReloadToken, state.activeTenantId, adoptedRun?.streamId]);
+  }, [activeConversationId, conversations, shellLoaded, sending, errorReloadToken,
+    state.activeTenantId, adoptedRun?.streamId, receiptIds]);
 
   useEffect(() => {
-    if (draftConversationRef.current === activeConversationId) return;
-    draftConversationRef.current = activeConversationId;
+    if (draftConversationRef.current === activeDraftSlot) return;
+    draftConversationRef.current = activeDraftSlot;
     skipDraftWriteRef.current = true;
-    setInput(readChatDraft(activeConversationId));
-  }, [activeConversationId]);
+    setInput(readChatDraft(activeDraftSlot));
+  }, [activeDraftSlot]);
 
   useEffect(() => {
     if (skipDraftWriteRef.current) {
       skipDraftWriteRef.current = false;
       return;
     }
-    writeChatDraft(activeConversationId, input);
-  }, [activeConversationId, input]);
+    writeChatDraft(pendingDraftSlot.current ?? activeDraftSlot, input, evidence.selection);
+  }, [activeDraftSlot, input, evidence.selection]);
 
   useEffect(() => {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -644,7 +736,7 @@ function IntuneChatContent() {
   };
 
   const startNewConversation = (replace = false) => {
-    if (sending) return;
+    if (!activeConversationId && (sending || runningMultiTenant)) newDraft();
     clearProgressTimer();
     openConversation(null, { replace });
     setMessages([]);
@@ -658,7 +750,7 @@ function IntuneChatContent() {
     setFailedRequest(null);
     setModelFitOffer(null);
     setModelFitAccept(null);
-    clearChatDraft(null);
+    clearChatDraft(draftKey(null));
     dispatchSend({ type: "reset" });
     setScopeMode("active");
     setSelectedSavedQueryId("");
@@ -672,11 +764,11 @@ function IntuneChatContent() {
   };
 
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("new") !== "1" || sending) return;
+    if (new URLSearchParams(location.search).get("new") !== "1") return;
     startNewConversation(true);
     // The one-shot query is intentionally removed after resetting Chat.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.search, sending]);
+  }, [location.search]);
 
   useEffect(() => {
     const onNewConversation = () => startNewConversation();
@@ -684,18 +776,31 @@ function IntuneChatContent() {
     return () => window.removeEventListener(OPEN_NEW_CONVERSATION_EVENT, onNewConversation);
   });
 
+  useEffect(() => {
+    if (!runInProgress && stopping) {
+      setStopping(false);
+      setChatProgress(null);
+      setProgressAssistantMessageId(null);
+    }
+  }, [runInProgress, stopping]);
+
   const handleStopGeneration = async () => {
     const api = window.openAdminOS;
     if (!api || !runInProgress || stopping) return;
+    const id = activeStreamIdRef.current ?? adoptedRun?.streamId;
+    if (!id) {
+      setError("Chat could not identify this answer. Reopen the conversation to check its status.");
+      return;
+    }
     setStopping(true);
-    dispatchSend({ type: "request-stop" });
+    if (sending) dispatchSend({ type: "request-stop" });
     setError(null);
     setChatProgress(createStoppedChatProgress("Stopping response."));
     try {
-      await api.cancelIntuneChatStream(activeStreamIdRef.current ?? adoptedRun?.streamId ?? undefined);
+      await api.cancelIntuneChatStream(id);
     } catch (caught) {
       setStopping(false);
-      dispatchSend({ type: "stop-failed" });
+      if (sending) dispatchSend({ type: "stop-failed" });
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   };
@@ -706,14 +811,28 @@ function IntuneChatContent() {
   ) => {
     const content = (contentOverride ?? input).trim();
     const api = window.openAdminOS;
-    if (!api || !content || runInProgress) return;
+    if (!api || !content) return;
+    if (runInProgress) {
+      setNotice("An answer is running here. Your draft is saved. Stop the answer or wait before sending.");
+      return;
+    }
     const targetConversationId =
       conversationIdOverride !== undefined
         ? conversationIdOverride
         : activeConversationId;
     const requestedAgentMatch = matchComposerAgent(content, state.installedAgents);
+    if (evidence.selection && !runEvidence) {
+      setError("Review or remove the attached run before sending this question.");
+      return;
+    }
+    if (runEvidence && (contentOverride !== undefined || requestedAgentMatch || shouldUseMultiTenantFlow(content, scopeMode) ||
+        buildWorkspaceContextInput() || !runEvidence.rowIds.length || targetConversationId !== activeConversationId)) {
+      setError("Select at least one device and ask a question in this conversation. Remove other attachments or remove the run to continue normally.");
+      return;
+    }
+    if (openingResult || hostedConsentPrompt) return;
     if (requestedAgentMatch?.extraInstructions && !isPortableSkill(requestedAgentMatch.agent.slug)) {
-      writeChatDraft(targetConversationId, content);
+      writeChatDraft(draftKey(targetConversationId), content);
       setInput(content);
       setError(null);
       setNotice(
@@ -723,11 +842,21 @@ function IntuneChatContent() {
     }
     if (requestedAgentMatch) {
       const requestedAgent = requestedAgentMatch.agent;
-      clearChatDraft(targetConversationId);
+      const current = conversations.find(item => item.id === targetConversationId);
+      if (targetConversationId && (!current || (current.scopeKind !== "multi-tenant" &&
+        current.tenantId && current.tenantId !== state.activeTenantId))) {
+        setError("Reopen the original conversation in its organization before starting an agent.");
+        return;
+      }
+      clearChatDraft(draftKey(targetConversationId));
       setInput("");
       const question = requestedAgentMatch.extraInstructions;
-      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`,
-        question ? { state: { runChoice: { skillQuestion: question } } } : undefined);
+      const source = current?.tenantId && current.scopeKind !== "multi-tenant" ? current : undefined;
+      navigate(`/agents/${encodeURIComponent(requestedAgent.slug)}/confirm`, {
+        state: { runChoice: { ...(question ? { skillQuestion: question } : {}), ...(source
+          ? { tenantId: source.tenantId, source: { type: "intune-chat", conversationId: source.id } }
+          : { fromNewChat: true }) } },
+      });
       return;
     }
     // With a tenant the setup flow gates the send as before. With nothing
@@ -740,16 +869,20 @@ function IntuneChatContent() {
         createPendingIntent({
           kind: "chat-send",
           conversationId: targetConversationId,
+          tenantId: activeTenant?.id,
+          homeAccountId: activeTenant?.homeAccountId,
+          connectionId: activeTenant?.connectionId,
+          ...(runEvidence ? { withRunEvidence: true } : {}),
           returnTo: currentReturnTo(location.pathname, location.search),
         }),
       )
     ) {
-      writeChatDraft(targetConversationId, content);
+      writeChatDraft(draftKey(targetConversationId), content, runEvidence);
       setInput(content);
       return;
     }
     if (!activeTenant && !modelReady) {
-      writeChatDraft(targetConversationId, content);
+      writeChatDraft(draftKey(targetConversationId), content);
       setInput(content);
       setError(null);
       setNotice(FIRST_RUN_CHAT_COPY.noModelSendNotice);
@@ -773,9 +906,20 @@ function IntuneChatContent() {
       provider &&
       !provider.isLocal &&
       !blockedOnDevice &&
-      (requiresHostedChatConsent(provider, activeTenant, activeModel) || Boolean(workspaceContext))
+      (requiresHostedChatConsent(provider, activeTenant, activeModel) || Boolean(workspaceContext || runEvidence))
     ) {
       const ollamaDestination = hostedOllamaDestination(provider, activeModel);
+      let runEvidenceOfferId: string | undefined;
+      if (runEvidence) {
+        try {
+          if (targetConversationId) runEvidenceOfferId = await api.prepareRunEvidenceConsent?.(targetConversationId, content, runEvidence);
+          if (!runEvidenceOfferId) throw new Error("Cannot confirm this selection. Reopen the result and try again.");
+        } catch (caught) {
+          if (mountedRef.current && inScope()) setError(caught instanceof Error ? caught.message : "Reopen the result and try again.");
+          return;
+        }
+        if (!mountedRef.current || !inScope()) return;
+      }
       setHostedConsentPrompt({
         content,
         ...(ollamaDestination ? { ollamaDestination } : {}),
@@ -788,7 +932,7 @@ function IntuneChatContent() {
         ...(activeModel ? { model: activeModel } : {}),
         ...(workspaceContext ? { workspaceContext } : {}),
         ...(contextSummary ? { workspaceContextSummary: contextSummary } : {}),
-        toolHosts: chatToolHosts(state),
+        ...(runEvidence ? { runEvidence, runEvidenceOfferId, conversationId: targetConversationId } : { toolHosts: chatToolHosts(state) }),
       });
       setRememberHostedConsent(false);
       return;
@@ -798,6 +942,7 @@ function IntuneChatContent() {
       rememberedHostedProviderConsent(provider, activeTenant, activeModel),
       conversationIdOverride,
       workspaceContext,
+      undefined, undefined, runEvidence,
     );
   };
 
@@ -895,8 +1040,11 @@ function IntuneChatContent() {
       setMessages([result.userMessage, result.assistantMessage]);
       setPendingConversation(result.conversation);
       upsertConversation(result.conversation);
-      if (activeTenantIdRef.current === state.activeTenantId) openConversation(result.conversation.id, { replace: true });
-      await loadShell(result.conversation.id);
+      if (mountedRef.current && inScope()) {
+        clearChatDraft(activeDraftSlot);
+        openConversation(result.conversation.id, { replace: true });
+      }
+      await loadShell();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -915,10 +1063,16 @@ function IntuneChatContent() {
     modelOverride?: ChatModelOverride,
     /** The summary of `workspaceContext` as the admin saw it; defaults to the composer's. */
     workspaceSummary?: WorkspacePromptContextSummary,
+    resultSelection?: RunEvidenceSelection,
   ) => {
     const api = window.openAdminOS;
     // The ref also stops a second click in the same tick, before `sending` updates.
-    if (!api || !content || sending || sendInFlightRef.current) return;
+    if (!api || !content || runInProgress || sendInFlightRef.current || !mountedRef.current || !inScope()) return;
+    if (evidence.selection && !resultSelection) {
+      setError("Review or remove the attached run before sending this question.");
+      return;
+    }
+    const sentAtVersion = draftVersion.current;
     const targetConversationId =
       conversationIdOverride === null
         ? null
@@ -935,6 +1089,7 @@ function IntuneChatContent() {
       content,
       status: "completed",
       createdAt: pendingCreatedAt,
+      ...(resultSelection ? { resultQuestion: true } : {}),
     };
     const pendingAssistantMessage: IntuneChatMessage = {
       id: pendingAssistantId,
@@ -964,6 +1119,7 @@ function IntuneChatContent() {
     followLatestRef.current = true;
     setShowScrollToLatest(false);
     dispatchSend({ type: "send" });
+    if (resultSelection) evidence.change(null);
     setSending(true);
     setFailedRequest(null);
     // A retry the host refuses before sending anything gets its choices back (below).
@@ -989,7 +1145,9 @@ function IntuneChatContent() {
     const keepDraft = Boolean(modelOverride) && input.trim() !== content.trim();
     if (!keepDraft) {
       setInput("");
-      clearChatDraft(targetConversationId);
+      // Keep a selected result and its question together until the host admits
+      // them. A refused send must not leave the text behind without its scope.
+      if (!resultSelection) clearChatDraft(draftKey(targetConversationId));
     }
     let failed = false;
     let cancelled = false;
@@ -997,9 +1155,22 @@ function IntuneChatContent() {
     // The host claims a model fit offer before it reports the stream started.
     let startedSeen = false;
     const streamId = window.crypto.randomUUID();
+    // This send may still be in preflight when the admin starts another
+    // conversation. Subsequent typing belongs to this stream until admission.
+    if (!targetConversationId || resultSelection) pendingDraftSlot.current = draftKey("pending_" + streamId);
+    let admittedId = targetConversationId;
+    const transferDraft = (id: string) => {
+      admittedId = id;
+      const slot = pendingDraftSlot.current;
+      if (!slot) return;
+      if (draftVersion.current !== sentAtVersion) writeChatDraft(draftKey(id), readChatDraft(slot));
+      else if (resultSelection) clearChatDraft(draftKey(id));
+      clearChatDraft(slot);
+      pendingDraftSlot.current = null;
+    };
     activeStreamIdRef.current = streamId;
     const sendTenantId = state.activeTenantId;
-    const tenantStillActive = () => activeTenantIdRef.current === sendTenantId;
+    const tenantStillActive = () => inScope() && activeTenantIdRef.current === sendTenantId;
     startLiveChatRun({
       streamId,
       ...(sendTenantId ? { tenantId: sendTenantId } : {}),
@@ -1023,6 +1194,7 @@ function IntuneChatContent() {
           ...(hostedProviderConsent ? { hostedProviderConsent } : {}),
           ...(workspaceContext ? { workspaceContext } : {}),
           ...(modelOverride ? { modelOverride } : {}),
+          ...(resultSelection ? { runEvidence: resultSelection } : {}),
         },
         (event) => {
           // After a tenant switch this stream belongs to the previous
@@ -1038,7 +1210,11 @@ function IntuneChatContent() {
             setOptimisticDraft(null);
             setPendingConversation(event.conversation);
             upsertConversation(event.conversation);
-            if (activeTenantIdRef.current === state.activeTenantId && mountedRef.current) openConversation(event.conversation.id, { replace: true });
+            transferDraft(event.conversation.id);
+            if (mountedRef.current && !targetConversationId) {
+              promote(event.conversation.id);
+              openConversation(event.conversation.id, { replace: true });
+            }
             setCacheStatus(event.cacheStatus);
             setProgressAssistantMessageId(event.assistantMessage.id);
             updateLiveChatRun(streamId, (run) => ({ ...run, conversationId: event.conversation.id, assistantMessageId: event.assistantMessage.id }));
@@ -1106,6 +1282,7 @@ function IntuneChatContent() {
             event.type === "failed" ||
             event.type === "cancelled"
           ) {
+            transferDraft(event.result.conversation.id);
             endLiveChatRun(streamId);
             setOptimisticDraft(null);
             setCacheStatus(event.result.cacheStatus);
@@ -1125,7 +1302,7 @@ function IntuneChatContent() {
               // The question stays the draft of the conversation it failed in, so it is in the
               // composer once that conversation opens, and decline does not need to put it back.
               // A different draft the admin kept stays the stored draft too.
-              if (event.type === "failed" && !keepDraft) writeChatDraft(event.result.conversation.id, content);
+              if (event.type === "failed" && !keepDraft && draftVersion.current === sentAtVersion && mountedRef.current) writeChatDraft(draftKey(event.result.conversation.id), content);
               setModelFitOffer({
                 issue: { ...modelFit, offerId },
                 assistantMessageId: event.result.assistantMessage.id,
@@ -1144,8 +1321,8 @@ function IntuneChatContent() {
               failed = true;
               dispatchSend({ type: "fail" });
               if (!offerId) setError(event.error);
-              setFailedRequest({ content, conversationId: targetConversationId });
-              if (!keepDraft) setInput(content);
+              setFailedRequest(resultSelection ? null : { content, conversationId: event.result.conversation.id });
+              if (!resultSelection && !keepDraft && draftVersion.current === sentAtVersion) setInput(content);
             }
             if (event.type === "completed") {
               reachedTerminal = true;
@@ -1162,16 +1339,16 @@ function IntuneChatContent() {
         { streamId },
       );
       if (tenantStillActive()) {
+        transferDraft(result.conversation.id);
         setPendingConversation(result.conversation);
         upsertConversation(result.conversation);
         setCacheStatus(result.cacheStatus);
-        if (mountedRef.current) {
+        // An answer finishing in another conversation must never navigate back.
+        if (!startedSeen && mountedRef.current && !targetConversationId) {
+          promote(result.conversation.id);
           openConversation(result.conversation.id, { replace: true });
-          await loadShell(result.conversation.id);
-        } else {
-          // Refresh the sidebar without opening the conversation.
-          await loadShell();
         }
+        await loadShell();
       }
     } catch (caught) {
       failed = true;
@@ -1195,8 +1372,11 @@ function IntuneChatContent() {
         restoredOfferIdsRef.current.add(offerBeforeRetry.issue.offerId);
         setModelFitOffer(offerBeforeRetry);
       }
-      setFailedRequest({ content, conversationId: targetConversationId });
-      if (!keepDraft) setInput(content);
+      setFailedRequest(resultSelection ? null : { content, conversationId: admittedId });
+      if (!keepDraft && draftVersion.current === sentAtVersion && (!resultSelection || !startedSeen)) {
+        if (resultSelection) evidence.change(resultSelection);
+        setInput(content);
+      }
       setChatProgress({
         message: "Chat answer failed.",
         progressPercent: 100,
@@ -1230,12 +1410,19 @@ function IntuneChatContent() {
         ),
       );
     } finally {
+      if (pendingDraftSlot.current) {
+        if (mountedRef.current && tenantStillActive() && draftVersion.current !== sentAtVersion) {
+          writeChatDraft(activeDraftSlot, readChatDraft(pendingDraftSlot.current));
+        }
+        clearChatDraft(pendingDraftSlot.current);
+        pendingDraftSlot.current = null;
+      }
       endLiveChatRun(streamId);
       if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
       sendInFlightRef.current = false;
       setSending(false);
       setStopping(false);
-      scheduleProgressClear(cancelled ? 2200 : failed ? 3200 : 1800);
+      if (mountedRef.current) scheduleProgressClear(cancelled ? 2200 : failed ? 3200 : 1800);
     }
   };
 
@@ -1249,13 +1436,18 @@ function IntuneChatContent() {
   const confirmHostedConsentAndSend = async () => {
     const pending = hostedConsentPrompt;
     if (!pending) return;
-    if (rememberHostedConsent) {
+    if (pending.runEvidence && (JSON.stringify(runEvidence) !== JSON.stringify(pending.runEvidence) || pending.content !== input.trim())) {
+      setHostedConsentPrompt(null);
+      setError("The question or selected rows changed. Review them and send again.");
+      return;
+    }
+    if (rememberHostedConsent && !pending.runEvidence) {
       rememberHostedChatConsent(pending.tenantId, pending.providerId, pending.model, pending.ollamaDestination);
     }
     setHostedConsentPrompt(null);
     await executeSend(
       pending.content,
-      createHostedProviderConsent(
+      { ...createHostedProviderConsent(
         pending.tenantId,
         pending.providerId,
         rememberHostedConsent,
@@ -1263,9 +1455,10 @@ function IntuneChatContent() {
         pending.model,
         undefined,
         pending.ollamaDestination,
-      ),
+      ), ...(pending.runEvidence ? { runEvidence: pending.runEvidence, runEvidenceOfferId: pending.runEvidenceOfferId } : {}) },
       pending.conversationId,
       pending.workspaceContext,
+      undefined, undefined, pending.runEvidence,
     );
   };
 
@@ -1448,8 +1641,18 @@ function IntuneChatContent() {
       activeTenant
     ) {
       resumedIntentRef.current = resumed.createdAt;
-      const draft = readChatDraft(resumed.conversationId).trim();
       navigate(location.pathname, { replace: true, state: null });
+      if (resumed.tenantId !== activeTenant.id || resumed.homeAccountId !== activeTenant.homeAccountId ||
+          resumed.connectionId !== activeTenant.connectionId || resumed.conversationId !== activeConversationId) {
+        setNotice("The organization or conversation changed during setup. Review your question and send it again.");
+        return;
+      }
+      const saved = readComposerDraft(draftKey(resumed.conversationId));
+      if (resumed.withRunEvidence || saved.selection || evidence.selection) {
+        setNotice("Review the attached result and selected rows before sending your question.");
+        return;
+      }
+      const draft = saved.text.trim();
       if (draft) {
         setInput(draft);
         void handleSend(draft, resumed.conversationId);
@@ -1614,17 +1817,26 @@ function IntuneChatContent() {
 
   const handleRunAgent = (slug: string, message: IntuneChatMessage, dryRun = false) => {
     const question = isPortableSkill(slug) ? previousUserPromptForMessage(displayedMessages, message) : null;
+    const { conversationId, id: messageId } = message;
+    const current = conversations.find(item => item.id === conversationId);
+    if (!current || (current.scopeKind !== "multi-tenant" && current.tenantId && current.tenantId !== state.activeTenantId)) {
+      setError("Reopen the original conversation in its organization before starting an agent.");
+      return;
+    }
+    const linked = current.tenantId && current.scopeKind !== "multi-tenant";
     navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
-      state: { runChoice: {
-        dryRun,
-        source: { type: "intune-chat", conversationId: message.conversationId, messageId: message.id },
-        ...(question ? { skillQuestion: question } : {}),
-      } },
+      state: { runChoice: { dryRun, ...(question ? { skillQuestion: question } : {}), ...(linked
+        ? { tenantId: state.activeTenantId, source: { type: "intune-chat", conversationId, messageId } }
+        : { fromNewChat: true }) } },
     });
   };
 
   const handleEditPrompt = (message: IntuneChatMessage) => {
     if (sending || message.role !== "user") return;
+    if (message.resultQuestion) {
+      setNotice("Use Ask about this result on the original run to review the rows again.");
+      return;
+    }
     openConversation(message.conversationId);
     setInput(message.content);
     setError(null);
@@ -1715,6 +1927,7 @@ function IntuneChatContent() {
           role: message.role,
           content: message.content,
           sources: message.sources ?? [],
+          ...(message.dataTables?.some(table => table.source === "live") ? { dataTables: message.dataTables } : {}),
           agentSuggestions: message.agentSuggestions ?? [],
         },
         ...(message.sources?.[0]?.refreshedAt
@@ -1762,19 +1975,10 @@ function IntuneChatContent() {
     : hasStaleMarkedResource
       ? "Graph data is stale since the last write"
       : "Graph data has not been cached yet";
-  const awaitingConfirmationRuns = state.runs.filter(
-    (run) =>
-      run.status === "awaiting-confirmation" &&
-      run.tenantId === state.activeTenantId,
-  );
-  const openFindings = (state.office?.findings ?? []).filter(
-    (finding) =>
-      finding.tenantId === state.activeTenantId && finding.state === "open",
-  );
   const updateNeedsAttention =
     updateContext?.state.status === "ready" || updateContext?.state.status === "error";
   const needsYouCount =
-    awaitingConfirmationRuns.length + openFindings.length + (updateNeedsAttention ? 1 : 0);
+    decisions.length + openFindings.length + (updateNeedsAttention ? 1 : 0);
   const homeSuggestions = promptGroups.flatMap((group) => group.prompts).slice(0, 3);
   // After a connect, the starters come from what was connected (mockup 32, section B).
   const starterGroups = connectedStarters(activeTenant);
@@ -1800,7 +2004,7 @@ function IntuneChatContent() {
   );
   const latestAssistantMessageId = [...displayedMessages]
     .reverse()
-    .find((message) => message.role === "assistant")?.id;
+    .find((message) => message.role === "assistant" && !receipts.has(message.id))?.id;
   const progressMessageVisible =
     shownProgressMessageId !== null &&
     displayedMessages.some((message) => message.id === shownProgressMessageId);
@@ -1812,13 +2016,14 @@ function IntuneChatContent() {
     : undefined;
   const fillComposer = (value: string) => {
     setInput(value);
-    writeChatDraft(activeConversationId, value);
+    writeChatDraft(draftKey(activeConversationId), value, evidence.selection);
     window.requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const scrollToLatest = () => {
     const scrollRoot = messagesScrollRef.current;
     if (!scrollRoot) return;
+    scrollRevision.current++;
     followLatestRef.current = true;
     setShowScrollToLatest(false);
     const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -1834,6 +2039,7 @@ function IntuneChatContent() {
   const handleConversationScroll = () => {
     const scrollRoot = messagesScrollRef.current;
     if (!scrollRoot) return;
+    scrollRevision.current++;
     const atBottom =
       scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight < 56;
     followLatestRef.current = atBottom;
@@ -1881,7 +2087,7 @@ function IntuneChatContent() {
       ),
     includeInstructions: includeWorkspaceInstructions,
     onIncludeInstructionsChange: setIncludeWorkspaceInstructions,
-    disabled: unknownConversation || sending || runningMultiTenant,
+    disabled: unknownConversation || runInProgress || runningMultiTenant,
   };
 
   const renderComposer = (placement: "home" | "docked") => (
@@ -1933,11 +2139,24 @@ function IntuneChatContent() {
         }}
       />
     ) : null}
+    {runEvidence && deviceAttachment && <RunEvidencePanel value={deviceAttachment}
+      organization={activeTenant?.displayName ?? "No organization"} destination={dataBoundary.label}
+      locked={!!hostedConsentPrompt || sending} onChange={selection => {
+        evidence.change(selection);
+        setError(null);
+      }} />}
+    {evidence.selection && !deviceAttachment && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-soft)]">
+      {openingResult ? "Checking the attached run…" : "The run or destination may have changed. Review the rows before sending."}
+      <Button size="sm" variant="secondary" disabled={openingResult} onClick={() => void attachResult(evidence.selection!.runId, true)}>
+        Review result again
+      </Button>
+      <Button size="sm" variant="secondary" onClick={() => { evidence.change(null); setError(null); }}>Remove result</Button>
+    </div>}
     <ChatComposer
       placement={placement}
       textareaRef={composerRef}
       value={input}
-      onValueChange={setInput}
+      onValueChange={(next) => { draftVersion.current++; setInput(next); }}
       onSend={() => void handleSend()}
       onStop={() => void handleStopGeneration()}
       sending={runInProgress}
@@ -2134,17 +2353,21 @@ function IntuneChatContent() {
                   <span className="tabular-nums">{needsYouCount}</span>
                 </div>
                 <div className="overflow-hidden rounded-2xl ring-1 ring-[var(--color-border-soft)]">
-                  {awaitingConfirmationRuns.map((run) => {
+                  {decisions.map((run) => {
                     const agent = state.installedAgents.find((entry) => entry.slug === run.agentSlug);
                     return (
                       <TenantBriefingRow
                         key={run.id}
                         icon={<IconWarning size={15} />}
                         warn
-                        title={`${agent ? formatAgentDisplayName(agent) : run.agentSlug} is ready for review`}
-                        detail={run.plan?.summary ?? run.summary ?? "A write plan is waiting for confirmation."}
-                        action="Review"
-                        onClick={() => navigate(`/runs/${run.id}`)}
+                        title={`${agent ? formatAgentDisplayName(agent) : run.agentSlug} ${run.status === "awaiting-confirmation" ? "is ready for review" : "· " + chatRunStatus(run)}`}
+                        detail={run.status === "awaiting-confirmation"
+                          ? run.plan?.summary ?? run.summary ?? "A write plan is waiting for confirmation."
+                          : chatRunStatus(run) === "Sign in"
+                            ? "Complete sign-in or open the run to cancel."
+                            : "Check the outcome in Runs before making another change."}
+                        action={run.status === "awaiting-confirmation" ? "Review" : "Open run"}
+                        onClick={() => navigate(`/runs/${encodeURIComponent(run.id)}`)}
                       />
                     );
                   })}
@@ -2289,6 +2512,18 @@ function IntuneChatContent() {
             ) : (
               <div className="flex flex-1 flex-col">
                 {displayedMessages.map((message) => {
+                  const link = receipts.get(message.id);
+                  if (link && message.conversationId === link.conversationId) {
+                    const run = linkedRuns.get(link.runId);
+                    return (
+                      <div key={message.id} data-message-id={message.id} className="scroll-mt-[18px]">
+                        <ChatRunCard link={link} run={run}>
+                          <RunEvidenceAction run={run} disabled={runInProgress || openingResult || !!hostedConsentPrompt}
+                            onSelect={() => void attachResult(link.runId)} />
+                        </ChatRunCard>
+                      </div>
+                    );
+                  }
                   const job = multiTenantJobsByConversationId[message.conversationId];
                   const suggestedAgents = mergeSuggestedAgents(
                     message.agentSuggestions,
@@ -2375,6 +2610,11 @@ function IntuneChatContent() {
                     </div>
                   );
                 })}
+                {[...receipts.values()].filter(link => link.missingReceipt && !displayedMessages.some(message => message.id === link.receiptId)).map(link =>
+                  <div key={link.receiptId} data-message-id={link.receiptId}>
+                    <ChatRunCard link={link} run={linkedRuns.get(link.runId)} />
+                  </div>
+                )}
                 {runInProgress && shownProgress && !progressMessageVisible ? (
                   <PendingAnswer tenant={activeTenant} {...(stopping ? { stopping: shownProgress.message } : {})} />
                 ) : null}
@@ -3267,7 +3507,7 @@ function previousUserPromptForMessage(
   for (let index = messageIndex - 1; index >= 0; index -= 1) {
     const candidate = messages[index];
     if (candidate?.role === "user" && candidate.content.trim()) {
-      return candidate.content.trim();
+      return candidate.resultQuestion ? null : candidate.content.trim();
     }
   }
   return null;
@@ -4216,7 +4456,9 @@ function PinMessageToWorkspaceModal({
       />
       <div className="space-y-4 p-6">
         <div className="rounded-lg bg-[var(--color-bg-raised)] px-4 py-3 text-sm leading-5 text-[var(--color-text-soft)] ring-1 ring-[var(--color-border-soft)]">
-          This stores the answer and visible sources in the selected workspace. Multi-tenant answers must be split into tenant-specific workspace evidence first.
+          This stores the answer and visible sources in the selected workspace. {message?.dataTables?.some(table => table.source === "live")
+            ? "Includes the sign-in and policy evidence tables, including event and device identifiers."
+            : "Multi-tenant answers must be split into tenant-specific workspace evidence first."}
         </div>
         <label htmlFor="pin-answer-workspace" className="block">
           <span className="text-xs font-medium text-[var(--color-text-muted)]">
@@ -4319,8 +4561,8 @@ function HostedChatConsentPanel({
     [HOSTED_CONFIRM_COPY.goesTo, providerDataLocation({ id: prompt.providerId, name: prompt.providerName }), true],
     // The acknowledgement is bound to the model, with or without a tenant.
     ...(modelName ? [[HOSTED_CONFIRM_COPY.model, modelName, false] as [string, string, boolean]] : []),
-    [HOSTED_CONFIRM_COPY.whatIsSent, noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
-    [HOSTED_CONFIRM_COPY.staysHere, noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
+    [HOSTED_CONFIRM_COPY.whatIsSent, prompt.runEvidence ? `This question and ${prompt.runEvidence.rowIds.length} selected device ${prompt.runEvidence.rowIds.length === 1 ? "row" : "rows"} from run ${prompt.runEvidence.runId}, with its date and thresholds. Exact ownership filters and counts can be answered on this device.` : noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
+    [HOSTED_CONFIRM_COPY.staysHere, prompt.runEvidence ? "Other rows, Chat history and the local cache" : noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
     ...(modelFit ? [[MODEL_FIT_COPY.cost, MODEL_FIT_COPY.costFact(prompt.providerId, tool), false] as [string, string, boolean]] : []),
   ];
   const toolHosts = prompt.toolHosts?.length ? deriveTrustCopy({ provider: { id: prompt.providerId, name: prompt.providerName, isLocal: false }, toolHosts: prompt.toolHosts, noTenant }).toolHosts : undefined;
@@ -4348,6 +4590,8 @@ function HostedChatConsentPanel({
       <p className="mt-1 text-sm text-[var(--color-text-soft)]">
         {modelFit
           ? MODEL_FIT_COPY.acceptBody(modelFit.issue, modelFitModelName(modelFit.issue), modelFit.returnModel, tool)
+          : prompt.runEvidence
+          ? `This question uses the saved result from ${tenant}. Your redaction settings apply.`
           : through
           ? noTenant
             ? HOSTED_CONFIRM_COPY.bodyThroughNoTenant(tool)
@@ -4377,7 +4621,7 @@ function HostedChatConsentPanel({
         ))}
       </dl>
       {toolHosts ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{toolHosts.detail}</p> : null}
-      {modelFit ? <p className="mt-3 text-xs text-[var(--color-text-soft)]">{MODEL_FIT_COPY.once}</p> : (
+      {modelFit || prompt.runEvidence ? <p className="mt-3 text-xs text-[var(--color-text-soft)]">{MODEL_FIT_COPY.once}</p> : (
       <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-sm text-[var(--color-text-soft)]">
         <input
           type="checkbox"
@@ -4831,9 +5075,10 @@ export function ChatAnswerTable({ table }: { table: NonNullable<IntuneChatMessag
   const [exportError, setExportError] = useState<string>();
   const refreshedAt = formatCacheRefreshTime(table.refreshedAt, { locale: "en-GB", timeZone: "UTC" });
   const freshness = refreshedAt === "before the last write" ? refreshedAt : `${refreshedAt ?? table.refreshedAt} UTC`;
-  const heading = `${table.totalCount.toLocaleString()} rows · ${table.resource} · cached ${freshness}`;
+  const heading = `${table.totalCount.toLocaleString()} rows · ${table.resource} · ${table.source === "live" ? "live" : "cached"} ${freshness}`;
   const columns = useMemo(() => table.columns.map((header, index) => ({
-    id: header, header, render: ({ cells }: { cells: string[] }) => cells[index],
+    id: header, header, sortable: true, sortValue: ({ cells }: { cells: string[] }) => cells[index],
+    render: ({ cells }: { cells: string[] }) => cells[index],
   })), [table.columns]);
   const rows = useMemo(() => table.rows.slice(0, 200).map((cells, index) => ({ cells, index })), [table.rows]);
   const exportCsv = async () => {
@@ -4861,7 +5106,7 @@ export function ChatAnswerTable({ table }: { table: NonNullable<IntuneChatMessag
           Export CSV
         </button>
       </div>
-      {table.partial ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">Partial cache. Results cover the cached rows.</p> : null}
+      {table.partial ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{table.source === "live" ? "Partial results. Only the sampled events are shown." : "Partial cache. Results cover the cached rows."}</p> : null}
       {exportError ? <p role="alert" className="mt-2 text-sm">{exportError}</p> : null}
       {expanded ? (
         <>
@@ -5453,9 +5698,10 @@ function safeWebSources(trace: IntuneChatToolTraceEntry[]) {
 function scrollLatestUserNearTop(
   scrollRoot: HTMLElement | null,
   messages: IntuneChatMessage[],
+  targetId?: string | null,
 ): boolean {
   if (!scrollRoot) return false;
-  const latestUser = [...messages].reverse().find((message) => message.role === "user");
+  const latestUser = (targetId && messages.find(message => message.id === targetId)) || [...messages].reverse().find((message) => message.role === "user");
   const element = latestUser
     ? [...scrollRoot.querySelectorAll<HTMLElement>("[data-message-id]")].find(
         (candidate) => candidate.dataset.messageId === latestUser.id,

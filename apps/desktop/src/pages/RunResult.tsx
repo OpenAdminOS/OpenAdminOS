@@ -1,3 +1,4 @@
+import { chatRunStatus, hasReviewableWriteOutcome, newChatRequestId, partialSystemApply } from "../shared/chat-runs";
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
 import { isPortableSkill } from "@openadminos/agent-sdk";
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -14,6 +15,7 @@ import { isOllamaKeptContextFailure, isReasoningWithoutAnswerRun } from "../shar
 import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { RunProgressBar, RunStepTimeline } from "../components/RunProgress";
 import { RunSection } from "../components/RunSection";
+import { RoleVerification } from "../components/RoleVerification";
 import { useToast } from "../components/Toast";
 import { TenantTile } from "../components/TenantTile";
 import { WritePlanRiskSummary } from "../components/WritePlanRiskSummary";
@@ -104,6 +106,9 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const rerunOverrideRef = useRef<RerunChoice | null>(null);
   const activeOrganizationId = activeOrganizationOf(state)?.id;
 
+  const link = state.chatRunLinks?.find(entry => entry.tenantId === state.activeTenantId &&
+    entry.tenantId === run.tenantId && entry.runId === run.id);
+  const reviewRequest = useRef<{ parentRunId: string; id: string } | undefined>(undefined);
   const closeToRuns = () => navigate(`/runs${location.search}`);
 
   const agent = state.installedAgents.find(
@@ -168,7 +173,10 @@ function RunResultPage({ run }: { run: RunRecord }) {
   });
 
   const openRerunPreflight = (slug: string, runChoice: RerunChoice) => {
-    navigate(`/agents/${encodeURIComponent(slug)}/confirm`, { state: { runChoice } });
+    const linked = link && !runChoice.undoRunId && run.tenantId === state.activeTenantId;
+    navigate(`/agents/${encodeURIComponent(slug)}/confirm`, {
+      state: { runChoice: linked ? { ...runChoice, chatParentRunId: run.id, tenantId: run.tenantId } : runChoice },
+    });
   };
 
   // A rerun of a run from an organization that is not active asks first:
@@ -249,12 +257,19 @@ function RunResultPage({ run }: { run: RunRecord }) {
       return;
     }
     const options: {
+      chatRequestId?: string;
       runForRealOfRunId?: string;
       retryOfRunId?: string;
       tenantId?: string;
       providerId?: typeof run.providerId;
       model?: string;
     } = {};
+    if (link) {
+      if (reviewRequest.current?.parentRunId !== run.id) {
+        reviewRequest.current = { parentRunId: run.id, id: newChatRequestId() };
+      }
+      options.chatRequestId = reviewRequest.current.id;
+    }
     if (run.status === "planned") options.runForRealOfRunId = run.id;
     if (run.officeContext) options.retryOfRunId = run.id;
     if (run.tenantId) options.tenantId = run.tenantId;
@@ -330,6 +345,13 @@ function RunResultPage({ run }: { run: RunRecord }) {
     </Modal>
   );
 
+  const switchToRunOrganization = (organizationId: string) => {
+    void setActiveOrganization(organizationId).catch((caught) =>
+      toast.error(ORGANIZATION_COPY.switchFailed(
+        userFacingErrorReason(caught instanceof Error ? caught.message : String(caught)) ?? "",
+      )),
+    );
+  };
   if (run.status === "awaiting-confirmation" || run.status === "planned") {
     return (
       <>
@@ -350,15 +372,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
             ? { name: runOrganization?.name ?? tenantName, ...(runOrganization ? { id: runOrganization.id } : {}) }
             : undefined
         }
-        onSwitchOrganization={(organizationId) =>
-          void setActiveOrganization(organizationId).catch((caught) =>
-            toast.error(
-              ORGANIZATION_COPY.switchFailed(
-                userFacingErrorReason(caught instanceof Error ? caught.message : String(caught)) ?? "",
-              ),
-            ),
-          )
-        }
+        onSwitchOrganization={switchToRunOrganization}
       />
       </>
     );
@@ -408,6 +422,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
           }
         : {})}
       onCancel={() => cancelRun(run.id)}
+      onSwitchOrganization={runOrganization ? () => switchToRunOrganization(runOrganization.id) : undefined}
       onStartUndo={() => {
         openRerunPreflight(run.agentSlug, {
           ...ownRerunChoice,
@@ -478,6 +493,7 @@ function RunPage({
   onBack,
   onRerun,
   onCancel,
+  onSwitchOrganization,
   onStartUndo,
   onRetargetCurrent,
   modelFit,
@@ -507,6 +523,7 @@ function RunPage({
   onBack: () => void;
   onRerun: () => void;
   onCancel: () => Promise<RunRecord>;
+  onSwitchOrganization?: () => void;
   onStartUndo: () => void;
   onRetargetCurrent: () => void;
 }) {
@@ -571,7 +588,7 @@ function RunPage({
     <>
       <PageHeader
         title={displayName}
-        breadcrumb={<BackToRuns onClick={onBack} />}
+        breadcrumb={<BackToRuns onClick={onBack} run={run} />}
         subtitle={`${capitalize(triggerForRun(run))} run · ${formatDate(run.startedAt ?? run.queuedAt)}`}
         actions={
           <>
@@ -580,9 +597,16 @@ function RunPage({
                 <Button variant="secondary" size="sm" onClick={onBack} title="The run continues in the background">
                   Run in background
                 </Button>
-                <Button variant="danger" size="sm" onClick={cancel} disabled={cancelling}>
-                  Cancel run
-                </Button>
+                {run.tenantId && run.tenantId !== activeTenantId ? (
+                  <Button variant="secondary" size="sm" onClick={onSwitchOrganization} disabled={!onSwitchOrganization}
+                    title="Switch to this run’s organization to cancel it">
+                    {RERUN_COPY.switchTo(organizationName)}
+                  </Button>
+                ) : (
+                  <Button variant="danger" size="sm" onClick={cancel} disabled={cancelling}>
+                    Cancel run
+                  </Button>
+                )}
               </>
             ) : !isSystemRun ? (
               <Button variant="primary" size="sm" leadingIcon={<IconPlay size={12} />} onClick={onRerun}>
@@ -674,11 +698,16 @@ function RunPage({
             </RunSection>
           ) : null}
 
+          {!live && run.rbacVerification && (
+            <RoleVerification runId={run.id} verification={run.rbacVerification} active={run.tenantId === activeTenantId} />
+          )}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />
                 : run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
-                ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={step => navigate(`/agents/intune-rbac-hardener?action=configure&step=${encodeURIComponent(step)}`)} />
+                ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={run.tenantId === activeTenantId ? step =>
+                    navigate(`/agents/intune-rbac-hardener?action=configure&step=${encodeURIComponent(step)}` +
+                      (step === "server-operations-role" && run.rbacConnection ? `&audit=${encodeURIComponent(run.id)}` : "")) : undefined} />
                 : hardenerOutcome
                   ? <HardenerOutcome result={hardenerOutcome} run={run} activeTenantId={activeTenantId}
                       organizationName={organizationName} onStartUndo={onStartUndo} />
@@ -686,10 +715,48 @@ function RunPage({
             </div>
           ) : null}
 
+          {hasReviewableWriteOutcome(run) && (
+            <WriteOutcomeReview run={run} active={Boolean(activeTenantId && activeTenantId === run.tenantId)} />
+          )}
           <RunDetails run={run} openOnFailure={run.status === "failed"} style={rise()} />
         </div>
       </PageBody>
     </>
+  );
+}
+
+function WriteOutcomeReview({ run, active }: { run: RunRecord; active: boolean }) {
+  const { refresh } = useAppState();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const markReviewed = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (!window.openAdminOS?.markRunReviewed) throw new Error("Restart OpenAdminOS to enable outcome review.");
+      await window.openAdminOS.markRunReviewed(run.id);
+      await refresh({ rethrow: true });
+    } catch (reason) {
+      setError(userFacingErrorReason(reason instanceof Error ? reason.message : undefined) ??
+        "The review could not be saved. Reopen this run and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <RunSection title="Outcome review" meta={chatRunStatus(run)} bodyClassName="space-y-2 px-5 pb-5 text-sm">
+      {run.writeReview ? (
+        <p role="status">Reviewed on this device · {formatDate(run.writeReview.reviewedAt)}. The recorded outcome is unchanged.</p>
+      ) : (
+        <>
+          <p>Check the affected objects before retrying. Marking this run reviewed clears its reminder and records your review on this device. It does not verify or change anything in the organization.</p>
+          {active ? (
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void markReviewed()}>Mark reviewed</Button>
+          ) : <p>Switch to the original organization to mark this run reviewed.</p>}
+          {error && <p role="alert" className="text-[var(--color-danger)]">{error}</p>}
+        </>
+      )}
+    </RunSection>
   );
 }
 
@@ -698,6 +765,8 @@ type HardenerWriteOutcome = {
   undoOfRunId?: string;
   completed: Array<{ id: string; name: string; objectId?: string; kind?: string; displayName?: string }>;
   pendingApproval?: Array<{ id: string; name: string; detail?: string }>;
+  pending?: Array<{ id: string; name: string; detail: string }>;
+  unknown?: Array<{ id: string; name: string; detail: string }>;
   alreadyRemoved?: Array<{ id: string; name: string }>;
   skipped?: WritePlan["skipped"];
   failed: Array<{ id: string; name: string; error: string }>;
@@ -719,7 +788,13 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
   const toast = useToast();
   const [undoError, setUndoError] = useState<string | null>(null);
   const isUndo = result.mode === "undo" || Boolean(run.undoOfRunId);
-  const canUndo = !isUndo && !run.dryRun && run.status === "completed" && result.completed.some(change =>
+  const unverified = run.rbacVerification && run.rbacVerification.status !== "matched";
+  const { state } = useAppState();
+  const tenant = state.tenants.find(record => record.id === run.tenantId);
+  const reconnected = run.rbacVerification && run.rbacConnection &&
+    (tenant?.connectionId !== run.rbacConnection.connectionId || tenant?.homeAccountId !== run.rbacConnection.homeAccountId ||
+      tenant?.appRegistration?.clientId !== run.rbacConnection.clientId);
+  const canUndo = !reconnected && !unverified && !isUndo && !run.dryRun && run.status === "completed" && result.completed.some(change =>
     typeof change.objectId === "string" && ["role", "assignment", "scopeTag", "approvalPolicy"].includes(change.kind ?? ""),
   );
   const handleUndo = () => {
@@ -740,6 +815,12 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
             ? "Reviewed Intune RBAC removals were processed. Pending approvals can be completed in Intune under Tenant administration, Multi Admin Approval."
             : canUndo
               ? "Undo checks eligible objects in Intune and requires review and typed confirmation before deleting anything."
+              : !result.completed.length
+              ? "No creation was confirmed. Check objects and approval requests in Intune under Tenant administration before retrying."
+              : reconnected
+              ? "The original connection changed. A new sign-in can check the role, but cannot undo this run. Review any removal in Intune."
+              : unverified
+              ? "Undo is unavailable until Intune confirms the reviewed role and its assignments."
               : "This run was applied before undo was available. Remove its objects in Intune under Tenant administration."}
         </p>
         <div className="flex flex-wrap items-center gap-2">
@@ -759,6 +840,15 @@ function HardenerOutcome({ result, run, activeTenantId, organizationName, onStar
           <li key={change.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
             <span>{change.name}</span>
             <Badge tone="neutral">Already removed</Badge>
+          </li>
+        ))}
+        {[...(result.pending ?? []), ...(result.unknown ?? [])].map(change => (
+          <li key={change.id} className="px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{change.name}</span>
+              <Badge tone="warning">{result.pending?.includes(change) ? "Pending completion" : "Unknown effect"}</Badge>
+            </div>
+            <p className="mt-1 break-words text-[var(--color-text-muted)]">{change.detail}</p>
           </li>
         ))}
         {result.pendingApproval?.map(change => (
@@ -859,6 +949,21 @@ function describeRunStatus(run: RunRecord, nowMs: number): StatusView {
         aside: elapsed,
       };
     case "completed":
+      if (hasReviewableWriteOutcome(run)) {
+        return {
+          tone: "warning", icon: <IconWarning size={18} />,
+          headline: chatRunStatus(run), detail: settledDetail || undefined, aside: finished,
+        };
+      }
+      if (run.agentSlug === "intune-rbac-hardener" && isHardenerOutcome(run.result) &&
+          (run.result.pending?.length || run.result.pendingApproval?.length || run.result.unknown?.length ||
+           run.result.failed.length || (run.rbacVerification && run.rbacVerification.status !== "matched"))) {
+        return {
+          tone: "warning", icon: <IconWarning size={18} />,
+          headline: run.rbacVerification?.closedAt ? "Closed as unverified" : "Review change outcomes",
+          detail: run.rbacVerification?.detail ?? run.summary, aside: finished,
+        };
+      }
       return {
         tone: "success",
         icon: <IconCheck size={18} />,
@@ -867,6 +972,12 @@ function describeRunStatus(run: RunRecord, nowMs: number): StatusView {
         aside: finished,
       };
     case "failed": {
+      if (partialSystemApply(run)) {
+        return {
+          tone: "warning", icon: <IconWarning size={18} />,
+          headline: chatRunStatus(run), detail: hostSummary, aside: finished,
+        };
+      }
       const failedIndex = run.steps.findIndex((step) => step.status === "failed");
       const failedStep = failedIndex >= 0 ? run.steps[failedIndex] : undefined;
       return {
@@ -1218,6 +1329,8 @@ function ConfirmationPage({
   onRunForReal: () => void;
 }) {
   const dryRun = run.dryRun === true || run.status === "planned";
+  const [rejectError, setRejectError] = useState<string>();
+  const [rejecting, setRejecting] = useState(false);
   const plan = run.plan;
   const destructiveCount =
     plan?.actions.filter((action) => action.severity === "destructive").length ?? 0;
@@ -1228,7 +1341,7 @@ function ConfirmationPage({
     <>
       <PageHeader
         title={displayName}
-        breadcrumb={<BackToRuns onClick={onBack} />}
+        breadcrumb={<BackToRuns onClick={onBack} run={run} />}
         actions={
           <>
             <span className="inline-flex items-center gap-1.5 text-sm text-[var(--color-text-muted)]"><StatusDot tone={dryRun ? "info" : "warning"} />{dryRun ? "Dry run: not applied" : "Awaiting confirmation"}</span>
@@ -1291,7 +1404,7 @@ function ConfirmationPage({
             </div>
           ) : null}
 
-          {inactiveOrganization && !dryRun && plan ? (
+          {inactiveOrganization && !dryRun ? (
             <div role="alert" className="rounded-[14px] bg-[var(--color-warning-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-text)] ring-1 ring-[var(--color-warning)]/25">
               <div className="font-medium">{RERUN_COPY.planElsewhereTitle(inactiveOrganization.name)}</div>
               <p className="mt-1 text-[var(--color-text-soft)]">{RERUN_COPY.planElsewhereBody(inactiveOrganization.name)}</p>
@@ -1322,6 +1435,14 @@ function ConfirmationPage({
                   ))}
                 </div>
               </Section>
+              {run.agentSlug === "intune-rbac-hardener" && plan.actions.length === 1 && plan.actions[0]?.id === "server-operations-role" && (
+                <p className="mt-3 text-sm text-[var(--color-text-muted)]">
+                  The new role excludes wipe and retire. It has no assignments and leaves existing access in place.
+                  A live change requires DeviceManagementRBAC.ReadWrite.All. OpenAdminOS checks the created role using
+                  DeviceManagementRBAC.Read.All. With the RBAC Auditor installed it also compares server wipe access
+                  before and after the change using existing Intune and Entra read permissions.
+                </p>
+              )}
               {run.agentSlug === "intune-rbac-hardener" ? <HardenerSkipped summary={plan.summary} skipped={plan.skipped} /> : null}
               {dryRun ? (
                 <div className="space-y-3 border-t border-[var(--color-border)] pt-5">
@@ -1335,6 +1456,7 @@ function ConfirmationPage({
                 hasDestructiveChanges={destructiveCount > 0}
                 requiresRiskAcknowledgement={run.riskAssessment?.status === "complete" && run.riskAssessment.flags.some((flag) => flag.severity === "danger")}
                 blocked={Boolean(inactiveOrganization) || !run.tenantId}
+                rejectBlocked={Boolean(inactiveOrganization)}
                 onConfirm={onConfirm}
                 onReject={onReject}
               />}
@@ -1344,7 +1466,17 @@ function ConfirmationPage({
               role="alert"
               className="rounded-[10px] bg-[var(--color-danger-soft)] px-4 py-3 text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/30"
             >
-              The confirmation plan is unavailable. Cancel this run and prepare a new proposal.
+              {dryRun ? "The dry run plan is unavailable. Prepare a new proposal." : <>
+                <p>The confirmation plan is unavailable. Reject it and prepare a new proposal.</p>
+                <Button variant="secondary" size="sm" className="mt-2" disabled={rejecting || Boolean(inactiveOrganization)}
+                  onClick={() => {
+                    setRejecting(true);
+                    setRejectError(undefined);
+                    void onReject(run.id).catch(error => setRejectError(error instanceof Error ? error.message : String(error)))
+                      .finally(() => setRejecting(false));
+                  }}>Reject plan</Button>
+                {rejectError && <p>{rejectError}</p>}
+              </>}
             </div>
           )}
 
@@ -1392,6 +1524,7 @@ function TypedConfirmation({
   hasDestructiveChanges,
   requiresRiskAcknowledgement,
   blocked = false,
+  rejectBlocked = false,
   onConfirm,
   onReject,
 }: {
@@ -1400,6 +1533,7 @@ function TypedConfirmation({
   hasDestructiveChanges: boolean;
   /** Apply stays disabled while the plan's organization is not active. */
   blocked?: boolean;
+  rejectBlocked?: boolean;
   requiresRiskAcknowledgement: boolean;
   onConfirm: (runId: string, phrase: string) => Promise<RunRecord>;
   onReject: (runId: string) => Promise<RunRecord>;
@@ -1425,6 +1559,7 @@ function TypedConfirmation({
   };
 
   const reject = async () => {
+    if (busy || rejectBlocked) return;
     setError(null);
     setBusy(true);
     try {
@@ -1481,7 +1616,7 @@ function TypedConfirmation({
           }`}
         />
         <div className="flex gap-2">
-          <Button variant="secondary" size="md" onClick={() => void reject()} disabled={busy}>
+          <Button variant="secondary" size="md" onClick={() => void reject()} disabled={busy || rejectBlocked}>
             Reject plan
           </Button>
           <Button
@@ -1694,8 +1829,27 @@ function RunActionsMenu({
   );
 }
 
-function BackToRuns({ onClick }: { onClick: () => void }) {
+function BackToRuns({ onClick, run }: { onClick: () => void; run?: RunRecord }) {
+  const { state } = useAppState();
+  const navigate = useNavigate();
+  const link = run && state.chatRunLinks?.find(entry => entry.tenantId === state.activeTenantId &&
+    entry.tenantId === run.tenantId && entry.runId === run.id);
+  const audit = run?.rbacAuditRunId && state.runs.find(source => source.id === run.rbacAuditRunId &&
+    source.agentSlug === "intune-rbac-auditor" && source.tenantId === run.tenantId && source.tenantId === state.activeTenantId);
   return (
+    <>
+    {audit ? (
+      <button type="button" className="mr-3 inline-flex items-center gap-1.5 rounded text-[var(--color-text-soft)] hover:underline focus-visible:ring-2"
+        onClick={() => navigate(`/runs/${encodeURIComponent(audit.id)}`)}>
+        <IconArrowLeft size={12} aria-hidden="true" /> Back to RBAC audit
+      </button>
+    ) : null}
+    {link ? (
+      <button type="button" className="mr-3 inline-flex items-center gap-1.5 rounded text-[var(--color-text-soft)] hover:underline focus-visible:ring-2"
+        onClick={() => navigate(`/chat/${encodeURIComponent(link.conversationId)}?message=${encodeURIComponent(link.messageId ?? link.receiptId)}`)}>
+        <IconArrowLeft size={12} aria-hidden="true" /> Back to conversation
+      </button>
+    ) : null}
     <button
       type="button"
       onClick={onClick}
@@ -1703,6 +1857,7 @@ function BackToRuns({ onClick }: { onClick: () => void }) {
     >
       <IconArrowLeft size={12} aria-hidden="true" /> Runs
     </button>
+    </>
   );
 }
 
