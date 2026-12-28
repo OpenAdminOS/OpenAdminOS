@@ -8,6 +8,20 @@ description: "Finds accounts without a usable MFA method, flags admins and guest
 
 Finds accounts without a usable MFA method, flags admins and guests, and reviews Conditional Access policies for gaps in MFA requirements.
 
+## Show and hide account names
+
+The audit requires Microsoft Entra ID P1 or P2. In **Connections**, select **Sign-in logs** and **Conditional Access and policies** for Entra. A Security Reader can read the registration report (`AuditLog.Read.All`) and the policies (`Policy.Read.All`).
+
+The name lookup reuses `AuditLog.Read.All`. **Sign-in logs** also requests `IdentityRiskyUser.Read.All`, but this agent never reads risky users or sign-in events.
+
+1. In **Runs**, open a completed **MFA gap audit** from this desktop. Use the same organization, account and connection you used for the audit. If the account or connection changed, run a new audit.
+2. Under **Users without usable MFA**, select **Show account names**. OpenAdminOS reads the current Entra registration report and matches affected accounts by object ID on this device. The **Account name** column shows the current display name or, if missing, the username.
+3. Select **Hide account names** to clear the names. Leaving the result or switching organizations also clears them.
+
+**Unavailable** means Entra returned no matching name in the current report. The account may have dropped out of the list. Check its registration in Entra before concluding that the MFA gap is resolved.
+
+Names stay out of saved results, logs, **Show raw**, copied reports, exports and deliveries. The model receives only counts. Treat exports as sensitive because they still contain object IDs.
+
 ## Classification
 
 | Field | Value |
