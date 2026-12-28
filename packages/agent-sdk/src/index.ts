@@ -4124,6 +4124,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   submitSupportIssue(input: SupportIssueSubmissionInput): Promise<SupportIssueSubmissionResult>;
   writeClipboardText(text: string): Promise<void>;
   openMainWindow(route?: string): Promise<void>;
+  /** One local transfer from the menu bar into an empty Chat composer. Never sends the question. */
+  openCompanionDraft(scope: string, content: string): Promise<"placed" | "busy" | "unavailable">;
+  takeCompanionDraft(id: string, scope: string): Promise<string | null>;
+  finishCompanionDraft(id: string, placed: boolean): Promise<void>;
   runDueReadSchedules(): Promise<CompanionRunDueReadSchedulesResult>;
   setCompanionLaunchEnabled(enabled: boolean): Promise<CompanionLaunchSettings>;
   setSandboxedCodeEnabled(enabled: boolean): Promise<SandboxSettings>;

@@ -17,6 +17,7 @@ import { Badge, EmptyState } from "../components/ui";
 import { useAppState } from "../state";
 import { activeModelProvider, hostedOllamaDestination, resolveProviderDefaultModel } from "../shared/openAdminOS";
 import { hasRememberedHostedChatConsent } from "../shared/hosted-chat-consent";
+import { companionDraftScope } from "../shared/companion-draft";
 import type {
   AppState,
   CompanionSnapshot,
@@ -45,10 +46,17 @@ const EMPTY_CHAT: CompanionChatState = {
 
 export default function MenuBarCompanion() {
   const { state } = useAppState();
+  const tenant = state.tenants.find(entry => entry.id === state.activeTenantId);
+  // A question or answer from one connection must never appear under another.
+  return <CompanionContent key={JSON.stringify([state.activeOrganizationId, tenant?.id, tenant?.homeAccountId, tenant?.connectionId])} state={state} />;
+}
+
+function CompanionContent({ state }: { state: AppState }) {
   const [snapshot, setSnapshot] = useState<CompanionSnapshot>(() =>
     fallbackSnapshot(state),
   );
   const [prompt, setPrompt] = useState("");
+  const [transferring, setTransferring] = useState(false);
   const [chat, setChat] = useState<CompanionChatState>(EMPTY_CHAT);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"refresh" | "run-due" | null>(null);
@@ -92,6 +100,8 @@ export default function MenuBarCompanion() {
   const canUseTenantActions = hasBridge && Boolean(snapshot.activeTenant);
   const providerReady = Boolean(snapshot.provider && snapshot.provider.status === "connected");
   const canAsk = canUseTenantActions && providerReady;
+  const needsReview = Boolean(canAsk && snapshot.activeTenant && snapshot.provider && !snapshot.provider.isLocal &&
+    !rememberedHostedProviderConsent(snapshot.activeTenant.id, snapshot.provider));
   const askBlocker = !hasBridge
     ? "Open the Electron app to use tenant chat."
     : !snapshot.activeTenant
@@ -109,6 +119,43 @@ export default function MenuBarCompanion() {
     window.location.hash = route;
   };
 
+  const continueInApp = async () => {
+    if (sendingRef.current) return;
+    const content = prompt.trim();
+    if (!content || !canAsk) {
+      await openMain(canAsk ? "/chat" : "/settings");
+      return;
+    }
+    const scope = companionDraftScope(state);
+    const current = fallbackSnapshot(state);
+    if (!scope || snapshot.activeTenant?.id !== current.activeTenant?.id ||
+        snapshot.provider?.id !== current.provider?.id || snapshot.provider?.model !== current.provider?.model ||
+        snapshot.provider?.isLocal !== current.provider?.isLocal) {
+      setNotice("The organization or model changed. Check the destination and try again.");
+      void loadSnapshot();
+      return;
+    }
+    sendingRef.current = true;
+    setTransferring(true);
+    setNotice(null);
+    try {
+      const result = await window.openAdminOS?.openCompanionDraft(scope, content);
+      if (result === "placed") {
+        setPrompt("");
+        setNotice("Question moved to Chat for review. Nothing was sent.");
+      } else if (result === "busy") {
+        setNotice("Chat is in use. Finish or clear the current draft, then try again here.");
+      } else {
+        setNotice("Chat could not take this question. Check the organization and model, then try again.");
+      }
+    } catch {
+      setNotice("Could not move the question. Open Chat in the full app, then try again.");
+    } finally {
+      sendingRef.current = false;
+      setTransferring(false);
+    }
+  };
+
   const sendPrompt = async () => {
     const content = prompt.trim();
     const api = window.openAdminOS;
@@ -123,10 +170,11 @@ export default function MenuBarCompanion() {
       await openMain("/settings");
       return;
     }
+    // Another window may have changed consent since the button was rendered.
+    // A visible “Review in app” action must always stop at the composer.
     const hostedProviderConsent = rememberedHostedProviderConsent(snapshot.activeTenant.id, snapshot.provider);
-    if (!snapshot.provider.isLocal && !hostedProviderConsent) {
-      setNotice("Hosted-provider confirmation is required in the full app.");
-      await openMain("/chat");
+    if (needsReview || (!snapshot.provider.isLocal && !hostedProviderConsent)) {
+      await continueInApp();
       return;
     }
 
@@ -282,7 +330,7 @@ export default function MenuBarCompanion() {
         />
 
         {notice && (
-          <div className="companion-break-text animate-companion-rise min-w-0 max-w-full rounded-lg bg-[var(--color-info-soft)] px-3 py-2 text-sm leading-relaxed text-[var(--color-info)] ring-1 ring-[var(--color-info)]/25">
+          <div role="status" className="companion-break-text animate-companion-rise min-w-0 max-w-full rounded-lg bg-[var(--color-info-soft)] px-3 py-2 text-sm leading-relaxed text-[var(--color-info)] ring-1 ring-[var(--color-info)]/25">
             {notice}
           </div>
         )}
@@ -293,12 +341,14 @@ export default function MenuBarCompanion() {
               chat={chat}
               prompt={prompt}
               sending={chat.phase === "working"}
+              transferring={transferring}
+              needsReview={needsReview}
               canAsk={canAsk}
               blocker={askBlocker}
               onPromptChange={setPrompt}
               onSend={() => void sendPrompt()}
               onStop={() => void stopChat()}
-              onOpenChat={() => void openMain(canAsk ? "/chat" : "/settings")}
+              onOpenChat={() => chat.phase === "working" ? void openMain("/chat") : void continueInApp()}
             />
 
             <QuickActions
@@ -405,6 +455,8 @@ function AskPanel({
   chat,
   prompt,
   sending,
+  transferring,
+  needsReview,
   canAsk,
   blocker,
   onPromptChange,
@@ -415,6 +467,8 @@ function AskPanel({
   chat: CompanionChatState;
   prompt: string;
   sending: boolean;
+  transferring: boolean;
+  needsReview: boolean;
   canAsk: boolean;
   blocker?: string;
   onPromptChange: (value: string) => void;
@@ -422,7 +476,7 @@ function AskPanel({
   onStop: () => void;
   onOpenChat: () => void;
 }) {
-  const disabled = sending || !canAsk;
+  const disabled = sending || transferring || !canAsk;
   return (
     <div className="companion-panel animate-companion-rise p-2.5">
       <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
@@ -432,7 +486,7 @@ function AskPanel({
             Chat
           </div>
           <div className="mt-0.5 truncate text-xs text-[var(--color-text-muted)]">
-            {blocker ?? chat.status}
+            {blocker ?? (transferring ? "Opening Chat…" : needsReview ? "Review in Chat before sending" : chat.status)}
           </div>
         </div>
         {sending && (
@@ -479,11 +533,12 @@ function AskPanel({
       <label className="sr-only" htmlFor="companion-prompt">Ask about this tenant</label>
       <textarea
         id="companion-prompt"
+        maxLength={20_000}
         value={prompt}
         disabled={disabled}
         onChange={(event) => onPromptChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey) {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             onSend();
           }
@@ -491,13 +546,16 @@ function AskPanel({
         placeholder={canAsk ? "Ask about devices, users, apps, policies, sign-ins, or identity…" : "Open setup in the full app first"}
         className="companion-textarea"
       />
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <button
-          className="companion-quiet-button"
-          onClick={onOpenChat}
-        >
-          {canAsk ? "Continue in app" : "Open setup"}
-        </button>
+      <div className="mt-2 flex items-center justify-end gap-2">
+        {(!needsReview || !prompt.trim()) && (
+          <button
+            className="companion-quiet-button mr-auto"
+            disabled={transferring}
+            onClick={onOpenChat}
+          >
+            {canAsk ? "Continue in app" : "Open setup"}
+          </button>
+        )}
         {sending ? (
           <button className="companion-danger-button" onClick={onStop}>
             <IconClose size={12} /> Stop
@@ -505,10 +563,10 @@ function AskPanel({
         ) : (
           <button
             className="companion-primary-button"
-            disabled={!canAsk || prompt.trim().length === 0}
+            disabled={disabled || prompt.trim().length === 0}
             onClick={onSend}
           >
-            Send <IconArrowRight size={12} />
+            {needsReview ? "Review in app" : "Send"} <IconArrowRight size={12} />
           </button>
         )}
       </div>

@@ -1,5 +1,6 @@
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
+import { useCompanionDraft } from "../state/useCompanionDraft";
 import { ChatRunCard } from "../components/ChatRunCard";
 import { briefTenantRun, morningIntent } from "../shared/daily-brief";
 import { runMetrics } from "../shared/run-metrics";
@@ -2067,6 +2068,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     writeChatDraft(draftKey(activeConversationId), value, evidence.selection);
     window.requestAnimationFrame(() => composerRef.current?.focus());
   };
+
+  useCompanionDraft(
+    state, !loading && shellLoaded && !activeConversationId && !workspaceView,
+    Boolean(input || evidence.selection || attachedWorkspaceId || selectedSavedQueryId || scopeMode !== "active" ||
+      runInProgress || runningMultiTenant || hostedConsentPrompt || multiTenantPreflight || modelFitOfferShown),
+    fillComposer, setNotice,
+  );
 
   const scrollToLatest = () => {
     const scrollRoot = messagesScrollRef.current;
