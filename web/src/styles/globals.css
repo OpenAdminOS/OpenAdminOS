@@ -251,38 +251,6 @@
   }
 }
 
-@keyframes tour-progress {
-  from {
-    transform: scaleX(0);
-  }
-
-  to {
-    transform: scaleX(1);
-  }
-}
-
-.tour-progress {
-  animation: tour-progress linear both;
-  transform-origin: left;
-}
-
-/* Tour description: expands to its content height instead of popping open. */
-.tour-panel {
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows 450ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 250ms ease;
-}
-
-.tour-panel.is-open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  transition:
-    grid-template-rows 450ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 350ms ease 120ms;
-}
-
 /*
  * Tour stage art and captures crossfade. The incoming layer fades in on top
  * while the outgoing one stays opaque underneath, then drops out, so the
@@ -464,13 +432,10 @@
     transition: none;
   }
 
-  .figure-caret,
-  .tour-progress {
+  .figure-caret {
     animation: none;
   }
 
-  .tour-panel,
-  .tour-panel.is-open,
   .tour-layer,
   .tour-layer.is-active,
   .tour-shot,

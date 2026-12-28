@@ -8,7 +8,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Schedule installed read-only agents for selected weekdays or a single date, review the next run and usage, and repair schedules affected by time zone changes. Existing Agent Team schedules keep their fixed UTC offsets.
 
-- Redesign the OpenAdminOS homepage with an interactive illustration, current downloads and a filterable agent registry that shows required permissions.
+- Refine the OpenAdminOS homepage with a labelled illustration, a manual product tour, deployment and licensing guidance, and agent search by task, service or Graph permission.
 
 - Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
 

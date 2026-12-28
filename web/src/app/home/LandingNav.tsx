@@ -19,15 +19,17 @@ const resources = [
 
 const registry = { label: "Registry", href: "/registry" };
 const benchmarks = { label: "Benchmarks", href: "/benchmarks" };
+const enterprise = { label: "Enterprise", href: "#enterprise" };
 
-export const landingLinks = [...product, registry, benchmarks, ...resources];
+const directLinks = [registry, benchmarks, enterprise];
+export const landingLinks = [...product, ...directLinks, ...resources];
 
 export function LandingNav() {
   return (
     <nav aria-label="Main" className="hidden flex-1 items-center text-sm font-medium lg:flex">
-      <div className="ml-12 flex items-center gap-6 text-brand-muted xl:ml-16 xl:gap-8">
+      <div className="ml-8 flex items-center gap-5 text-brand-muted xl:ml-16 xl:gap-8">
         <NavMenu name="Product" links={product} />
-        {[registry, benchmarks].map(({ href, label }) => (
+        {directLinks.map(({ href, label }) => (
           <Link key={href} href={href} className="hover:text-brand-ink">
             {label}
           </Link>

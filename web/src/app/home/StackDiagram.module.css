@@ -12,13 +12,11 @@
   user-select: none;
 }
 
-/* The board stays on its axis. In the closed position, opposing edges meet. */
 .machine img {
   position: absolute;
   width: 77%;
   left: 11.5%;
   top: 24.333%;
-  transition: transform 750ms var(--ease-calm);
   transform: translateY(var(--offset, 0%));
 }
 
@@ -27,16 +25,6 @@
 }
 .bottom {
   --offset: 35%;
-}
-
-.diagram[data-assembled="true"] .lid {
-  --offset: -7.5%;
-}
-.diagram[data-assembled="true"] .bottom {
-  --offset: 9.5%;
-}
-.diagram[data-assembled="true"] .shadow {
-  transform: translateY(-110%);
 }
 
 .shadow {
@@ -48,11 +36,9 @@
   border-radius: 50%;
   background: light-dark(#223b3152, #000b);
   filter: blur(4cqw);
-  transition: transform 750ms var(--ease-calm);
 }
 
 .labels {
-  transition: opacity 400ms ease 350ms;
   pointer-events: none;
 }
 
@@ -65,9 +51,9 @@
 
 .labels span {
   position: absolute;
-  font: 400 clamp(10px, 2.1cqw, 13px)/1.2 var(--font-mono);
+  font: 500 clamp(11px, 2.25cqw, 14px)/1.2 var(--font-mono);
   letter-spacing: -0.025em;
-  color: var(--color-brand-muted);
+  color: var(--color-brand-ink);
 }
 
 .agents {
@@ -83,43 +69,12 @@
   left: 78.83%;
 }
 
-.diagram[data-assembled="true"] .labels {
-  opacity: 0;
-  transition-delay: 0s;
-}
-
-.toggle {
-  position: absolute;
-  bottom: 3%;
-  left: 1.5%;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  border: 1px solid var(--color-brand-line);
-  background: var(--color-brand-bg);
-  color: var(--color-brand-muted);
-  transition:
-    background 180ms ease,
-    color 180ms ease;
-}
-
-.toggle svg {
-  width: 20px;
-}
-
-.toggle:hover {
-  background: var(--color-brand-ink);
-  color: var(--color-brand-on-ink);
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .machine img {
-    animation: separate 1.15s var(--ease-calm);
+    animation: separate 900ms var(--ease-calm);
   }
   .labels {
-    animation: appear 1.2s ease;
+    animation: appear 950ms ease;
   }
   @keyframes separate {
     from {
@@ -137,26 +92,7 @@
   }
 }
 
-@media (scripting: none) {
-  .toggle {
-    display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .machine img,
-  .shadow,
-  .labels {
-    transition: none;
-  }
-}
-
 @container (max-width: 430px) {
-  .toggle {
-    width: 34px;
-    height: 34px;
-    bottom: 1%;
-  }
   .device {
     left: auto;
     right: 2%;
