@@ -777,8 +777,30 @@ Settings > Providers shows **Recommended for this device** cards for Ollama and
 LM Studio when their endpoints are on this device. The LM Studio card requires
 the runtime to be installed or its server to be running. When both runtimes are
 available, the cards offer a runtime selector. Each card starts on its provider.
-The cards move to Settings > Models in slice 2. v1 uses a bundled, curated
-catalog. Signed remote catalog refresh is planned. Open search is outside v1.
+**Settings > Local models > Browse local models** and **Browse all models**
+on a provider card open the same browser. The first-run picker stays compact.
+Local search covers name, family, runtime reference, license, format and
+quantization across every build compatible with the runtime and CPU architecture.
+Filters include fit, recommendations, installed models, native tool templates and
+current activity. Builds that cannot fit remain visible with a reason. The
+desktop blocks new downloads that exceed available disk or the estimated memory
+budget at minimum context. The browser shows a per-build memory breakdown,
+model limit, runtime source and size before a download. It offers measurement
+with sample text and a separate **Use in Chat** action. There is no open registry search.
+
+The bundled catalog contains 15 models. A build with a dedicated Ed25519
+public key pinned by the maintainer can check for a signed replacement on
+explicit request. No key is configured in this checkout. Without a pin, the
+desktop makes no catalog request. There are no background model catalog checks.
+As with other manual updates, a requested check can run when Automatic network
+requests is off. Only a fixed public file is requested from raw.githubusercontent.com.
+The main process limits size and duration, refuses redirects, verifies the
+signature before parsing the payload, validates model metadata and destinations,
+and rejects stale, conflicting or expired versions. It saves the complete verified
+envelope by atomic rename and rechecks the signature on restart. A failed update
+keeps the previous valid list. An unusable cache falls back to the bundle.
+A download or measurement must still match the active catalog version and
+runtime reference. See [publishing the model catalog](../models/README.md).
 
 Suitability combines tool calling, context, and generation speed. The minimum
 context is 16,384 tokens, and the recommendation target is 32,768. A runtime
