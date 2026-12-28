@@ -13,13 +13,12 @@ Reviews effective Intune device access, approval coverage, and scoped hardening 
 | Field | Value |
 | --- | --- |
 | Agent ID | `intune-rbac-auditor` |
-| Version | `0.1.0` |
+| Agent version | `0.1.0` |
 | Mode | `read` |
 | Tier | `agent` |
 | Category | `devices` |
 | Required Entra tier | `free` |
 | Preferred model | `not pinned` |
-| Minimum app version | `0.8.0` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-12-28 · `44562beb` |
 

@@ -13,13 +13,12 @@ Prioritizes Microsoft Secure Score control profiles by category, action type, ef
 | Field | Value |
 | --- | --- |
 | Agent ID | `secure-score-prioritizer` |
-| Version | `1.1.0` |
+| Agent version | `1.1.0` |
 | Mode | `read` |
 | Tier | `agent` |
 | Category | `policies` |
 | Required Entra tier | `free` |
 | Preferred model | `llama3.1:8b` |
-| Minimum app version | `0.1.0` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-11-04 · `6b31f810` |
 

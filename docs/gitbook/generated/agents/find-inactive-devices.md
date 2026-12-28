@@ -13,13 +13,12 @@ Reviews Intune-managed device inactivity by sync age, compliance, OS, ownership,
 | Field | Value |
 | --- | --- |
 | Agent ID | `find-inactive-devices` |
-| Version | `1.2.0` |
+| Agent version | `1.2.0` |
 | Mode | `read` |
 | Tier | `agent` |
 | Category | `devices` |
 | Required Entra tier | `free` |
 | Preferred model | `llama3.1:8b` |
-| Minimum app version | `0.1.0` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-11-19 · `8f663445` |
 

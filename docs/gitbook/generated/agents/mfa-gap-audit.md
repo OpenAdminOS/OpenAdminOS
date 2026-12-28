@@ -10,8 +10,6 @@ Finds accounts without a usable MFA method, flags admins and guests, and reviews
 
 ## Show and hide account names
 
-OpenAdminOS 0.8.1 doesn't include the account name controls. You can try them in [nightly builds](../../getting-started/installation.md#nightly-builds).
-
 The audit requires Microsoft Entra ID P1 or P2. In **Connections**, select **Sign-in logs** and **Conditional Access and policies** for Entra. A Security Reader can read the registration report (`AuditLog.Read.All`) and the policies (`Policy.Read.All`).
 
 The name lookup reuses `AuditLog.Read.All`. **Sign-in logs** also requests `IdentityRiskyUser.Read.All`, but this agent never reads risky users or sign-in events.
@@ -29,13 +27,12 @@ Names stay out of saved results, logs, **Show raw**, copied reports, exports and
 | Field | Value |
 | --- | --- |
 | Agent ID | `mfa-gap-audit` |
-| Version | `1.0.0` |
+| Agent version | `1.0.0` |
 | Mode | `read` |
 | Tier | `agent` |
 | Category | `policies` |
 | Required Entra tier | `p1` |
 | Preferred model | `not pinned` |
-| Minimum app version | `0.8.0` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-12-28 · `81f496b8` |
 
