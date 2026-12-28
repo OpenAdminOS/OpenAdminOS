@@ -45,8 +45,15 @@ const code = (v: unknown) => typeof v === "string" && /^[a-z][a-z0-9_-]{0,44}$/i
 const time = (v: unknown) => typeof v === "string" && /^\d{4}-\d\d-\d\dT/.test(v) && Date.parse(v) > 0
   ? new Date(v).toISOString() : "unknown";
 const flag = (v: unknown) => v === true ? "yes" : v === false ? "no" : "unknown";
-const failed = (state: unknown) => code(state).toLowerCase() === "noncompliant";
 const issue = (state: unknown) => /^(?:noncompliant|conflict|error|failed)$/i.test(code(state));
+function issueSummary(rows: Row[]): string {
+  const states = rows.map(row => code(row.state).toLowerCase());
+  return ["noncompliant", "error", "conflict", "failed"].flatMap(state => {
+    const count = states.filter(s => s === state).length;
+    const suffix = count > 1 && (state === "error" || state === "conflict") ? "s" : "";
+    return count ? [count + " " + state + suffix] : [];
+  }).join(" · ");
+}
 const root = "/deviceManagement/managedDevices";
 const select = "id,deviceName,azureADDeviceId,complianceState,lastSyncDateTime,partnerReportedThreatState";
 const maxPolicies = 4;
@@ -121,27 +128,41 @@ export async function investigateDevice(
   };
   const policies = await read("deviceCompliancePolicies", "Compliance policies", path + "/deviceCompliancePolicyStates", 20,
     { $select: "id,displayName,state" });
-  const settings: string[][] = [];
+  const affectedSettings: Row[] = [];
   if (policies) {
-    const failures = policies.rows.filter(row => failed(row.state));
+    const failures = policies.rows.filter(row => issue(row.state));
+    const details: string[][] = [];
     if (failures.length > maxPolicies) gaps.push("Only the first four failing policies were checked for setting details.");
     let incomplete = policies.partial || failures.length > maxPolicies;
-    for (const policy of failures.slice(0, maxPolicies)) {
+    for (const [index, policy] of failures.entries()) {
       const policyId = guid(policy.id);
+      const prefix = [label(policy.displayName), policyId ?? "unknown", code(policy.state)];
+      if (index >= maxPolicies) {
+        details.push([...prefix, "Not checked", "unknown"]);
+        continue;
+      }
       if (!policyId || policies.rows.filter(p => guid(p.id) === policyId).length !== 1) {
         gaps.push("A policy had no unique ID. Its settings were skipped.");
+        details.push([...prefix, "No unique policy ID", "unknown"]);
         incomplete = true;
         continue;
       }
-      // Intune rejects $select on this endpoint. Keep only the failed setting labels.
+      // Intune rejects $select here. Only persist labels and states for affected settings.
       const page = await read("deviceCompliancePolicies", "Compliance settings", path + "/deviceCompliancePolicyStates/" + policyId + "/settingStates", 25);
-      incomplete ||= !page || page.partial;
-      for (const row of page?.rows ?? []) {
-        if (failed(row.state)) settings.push([label(policy.displayName), policyId, label(row.settingName || row.setting), "nonCompliant"]);
+      const affected = page?.rows.filter(row => issue(row.state)) ?? [];
+      incomplete ||= !page || page.partial || !affected.length;
+      if (!affected.length) {
+        if (page) gaps.push("Intune returned no affected setting for at least one policy with an issue.");
+        details.push([...prefix, page ? "No affected setting returned" : "Unavailable", "unknown"]);
+      }
+      for (const row of affected) {
+        affectedSettings.push(row);
+        details.push([...prefix, label(row.settingName || row.setting), code(row.state)]);
       }
     }
-    table("deviceCompliancePolicies", ["Policy", "Policy ID", "Setting", "State"], settings, incomplete);
-    notes.push("Intune compliance policies · " + failures.length + " of " + policies.rows.length + " reported noncompliance.");
+    table("deviceCompliancePolicies", ["Policy", "Policy ID", "Policy state", "Setting", "Setting state"], details, incomplete);
+    notes.push("Intune compliance policies · " + policies.rows.length + " checked · " +
+      (issueSummary(failures) || "no reported failures, conflicts or errors") + ".");
   }
   const config = await read("deviceConfigurations", "Configuration deployments", path + "/deviceConfigurationStates", 20,
     { $select: "id,displayName,state" });
@@ -192,9 +213,13 @@ export async function investigateDevice(
     }
   }
   await checked();
-  const result = settings.length
-    ? "Intune reported " + settings.length + " failed compliance setting" + (settings.length === 1 ? "" : "s") + ". Open the compliance table for policy and setting names."
-    : "No failed compliance setting was confirmed. Check device compliance details in Intune before choosing a fix.";
+  let result = "No failed compliance setting was confirmed. Check device compliance details in Intune before choosing a fix.";
+  if (affectedSettings.length) {
+    result = affectedSettings.every(row => code(row.state).toLowerCase() === "noncompliant")
+      ? "Intune reported " + affectedSettings.length + " failed compliance setting" + (affectedSettings.length === 1 ? "" : "s") + "."
+      : "Compliance settings · " + issueSummary(affectedSettings) + ".";
+    result += " Open the compliance table for policy and setting names.";
+  }
   const context = "Intune device " + managedId + " · " + code(device.complianceState) + " · last sync " +
     time(device.lastSyncDateTime) + " · partner threat state " + code(device.partnerReportedThreatState) + ".";
   return { sources, dataTables: tables, content: [result, context, ...notes,

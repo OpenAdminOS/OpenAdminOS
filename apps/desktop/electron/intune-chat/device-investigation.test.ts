@@ -103,7 +103,7 @@ it("uses the service scopes and stable IDs, discarding unlinked alerts, deployme
   assert.equal(f.requests[2]?.path, root + "/" + managed + "/deviceCompliancePolicyStates/" + policy.id + "/settingStates");
   assert.equal(f.requests[5]?.query?.$filter, "deviceId eq '" + directory + "'");
   assert.equal(a.sources?.length, 7);
-  assert.match(a.content, /1 failed compliance setting/);
+  assert.match(a.content, /Intune reported 1 failed compliance setting\./);
   assert.match(a.content, /enabled yes .* compliant no/);
   assert.match(a.content, /1 matching Defender/);
   assert.match(a.content, /do not prove a cause/);
@@ -117,6 +117,46 @@ it("uses the service scopes and stable IDs, discarding unlinked alerts, deployme
   const apostrophe = fixture();
   await apostrophe.ask(`Why is device "O'Brien" noncompliant?`);
   assert.equal(apostrophe.requests[0]?.query?.$filter, "deviceName eq 'O''Brien'");
+});
+
+it("keeps compliance errors, conflicts and failures distinct from noncompliance in both policy and setting evidence", async () => {
+  const states = ["nonCompliant", "Error", "conflict", "failed"];
+  const f = fixture({
+    deviceCompliancePolicyStates: { value: states.map((state, index) => ({ id: guid(20 + index), displayName: "Policy " + index, state })) },
+    settingStates: { value: [
+      ...states.map((state, index) => ({ settingName: "Setting " + index, state })),
+      { settingName: "Unrelated compliant setting", state: "compliant" },
+    ] },
+  });
+  const answer = await f.ask();
+  assert.equal(f.requests.filter(r => r.path.endsWith("/settingStates")).length, 4);
+  assert.match(answer.content, /Compliance settings · 4 noncompliant · 4 errors · 4 conflicts · 4 failed/);
+  assert.match(answer.content, /Intune compliance policies · 4 checked · 1 noncompliant · 1 error · 1 conflict · 1 failed/);
+  assert.doesNotMatch(answer.content, /16 failed compliance settings|No failed compliance setting/);
+  const table = answer.dataTables?.find(t => t.resource === "deviceCompliancePolicies");
+  assert.deepEqual(table?.columns, ["Policy", "Policy ID", "Policy state", "Setting", "Setting state"]);
+  assert.deepEqual(table?.rows, states.flatMap((policyState, i) => states.map((settingState, j) =>
+    ["Policy " + i, guid(20 + i), policyState, "Setting " + j, settingState])));
+});
+
+it("keeps the affected policy visible when its setting details are missing, unavailable or outside the limit", async () => {
+  for (const settingStates of [new Error("Sensitive details"), { value: [] }, { value: [{ state: "compliant" }] }]) {
+    const f = fixture({
+      deviceCompliancePolicyStates: { value: Array.from({ length: 5 }, (_, i) => ({ ...policy, id: guid(i + 10), state: "error" })) },
+      settingStates,
+    });
+    const a = await f.ask();
+    assert.equal(f.requests.length, 10);
+    assert.match(a.content, /5 checked · 5 errors/);
+    assert.match(a.content, /No failed compliance setting was confirmed/);
+    assert.match(a.content, /Coverage gaps/);
+    assert.doesNotMatch(JSON.stringify(a), /Sensitive details|5 noncompliant/);
+    const table = a.dataTables?.find(t => t.resource === "deviceCompliancePolicies");
+    assert.equal(table?.partial, true);
+    assert.equal(table?.rows.length, 5);
+    assert.deepEqual(table?.rows[0], ["Windows", guid(10), "error", settingStates instanceof Error ? "Unavailable" : "No affected setting returned", "unknown"]);
+    assert.deepEqual(table?.rows[4], ["Windows", guid(14), "error", "Not checked", "unknown"]);
+  }
 });
 
 it("never guesses a device, requests a continuation, or follows an untrusted ID", async () => {
@@ -179,7 +219,8 @@ it("stops when the account changes during token lookup or the user cancels", asy
 it("round-trips the live diagnosis through the desktop Chat host and SQLite without a model", async () => {
   const dir = await mkdtemp(join(tmpdir(), "oa-device-"));
   const filePath = join(dir, "state.json");
-  const f = fixture();
+  const overrides: Record<string, unknown> = {};
+  const f = fixture(overrides);
   const grants = SERVICE_PARTS.filter(part => ["intune.devices", "defender.incidents"].includes(part.id))
     .flatMap(part => part.scopes.map(s => "graph:" + s.name));
   await writeFile(filePath, JSON.stringify({
@@ -208,6 +249,14 @@ it("round-trips the live diagnosis through the desktop Chat host and SQLite with
     assert.match(saved.content, /1 failed compliance setting/);
     assert.match(JSON.stringify(saved.dataTables), /Secure boot/);
     assert.equal(saved.sources?.length, 7);
+    overrides.deviceCompliancePolicyStates = { value: [{ ...policy, state: "conflict" }] };
+    overrides.settingStates = { value: [{ settingName: "Password", state: "error" }] };
+    const conflict = await ask("conflict", question);
+    const stored = (await store.getIntuneChatMessages(conflict.conversation.id)).at(-1)!;
+    assert.match(stored.content, /Compliance settings · 1 error/);
+    assert.match(stored.content, /1 checked · 1 conflict/);
+    assert.doesNotMatch(stored.content, /1 noncompliant|No failed compliance setting/);
+    assert.deepEqual(stored.dataTables?.[0]?.rows, [["Windows", policy.id, "conflict", "Password", "error"]]);
   } finally {
     store.close();
     await rm(dir, { recursive: true, force: true });
