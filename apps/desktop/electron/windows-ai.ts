@@ -144,7 +144,7 @@ export async function requireWindowsAiHelper(signal?: AbortSignal): Promise<stri
 export async function checkWindowsAi(provider: ProviderSummary, signal?: AbortSignal): Promise<ProviderSummary> {
   const base = { ...provider, status: "error" as const, models: [] };
   if (process.platform !== "win32" || Number(release().split(".")[2]) < 26100) {
-    return { ...base, detail: "Windows AI requires Windows 11 version 24H2 or newer and compatible hardware." };
+    return { ...base, detail: "Use Windows 11 version 25H2 or newer on a compatible Copilot+ PC for Windows AI." };
   }
   try {
     const helper = await windowsAiPackages.read(signal);

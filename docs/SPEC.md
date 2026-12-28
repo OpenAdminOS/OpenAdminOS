@@ -773,7 +773,9 @@ generic model error.
 #### Windows AI on compatible Copilot+ PCs
 
 The optional `windows-ai` provider calls [Microsoft.Windows.AI.Text.LanguageModel](https://learn.microsoft.com/en-us/windows/ai/apis/phi-silica)
-on Windows 11 24H2 or later. Windows chooses and updates the on-device model
+on compatible PCs. The helper package can install from Windows build 26100.
+Microsoft requires Windows 11 25H2 build 26200.7309 or later for the model.
+Windows chooses and updates the on-device model
 (Phi Silica or its successor). Use the stable ID `windows-language-model` for
 model selection, policy and run records. Windows AI is separate from GitHub
 Copilot CLI. It accepts text only and has no hosted fallback.

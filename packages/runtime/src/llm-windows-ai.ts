@@ -11,7 +11,7 @@ const failures: Record<string, string> = {
   NotCompatibleWithSystemHardware: "Windows AI needs compatible hardware such as a Copilot+ PC. Choose another local provider.",
   OSUpdateNeeded: "Windows AI needs a newer version of Windows. Install Windows updates and check again.",
   DisabledByUser: "The language model is disabled. Check Windows Settings → System → AI components and your AI privacy settings.",
-  CapabilityMissing: "The Windows AI helper lacks access to system AI models. Reinstall the signed OpenAdminOS Windows AI package.",
+  CapabilityMissing: "Windows has not granted access to system AI models. Check Windows Update, your organization's AI policy and the signed helper on a compatible Windows 11 25H2 or newer PC.",
   PackageIdentityMissing: "Windows could not verify the running Windows AI helper. Reinstall the signed OpenAdminOS Windows AI package.",
   ActivationFailed: "Windows could not start the installed Windows AI app. Refresh providers and check app activation policy.",
   BlockedByPolicy: "Windows blocked access to AI models. Check Windows AI privacy settings or ask IT to allow access.",

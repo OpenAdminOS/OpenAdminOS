@@ -32,7 +32,7 @@ The result is one choice of what answers in Chat:
 
 ## Use Windows AI on a Copilot+ PC
 
-Use the signed Windows release on Windows 11 version 24H2 or later. Windows manages the language model (Phi Silica or its successor). You can use it for text Chat and agent runs without a hosted model account.
+Use the signed Windows release on a compatible Copilot+ PC with [Windows 11 version 25H2, build 26200.7309 or later](https://learn.microsoft.com/en-us/windows/ai/apis/troubleshooting). Windows manages the language model (Phi Silica or its successor). You can use it for text Chat and agent runs without a hosted model account.
 
 1. Open **Settings → Providers → Windows AI**. Select **Install helper** and confirm to install the bundled **OpenAdminOS Windows AI** package for your Windows account. The helper asks Windows whether the model is supported.
 2. If **Prepare model** appears, confirm separately to let Windows download or prepare the model. The download can use several GB. Check progress in **Windows Update**. You can manage the model under **System → AI components** in Windows Settings.
