@@ -8,7 +8,7 @@ type Schedule = Pick<
 >;
 export function validateOfficeSchedule(p: Schedule) {
   if (p.calendar) {
-    const calendar = validateCalendar(p.calendar);
+    const calendar = validateCalendar(p.calendar, { allowFixedOffset: true });
     if (!calendar.weekdays) throw new Error("Choose at least one weekday.");
   }
   if (p.quietHours) {

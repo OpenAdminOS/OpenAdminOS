@@ -6,7 +6,7 @@ const clocks = new Map<string, Intl.DateTimeFormat>();
 function clock(zone: string) {
   let formatter = clocks.get(zone);
   if (!formatter) {
-    if (typeof zone !== "string" || !zone || zone.length > 100 || /^[+-]/.test(zone))
+    if (typeof zone !== "string" || !zone || zone.length > 100)
       throw new Error("Choose an IANA time zone.");
     formatter = new Intl.DateTimeFormat("en-US", {
       timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
@@ -23,14 +23,17 @@ export function localParts(now: number, zone: string) {
   return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}`, hour: Number(p.hour) };
 }
 
-export function validateCalendar(value: unknown): AgentCalendar {
+export function validateCalendar(value: unknown, options: { allowFixedOffset?: boolean } = {}): AgentCalendar {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Choose weekdays or a specific date.");
   const { time, timeZone, date, weekdays } = value as Record<string, unknown>;
   if (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
     throw new Error("Choose a local time in HH:mm format.");
   try {
-    clock(timeZone as string);
+    // Agent Team has always accepted fixed offsets, including for quiet hours.
+    // Installed agents require named zones even if a teammate cached the clock.
+    const zone = clock(timeZone as string).resolvedOptions().timeZone;
+    if (!options.allowFixedOffset && /^[+-]/.test(zone)) throw new Error();
   } catch {
     throw new Error("Choose a valid IANA time zone, such as Europe/Berlin.");
   }
