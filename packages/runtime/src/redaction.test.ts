@@ -153,6 +153,25 @@ test("pasted rows, wrapped repetitions and form queries keep unrelated fields un
   assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt }).prompt, prompt);
 });
 
+test("tab-separated full names stay distinct, even with other columns in the row", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const first = "Priya Kapoor\tErik Holm";
+  const second = "Priya Kapoor\tErik Holm\tBerlin";
+  assert.equal(session.prepare({ prompt: first }).prompt, "USER_1\tUSER_2");
+  assert.equal(session.prepare({ prompt: second }).prompt, "USER_1\tUSER_2\tBerlin");
+  assert.equal(session.restore("USER_2, USER_1"), "Erik Holm, Priya Kapoor");
+  assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt: second }).prompt, second);
+});
+
+test("a known group can wrap across lines or tabs independently of the Users switch", () => {
+  const values: RedactionValue[] = [{ kind: "GROUP", value: "Sales Berlin" }];
+  const prompt = "Sales\nBerlin and Sales\t\tBerlin";
+  const session = new HostedRedactionSession({ categories: flags("users"), values, redactSecrets });
+  assert.equal(session.prepare({ prompt }).prompt, "GROUP_1 and GROUP_1");
+  assert.equal(session.restore("GROUP_1"), "Sales Berlin");
+  assert.equal(new HostedRedactionSession({ categories: flags("groups"), values, redactSecrets }).prepare({ prompt }).prompt, prompt);
+});
+
 test("posture redaction preserves quoting in JSON copied from logs", () => {
   const item = { isMfaRegistered: false, note: 'stray } " and [', isMfaCapable: true };
   for (const data of [item, [item]]) {
@@ -162,6 +181,13 @@ test("posture redaction preserves quoting in JSON copied from logs", () => {
     const safe = { ...item, isMfaRegistered: "[withheld: posture]", isMfaCapable: "[withheld: posture]" };
     assert.equal(output, "Payload " + JSON.stringify(JSON.stringify(Array.isArray(data) ? [safe] : safe)) + " (logged)");
     assert.equal(new HostedRedactionSession({ categories: flags("posture"), redactSecrets }).prepare({ prompt }).prompt, prompt);
+    for (const prefix of ["  ", "\n\t"]) {
+      const quoted = JSON.stringify(prefix + JSON.stringify(data));
+      const twice = JSON.stringify(quoted);
+      const sent = session.prepare({ prompt: quoted, system: twice });
+      assert.deepEqual(JSON.parse(JSON.parse(sent.prompt)), Array.isArray(data) ? [safe] : safe);
+      assert.equal(JSON.parse(sent.system!), sent.prompt);
+    }
   }
 });
 

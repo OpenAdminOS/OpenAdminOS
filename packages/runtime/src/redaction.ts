@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { isGenericTokens, normalizeTokens } from "./redaction-stopwords.js";
-import { decodedNameText, nameQueryText, personNames } from "./redaction-person-names.js";
+import { decodedNameText, nameQueryText, nameRows, personNames } from "./redaction-person-names.js";
 import { canonicalEgressText as canonical } from "./canonical-egress.js";
 import type { LlmOptions, RedactionCategories, RedactionCategory, RedactionDisclosure, RunLlmApi } from "@openadminos/agent-sdk";
 
@@ -248,19 +248,27 @@ function mapJson(text: string, transform: (data: unknown, offset: number, origin
   let copied = 0;
   for (let start = 0; start < text.length; start++) {
     // A report copied from a log can itself be a JSON string containing
-    // serialized JSON. Keep the quoting and edit the contents once.
-    if (text[start] === '"' && (text[start + 1] === "{" || text[start + 1] === "[")) {
+    // serialized JSON, sometimes quoted again by a logging layer.
+    if (text[start] === '"') {
       QUOTED_JSON.lastIndex = start;
       const encoded = QUOTED_JSON.exec(text)?.[0];
       if (!encoded) continue;
       let inner: string;
       let data: unknown;
+      let nested = false;
       try {
         inner = JSON.parse(encoded);
         data = JSON.parse(inner);
+        if (typeof data === "string") {
+          nested = true;
+          inner = data;
+          data = JSON.parse(inner);
+        }
       } catch { continue; }
+      if (!data || typeof data !== "object") continue;
       const updated = transform(data, start, inner);
-      output += prose(text.slice(copied, start)) + (updated === inner ? encoded : JSON.stringify(updated));
+      const quoted = updated === inner ? encoded : JSON.stringify(nested ? JSON.stringify(updated) : updated);
+      output += prose(text.slice(copied, start)) + quoted;
       copied = start + encoded.length;
       start = copied - 1;
       continue;
@@ -294,7 +302,8 @@ function mapJson(text: string, transform: (data: unknown, offset: number, origin
 }
 
 const JSON_STRING = /"(?:[^"\\]|\\[\s\S])*"/.source;
-const QUOTED_JSON = new RegExp(JSON_STRING, "y");
+// Permit whitespace and one extra layer of quoting before the report.
+const QUOTED_JSON = /"(?=(?:\s|\\[rnt])*(?:\\"(?:\s|\\\\[rnt])*)?[\[{])(?:[^"\\]|\\[\s\S])*"/y;
 const JSON_STRING_FIELD = new RegExp(`(?:(${JSON_STRING})(\\s*:\\s*))?(${JSON_STRING})`, "g");
 
 function mapJsonStrings(json: string, transform: (value: string, key?: string) => string): string {
@@ -470,7 +479,7 @@ export class HostedRedactionSession {
       if (this.config.categories.users) {
         // Learn names within a line or table row. Once learned, the same
         // name can also be masked when it wraps across a line break.
-        const lines = clean.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
+        const lines = nameRows(clean);
         const prose = nameQueryText(lines === clean ? decoded : canonical(lines)).replace(/ +/g, " ");
         for (const candidate of [prose, ...payloads]) {
           for (const name of personNames(candidate)) names.set(name.toLowerCase(), name);
@@ -502,12 +511,12 @@ export class HostedRedactionSession {
       const matches = matchers.flatMap(matcher => [...text.matchAll(matcher)].map(match => ({
         start: match.index, end: match.index + match[0].length, entry: lookup(match[0].toLowerCase()),
       })));
-      const view = this.config.categories.users && decodedNameText(text);
+      const view = (this.config.categories.users || this.config.categories.groups) && decodedNameText(text);
       if (view) {
         for (const matcher of matchers) {
           for (const match of view.decoded.matchAll(matcher)) {
             const entry = lookup(match[0].toLowerCase());
-            if (entry?.kind !== "USER" || !match[0].includes(" ")) continue;
+            if ((entry?.kind !== "USER" && entry?.kind !== "GROUP") || !match[0].includes(" ")) continue;
             const span = view.span(match.index, match[0]);
             if (span) matches.push({ ...span, entry });
           }

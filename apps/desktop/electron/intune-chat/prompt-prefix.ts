@@ -12,7 +12,7 @@ export function promptPrefix(text: string, limit: number): string {
     if (quoted) {
       if (char === "\\") i++;
       else if (char === '"') quoted = false;
-    } else if (!depth && char === '"' && /^\s*[{\[][^"]*\\"/.test(prefix.slice(i + 1))) {
+    } else if (!depth && char === '"' && /^(?:\s|\\[rnt])*(?:\\"(?:\s|\\\\[rnt])*)?[\[{][^"]*\\"/.test(prefix.slice(i + 1))) {
       // The admin may have copied a JSON-encoded string containing a report.
       // Keep its outer quotes together, including any escaped inner quotes.
       quoted = true;

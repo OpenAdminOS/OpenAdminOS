@@ -194,6 +194,7 @@ test("Chat keeps pasted name spellings out of provider calls without blocking di
     "Explain https://learn.example/?q=for%20Fabrikam%20Falcon",
     "Explain https://learn.example/?q=for+Fabrikam+Falcon",
     "First\tLast\tPhone\nPriya\tKapoor\t\nLee\tChan\t\t42",
+    "Priya Kapoor\tErik Holm\tBerlin",
     "Check Priya\u00a0Kapoor's sign-in problem.\nError:\n\t\tat line 4",
     "Ask Priya Kapoor about this. The account of Priya\nKapoor is blocked.",
     "User Priya Kapoor cannot sign in.\nPriya\nKapoor",
@@ -205,7 +206,7 @@ test("Chat keeps pasted name spellings out of provider calls without blocking di
     assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.error);
     assert.ok(calls.length > before);
     assert.match(calls.at(-1)!.prompt, /USER_\d+/);
-    for (const call of calls.slice(before)) assert.doesNotMatch(call.prompt + call.system, /Priya|Kapoor|Falcon|Fabrikam|\bLee\b|\bChan\b/i);
+    for (const call of calls.slice(before)) assert.doesNotMatch(call.prompt + call.system, /Priya|Kapoor|Falcon|Fabrikam|\bLee\b|\bChan\b|Erik|Holm/i);
   }
 }));
 

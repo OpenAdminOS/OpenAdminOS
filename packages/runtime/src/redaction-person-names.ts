@@ -11,6 +11,17 @@ export function nameQueryText(text: string): string {
   return text.includes("+") ? text.replace(/[?&][\w.%-]+=[^&#\s"'<>]*/g, value => value.replaceAll("+", " ")) : text;
 }
 
+/** Separate cells that already contain full names. Keep a given name and
+ * surname in neighbouring cells eligible to match one another. */
+export function nameRows(text: string): string {
+  const rows = text.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
+  if (!rows.includes("\t")) return rows;
+  return rows.replace(/[^\t|]+/g, (cell: string, start: number) => {
+    if (rows[start - 1] !== "\t" && rows[start + cell.length] !== "\t") return cell;
+    return [...personNames(canonicalEgressText(cell))].length ? "|" + cell + "|" : cell;
+  });
+}
+
 /** Project a matched name back to its original spelling. Never decode a
  * whole prompt in place: the URL, punctuation and JSON around it must survive. */
 export function decodedNameText(text: string) {
