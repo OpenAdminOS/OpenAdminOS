@@ -149,7 +149,7 @@ describe("Schedules banners", () => {
     });
 
     const alert = (await screen.findByText("Latest scheduled run failed: Ollama is unavailable.")).closest('[role="alert"]')!;
-    expect(within(alert as HTMLElement).getByRole("link", { name: "Open runs" })).toHaveAttribute("href", "/runs?filter=failed");
+    expect(within(alert as HTMLElement).getByRole("link", { name: "Open runs" })).toHaveAttribute("href", "/runs?status=failed&tenant=all");
     expect(screen.queryByRole("button", { name: "Review schedule" })).toBeNull();
   });
 

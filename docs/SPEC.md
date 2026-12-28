@@ -4324,13 +4324,17 @@ join the first organization it is continued in only if it has no recorded
 tenant evidence. Check the full history on read and again when binding it
 inside the database transaction, including legacy source rows, tool results
 and linked runs. If ownership is uncertain, keep the original history in
-place and ask the admin to start a new conversation.
+place and ask the admin to start a new conversation. Show a neutral title,
+omit the transcript from search, and disable its composer. Check completed
+tool calls in storage even when they have no visible trace.
 
 Runs opens on the active organization. With no organization selected it
 shows unassigned runs. The header names the displayed scope. The Filter menu
 can explicitly include all organizations or select one without switching
 the active organization. Keep the global review count and offer a way to
-open all outstanding reviews. A broader view never grants approval rights.
+open all outstanding reviews. Links from the cross-organization recent runs
+list and failure shortcuts explicitly select all organizations. A broader
+view never grants approval rights.
 
 **Updated 2026-10-24:** Shell conversation reloads follow active-tenant changes,
 while conversation search follows only its query. Pin, rename, export, and move

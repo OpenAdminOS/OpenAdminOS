@@ -588,7 +588,7 @@ export default function AgentsHome() {
         {scheduledOnly && state.schedulerStatus?.lastError ? (
           <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
             <span>Latest scheduled run failed: {reasoningScheduleFailure ? "Model reasoned without answering." : state.schedulerStatus.lastError}</span>
-            <Link className="shrink-0 font-medium underline underline-offset-2" to={reasoningScheduleFailure ? `/runs/${encodeURIComponent(reasoningScheduleFailure.id)}` : "/runs?filter=failed"}>
+            <Link className="shrink-0 font-medium underline underline-offset-2" to={reasoningScheduleFailure ? `/runs/${encodeURIComponent(reasoningScheduleFailure.id)}` : "/runs?status=failed&tenant=all"}>
               {reasoningScheduleFailure ? "Open run" : "Open runs"}
             </Link>
           </div>
