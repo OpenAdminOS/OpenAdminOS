@@ -733,7 +733,7 @@ export class RunService {
           throw new Error("Undo requires a fresh manual run from a completed Intune RBAC Hardener run. Open the original run and try again.");
         }
         const original = persisted.runs.find(run => run.id === options.undoRunId);
-        if (!original || original.agentSlug !== agentSlug || original.status !== "completed" ||
+        if (!original || !ranOnThisDesktop(original) || original.agentSlug !== agentSlug || original.status !== "completed" ||
             original.dryRun || original.undoOfRunId || !original.tenantId) {
           throw new Error("The completed Intune RBAC Hardener run is unavailable for undo. Open the run record and try again.");
         }
@@ -1138,7 +1138,7 @@ export class RunService {
         const steps = settingValues(agent.settings?.steps);
         if (agentSlug !== "intune-rbac-hardener" || options.undoRunId || options.office || options.trigger === "schedule" ||
             (steps.length && (steps.length !== 1 || steps[0] !== "server-operations-role")) ||
-            source?.agentSlug !== "intune-rbac-auditor" || source.status !== "completed" ||
+            source?.agentSlug !== "intune-rbac-auditor" || !ranOnThisDesktop(source) || source.status !== "completed" ||
             !runTenant || source.tenantId !== runTenant.id || recommendation?.kind !== "intune-rbac-audit" ||
             !Array.isArray(recommendation.hardeningPlan) ||
             !recommendation.hardeningPlan.some(step => step.id === "server-operations-role" && step.automatable)) {
@@ -1209,7 +1209,7 @@ export class RunService {
       }
       // The profile can identify a missing receipt for repair. Never trust a
       // renderer-supplied link or silently downgrade a stale linked request.
-      const inherited = parent && runTenant && parent.tenantId === runTenant.id &&
+      const inherited = parent && ranOnThisDesktop(parent) && runTenant && parent.tenantId === runTenant.id &&
         (!parent.chatSource || sameChatAccount(parent.chatSource, runTenant)) && (options.chatRequestId || parent.chatSource)
         ? parent.chatSource ?? store?.getChatRunLink(parent) : undefined;
       if ((options.chatParentRunId || (parentId && options.chatRequestId) || parent?.chatSource) && !inherited) {

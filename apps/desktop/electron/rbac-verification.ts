@@ -4,6 +4,7 @@ import { availableScopeSet, hardenerReadScopes, missingServicesForAgent, type Ag
 import { loadAgentManifestPreview, readServerRole, sameRbacObjectId, type GraphWriteAuditAttempt } from "@openadminos/runtime";
 import { auditorUrl } from "./intune-chat/rbac-access.js";
 import type { RunPersistedState, RunServiceHost } from "./runs.js";
+import { ranOnThisDesktop } from "./sandbox-runs.js";
 
 const actionId = "server-operations-role";
 const rolePath = "/deviceManagement/roleDefinitions";
@@ -313,7 +314,7 @@ async function readCreatedRole(host: RunServiceHost, run: RunRecord, signal: Abo
 export async function assertRoleUndo(host: RunServiceHost, undo: RunRecord, signal: AbortSignal) {
   const state = await host.read();
   const original = state.runs.find(run => run.id === undo.undoOfRunId);
-  if (!original || original.tenantId !== undo.tenantId) throw new Error("Open the original run and prepare a fresh undo.");
+  if (!original || !ranOnThisDesktop(original) || original.tenantId !== undo.tenantId) throw new Error("Open the original run and prepare a fresh undo.");
   if (!original.rbacVerification) return;
   const { expected, status, closedAt } = original.rbacVerification;
   const request = undo.plan?.actions[0]?.request;

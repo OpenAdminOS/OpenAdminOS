@@ -715,15 +715,19 @@ it("starts hardener undo only in the original organization with recorded objects
     providerId: "ollama", model: "test", queuedAt: new Date().toISOString(), steps: [], logs: [],
     result: { completed: [object, legacy] } };
   const old = { ...original, id: "contoso-legacy", result: { completed: [legacy] } };
+  const imported: RunRecord = { ...original, id: "imported", executedOn: {
+    kind: "sandbox", sandboxId: "sandbox", organizationId: "contoso", name: "Lab", model: "test",
+  } };
   Object.assign(h.host, { appVersion: "0.8.2", listProviders: async () => [{ id: "ollama", status: "connected", models: ["test"], isLocal: true }],
     providerCanRun: () => true, buildLlm: async () => new Promise(() => {}) });
-  await h.host.write({ ...h.state(), installedAgents: [agent], runs: [original, old], activeTenantId: "contoso-other",
+  await h.host.write({ ...h.state(), installedAgents: [agent], runs: [original, old, imported], activeTenantId: "contoso-other",
     tenants: [{ id: "contoso", displayName: "Contoso" }, { id: "contoso-other", displayName: "Contoso Other" }] as RunPersistedState["tenants"] });
   const start = (undoRunId: string, tenantId?: string) => h.service.startRun(agent.slug, { undoRunId, tenantId });
   const boundary = (error: unknown) => error instanceof OrganizationBoundaryError && /Undo can only run in Contoso,/.test(error.message);
   await assert.rejects(start(original.id), boundary);
   await h.host.write({ ...h.state(), activeTenantId: "contoso" });
   await assert.rejects(start(original.id, "contoso-other"), boundary);
+  await assert.rejects(start(imported.id), /unavailable for undo/);
   await assert.rejects(start(old.id),
     { message: "This run was applied before undo was available. Remove its objects in Intune under Tenant administration." });
   const undo = await start(original.id);

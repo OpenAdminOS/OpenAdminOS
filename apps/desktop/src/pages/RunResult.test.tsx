@@ -1196,6 +1196,16 @@ describe("RunResult: where the run executed", () => {
 
   const whereValue = (card: HTMLElement) => within(card).getByText("Where").nextElementSibling;
 
+  it("does not offer undo for a sandbox report that resembles an applied role", async () => {
+    renderRun(completedRun({
+      executedOn: sandboxExecutedOn, agentSlug: "intune-rbac-hardener",
+      result: { completed: [{ kind: "role", name: "Example", objectId: "role-1" }], failed: [] },
+    }));
+    expect(await screen.findByRole("region", { name: "Run status" })).toHaveTextContent("Mini PC");
+    expect(screen.queryByRole("button", { name: "Undo changes" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Change outcomes" })).toBeNull();
+  });
+
   it("shows this computer when the run recorded no location", async () => {
     renderRun(completedRun());
     const card = await screen.findByRole("region", { name: "Run status" });

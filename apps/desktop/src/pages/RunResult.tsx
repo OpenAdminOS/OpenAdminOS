@@ -568,7 +568,7 @@ function RunPage({
   const showResult =
     run.result !== undefined || run.status === "completed" || run.status === "failed";
   let hardenerOutcome: HardenerWriteOutcome | undefined;
-  if (run.agentSlug === "intune-rbac-hardener") {
+  if (run.executedOn?.kind !== "sandbox" && run.agentSlug === "intune-rbac-hardener") {
     if (isHardenerOutcome(run.result)) {
       hardenerOutcome = run.result;
     } else if (run.status === "completed" && run.undoOfRunId && run.plan?.skipped?.length) {
@@ -705,7 +705,7 @@ function RunPage({
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />
                 : run.agentSlug === "intune-rbac-auditor" && isRbacAudit(run.result)
-                ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={run.tenantId === activeTenantId ? step =>
+                ? <RbacAuditResult key={run.id} audit={run.result} onHardeningStep={run.executedOn?.kind !== "sandbox" && run.tenantId === activeTenantId ? step =>
                     navigate(`/agents/intune-rbac-hardener?action=configure&step=${encodeURIComponent(step)}` +
                       (step === "server-operations-role" && run.rbacConnection ? `&audit=${encodeURIComponent(run.id)}` : "")) : undefined} />
                 : hardenerOutcome

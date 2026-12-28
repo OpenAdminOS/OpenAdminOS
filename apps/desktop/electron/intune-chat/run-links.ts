@@ -1,5 +1,6 @@
 import type { ChatRunLink, RunRecord, TenantRecord } from "@openadminos/agent-sdk";
 import type { DatabaseSync } from "node:sqlite";
+import { ranOnThisDesktop } from "../sandbox-runs.js";
 
 /** Navigation within a tenant survives reconnecting the same account. */
 export function ownsChatHistory(source: NonNullable<RunRecord["chatSource"]>, tenant: TenantRecord): boolean {
@@ -66,7 +67,7 @@ export function readChatRunLinks(
     if (typeof conversationId !== "string" || typeof agentSlug !== "string" || !/^[a-z0-9._-]{1,160}$/i.test(agentSlug) ||
         (messageId !== null && (typeof messageId !== "string" || !messageId || messageId !== call.origin || id === messageId))) continue;
     const run = known.get(runId);
-    if (run && (run.origin || run.tenantId !== tenantId || run.agentSlug !== agentSlug)) continue;
+    if (run && (!ranOnThisDesktop(run) || run.origin || run.tenantId !== tenantId || run.agentSlug !== agentSlug)) continue;
     if (run?.chatSource) {
       const source = run.chatSource;
       if (id !== receiptId(run.id) || source.conversationId !== conversationId ||
