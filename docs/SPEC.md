@@ -2550,6 +2550,9 @@ and offers reconnect or an admin consent handoff. Missing licence names Microsof
 Intune or the required Entra ID tier. Granted scopes with denied access point to
 Entra or Intune role assignment or activation. Unverified failures list consent,
 role, licence, and access-policy possibilities without recommending reconnect.
+If a single Graph record exceeds the response limit, omit its fields, mark the
+response truncated and suggest a narrower `$select`. A partial record could
+lose the field names that identify sensitive values.
 Structured access-denial fields are additive in run history, cache status, and
 multi-tenant readiness; persisted status values remain unchanged. Only an error
 from a Microsoft Graph call is classified. A new failure is classified from its
@@ -2742,8 +2745,9 @@ active tenant: list and search show only the active tenant's conversations
 read, rename, pin, delete, and export of another tenant's conversation by id.
 Follow-up questions receive bounded conversation memory: the last four
 completed turns as plain text under a hard character cap, with older turns
-dropped first. If the per-message cutoff crosses a JSON object or array,
-omit that unfinished value so its fields cannot bypass structured redaction.
+dropped first. When a length limit cuts through a JSON object, array or
+quoted report in Chat history, workspace evidence, voice history or an MCP
+query prompt, omit the unfinished value to preserve structured redaction.
 A prompt with write intent is answered by the deterministic
 write block before any cache refresh or model call, on both the streaming and
 non-streaming send paths. Deleting a conversation removes local
@@ -4222,7 +4226,9 @@ With Users enabled, the device also looks for uncached full names in prompt
 and system text. It uses capitalization, nearby words, punctuation and a list
 of common admin terms. It recognizes some multi-part names, initials, accents,
 apostrophes and hyphens. It maps matched names back to the original text
-when pasting Unicode spaces, invisible marks, HTML entities or URL escapes.
+when pasting Unicode spaces, invisible marks, tabs, HTML entities or URL
+query values. Learning a name respects line boundaries. Repeated mentions of
+a known full name can span a line break or contain extra whitespace.
 Only the matching span is replaced. Matches use the same local USER pseudonyms
 as cached names. This heuristic can mistake labels for people and miss names, especially
 single names, lowercase text and scripts without case. The final check cannot
@@ -4233,7 +4239,8 @@ structured values, including individual `isMfaRegistered` and `isMfaCapable`
 flags, passwordless capability, self-service password reset registration,
 enablement and capability, and registered, enabled, targeted, ready, active
 and preferred authentication methods. Boolean registration counts grouped
-by true, false or null stay visible.
+by true, false or null stay visible. A complete report pasted as a quoted
+JSON string receives the same field checks as the report itself.
 Generic flags such as `isRegistered` and `isCapable` require registration report
 context. Withheld values stay out of the restoration map. Aggregate counts and
 plain-language descriptions of a person's status can still reach the model.
