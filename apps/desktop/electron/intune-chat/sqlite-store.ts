@@ -1,5 +1,6 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
+import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -627,19 +628,39 @@ export class IntelligenceSqliteStore {
     this.db.prepare(`DELETE FROM chat_conversations`).run();
   }
 
-  /**
-   * Binds a conversation started without a tenant to the tenant its next
-   * answer reads, so it is listed, continued and removed with that tenant
-   * from then on. A conversation that already has a tenant is unchanged.
-   */
+  /** Check the full transcript, including older source rows and messages excluded from prompts. */
+  unassignedMessages(conversation: IntuneChatConversation): IntuneChatMessage[] {
+    if (conversation.tenantId || conversation.scopeKind === "multi-tenant" || conversation.multiTenantJobId ||
+        (conversation.tenantScope && conversation.tenantScope.kind !== "active")) {
+      throw new Error("This conversation belongs to a tenant. Switch to that tenant, or start a new conversation.");
+    }
+    const history = this.listMessages(conversation.id);
+    if (history.some(message =>
+      usedTenantEvidence(message) || message.sources?.some(source => !source.error && source.rows > 0) ||
+      message.resultQuestion || message.resultRunId || message.localBrief || message.dataTables?.length ||
+      message.toolTrace?.some(entry => !entry.error && (entry.tool === "resolve_intune_access" ||
+        entry.tool.startsWith("sophos_") || entry.tool.startsWith("splashtop_")))) ||
+      this.db.prepare("SELECT 1 FROM chat_tool_calls WHERE conversation_id = ? AND type = 'agent-run' LIMIT 1").get(conversation.id)) {
+      throw new Error("Earlier answers used tenant data, but the original organization cannot be verified. Start a new conversation.");
+    }
+    return history;
+  }
+
+  /** A savepoint also works inside the transaction that admits a window chat. */
   bindConversationTenant(id: string, tenantId: string): void {
-    this.db
-      .prepare(
-        `UPDATE chat_conversations
-         SET tenant_id = ?
-         WHERE id = ? AND tenant_id IS NULL AND scope_kind = 'single-tenant'`,
-      )
-      .run(tenantId, id);
+    this.db.exec("SAVEPOINT bind_chat");
+    try {
+      const saved = this.getConversation(id);
+      if (!saved) throw new Error("This conversation has been removed. Start a new conversation.");
+      this.unassignedMessages(saved);
+      const result = this.db.prepare(`UPDATE chat_conversations SET tenant_id = ?
+        WHERE id = ? AND tenant_id IS NULL AND COALESCE(scope_kind, 'single-tenant') = 'single-tenant'`).run(tenantId, id);
+      if (result.changes !== 1) throw new Error("This conversation changed. Open it again before sending.");
+      this.db.exec("RELEASE bind_chat");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO bind_chat; RELEASE bind_chat");
+      throw error;
+    }
   }
 
   touchConversation(id: string, title: string | undefined, now: string): void {

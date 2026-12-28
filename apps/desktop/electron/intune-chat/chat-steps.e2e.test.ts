@@ -1472,10 +1472,48 @@ describe("Chat with no tenant connected (SPEC.md 4a, 2026-11-08)", () => {
     }, { noTenant: true });
   });
 
+  it("refuses unowned tenant evidence before binding a chat, admitting a turn or calling a model", async () => {
+    await withHarness(async ({ store, cache, prompts, graphBuilds, writerPrompts }) => {
+      const now = new Date().toISOString();
+      const conversationId = "chat_unverified";
+      const chat = cache.createConversation({ id: conversationId, title: "Previous devices", tenantId: null, now });
+      cache.insertMessage({ id: "previous", conversationId, role: "assistant", content: "Fabrikam-Laptop",
+        status: "completed", createdAt: now, tenantContext: true });
+      const input = { content: DOCS_QUESTION, conversationId };
+      const blocked = /used tenant data.*new conversation/i;
+      await assert.rejects(store.sendIntuneChatMessage(input), blocked);
+      await assert.rejects(store.streamIntuneChatMessage(input, () => {}), blocked);
+      await assert.rejects(store.startWindowChat(1, "unverified", input, () => {}, () => {}), blocked);
+      await assert.rejects(store.getIntuneChatMessages(conversationId), blocked);
+      assert.throws(() => cache.beginChatAttempt("adopt", { ...chat, tenantId: tenant.id }, {
+        id: "new", role: "user", conversationId, status: "completed", createdAt: now, content: input.content,
+      }, "test", false), blocked);
+      assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+      assert.deepEqual(cache.listMessages(conversationId).map(message => message.id), ["previous"]);
+      assert.deepEqual([...prompts, ...writerPrompts, ...graphBuilds], []);
+    });
+  });
+
+  it("recognizes source rows stored before Chat tracked tenant evidence explicitly", async () => {
+    await withHarness(async ({ store, cache, prompts }) => {
+      const now = new Date().toISOString();
+      const conversationId = "chat_legacy_source";
+      cache.createConversation({ id: conversationId, title: "Inventory", tenantId: null, now });
+      cache.insertMessage({ id: "legacy", conversationId, role: "assistant", content: "One device",
+        status: "completed", createdAt: now,
+        sources: [{ resource: "managedDevices", label: "Devices", rows: 1, source: "cache" }] });
+      await assert.rejects(store.sendIntuneChatMessage({ content: DOCS_QUESTION, conversationId }), /used tenant data/);
+      assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+      assert.equal(prompts.length, 0);
+    });
+  });
+
   it("binds a conversation started without a tenant to the tenant it is continued in", async () => {
     await withHarness(async ({ store, cache, script }) => {
       const now = new Date().toISOString();
       cache.createConversation({ id: "chat_guest", title: "Devices not synced", tenantId: null, now });
+      cache.insertMessage({ id: "docs", conversationId: "chat_guest", role: "assistant", content: "Read the documentation.",
+        questionKind: "docs", status: "completed", createdAt: now });
       script([{ kind: "docs", sources: [], final: true, answer: "Devices sync every eight hours." }]);
       await store.sendIntuneChatMessage({ content: "How often do Intune devices sync?", conversationId: "chat_guest" });
       assert.equal(cache.getConversation("chat_guest")?.tenantId, tenant.id);
