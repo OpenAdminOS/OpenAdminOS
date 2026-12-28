@@ -1,4 +1,5 @@
 import { afterScheduledAttempt, sameSlot, scheduleDueAtMs } from "../src/shared/agent-schedule.js";
+import { ONE_TIME_SCHEDULE_CONSUMED } from "./scheduler-registration.js";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
 import type { PortalRuns, WriteDecision, WriteOutcome } from "./device-control/write-gate.js";
 import type { RedactionScope } from "./hosted-redaction.js";
@@ -1324,7 +1325,7 @@ export class RunService {
         runs: [queuedRun, ...persisted.runs],
       });
 
-      return { agent, providerId, model, queuedRun };
+      return { agent, providerId, model, queuedRun, once: agentSchedule && agent.schedule?.calendar?.date !== undefined };
     });
 
     this.recordChatReceipt(queued.queuedRun);
@@ -1339,7 +1340,7 @@ export class RunService {
       providerId: queued.providerId,
       model: queued.model,
     }));
-    this.host.emitStateChanged("run-updated", queued.queuedRun.id);
+    this.host.emitStateChanged(queued.once ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", queued.queuedRun.id);
     this.host.recordLearningEventSafely({
       tenantId: queued.queuedRun.tenantId,
       agentSlug: queued.agent.slug,
@@ -2713,7 +2714,9 @@ export class RunService {
         installedAgents = installedAgents.map(a => a === agent ? { ...a, schedule } : a);
       }
       await this.host.write({ ...persisted, installedAgents, runs: nextRuns });
-      if (previous?.status !== nextRun.status) this.host.emitStateChanged("run-updated", nextRun.id);
+      if (previous?.status !== nextRun.status) {
+        this.host.emitStateChanged(failedSchedule?.calendar?.date ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", nextRun.id);
+      }
       if (!wasTerminal && isNowTerminal) {
         this.host.notifyRunFinished(nextRun);
       }

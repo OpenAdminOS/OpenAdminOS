@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { providerCatalog, type AgentScheduleInput } from "@openadminos/agent-sdk";
+import { providerCatalog, type AgentSchedule, type AgentScheduleInput } from "@openadminos/agent-sdk";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { nextCalendarRun } from "../src/shared/calendar.js";
 import { scheduleDueAtMs, validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { companionUpcomingSchedules, runDueCompanionSchedules } from "./companion-schedules.js";
+import { ONE_TIME_SCHEDULE_CONSUMED } from "./scheduler-registration.js";
 
 const weekly = { timeZone: "Europe/Berlin", time: "02:30", weekdays: [0] };
 const once = { timeZone: "Europe/Berlin", time: "02:30", date: "2026-10-25" };
@@ -36,7 +37,7 @@ test("rejects ambiguous timing, invalid wall clocks, calendar days, zones and we
   assert.equal(scheduleDueAtMs({ schedule: damaged, installedAt: first }), Infinity);
 });
 
-async function fixture(t: TestContext, mode = "read") {
+async function fixture(t: TestContext, mode = "read", schedule?: AgentSchedule) {
   t.mock.timers.enable({ apis: ["Date"], now: before });
   const dir = await mkdtemp(join(tmpdir(), "e2e-agent-calendar-"));
   const filePath = join(dir, "state.json");
@@ -44,16 +45,20 @@ async function fixture(t: TestContext, mode = "read") {
     username: "admin@contoso.example", homeAccountId: "contoso-account", addedAt: "2026-06-01T10:00:00Z" };
   const agent = { id: slug, slug, name: "Team PowerShell draft", mode, description: "Test", category: "devices",
     tier: "agent", requiresEntraTier: "free", version: "1.0.1", services: [], scopes: [],
-    author: { name: "OpenAdminOS" }, installedAt: new Date().toISOString() };
+    author: { name: "OpenAdminOS" }, installedAt: new Date().toISOString(), schedule };
   const other = { ...tenant, id: "second", homeAccountId: "other-account" };
   await writeFile(filePath, JSON.stringify({
     activeTenantId: tenant.id, tenants: [tenant, other], activeProviderId: "lm-studio", installedAgents: [agent], runs: [],
     providerChosenByUser: true, automaticNetworkRequestsEnabled: false,
   }));
   let calls = 0;
+  const consumed: Array<string | undefined> = [];
   let model = "fixture";
   const open = () => createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "", appVersion: "0.8.1",
+    onStateChanged({ reason, runId }) {
+      if (reason === ONE_TIME_SCHEDULE_CONSUMED) consumed.push(runId);
+    },
     tokenStore: { read: async () => "", write: async () => {} },
     providerListFactory: () => providerCatalog.filter(p => p.id === "lm-studio")
       .map(p => ({ ...p, status: "connected" as const, models: [model], defaultModel: model })),
@@ -72,7 +77,7 @@ async function fixture(t: TestContext, mode = "read") {
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   return {
     get store() { return store; },
-    tenant, other,
+    tenant, other, consumed,
     changeModel() { model = "new-model"; },
     reopen() { store.close(); store = open(); },
     async checkOneRun() {
@@ -92,6 +97,26 @@ async function fixture(t: TestContext, mode = "read") {
     },
   };
 }
+
+test("saving the original calendar repairs a stale UTC slot without running early", async t => {
+  const f = await fixture(t, "read", {
+    enabled: true, calendar: once, nextRunAt: "2026-10-24T10:30:00.000Z", notifyOnFailure: false,
+  });
+  assert.equal((await f.store.getSchedulerStatus()).nextDueAt, undefined);
+  await f.store.fireDueSchedules();
+  assert.equal((await f.store.getAppState()).runs.length, 0);
+  await f.store.updateAgentSchedule(slug, { enabled: true, calendar: once });
+  f.reopen();
+  const repaired = await f.store.getAgentSchedule(slug);
+  assert.equal(repaired?.nextRunAt, first);
+  assert.equal(repaired?.notifyOnFailure, false);
+  assert.equal((await f.store.getSchedulerStatus()).nextDueAt, first);
+  await f.store.fireDueSchedules();
+  assert.equal((await f.store.getAppState()).runs.length, 0);
+  t.mock.timers.setTime(Date.parse(first));
+  await f.store.fireDueSchedules();
+  await f.checkOneRun();
+});
 
 test("a one-time slot survives restart, waits for its organization and runs exactly once across competing ticks", async t => {
   const f = await fixture(t);
@@ -130,6 +155,8 @@ test("a one-time slot survives restart, waits for its organization and runs exac
   f.reopen();
   await f.store.fireDueSchedules();
   await f.checkOneRun();
+  assert.deepEqual(f.consumed, [(await f.store.getAppState()).runs[0].id]);
+  assert.equal(await f.store.hasEnabledBackgroundWork(), false);
   await assert.rejects(f.store.updateAgentSchedule(slug, { enabled: true, calendar: once }), /future/);
 });
 
@@ -153,6 +180,7 @@ test("calendar edits recompute the slot, coalesce missed weeks and switch back t
   f.store.setScheduleRunsElsewhere(undefined);
   await Promise.all([f.store.fireDueSchedules(), f.store.fireDueSchedules()]);
   await f.checkOneRun();
+  assert.deepEqual(f.consumed, []);
   const next = await f.store.getAgentSchedule(slug);
   assert.equal(next?.nextRunAt, "2026-11-22T01:30:00.000Z");
   assert.equal(next?.lastMissedRunAt, first);
@@ -162,7 +190,7 @@ test("calendar edits recompute the slot, coalesce missed weeks and switch back t
 });
 
 test("a failed start consumes one attempt, including on simultaneous wakes", async t => {
-  const { store } = await fixture(t);
+  const { store, consumed } = await fixture(t);
   await store.updateAgentSchedule(slug, { enabled: true, calendar: once });
   t.mock.timers.setTime(Date.parse(first));
   t.mock.method(store, "startRun", async () => { throw new Error("Provider offline."); });
@@ -172,6 +200,8 @@ test("a failed start consumes one attempt, including on simultaneous wakes", asy
   const { runs } = await store.getAppState();
   assert.equal(runs.length, 1);
   assert.equal(runs[0].status, "failed");
+  assert.deepEqual(consumed, [runs[0].id]);
+  assert.equal(await store.hasEnabledBackgroundWork(), false);
   assert.equal((await store.getAgentSchedule(slug))?.enabled, false);
 });
 

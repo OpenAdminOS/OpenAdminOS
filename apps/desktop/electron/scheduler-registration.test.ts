@@ -1,11 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  idleSchedulerCleanup,
   launchAgentState,
   macosSchedulerPlist,
   windowsTaskBinary,
   windowsTaskState,
 } from "./scheduler-registration.js";
+
+test("the last one-time attempt releases the scheduler only when all background work is off", async () => {
+  let work = true;
+  let removed = 0;
+  const cleanup = idleSchedulerCleanup({
+    launchedByAgent: false, hasWork: async () => work, remove: () => { removed++; },
+  });
+  await cleanup.check();
+  assert.equal(removed, 0);
+  work = false;
+  const stale = cleanup.check();
+  cleanup.keep();
+  await stale;
+  assert.equal(removed, 0);
+  await cleanup.check();
+  assert.equal(removed, 1);
+});
+
+test("a macOS scheduler launch never unloads itself mid-run, and new work cancels deferred removal", async () => {
+  let removed = 0;
+  const cleanup = idleSchedulerCleanup({
+    launchedByAgent: true, hasWork: async () => false, remove: () => { removed++; },
+  });
+  await cleanup.check();
+  assert.equal(removed, 0);
+  cleanup.keep();
+  cleanup.quit();
+  assert.equal(removed, 0);
+  await cleanup.check();
+  cleanup.quit();
+  assert.equal(removed, 1);
+});
 
 const packaged = {
   label: "com.openadminos.scheduler",

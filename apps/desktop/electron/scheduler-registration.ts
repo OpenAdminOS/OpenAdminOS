@@ -1,5 +1,36 @@
 import { join } from "node:path";
 
+export const ONE_TIME_SCHEDULE_CONSUMED = "one-time-schedule-consumed";
+
+/** Unloading a running LaunchAgent terminates its process group. If that
+ * includes this app, keep its registration until the app actually quits.
+ * A later enable cancels both a pending check and a deferred removal. */
+export function idleSchedulerCleanup(options: {
+  launchedByAgent: boolean;
+  hasWork: () => Promise<boolean>;
+  remove: () => void;
+}) {
+  let generation = 0;
+  let removeOnQuit = false;
+  function keep() {
+    generation++;
+    removeOnQuit = false;
+  }
+  return {
+    keep,
+    async check() {
+      keep();
+      const current = generation;
+      if (await options.hasWork() || current !== generation) return;
+      if (options.launchedByAgent) removeOnQuit = true;
+      else options.remove();
+    },
+    quit() {
+      if (removeOnQuit) options.remove();
+    },
+  };
+}
+
 function escapePlistValue(value: string): string {
   return value
     .replaceAll("&", "&amp;")

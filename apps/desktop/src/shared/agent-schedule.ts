@@ -43,39 +43,42 @@ export function sameSlot(current: AgentSchedule, expected: AgentSchedule) {
     JSON.stringify(current.modelDestination) === JSON.stringify(expected.modelDestination);
 }
 
-/** Use the saved slot even after sleep. Damaged calendars must never fall back to an interval. */
+/** A zone rule change can invalidate a previously correct UTC slot. Never
+ * treat that as a due time, or fall back to an interval. */
+function calendarSlotMs(schedule: AgentSchedule): number {
+  const due = Date.parse(schedule.nextRunAt ?? "");
+  if (!Number.isFinite(due) || schedule.intervalSeconds !== undefined) return Infinity;
+  try {
+    const calendar = validateCalendar(schedule.calendar);
+    return nextCalendarRun(calendar, due - 1) === schedule.nextRunAt ? due : Infinity;
+  } catch {
+    return Infinity;
+  }
+}
+
+/** Use the saved slot even after sleep. */
 export function scheduleDueAtMs(agent: Pick<AgentSummary, "schedule" | "installedAt">): number {
   const { schedule, installedAt } = agent;
   if (!schedule?.enabled || schedule.lastSkipReason) return Infinity;
-  if (schedule.calendar !== undefined) {
-    const due = Date.parse(schedule.nextRunAt ?? "");
-    if (!Number.isFinite(due) || schedule.intervalSeconds !== undefined) return Infinity;
-    try {
-      const calendar = validateCalendar(schedule.calendar);
-      return nextCalendarRun(calendar, due - 1) === schedule.nextRunAt ? due : Infinity;
-    } catch {
-      return Infinity;
-    }
-  }
+  if (schedule.calendar !== undefined) return calendarSlotMs(schedule);
   const anchor = Date.parse(schedule.lastScheduledRunAt ?? installedAt);
   const due = anchor + schedule.intervalSeconds * 1000;
   return schedule.intervalSeconds >= 60 && Number.isFinite(new Date(due).getTime()) ? due : Infinity;
 }
 
-/** Calculate a new slot only when enabling, editing timing or reviewing the model.
- * Notification changes must not postpone an overdue run. */
+/** A save can repair an invalid slot. Notification changes must never
+ * postpone a valid overdue run. */
 export function savedTiming(input: AgentScheduleInput, previous: AgentSchedule | undefined, now: number) {
-  const reset = !previous?.enabled || input.reviewModelDestination || !sameTiming(input, previous);
   if (!input.calendar) {
     const anchor = input.enabled && (!previous?.enabled || previous.calendar || input.reviewModelDestination)
       ? new Date(now).toISOString() : previous?.lastScheduledRunAt;
     return { intervalSeconds: input.intervalSeconds, ...(anchor ? { lastScheduledRunAt: anchor } : {}) };
   }
-  const nextRunAt = !reset && previous?.nextRunAt
-    ? previous.nextRunAt : nextCalendarRun(input.calendar, now);
+  const reset = !previous?.enabled || input.reviewModelDestination || !sameTiming(input, previous) ||
+    !Number.isFinite(calendarSlotMs(previous));
   return {
     calendar: input.calendar,
-    ...(input.enabled ? { nextRunAt } : {}),
+    ...(input.enabled ? { nextRunAt: reset ? nextCalendarRun(input.calendar, now) : previous.nextRunAt } : {}),
     ...(previous?.calendar && previous.lastScheduledRunAt ? { lastScheduledRunAt: previous.lastScheduledRunAt } : {}),
     ...(!reset && previous?.lastMissedRunAt ? { lastMissedRunAt: previous.lastMissedRunAt } : {}),
   };

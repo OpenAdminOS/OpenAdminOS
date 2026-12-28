@@ -79,6 +79,34 @@ describe("schedule usage before enabling", () => {
 });
 
 describe("calendar schedules", () => {
+  it("warns about a stale UTC slot and lets the admin save the original calendar explicitly", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const calendar = { date: "2092-01-19", time: "09:00", timeZone: "Europe/Berlin" };
+    const agent = createMockAgent({ mode: "read", scopes: [], schedule: {
+      enabled: true, calendar, nextRunAt: "2092-01-19T07:00:00.000Z", organizationId: "org-tenant-1", notifyOnFailure: false,
+    } });
+    renderWithAppState(<AgentScheduleCard agent={agent} onChange={onChange} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The saved run time no longer matches the calendar.");
+    expect(screen.queryByText(/^Next run/)).not.toBeInTheDocument();
+    expect(screen.getByText("First run 2092-01-19 at 09:00 (Europe/Berlin)")).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Notify on success" })).toBeDisabled();
+    expect(onChange).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Save schedule" }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ calendar, enabled: true, notifyOnFailure: false }));
+    expect(onChange.mock.calls[0][0]).not.toHaveProperty("nextRunAt");
+  });
+
+  it("requires a new date before repairing a missing one-time slot in the past", async () => {
+    const agent = createMockAgent({ mode: "read", schedule: {
+      enabled: true, calendar: { date: "2020-01-19", time: "09:00", timeZone: "UTC" }, organizationId: "org-tenant-1",
+    } });
+    renderWithAppState(<AgentScheduleCard agent={agent} onChange={vi.fn()} />);
+    expect(await screen.findByText(/Choose a future date/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save schedule" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: /Automatic runs/ })).toBeEnabled();
+  });
+
   it("previews selected weekdays and saves a wall clock without a fallback interval", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

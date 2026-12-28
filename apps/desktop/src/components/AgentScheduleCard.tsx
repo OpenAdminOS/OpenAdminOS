@@ -115,8 +115,9 @@ export function AgentScheduleCard({
 
   const timing: AgentScheduleTiming = calendar ? { calendar } : { intervalSeconds: draftSeconds };
   const draft = { ...timing, enabled: true, ...notificationPrefs };
-  const changed = !schedule || !sameTiming(schedule, timing);
   const nextFireMs = scheduleDueAtMs(agent);
+  const needsRepair = enabled && !!schedule.calendar && !schedule.lastSkipReason && !Number.isFinite(nextFireMs);
+  const changed = !schedule || !sameTiming(schedule, timing) || needsRepair;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (selectedKind === "interval") return;
@@ -210,6 +211,11 @@ export function AgentScheduleCard({
         </p>
       ) : null}
 
+      {needsRepair && !elsewhere && (
+        <p role="alert" className="rounded-lg bg-[var(--color-warning-soft)] px-3 py-2 text-sm text-[var(--color-warning)]">
+          The saved run time no longer matches the calendar. Review and save the schedule to resume automatic runs and edit notifications.
+        </p>
+      )}
       {agent.mode === "read" || calendar ? (
         <SegmentedControl ariaLabel="Schedule type" fullWidth
           value={selectedKind}
@@ -318,7 +324,7 @@ export function AgentScheduleCard({
           <ScheduleNotificationSwitch
             label="Notify on success"
             checked={notificationPrefs.notifyOnSuccess}
-            disabled={busy || locked}
+            disabled={busy || locked || needsRepair}
             onChange={(checked) =>
               void apply({
                 ...schedule,
@@ -329,7 +335,7 @@ export function AgentScheduleCard({
           <ScheduleNotificationSwitch
             label="Notify on failure"
             checked={notificationPrefs.notifyOnFailure}
-            disabled={busy || locked}
+            disabled={busy || locked || needsRepair}
             onChange={(checked) =>
               void apply({
                 ...schedule,
@@ -340,7 +346,7 @@ export function AgentScheduleCard({
           <ScheduleNotificationSwitch
             label="Only when findings change"
             checked={notificationPrefs.notifyOnChangeOnly}
-            disabled={busy || locked}
+            disabled={busy || locked || needsRepair}
             onChange={(checked) =>
               void apply({
                 ...schedule,
