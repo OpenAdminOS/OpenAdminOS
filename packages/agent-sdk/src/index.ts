@@ -1164,7 +1164,21 @@ export interface RbacVerification extends ServerRoleReadBack {
   };
 }
 
+/** Observed Entra account state after a reviewed guest cleanup. The apply result remains separate. */
+export interface GuestVerification {
+  status: "matched" | "different" | "unknown";
+  checkedAt: string;
+  detail: string;
+  checks: Array<{
+    actionId: string;
+    status: "matched" | "different" | "unknown";
+    detail: string;
+  }>;
+}
+
 export interface RunRecord {
+  /** Desktop admission scope for local briefing, incident history and read-back. */
+  briefSource?: { homeAccountId: string; connectionId?: string; clientId?: string; mode: "read" | "write" };
   rbacAuditRunId?: string;
   /** Host-observed prompts and unresolved writes, independent of model text. */
   waitingForSignIn?: boolean;
@@ -1173,6 +1187,7 @@ export interface RunRecord {
   writeReview?: { reviewedAt: string; homeAccountId: string; username: string };
   /** Local read-back evidence, separate from the apply outcome and agent output. */
   rbacVerification?: RbacVerification;
+  guestVerification?: GuestVerification;
   /** Pinned when the hardener queues, rechecked before a write or verification. */
   rbacConnection?: { connectionId?: string; homeAccountId: string; clientId?: string };
   /** Recorded with admission. Only a validated link can be used to navigate or attach evidence. */
@@ -1569,7 +1584,21 @@ export type FirstRunCheckpoint =
   | { step: "review"; organizationId: string; agentId: string }
   | { step: "result"; organizationId: string; agentId: string; runId: string };
 
+/** Human-authored notes stay in local storage and out of run and model payloads. */
+export interface IncidentNote {
+  runId: string;
+  agentSlug: string;
+  outcome: string;
+  note: string;
+  updatedAt: string;
+  revision: string;
+}
+
 export interface AppState {
+  /** Active scope only. Fetch note text separately when the admin opens it. */
+  incidentSubjects?: string[];
+  /** Enabled schedules assigned to this organization and known to run here. */
+  localScheduleIds?: string[];
   /** The active tenant's structured launch receipts only. Status comes from runs. */
   chatRunLinks?: ChatRunLink[];
   /** Sequence assigned by the desktop host before gathering the snapshot. */
@@ -1747,6 +1776,8 @@ export interface ChatDataTable {
 export interface IntuneChatMessage {
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
+  /** Local activity summaries stay out of subsequent model prompts. */
+  localBrief?: boolean;
   redaction?: RedactionDisclosure;
   dataTables?: ChatDataTable[];
   id: string;
@@ -4556,6 +4587,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   checkRbacVerification?(runId: string, action: "read" | "close"): Promise<void>;
   rejectRun(runId: string): Promise<RunRecord>;
   markRunReviewed?(runId: string): Promise<void>;
+  listIncidentNotes?(scope: string): Promise<IncidentNote[]>;
+  saveIncidentNote?(scope: string, runId: string, note: string | null, revision?: string): Promise<IncidentNote[]>;
   /**
    * Soft-cancel a running or queued run. The run is immediately marked
    * as `cancelled` in state and the UI stops receiving progress

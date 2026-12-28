@@ -467,6 +467,19 @@ export interface RunServiceHost {
   readonly intelligenceStore: IntelligenceSqliteStore | undefined;
 }
 
+export function assessmentBinding(agent: AgentSummary, tenant?: TenantRecord, options?: StartRunOptions) {
+  const assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
+    slug: agent.slug, version: agent.version, manifest: agent.provenance?.skillSha256 ?? agent.provenance?.manifestSha256,
+    settings: agent.settings, personaId: options?.office?.personaId, officeAssessment: options?.officeContext?.assessmentKey })).digest("hex");
+  return {
+    assessmentKey,
+    ...(tenant?.homeAccountId ? { briefSource: {
+      homeAccountId: tenant.homeAccountId, connectionId: tenant.connectionId,
+      clientId: tenant.appRegistration?.clientId, mode: agent.mode,
+    } } : {}),
+  };
+}
+
 export class RunService {
   private readonly portalReviews = new Map<string, { signal: AbortSignal; decide(decision: WriteDecision): void }>();
   private readonly controllers = new Map<string, AbortController>();
@@ -888,6 +901,7 @@ export class RunService {
           this.assertTenantOpen(persisted.activeTenantId);
           const now = new Date().toISOString();
           const skippedRun: RunRecord = {
+            ...assessmentBinding(agent, persisted.tenants.find(t => t.id === persisted.activeTenantId)),
             id: `run_${randomUUID()}`,
             agentSlug,
             tenantId: persisted.activeTenantId,
@@ -1116,6 +1130,7 @@ export class RunService {
         agent = { ...agent, settings: { ...defaults, ...agent.settings } };
       }
       const queuedRun = createQueuedRun({ agent, providerId, model, dryRun: options.dryRun });
+      Object.assign(queuedRun, assessmentBinding(agent, runTenant, options));
       if (modelProvider) {
         queuedRun.modelLocation = {
           name: modelProvider.name,
@@ -1181,9 +1196,6 @@ export class RunService {
       if (skill || options.dryRun || options.runForRealOfRunId || undoOfRunId) queuedRun.inputSettings = structuredClone(agent.settings ?? {});
       if (undoOfRunId) queuedRun.undoOfRunId = undoOfRunId;
       if (options.runForRealOfRunId) queuedRun.runForRealOfRunId = options.runForRealOfRunId;
-      queuedRun.assessmentKey = createHash("sha256").update(JSON.stringify({ schema: 1,
-        slug: agent.slug, version: agent.version, manifest: agent.provenance?.skillSha256 ?? agent.provenance?.manifestSha256,
-        settings: agent.settings, personaId: options.office?.personaId, officeAssessment:options.officeContext?.assessmentKey })).digest("hex");
       if (options.retryOfRunId) queuedRun.retryOfRunId = options.retryOfRunId;
       if (pinnedTenantId) queuedRun.tenantId = pinnedTenantId;
       queuedRun.trigger = options.trigger ?? "manual";
@@ -2586,6 +2598,7 @@ export class RunService {
       const persisted = await this.host.read();
       const previous = persisted.runs.find((existing) => existing.id === run.id);
       if (previous?.chatSource) run = { ...run, chatSource: previous.chatSource };
+      if (previous?.briefSource) run = { ...run, briefSource: previous.briefSource };
       if (previous?.undoReview) run = { ...run, undoReview: previous.undoReview };
       if (previous?.writeReview) run = { ...run, writeReview: previous.writeReview };
       if (previous?.rbacVerification) run = withRoleReceipt(run, previous.rbacVerification);

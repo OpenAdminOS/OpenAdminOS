@@ -23,6 +23,7 @@ import type { ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { activeModelProvider, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { OfficeService } from "./office.js";
 import { ranOnThisDesktop, sandboxRunBinding, storedSandboxRun, storedSandboxRunDigest } from "./sandbox-runs.js";
+import { incidentScope } from "../src/shared/incidents.js";
 import type { SchedulePlacement } from "./schedule-placements.js";
 import type { SandboxRunAttestation, SandboxRunWrite, SandboxRunAttestResult } from "./sandboxes/service.js";
 import { describeNetworkFailure, timeoutWhenAborted, type ProxyResolver } from "./network-failure.js";
@@ -429,7 +430,7 @@ import {
 } from "./retrieval/install.js";
 import { DataFolderSealedError, dataFolderSealed, sealDataFolder, unsealDataFolder } from "./data-folder-seal.js";
 import { LOCAL_RESET_MARKER_FILES } from "./local-reset.js";
-import { LocalResetInProgressError, OrganizationBoundaryError, RunService, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
+import { LocalResetInProgressError, OrganizationBoundaryError, RunService, assessmentBinding, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
 import { RunDeliveryService } from "./run-delivery.js";
 import {
   OUTLOOK_CONNECTOR_ID,
@@ -4884,6 +4885,13 @@ export class AppStateStore {
 
   private snapshotRevision = 0;
 
+  private localScheduleIds(state: Pick<PersistedState, "activeTenantId" | "organizations" | "installedAgents">) {
+    const org = state.activeTenantId && organizationForTenant(state.organizations ?? [], state.activeTenantId);
+    if (!org) return [];
+    return state.installedAgents.filter(a => a.schedule?.enabled && a.schedule.organizationId === org.id &&
+      !this.movingSchedules.has(a.id) && !this.movingSchedules.has(a.slug) && !this.scheduleRunsElsewhere?.(a.id)).map(a => a.id);
+  }
+
   async getAppState(): Promise<AppState> {
     const snapshotRevision = ++this.snapshotRevision;
     // While the first-launch scan is pending, app state loads without
@@ -4931,6 +4939,7 @@ export class AppStateStore {
     );
     const state: AppState = {
       snapshotRevision,
+      localScheduleIds: this.localScheduleIds(persisted),
       chatRunLinks: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
         ? this.intelligenceStore?.listChatRunLinks(activeTenant, persisted.runs) ?? []
         : [],
@@ -7679,7 +7688,7 @@ export class AppStateStore {
           waiting += 1;
           continue;
         }
-        await this.persistScheduledRunFailure(agent, schedule, error, nowMs);
+        await this.persistScheduledRunFailure(agent, schedule, error, nowMs, activeTenant!);
         console.error(
           `[scheduler] agent "${agent.slug}" failed to start:`,
           error,
@@ -7702,23 +7711,23 @@ export class AppStateStore {
     schedule: AgentSchedule,
     error: unknown,
     nowMs: number,
+    initial: TenantRecord,
   ): Promise<void> {
     const now = new Date(nowMs).toISOString();
-    // Read the tenant at failure time: it can be switched or removed while
-    // earlier schedules in the same tick were starting. With no tenant
-    // left there is nothing to attribute the failure to, so the schedule
-    // only advances, like a skipped schedule.
+    // A failed preflight must never appear under a newly active account.
     const current = await this.read();
-    const tenantId = current.tenants.some(
-      (tenant) => tenant.id === current.activeTenantId,
-    )
-      ? current.activeTenantId
-      : undefined;
+    const active = current.tenants.find(t => t.id === current.activeTenantId);
+    // Keep the existing missed-slot accounting even after removal. Only
+    // persist the run itself when its original connection is still present.
+    const tenantId = active && incidentScope(active) === incidentScope(initial) &&
+      organizationForTenant(current.organizations ?? [], active.id)?.id === schedule.organizationId &&
+      this.tenantLifecycle.isWritable(active.id) ? active.id : undefined;
     const message = error instanceof Error ? error.message : String(error);
     const accessDenial = graphAccessDenialFromError(error);
     const summary = humanizeScheduledRunError(message, accessDenial, true);
     const runId = `run_${nowMs.toString(36)}_${randomUUID().slice(0, 8)}`;
     const failedRun: RunRecord = {
+      ...assessmentBinding(agent, active),
       id: runId,
       agentSlug: agent.slug,
       status: "failed",
