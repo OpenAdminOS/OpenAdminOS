@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep tenant evidence out of unassigned chats, open Runs on the active organization and clarify which built-in scripts require MXC.
+
 - Cancel pending hosted Chat sends when the draft changes, open write reviews at the warnings, and improve keyboard navigation, setup, run history, Settings and narrow-window layouts.
 
 - Run macOS helper CI on Intel while retaining universal binary checks and Apple Silicon release verification.

@@ -7,6 +7,8 @@ description: "Ask read-only questions about a connected tenant and see exactly w
 
 Tenant Chat is the front door for investigating a connected tenant in plain language. It answers read-only questions about Intune and Entra by making bounded Microsoft Graph calls against the active tenant, then explaining the result.
 
+If you start a chat without an organization, you can continue it after connecting. If an earlier answer used tenant data and the app cannot verify which organization it belongs to, start a new conversation. The app keeps the original chat on the device.
+
 ## Start with the morning brief
 
 Open **New chat** with one organization selected. **Morning brief** shows recent checks and alerts from this desktop. Click a count to open its report. **Baseline run** opens the earlier report with matching settings. The comparison uses the most recent check before the 24-hour window when available, otherwise the earliest comparable check inside it. Both reports can cover samples.
@@ -60,6 +62,8 @@ Chat can also read the tenant drift timeline through the read-only `query_drift`
 When a question maps to an installed agent, Chat surfaces a conservative, locally matched hint pointing to that agent. The hint is deterministic keyword and synonym matching against your installed agents, shown as a dismissible card in the transcript. It never installs or runs anything on its own.
 
 ## Follow a run
+
+**Runs** opens on the active organization. With **No organization** selected you see only runs without an organization. Choose **Filter** to view another organization or all organizations. **Show all reviews** lists pending decisions across organizations. Switch to the owning organization before approving a change.
 
 Start an agent from a suggestion or its slash command in an existing organization conversation. Check the settings on the review screen. For example, asking about 45 days of inactivity does not change the agent's thresholds. A shortcut in a new, unsaved chat opens the run in **Runs**.
 
