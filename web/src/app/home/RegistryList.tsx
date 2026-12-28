@@ -14,7 +14,7 @@ export function RegistryList({ agents }: { agents: readonly RegistryAgent[] }) {
 
   return (
     <div>
-      <div className="mb-6 flex items-center justify-between gap-4 [@media(scripting:none)]:hidden">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 [@media(scripting:none)]:hidden">
         <div
           role="group"
           aria-label="Filter by agent access"

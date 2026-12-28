@@ -140,7 +140,7 @@ export function MarketingShell({
             </nav>
           )}
           <div className="flex items-center gap-2 lg:hidden">
-            <ThemeToggle />
+            <ThemeToggle className="relative z-40" />
             <MobileNav items={landing ? [...landingLinks, ...NAV_ACTIONS] : MARKETING_NAV_ITEMS} />
           </div>
         </div>

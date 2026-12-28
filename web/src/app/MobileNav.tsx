@@ -53,7 +53,7 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
         aria-expanded={isOpen}
         title={isOpen ? "Close menu" : "Open menu"}
         onClick={() => setIsOpen((current) => !current)}
-        className="inline-flex h-10 w-10 items-center justify-center rounded-[10px] border border-brand-line text-brand-ink transition-colors hover:bg-brand-hover"
+        className="relative z-40 inline-flex h-10 w-10 items-center justify-center rounded-[10px] border border-brand-line text-brand-ink transition-colors hover:bg-brand-hover"
       >
         <span className="sr-only">{isOpen ? "Close menu" : "Open menu"}</span>
         <span
