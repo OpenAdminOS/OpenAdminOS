@@ -1,6 +1,6 @@
 import {
   assessModelFit, catalogQuantRef, findCatalogQuant, lmStudioSpeedKey, localModelCatalog, MODEL_GB,
-  MODEL_MIN_CONTEXT, MODEL_RECOMMENDED_CONTEXT, ollamaSpeedKey, type CatalogModel, type LocalModelRuntime, type ModelQuant,
+  MODEL_MIN_CONTEXT, MODEL_RECOMMENDED_CONTEXT, ollamaSpeedKey, remainingDownloadBytes, type CatalogModel, type LocalModelRuntime, type ModelQuant,
   type LocalModelCatalogStatus, type LocalModelActivity, type LocalModelSnapshot, type LocalModelSpeedMeasurement,
 } from "@openadminos/agent-sdk";
 import {
@@ -60,6 +60,7 @@ interface ModelManagementHost {
 export class LocalModelManagement {
   private snapshot: LocalModelSnapshot = { revision: 0, activity: {}, installed: {} };
   private jobs = new Map<string, AbortController>();
+  private partials = new Map<string, { endpoint: string; digest: string | undefined }>();
   private latestRead = 0;
 
   constructor(private readonly host: ModelManagementHost, private readonly readDisk = readOllamaDisk,
@@ -156,8 +157,8 @@ export class LocalModelManagement {
     }
   }
 
-  private async checkDownload(entry: { model: CatalogModel; quant: ModelQuant }) {
-    await this.checkDisk(entry.quant.downloadBytes);
+  private async checkDownload(entry: { model: CatalogModel; quant: ModelQuant }, previous?: LocalModelActivity) {
+    await this.checkDisk(remainingDownloadBytes(entry.quant, previous));
     const hardware = await this.readHardware();
     // Disk was just checked on the actual runtime's volume.
     if (assessModelFit(entry.model, entry.quant, hardware, true, this.runtime).rating === "no") {
@@ -211,6 +212,13 @@ export class LocalModelManagement {
   async get(refreshHardware: boolean) {
     const endpoint = await this.endpoint();
     if (!endpoint) return undefined;
+    for (const [ref, partial] of this.partials) {
+      const entry = findCatalogQuant(ref, this.runtime, this.models);
+      if (!entry || partial.endpoint !== endpoint || partial.digest !== entry.quant.manifestDigest) {
+        this.partials.delete(ref);
+        if (this.snapshot.activity[ref]?.phase === "paused") this.activity(ref);
+      }
+    }
     const probed = await this.readHardware(refreshHardware);
     const hardware = { ...probed, freeDiskBytes: await this.readDisk() };
     this.update({ hardware });
@@ -228,6 +236,11 @@ export class LocalModelManagement {
     const controller = new AbortController();
     this.jobs.set(ref, controller);
     const signal = controller.signal;
+    const previous = this.snapshot.activity[ref];
+    const partial = this.partials.get(ref);
+    this.partials.delete(ref);
+    let downloadEndpoint: string | undefined;
+    let keptBytes = 0;
     const finish = (state?: LocalModelActivity) => {
       this.jobs.delete(ref);
       this.activity(ref, state);
@@ -237,14 +250,23 @@ export class LocalModelManagement {
       const endpoint = await this.endpoint();
       if (!endpoint) throw new Error(`Use an ${this.runtimeName} endpoint on this device.`);
       if (this.lmStudio) return this.runLmStudio(endpoint, ref, entry, action, signal);
+      if (action === "download") {
+        downloadEndpoint = endpoint;
+        if (previous?.phase === "paused" && partial?.endpoint === endpoint && partial.digest === entry.quant.manifestDigest) {
+          keptBytes = previous.keptBytes;
+        }
+      }
       const initialTags = await this.tags(endpoint, signal);
       let tag = installedQuant(entry.quant, initialTags);
       if (action === "download") {
         if (!tag) {
-          await this.checkDownload(entry);
+          await this.checkDownload(entry, keptBytes ? previous : undefined);
           signal.throwIfAborted();
           await pullOllamaModel(fetchLoopback, endpoint, ref, signal, (progress) => {
-            if (!signal.aborted) this.activity(ref, { phase: "downloading", progress });
+            if (!signal.aborted) {
+              keptBytes = Math.min(entry.quant.downloadBytes, Math.max(keptBytes, progress.completed));
+              this.activity(ref, { phase: "downloading", progress });
+            }
           });
         }
         this.activity(ref, { phase: "measuring", automatic: true });
@@ -275,16 +297,12 @@ export class LocalModelManagement {
     })().then(
       () => finish(),
       (error: unknown) => {
-        if (signal.aborted) {
-          const activity = this.snapshot.activity[ref];
-          if (activity?.phase !== "downloading") {
-            finish();
-          } else if (this.lmStudio) {
-            finish({ phase: "polling-stopped" });
-          } else {
-            const keptBytes = activity.progress?.completed ?? 0;
-            finish(keptBytes > 0 ? { phase: "paused", keptBytes } : undefined);
-          }
+        const downloading = this.snapshot.activity[ref]?.phase === "downloading";
+        if (downloading && downloadEndpoint && keptBytes > 0) {
+          this.partials.set(ref, { endpoint: downloadEndpoint, digest: entry.quant.manifestDigest });
+          finish({ phase: "paused", keptBytes, ...(!signal.aborted ? { message: this.failure(error) } : {}) });
+        } else if (signal.aborted) {
+          finish(downloading && this.lmStudio ? { phase: "polling-stopped" } : undefined);
         } else {
           finish({ phase: "error", message: this.lmStudio ? this.failure(error) : error instanceof Error ? error.message : "Check Ollama and try again." });
         }

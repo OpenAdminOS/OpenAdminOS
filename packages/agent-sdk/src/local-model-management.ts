@@ -17,7 +17,7 @@ export function lmStudioSpeedKey(key: string, fingerprint: string): string {
 
 export type LocalModelActivity =
   | { phase: "downloading"; progress?: { completed: number; total: number; bytesPerSecond?: number; paused?: boolean; estimatedCompletion?: string } }
-  | { phase: "paused"; keptBytes: number }
+  | { phase: "paused"; keptBytes: number; message?: string }
   | { phase: "loading" }
   | { phase: "polling-stopped" }
   | { phase: "measuring"; automatic: boolean }

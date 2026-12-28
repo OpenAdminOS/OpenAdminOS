@@ -88,7 +88,8 @@ async function fixture(t: TestContext, diskBytes = 10e9, cancel?: "before-progre
     },
   }, async () => ({ value: diskBytes, source: "Fixture" }), "ollama", fixtureHardware);
 
-  return { service, calls, done, paused, completedBytes, latest: () => latest, replaceDigest: (next: string) => { digest = next; } };
+  return { service, calls, done, paused, completedBytes, latest: () => latest, replaceDigest: (next: string) => { digest = next; },
+    setFreeSpace: (bytes: number) => { diskBytes = bytes; } };
 }
 
 test("deduplicates pulls, refreshes the provider before calibration and invalidates speed on digest change", { timeout: 5000 }, async (t) => {
@@ -112,12 +113,16 @@ test("skipping calibration preserves the completed pull and provider refresh", {
 });
 
 test("cancelling a pull keeps the latest aggregate progress and the same model can resume", { timeout: 5000 }, async (t) => {
-  const { service, calls, done, paused, completedBytes, latest } = await fixture(t, 10e9, "download");
+  const { service, calls, done, paused, completedBytes, latest, setFreeSpace } = await fixture(t, 10e9, "download");
   service.start(ref, "download");
   assert.deepEqual((await paused).activity[ref], { phase: "paused", keptBytes: 8 });
   assert.deepEqual(completedBytes, [5, 8]);
   assert.deepEqual(calls, ["pull"]);
 
+  // The volume only has room for the rest of the model, not another copy.
+  const size = localModelCatalog.flatMap(model => model.quants).find(quant => quant.ollama === ref)!.downloadBytes;
+  setFreeSpace(size - 8);
+  assert.equal((await service.get(false))?.hardware?.freeDiskBytes.value, size - 8);
   service.start(ref, "download");
   assert.deepEqual(latest().activity[ref], { phase: "downloading" });
   assert.deepEqual((await done).installed[ref]?.measurement, speed);

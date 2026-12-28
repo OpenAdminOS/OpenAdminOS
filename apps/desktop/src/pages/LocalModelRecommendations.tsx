@@ -8,6 +8,7 @@ import { diskGb, gb, memoryGb, modelCopy, modelFitLabel, modelFitReason, speedEx
 import { Button } from "../components/ui";
 import { Modal, ModalHeader } from "../components/Modal";
 import { FitDetails, LocalModelCatalog } from "./LocalModelCatalog";
+import { ipcErrorMessage } from "../shared/ipc-error";
 
 const fitDot = {
   well: "bg-[var(--color-success)]",
@@ -90,8 +91,8 @@ export function LocalModelBrowser({ provider, providers, onBrowse, onClose, ...p
     <Modal open onClose={onClose} size="lg">
       <ModalHeader title="Browse local models" onClose={onClose}
         subtitle="Compare builds for this device. Choose Use in Chat to select an installed model." />
-      <div className="h-[720px] min-h-0 overflow-y-auto overscroll-contain px-6 py-4 text-xs leading-relaxed text-[var(--color-text-soft)]">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="h-[720px] min-h-0 overflow-y-auto overscroll-contain px-6 pb-4 text-xs leading-relaxed text-[var(--color-text-soft)]">
+        <div className="mb-3 flex flex-wrap items-center gap-2 pt-4">
           {providers.map(target => (
             <Button key={target.id} size="sm" aria-pressed={provider.id === target.id}
               variant={provider.id === target.id ? "primary" : "secondary"} onClick={() => onBrowse?.(target.id)}>
@@ -156,7 +157,7 @@ function RuntimeRecommendations({ provider, policy, activeProviderId, onSetProvi
     try {
       await action();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : `Check ${provider.name} and try again.`);
+      setError(failure instanceof Error ? ipcErrorMessage(failure) : `Check ${provider.name} and try again.`);
     }
   }, [provider.name]);
   const readSnapshot = useCallback((refresh?: boolean) => lmStudio
@@ -202,12 +203,12 @@ function RuntimeRecommendations({ provider, policy, activeProviderId, onSetProvi
   const hardware = running ? snapshot?.hardware : undefined;
   const installed = snapshot?.installed ?? {};
   const measuredDecodeTps = Object.fromEntries(Object.entries(installed).map(([ref, tag]) => [ref, tag.measurement?.decodeTps]));
-  const recommended = hardware ? recommendLocalModels(hardware, new Set(Object.keys(installed)), catalog, runtime, measuredDecodeTps) : [];
+  const recommended = hardware ? recommendLocalModels(hardware, new Set(Object.keys(installed)), catalog, runtime, measuredDecodeTps, snapshot?.activity) : [];
   const recommendedRefs = new Set(recommended.map(({ quant }) => catalogQuantRef(quant, runtime)));
   const other = hardware && !browsing ? [...new Set([...Object.keys(installed), ...Object.keys(snapshot?.activity ?? {})])].flatMap((ref) => {
     const entry = findCatalogQuant(ref, runtime, catalog);
     if (!entry || recommendedRefs.has(ref) || (entry.quant.format === "mlx" && !hardware.appleSilicon)) return [];
-    return [{ ...entry, fit: assessModelFit(entry.model, entry.quant, hardware, Boolean(installed[ref]), runtime, measuredDecodeTps[ref]) }];
+    return [{ ...entry, fit: assessModelFit(entry.model, entry.quant, hardware, Boolean(installed[ref]), runtime, measuredDecodeTps[ref], snapshot?.activity[ref]) }];
   }) : [];
   const locked = managedLockedModel(policy, runtime);
   const content = ({ model, quant, fit }: ModelRecommendation) => {
@@ -298,6 +299,7 @@ function RuntimeRecommendations({ provider, policy, activeProviderId, onSetProvi
         {tag && disabledReason ? <p id={reasonId}>{disabledReason}</p> : null}
         {activity?.phase === "downloading" ? <DownloadProgress progress={activity.progress} /> : null}
         {paused ? <p role="status">{modelCopy.pausedDownload(paused.keptBytes)}</p> : null}
+        {paused?.message ? <p role="alert" className="text-[var(--color-danger)]">{paused.message}</p> : null}
         {activity?.phase === "measuring" ? <p role="status">Measuring generation speed locally.</p> : null}
         {activity?.phase === "error" ? <p role="alert" className="text-[var(--color-danger)]">{activity.message}</p> : null}
       </li>

@@ -1,4 +1,5 @@
 import type { HardwareProfile } from "./hardware-profile.js";
+import type { LocalModelActivity } from "./local-model-management.js";
 
 export type LocalModelRuntime = "ollama" | "lm-studio";
 
@@ -105,15 +106,22 @@ export interface ModelFit {
   speed?: ModelSpeedEstimate;
 }
 
+/** Ollama keeps completed layers on the volume whose free space we just read. */
+export function remainingDownloadBytes(quant: ModelQuant, activity?: LocalModelActivity): number {
+  const kept = activity?.phase === "paused" ? activity.keptBytes : 0;
+  return Math.max(0, quant.downloadBytes - kept);
+}
+
 export function assessModelFit(
   model: CatalogModel, quant: ModelQuant, profile: HardwareProfile, installed = false,
-  runtime: LocalModelRuntime = "ollama", measuredDecodeTps?: number,
+  runtime: LocalModelRuntime = "ollama", measuredDecodeTps?: number, activity?: LocalModelActivity,
 ): ModelFit {
   const pin = runtime === "ollama" ? model.ollamaContextPin : undefined;
   const maxContext = Math.min(model.maxContext, pin ?? Infinity);
   if (maxContext < MODEL_MIN_CONTEXT) return { rating: "no", reasons: ["context-too-small"] };
   const free = profile.freeDiskBytes.value;
-  if (!installed && free !== undefined && quant.downloadBytes > free) return { rating: "no", reasons: ["disk"] };
+  const checkDisk = !installed && activity?.phase !== "downloading" && activity?.phase !== "loading";
+  if (checkDisk && free !== undefined && remainingDownloadBytes(quant, activity) > free) return { rating: "no", reasons: ["disk"] };
 
   const { gpu, spill } = modelMemoryBudgets(profile);
   const target = Math.min(maxContext, MODEL_RECOMMENDED_CONTEXT);
@@ -144,7 +152,7 @@ export function assessModelFit(
   else if (speed.tps < 8) reasons.push("slow");
   // Unknown disk space is disclosed, with a fresh check before a pull.
   const rating = reasons.length ? "tight" : "well";
-  if (!installed && free === undefined) reasons.push("disk-unknown");
+  if (checkDisk && free === undefined) reasons.push("disk-unknown");
   return { rating, reasons, ...(contextLimit === undefined ? {} : { contextLimit }), ...(speed ? { speed } : {}) };
 }
 
@@ -156,13 +164,14 @@ export interface ModelRecommendation {
 
 export function recommendLocalModels(profile: HardwareProfile, installed: ReadonlySet<string> = new Set(),
   catalog: readonly CatalogModel[] = localModelCatalog, runtime: LocalModelRuntime = "ollama",
-  measuredDecodeTps: Readonly<Record<string, number | undefined>> = {}): ModelRecommendation[] {
+  measuredDecodeTps: Readonly<Record<string, number | undefined>> = {},
+  activity: Readonly<Record<string, LocalModelActivity>> = {}): ModelRecommendation[] {
   const candidates = catalog.flatMap((model) => {
     const choices = model.quants
       .flatMap((quant) => {
         const ref = catalogQuantRef(quant, runtime);
         if (!ref || (quant.format === "mlx" && !profile.appleSilicon)) return [];
-        return [{ model, quant, fit: assessModelFit(model, quant, profile, installed.has(ref), runtime, measuredDecodeTps[ref]) }];
+        return [{ model, quant, fit: assessModelFit(model, quant, profile, installed.has(ref), runtime, measuredDecodeTps[ref], activity[ref]) }];
       })
       .sort((a, b) => Number(b.quant.format === "mlx") - Number(a.quant.format === "mlx") || b.quant.bytes - a.quant.bytes);
     const well = choices.find(({ fit }) => fit.rating === "well");

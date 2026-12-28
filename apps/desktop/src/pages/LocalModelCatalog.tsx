@@ -5,6 +5,7 @@ import {
   type HardwareProfile, type LocalModelRuntime, type LocalModelSnapshot, type ModelRecommendation,
 } from "@openadminos/agent-sdk";
 import { Button } from "../components/ui";
+import { ipcErrorMessage } from "../shared/ipc-error";
 import { gb, memoryGb, modelFitLabel, speedExplanation } from "../copy/models";
 
 const field = "h-[34px] min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-sm text-[var(--color-text)] focus-visible:outline-[var(--color-focus)]";
@@ -55,7 +56,7 @@ function CatalogSource({ snapshot, reload }: { snapshot: LocalModelSnapshot; rel
       await reload();
       setMessage("Catalog checked.");
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : "Could not check the catalog. Check the connection and try again.");
+      setFailure(error instanceof Error ? ipcErrorMessage(error) : "Could not check the catalog. Check the connection and try again.");
     } finally { setChecking(false); }
   }
   return (
@@ -93,7 +94,7 @@ export function LocalModelCatalog({ runtime, snapshot, hardware, recommended, re
     const ref = catalogQuantRef(quant, runtime);
     if (!ref || (quant.format === "mlx" && !hardware.appleSilicon)) return [];
     const tag = snapshot.installed[ref];
-    const fit = assessModelFit(model, quant, hardware, Boolean(tag), runtime, tag?.measurement?.decodeTps);
+    const fit = assessModelFit(model, quant, hardware, Boolean(tag), runtime, tag?.measurement?.decodeTps, snapshot.activity[ref]);
     return [{ model, quant, fit, ref, tag }];
   }));
   const filtered = rows.filter(({ model, quant, fit: assessment, ref, tag }) => {

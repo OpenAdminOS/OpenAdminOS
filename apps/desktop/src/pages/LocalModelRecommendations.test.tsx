@@ -315,6 +315,23 @@ describe("local model browser", () => {
     return dialog;
   }
 
+  it("keeps an active pull recommended and checks only remaining bytes on resume", async () => {
+    const { publish, bridge } = setup();
+    const dialog = await openBrowser();
+    const row = () => within(dialog.getByText("OpenAdmin 8B").closest("li")!);
+    const disk = (value: number) => ({ ...hardware, freeDiskBytes: { ...hardware.freeDiskBytes, value } });
+    publish({ hardware: disk(1e9), activity: { [openAdmin]: { phase: "downloading", progress: { completed: 3.1e9, total: 5.2e9 } } } });
+    expect(row().getByText("Recommended")).toBeVisible();
+    expect(row().queryByText("Won't fit")).toBeNull();
+    const activity = { [openAdmin]: { phase: "paused" as const, keptBytes: 3.1e9 } };
+    publish({ revision: 3, hardware: disk(1e9), activity });
+    expect(row().getByRole("button", { name: "Resume" })).toBeDisabled();
+    publish({ revision: 4, hardware: disk(4.9e9), activity });
+    expect(row().getByText("Recommended")).toBeVisible();
+    await userEvent.click(row().getByRole("button", { name: "Resume" }));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith(openAdmin, "download");
+  });
+
   it("searches all compatible builds locally, explains fit, and starts only the reviewed download", async () => {
     const { bridge } = setup({ snapshot: {
       revision: 1, hardware, activity: {}, installed: {}, catalog: { version: 1, canRefresh: false },
@@ -391,9 +408,9 @@ describe("local model browser", () => {
     expect(dialog.queryByText("OpenAdmin 8B")).toBeNull();
     publish({ revision: 3, activity: {}, catalog: undefined });
     expect(dialog.getByText("Signed fixture")).toBeVisible();
-    vi.mocked(bridge.refreshLocalModelCatalog!).mockRejectedValue(new Error("Signature refused. Try again."));
+    vi.mocked(bridge.refreshLocalModelCatalog!).mockRejectedValue(new Error("Error invoking remote method 'openadminos:refresh-local-model-catalog': Error: Signature refused. Try again."));
     await userEvent.click(check);
-    expect(await dialog.findByRole("alert")).toHaveTextContent("Signature refused");
+    expect(await dialog.findByRole("alert")).toHaveTextContent(/^Signature refused\. Try again\.$/);
     expect(dialog.getByText("Signed fixture")).toBeVisible();
     await userEvent.click(dialog.getByText("Review download"));
     await userEvent.click(dialog.getByText("Download and measure"));

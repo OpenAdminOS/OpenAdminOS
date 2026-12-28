@@ -820,7 +820,10 @@ On Windows, the RAM speed probe gives PowerShell up to 10 seconds for a cold
 start and reports when the command times out.
 
 OpenAdminOS starts downloads through each runtime's own API. Ollama pulls
-from registry.ollama.ai. LM Studio downloads through its local REST API and
+from registry.ollama.ai. During a pull, disk refreshes do not mark the active
+download as too large. For an Ollama resume in the same session, check space
+for the remaining bytes on the same endpoint and manifest. LM Studio downloads
+through its local REST API and
 reports progress through polled job status. Its REST API offers no cancel or
 delete. Stop tracking ends polling while LM Studio continues the download.
 LM Studio offers MLX builds on Apple Silicon and GGUF builds on other hardware.
