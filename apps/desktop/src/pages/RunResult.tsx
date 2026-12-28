@@ -23,6 +23,7 @@ import { WritePlanRiskSummary } from "../components/WritePlanRiskSummary";
 import {
   IconArrowLeft,
   IconBolt,
+  IconChat,
   IconCheck,
   IconChevronDown,
   IconClock,
@@ -67,7 +68,11 @@ import {
   runReportMarkdown,
   runReportPlaintext,
 } from "../shared/runReport";
-import { useAppState } from "../state";
+import { useAppState, useConversationsOptional } from "../state";
+import { chatDraftSlot, readComposerDraft, writeChatDraft } from "../shared/chat-drafts";
+import { incidentScope } from "../shared/incidents";
+import { ipcErrorMessage } from "../shared/ipc-error";
+import { runMetrics } from "../shared/run-metrics";
 import type { RerunChoice } from "./AgentDetail";
 import {
   agentNameForRun,
@@ -477,6 +482,65 @@ function MissingRun({ onBack }: { onBack: () => void }) {
   );
 }
 
+function AskAboutRun({ run, tenant }: { run: RunRecord; tenant: TenantRecord }) {
+  const conversations = useConversationsOptional();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [opening, setOpening] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const devices = run.agentSlug === "find-inactive-devices";
+  if (run.status !== "completed" || run.dryRun || run.plan || run.origin || run.office ||
+      run.officeContext || run.attestedBy || run.executedOn?.kind === "sandbox" || run.confirmedAt ||
+      run.briefSource?.mode === "write" || (!devices && !runMetrics(run))) return null;
+
+  const open = async () => {
+    if (opening) return;
+    if (!run.briefSource && !(devices && run.chatSource)) {
+      toast.info("This older result has no saved account and connection. Choose Run again, then ask about the new result.", null);
+      return;
+    }
+    setOpening(true);
+    try {
+      const result = await window.openAdminOS?.openRunConversation?.(run.id);
+      if (!mounted.current) return;
+      if (!result || result.preview.runId !== run.id || result.preview.tenantId !== tenant.id ||
+          result.conversation.tenantId !== tenant.id || result.preview.conversationId !== result.conversation.id) {
+        throw new Error("Could not verify the conversation. Reopen this run in its original organization.");
+      }
+      const { conversation, preview } = result;
+      const slot = chatDraftSlot(conversation.id, tenant);
+      const draft = readComposerDraft(slot);
+      // Keep any previous deselections, including an empty selection. Chat
+      // verifies the digest again before showing the attachment or sending.
+      if (!draft.selection && !draft.text) {
+        const rowIds = (preview.summary?.fields ?? preview.rows).map(row => row.key);
+        writeChatDraft(slot, "", { runId: run.id, digest: preview.digest, rowIds });
+        if (readComposerDraft(slot).selection?.digest !== preview.digest) {
+          throw new Error("Could not save the selection on this device. Reopen the app and try again.");
+        }
+      } else if (draft.selection?.runId !== run.id) {
+        toast.info("Your existing draft was kept. Finish or clear it, then open the run again to attach this result.", null);
+      }
+      if (conversations) {
+        conversations.upsertConversation(conversation);
+        conversations.openConversation(conversation.id);
+      } else navigate("/chat/" + encodeURIComponent(conversation.id));
+    } catch (error) {
+      if (mounted.current) toast.error(userFacingErrorReason(ipcErrorMessage(error)) ??
+        "Could not open this result in Chat. Check the original connection and run the check again.");
+    } finally {
+      if (mounted.current) setOpening(false);
+    }
+  };
+  return <Button variant="secondary" size="sm" leadingIcon={<IconChat size={14} />}
+    disabled={opening} onClick={() => void open()}>{opening ? "Opening Chat…" : "Ask about this result"}</Button>;
+}
+
 function RunPage({
   run,
   canUpdate,
@@ -529,6 +593,7 @@ function RunPage({
   onRetargetCurrent: () => void;
 }) {
   const navigate = useNavigate();
+  const activeTenant = tenants.find(tenant => tenant.id === activeTenantId);
   const hardenerFailure = run.agentSlug === "intune-rbac-hardener" && run.status === "failed" && run.error;
   const failingField = run.errorField ?? (typeof hardenerFailure === "string" && /^Step ".+" is unavailable for automation/.test(hardenerFailure) ? "steps" : undefined);
   const configurePath = "/agents/intune-rbac-hardener?action=configure" + (failingField ? `&field=${encodeURIComponent(failingField)}` : "");
@@ -593,6 +658,8 @@ function RunPage({
         subtitle={`${capitalize(triggerForRun(run))} run · ${formatDate(run.startedAt ?? run.queuedAt)}`}
         actions={
           <>
+            {activeTenant && activeTenant.id === run.tenantId &&
+              <AskAboutRun key={incidentScope(activeTenant)} run={run} tenant={activeTenant} />}
             {live ? (
               <>
                 <Button variant="secondary" size="sm" onClick={onBack} title="The run continues in the background">

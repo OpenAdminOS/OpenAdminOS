@@ -15,10 +15,85 @@ import {
   createMockAppState,
   makeMockBridge,
   mockProviders,
+  mockTenant,
   renderRoute,
   renderWithAppState,
 } from "../test/test-utils";
 import { readPendingIntent } from "../setup/pending-intent";
+import { chatDraftKey, chatDraftSlot, readComposerDraft, writeChatDraft } from "../shared/chat-drafts";
+import type { RunRecord } from "../shared/openAdminOS";
+
+describe("Ask about a report from Runs", () => {
+  const date = "2026-12-01T10:00:00.000Z";
+  const conversation = { id: "mfa-chat", title: "MFA gap audit", tenantId: mockTenant.id, createdAt: date, updatedAt: date };
+  const slot = chatDraftSlot(conversation.id, mockTenant);
+  const preview = {
+    conversationId: conversation.id, tenantId: mockTenant.id, runId: "manual-mfa", digest: "a".repeat(64),
+    finishedAt: date, thresholds: "", rows: [], total: 2, omitted: 0,
+    summary: { title: conversation.title, fields: [
+      { key: "r0", label: "Reported accounts", value: 35 }, { key: "r7", label: "Admins without usable MFA", value: 3 },
+    ] },
+  };
+  function show(overrides: Partial<RunRecord> = {}, response = { conversation, preview }) {
+    const run: RunRecord = {
+      id: preview.runId, tenantId: mockTenant.id, agentSlug: "mfa-gap-audit", status: "completed",
+      queuedAt: date, finishedAt: date, logs: [], steps: [], summary: "Private report text",
+      briefSource: { mode: "read", homeAccountId: mockTenant.homeAccountId! },
+      result: { overview: [{ reported: 35 }], gapBreakdown: [{ admins: 3 }] }, ...overrides,
+    };
+    const bridge = makeMockBridge({ openRunConversation: vi.fn(async () => response) }, createMockAppState({ runs: [run] }));
+    renderWithAppState(<Routes>
+      <Route path="/runs/:id" element={<RunResult />} />
+      <Route path="/chat/mfa-chat" element={<p>Report conversation</p>} />
+    </Routes>, { bridge, route: "/runs/" + run.id });
+    return bridge;
+  }
+  async function ask() {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Ask about this result" }));
+  }
+
+  it("opens the report chat using only references, without sending or rerunning", async () => {
+    const bridge = show();
+    await ask();
+    expect(await screen.findByText("Report conversation")).toBeInTheDocument();
+    expect(bridge.openRunConversation).toHaveBeenCalledWith(preview.runId);
+    expect(JSON.parse(sessionStorage.getItem(chatDraftKey(slot))!)).toEqual({
+      text: "", selection: { runId: preview.runId, digest: preview.digest, rowIds: ["r0", "r7"] },
+    });
+    expect(bridge.startRun).not.toHaveBeenCalled();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { runId: preview.runId, digest: preview.digest, rowIds: [] },
+    { runId: "other", digest: "b".repeat(64), rowIds: ["r1"] }])("preserves previous drafts and deselections (%j)", async selection => {
+    writeChatDraft(slot, "Existing question", selection);
+    show();
+    await ask();
+    expect(await screen.findByText("Report conversation")).toBeInTheDocument();
+    expect(readComposerDraft(slot)).toEqual({ text: "Existing question", selection });
+    if (selection?.runId !== preview.runId) expect(screen.getByText(/existing draft was kept/)).toBeInTheDocument();
+  });
+
+  it("explains how to replace an older report without guessing its account", async () => {
+    const bridge = show({ briefSource: undefined });
+    await ask();
+    expect(await screen.findByText(/Choose Run again/)).toBeInTheDocument();
+    expect(bridge.openRunConversation).not.toHaveBeenCalled();
+  });
+
+  it("rejects a response for a different organization", async () => {
+    show({}, { conversation, preview: { ...preview, tenantId: "other" } });
+    await ask();
+    expect(await screen.findByText(/Could not verify the conversation/)).toBeInTheDocument();
+    expect(screen.queryByText("Report conversation")).toBeNull();
+  });
+
+  it.each([{ dryRun: true }, { tenantId: "other" }, { agentSlug: "stale-guest-cleanup" }])("omits unsupported reports (%j)", async change => {
+    show(change);
+    await screen.findByRole("region", { name: "Run status" });
+    expect(screen.queryByRole("button", { name: "Ask about this result" })).toBeNull();
+  });
+});
 
 describe("RunResult write confirmation", () => {
   it("keeps a missing pending plan rejectable without offering cancellation or approval", async () => {

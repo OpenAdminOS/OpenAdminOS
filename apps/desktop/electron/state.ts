@@ -6337,6 +6337,10 @@ export class AppStateStore {
     return this.chatService.prepareRunEvidenceConsent(conversationId, content, selection);
   }
 
+  async openRunConversation(runId: string) {
+    return this.chatService.openRunConversation(runId);
+  }
+
   async previewRunEvidence(conversationId: string, runId: string) {
     return this.chatService.previewRunEvidence(conversationId, runId);
   }

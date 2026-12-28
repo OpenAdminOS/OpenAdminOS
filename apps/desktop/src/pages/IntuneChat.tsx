@@ -1,7 +1,8 @@
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { ChatRunCard } from "../components/ChatRunCard";
-import { morningIntent } from "../shared/daily-brief";
+import { briefTenantRun, morningIntent } from "../shared/daily-brief";
+import { runMetrics } from "../shared/run-metrics";
 import { DailyBrief } from "../components/DailyBrief";
 import { IncidentNotes } from "../components/IncidentNotes";
 import { chatRunStatus } from "../shared/chat-runs";
@@ -159,6 +160,7 @@ type HostedChatConsentPrompt = {
   workspaceContextSummary?: WorkspacePromptContextSummary;
   runEvidence?: RunEvidenceSelection;
   runEvidenceOfferId?: string;
+  reportTitle?: string;
   /** Hosts of the enabled MCP servers this answer can query. */
   toolHosts?: string[];
 };
@@ -525,8 +527,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   };
   const evidence = useChatRunEvidence(activeDraftSlot, activeConversationId, state.activeTenantId,
     JSON.stringify([state.activeProviderId, activeModel, provider?.isLocal, provider?.remoteMachines]), setError);
-  const { ready: deviceAttachment, opening: openingResult } = evidence;
-  const runEvidence = deviceAttachment?.selection;
+  const { ready: reportAttachment, opening: openingResult } = evidence;
+  const runEvidence = reportAttachment?.selection;
   const currentAttachmentsKey = JSON.stringify(evidence.selection ?? buildWorkspaceContextInput() ?? null);
   const attachResult = async (id: string, reviewAgain = false) => {
     if (!activeConversationId || openingResult) return;
@@ -830,7 +832,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     }
     if (runEvidence && (contentOverride !== undefined || requestedAgentMatch || shouldUseMultiTenantFlow(content, scopeMode) ||
         buildWorkspaceContextInput() || !runEvidence.rowIds.length || targetConversationId !== activeConversationId)) {
-      setError("Select at least one device and ask a question in this conversation. Remove other attachments or remove the run to continue normally.");
+      setError("Select at least one item and ask a question in this conversation. Remove other attachments or remove the run to continue normally.");
       return;
     }
     if (openingResult || hostedConsentPrompt) return;
@@ -950,7 +952,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         ...(activeModel ? { model: activeModel } : {}),
         ...(workspaceContext ? { workspaceContext } : {}),
         ...(contextSummary ? { workspaceContextSummary: contextSummary } : {}),
-        ...(runEvidence ? { runEvidence, runEvidenceOfferId, conversationId: targetConversationId } : { toolHosts: chatToolHosts(state) }),
+        ...(runEvidence ? { runEvidence, runEvidenceOfferId, conversationId: targetConversationId,
+          reportTitle: reportAttachment?.preview.summary?.title } : { toolHosts: chatToolHosts(state) }),
       });
       setRememberHostedConsent(false);
       return;
@@ -1459,7 +1462,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     if (!pending) return;
     if (pending.runEvidence && (JSON.stringify(runEvidence) !== JSON.stringify(pending.runEvidence) || pending.content !== input.trim())) {
       setHostedConsentPrompt(null);
-      setError("The question or selected rows changed. Review them and send again.");
+      setError("The question or selection changed. Review them and send again.");
       return;
     }
     if (rememberHostedConsent && !pending.runEvidence) {
@@ -1669,7 +1672,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       }
       const saved = readComposerDraft(draftKey(resumed.conversationId));
       if (resumed.withRunEvidence || saved.selection || evidence.selection) {
-        setNotice("Review the attached result and selected rows before sending your question.");
+        setNotice("Review your selection from the attached result before sending your question.");
         return;
       }
       const draft = saved.text.trim();
@@ -1854,7 +1857,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const handleEditPrompt = (message: IntuneChatMessage) => {
     if (sending || message.role !== "user") return;
     if (message.resultQuestion) {
-      setNotice("Use Ask about this result on the original run to review the rows again.");
+      setNotice("Choose Ask about this result on the original run to review your selection again.");
       return;
     }
     openConversation(message.conversationId);
@@ -2159,14 +2162,15 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         }}
       />
     ) : null}
-    {runEvidence && deviceAttachment && <RunEvidencePanel value={deviceAttachment}
+    {runEvidence && reportAttachment && <RunEvidencePanel value={reportAttachment}
       organization={activeTenant?.displayName ?? "No organization"} destination={dataBoundary.label}
+      onAsk={input.trim() ? undefined : fillComposer}
       locked={!!hostedConsentPrompt || sending} onChange={selection => {
         evidence.change(selection);
         setError(null);
       }} />}
-    {evidence.selection && !deviceAttachment && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-soft)]">
-      {openingResult ? "Checking the attached run…" : "The run or destination may have changed. Review the rows before sending."}
+    {evidence.selection && !reportAttachment && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-soft)]">
+      {openingResult ? "Checking the attached run…" : "The run or destination may have changed. Review the selection before sending."}
       <Button size="sm" variant="secondary" disabled={openingResult} onClick={() => void attachResult(evidence.selection!.runId, true)}>
         Review result again
       </Button>
@@ -2548,7 +2552,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                     return (
                       <div key={message.id} data-message-id={message.id} className="scroll-mt-[18px]">
                         <ChatRunCard link={link} run={run}>
-                          <RunEvidenceAction run={run} disabled={runInProgress || openingResult || !!hostedConsentPrompt}
+                          <RunEvidenceAction run={run} disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
+                            allowSummary={!!run && !!activeTenant && briefTenantRun(run, activeTenant) && !!runMetrics(run)}
                             onSelect={() => void attachResult(link.runId)} />
                         </ChatRunCard>
                       </div>
@@ -2600,6 +2605,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                           setPinWorkspaceId(attachedWorkspaceId || workspaces[0]?.id || "");
                         }}
                       />
+                      {message.role === "assistant" && message.resultQuestion && message.resultRunId && (
+                        <div className="mb-3 flex flex-wrap gap-2">
+                          <Button variant="secondary" size="sm" disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
+                            onClick={() => void attachResult(message.resultRunId!)}>Ask about this result</Button>
+                          <Button variant="ghost" size="sm" onClick={() => navigate("/runs/" + encodeURIComponent(message.resultRunId!))}>Open run</Button>
+                        </div>
+                      )}
                       {message.role === "assistant" && message.status === "completed" && message.id !== shownProgressMessageId && message.followUps?.[0] ? (
                         <FollowUpChip
                           followUp={message.followUps[0]}
@@ -4593,8 +4605,10 @@ function HostedChatConsentPanel({
     [HOSTED_CONFIRM_COPY.goesTo, providerDataLocation({ id: prompt.providerId, name: prompt.providerName }), true],
     // The acknowledgement is bound to the model, with or without a tenant.
     ...(modelName ? [[HOSTED_CONFIRM_COPY.model, modelName, false] as [string, string, boolean]] : []),
-    [HOSTED_CONFIRM_COPY.whatIsSent, prompt.runEvidence ? `This question and ${prompt.runEvidence.rowIds.length} selected device ${prompt.runEvidence.rowIds.length === 1 ? "row" : "rows"} from run ${prompt.runEvidence.runId}, with its date and thresholds. Exact ownership filters and counts can be answered on this device.` : noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
-    [HOSTED_CONFIRM_COPY.staysHere, prompt.runEvidence ? "Other rows, Chat history and the local cache" : noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
+    [HOSTED_CONFIRM_COPY.whatIsSent, prompt.runEvidence && prompt.reportTitle
+      ? `This question and ${prompt.runEvidence.rowIds.length} selected ${prompt.runEvidence.rowIds.length === 1 ? "count" : "counts"} from ${prompt.reportTitle}, with their labels and the report date.`
+      : prompt.runEvidence ? `This question and ${prompt.runEvidence.rowIds.length} selected device ${prompt.runEvidence.rowIds.length === 1 ? "row" : "rows"} from run ${prompt.runEvidence.runId}, with its date and thresholds. Exact ownership filters and counts can be answered on this device.` : noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
+    [HOSTED_CONFIRM_COPY.staysHere, prompt.reportTitle ? "Unselected counts, account details, report text, logs and Chat history" : prompt.runEvidence ? "Other rows, Chat history and the local cache" : noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
     ...(modelFit ? [[MODEL_FIT_COPY.cost, MODEL_FIT_COPY.costFact(prompt.providerId, tool), false] as [string, string, boolean]] : []),
   ];
   const toolHosts = prompt.toolHosts?.length ? deriveTrustCopy({ provider: { id: prompt.providerId, name: prompt.providerName, isLocal: false }, toolHosts: prompt.toolHosts, noTenant }).toolHosts : undefined;

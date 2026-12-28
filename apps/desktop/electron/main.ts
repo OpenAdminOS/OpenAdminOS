@@ -695,14 +695,23 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
             installedAt: now,
           },
         ],
-        runs: isDailySmoke ? [1, 4].map((n, i) => ({
+        runs: isDailySmoke ? [{
+          id: "smoke-mfa", agentSlug: "mfa-gap-audit", tenantId: "smoke-tenant",
+          status: "completed", queuedAt: now, finishedAt: now, steps: [], logs: [],
+          briefSource: { mode: "read", homeAccountId: "smoke-home-account", clientId: GRAPH_CLI_CLIENT_ID },
+          result: {
+            overview: [{ reported: 35, capable: 7, notCapable: 28 }],
+            gapBreakdown: [{ admins: 3, guests: 3 }],
+            usersWithoutUsableMfa: [{ id: "private-account-marker" }],
+          },
+        }, ...[1, 4].map((n, i) => ({
           id: "smoke-check-" + i, agentSlug: "compliance-overview", tenantId: "smoke-tenant",
           status: "completed", assessmentKey: "settings-a", trigger: "schedule",
           queuedAt: new Date(Date.now() - (5 - i * 2) * 60_000).toISOString(),
           finishedAt: new Date(Date.now() - (4 - i * 2) * 60_000).toISOString(),
           briefSource: { mode: "read", homeAccountId: "smoke-home-account", clientId: GRAPH_CLI_CLIENT_ID },
           result: { totalDevices: 8, counts: { noncompliant: n } }, steps: [], logs: [],
-        })) : isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
+        }))] : isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
           id: "smoke-partial-run", agentSlug: "offboarding-agent", tenantId: "smoke-tenant",
           status: "completed", queuedAt: now, confirmedAt: now, finishedAt: now, steps: [], logs: [],
           result: { successCount: 1, failureCount: 1 },
@@ -1335,6 +1344,15 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     available: true,
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isDailySmoke && options.prompt.includes("run:counts")) {
+        hostedResultSmokeCalls++;
+        if (!options.prompt.includes("Admins without usable MFA") || !options.prompt.includes("Accounts without usable MFA") ||
+            /private-account-marker|Guests without usable MFA|FIN-05/.test(options.prompt) ||
+            (options.prompt.match(/"label":/g)?.length !== 4)) {
+          throw new Error("The recording provider received unexpected report context.");
+        }
+        return { text: "Review the three admin accounts first.", model: "contoso-hosted-fixture" };
+      }
       if (isAdminThreadsSmoke && options.prompt.startsWith("Summarize this saved selection.")) {
         hostedResultSmokeCalls++;
         if (/WIN-SELECTED|WIN-OMITTED|WIN-UNKNOWN/.test(options.prompt) ||
@@ -1493,7 +1511,7 @@ function failScreenshotCapture(error: unknown): void {
   app.exit(1);
 }
 
-type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record";
+type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record" | "report";
 
 async function runIntuneChatSmoke(): Promise<void> {
   if (!isIntuneChatSmokeLaunch) return;
@@ -1542,7 +1560,12 @@ async function runIntuneChatSmoke(): Promise<void> {
       throw new Error("The device investigation recorded a hosted consent.");
     }
     if (!smokeDisabled || smokeGraphCounts.writes !== 1) throw new Error("Expected one reviewed synthetic guest change.");
-    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...saved, ...smokeGraphCounts }));
+    const beforeReport = smokeGraphCounts.reads;
+    const report = await step("report");
+    if (hostedResultSmokeCalls !== 1 || smokeGraphCounts.reads !== beforeReport || smokeGraphCounts.writes !== 1) {
+      throw new Error("A saved report should make one confirmed model call and no Graph requests.");
+    }
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...saved, ...report, ...smokeGraphCounts }));
     app.exit(0);
     return;
   }
@@ -3585,6 +3608,28 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       return { readReceipt: true };
     }
     const panel = () => document.querySelector('section[aria-label="Run evidence"]');
+    if (phase === "report") {
+      location.hash = "/runs/smoke-mfa";
+      await waitFor(() => Boolean(findNamedButton("Run again") && findNamedButton("Ask about this result")), "MFA report actions");
+      await clickNamedButton("Ask about this result");
+      await waitFor(() => location.hash.startsWith("#/chat/") && Boolean(panel()?.textContent?.includes("5 of 5 selected")), "saved MFA preview");
+      const reportChat = location.hash;
+      panel()!.querySelector<HTMLInputElement>('input[aria-label="Guests without usable MFA 3"]')!.click();
+      await waitFor(() => Boolean(panel()?.textContent?.includes("4 of 5 selected")), "selected counts");
+      const suggestion = "Which accounts should I prioritize?";
+      await clickNamedButton(suggestion);
+      await waitFor(() => document.querySelector("textarea")?.value === suggestion, "draft report question");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("4 selected counts from MFA gap audit") &&
+        Boolean(document.querySelector("[data-hosted-send]")), "hosted count disclosure");
+      document.querySelector<HTMLButtonElement>("[data-hosted-send]")!.click();
+      await waitFor(() => !panel() && bodyText().includes("Review the three admin accounts first.") &&
+        bodyText().includes("4 of 5 counts selected"), "answer from saved counts");
+      await clickNamedButton("Ask about this result");
+      await waitFor(() => Boolean(panel()?.textContent?.includes("5 of 5 selected")), "another report question");
+      if (location.hash !== reportChat) throw new Error("The follow-up opened a different conversation.");
+      return { manualReport: true, repeatQuestion: true };
+    }
     const followUp = "Which of these are company-owned?";
     if (phase === "unrelated") {
       await setTextarea("What is two plus two?");
@@ -8596,6 +8641,11 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     handleTrusted((_event, conversationId: unknown, content: unknown, selection: unknown) =>
       store.prepareRunEvidenceConsent(requireBoundedString(conversationId, "conversationId", 128),
         requireBoundedString(content, "content", 20_000), parseRunSelection(selection))),
+  );
+  ipcMain.handle(
+    "openadminos:open-run-conversation",
+    handleTrusted((_event, runId: unknown) =>
+      store.openRunConversation(requireBoundedString(runId, "runId", 128))),
   );
   ipcMain.handle(
     "openadminos:preview-run-evidence",

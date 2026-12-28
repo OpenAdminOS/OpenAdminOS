@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { availableScopeSet, type RunEvidencePreview, type RunEvidenceSelection, type RunRecord, type TenantRecord } from "@openadminos/agent-sdk";
+import { briefTenantRun } from "../../src/shared/daily-brief.js";
+import { runMetrics } from "../../src/shared/run-metrics.js";
+import { sameChatAccount } from "./run-links.js";
 import type { IntelligenceSqliteStore } from "./sqlite-store.js";
 
 export const RESULT_CHANGED = "The run, organization, connection or model changed. Open the run and review the result again.";
@@ -13,22 +16,60 @@ export function parseRunSelection(value: unknown): RunEvidenceSelection {
       !Array.isArray(value.rowIds) || !value.rowIds.length || value.rowIds.length > MAX_ROWS ||
       value.rowIds.some(id => typeof id !== "string" || !/^r\d{1,2}$/.test(id)) ||
       new Set(value.rowIds).size !== value.rowIds.length) {
-    throw new Error("Select at least one device from the run preview and try again.");
+    throw new Error("Select at least one item from the run preview and try again.");
   }
   return { runId: value.runId, digest: value.digest, rowIds: value.rowIds };
 }
 
 // Only fields explicitly previewed in Chat are eligible. No report text, arbitrary
 // object keys, user principal names, raw Graph IDs, log lines or model output.
-export function previewDevices(store: Pick<IntelligenceSqliteStore, "getChatRunLink">, tenant: TenantRecord,
-    conversationId: string, run: RunRecord | undefined, destination: string): RunEvidencePreview {
-  if (!run?.chatSource || !conversationId || run.chatSource.conversationId !== conversationId ||
-      !tenant.id || tenant.id !== run.tenantId || !tenant.homeAccountId || run.chatSource.accountId !== tenant.homeAccountId ||
-      tenant.connectionId !== run.chatSource.connectionId || !availableScopeSet(tenant).has("DeviceManagementManagedDevices.Read.All") ||
-      run.agentSlug !== "find-inactive-devices" || run.status !== "completed" || !run.finishedAt ||
-      !Number.isFinite(Date.parse(run.finishedAt)) || run.dryRun || run.plan || !store.getChatRunLink(run, conversationId)) {
-    throw new Error(RESULT_CHANGED);
+export function previewReport(store: IntelligenceSqliteStore, tenant: TenantRecord,
+    conversationId: string | undefined, run: RunRecord | undefined, destination: string) {
+  if (!run || !tenant.id || !tenant.homeAccountId || tenant.id !== run.tenantId ||
+      run.status !== "completed" || !run.finishedAt || !Number.isFinite(Date.parse(run.finishedAt)) ||
+      run.dryRun || run.plan || run.confirmedAt || run.origin || run.office || run.officeContext || run.attestedBy ||
+      (run.executedOn && run.executedOn.kind !== "desktop")) throw new Error(RESULT_CHANGED);
+
+  const devices = run.agentSlug === "find-inactive-devices";
+  // Earlier linked device runs carry the original receipt and account. A
+  // standalone report must have an independently recorded desktop binding.
+  const legacyDevice = devices && run.chatSource && !run.briefSource && sameChatAccount(run.chatSource, tenant);
+  if (!legacyDevice && (!briefTenantRun(run, tenant) || run.briefSource?.mode !== "read")) {
+    throw new Error("This report is not bound to the current account and connection. Run the check again before asking in Chat.");
   }
+  const metrics = devices ? undefined : runMetrics(run);
+  const scopes = devices ? ["DeviceManagementManagedDevices.Read.All"] : metrics?.scopes;
+  const grants = availableScopeSet(tenant);
+  if (!scopes?.length || !scopes.every(scope => grants.has(scope))) {
+    throw new Error("This report cannot be attached. Check the original read permissions in Connections and run the check again.");
+  }
+  const { inventory, ...data } = metrics ? {
+    inventory: undefined,
+    summary: { title: metrics.title, fields: metrics.fields }, rows: [], thresholds: "", total: metrics.fields.length, omitted: 0,
+  } : deviceRows(run);
+  // Only an explicit open from Runs may create a chat. Preview and send
+  // must find the same live binding, even after a chat has been deleted.
+  let conversation;
+  if (run.chatSource) {
+    if (!sameChatAccount(run.chatSource, tenant) ||
+        (conversationId !== undefined && conversationId !== run.chatSource.conversationId) ||
+        !store.getChatRunLink(run, run.chatSource.conversationId)) throw new Error(RESULT_CHANGED);
+    conversation = store.getConversation(run.chatSource.conversationId);
+  } else if (conversationId === undefined) {
+    conversation = store.getOrCreateResultChat(tenant.id, run.id, metrics?.title ?? "Find inactive devices");
+  } else if (store.isResultChat(tenant.id, run.id, conversationId)) {
+    conversation = store.getConversation(conversationId);
+  }
+  if (!conversation || conversation.tenantId !== tenant.id || conversation.scopeKind === "multi-tenant") throw new Error(RESULT_CHANGED);
+  const info = { ...data, conversationId: conversation.id, runId: run.id, tenantId: tenant.id, finishedAt: run.finishedAt };
+  const digest = createHash("sha256").update(JSON.stringify([
+    info, inventory, run.chatSource, run.briefSource, run.assessmentKey, run.queuedAt, destination,
+  ])).digest("hex");
+  const preview: RunEvidencePreview = { ...info, digest };
+  return { conversation, preview };
+}
+
+function deviceRows(run: RunRecord) {
   const result = run.result;
   if (!record(result) || !record(result.buckets)) throw new Error("This run has no device list. Run Find inactive devices again.");
   const rows: RunEvidencePreview["rows"] = [];
@@ -57,10 +98,19 @@ export function previewDevices(store: Pick<IntelligenceSqliteStore, "getChatRunL
   }
   if (!rows.length) throw new Error("No devices in this run to attach. Open the run to check its scope.");
   const total = seen.size + invalid;
-  const preview = { conversationId, runId: run.id, tenantId: tenant.id, finishedAt: run.finishedAt, total,
-    omitted: total - rows.length, thresholds: labels.join(" · ") || "Thresholds unavailable", rows };
-  const digest = createHash("sha256").update(JSON.stringify([preview, run.chatSource, destination, [...seen]])).digest("hex");
-  return { ...preview, digest };
+  // Bind even omitted device identities to the digest, but never expose them in the preview.
+  return { total, omitted: total - rows.length, thresholds: labels.join(" · ") || "Thresholds unavailable", rows,
+    inventory: createHash("sha256").update(JSON.stringify([...seen])).digest("hex") };
+}
+
+export function selectReport(preview: RunEvidencePreview, input: RunEvidenceSelection) {
+  if (!preview.summary) return { kind: "devices" as const, rows: selectDevices(preview, input) };
+  const selection = parseRunSelection(input);
+  const rows = preview.summary.fields.filter(field => selection.rowIds.includes(field.key));
+  if (preview.digest !== selection.digest || selection.runId !== preview.runId || rows.length !== selection.rowIds.length) {
+    throw new Error(RESULT_CHANGED);
+  }
+  return { kind: "counts" as const, title: preview.summary.title, rows: rows.map(({ label, value }) => ({ label, value })) };
 }
 
 export function selectDevices(preview: RunEvidencePreview, input: RunEvidenceSelection) {
@@ -97,7 +147,7 @@ export class RunEvidenceOffers {
   claim(id: string | undefined, chat: string, content: string, selection: RunEvidenceSelection) {
     const offer = id && this.offers.get(id);
     if (!offer || offer.expires <= Date.now() || offer.fingerprint !== fingerprint(chat, content, selection)) {
-      throw new Error("Review the selected run rows and confirm this hosted send again.");
+      throw new Error("Review the selection and confirm this hosted send again.");
     }
     this.offers.delete(id);
   }

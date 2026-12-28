@@ -14,6 +14,7 @@ import {
   createMockMcpServers,
   makeMockBridge,
   mockProviders,
+  mockTenant,
   renderRoute,
   renderWithAppState,
 } from "../test/test-utils";
@@ -30,6 +31,8 @@ import type {
   WorkspaceDetail,
 } from "../shared/openAdminOS";
 import { partIdsFor, requestedScopes } from "../shared/openAdminOS";
+import { chatDraftKey, chatDraftSlot, writeChatDraft } from "../shared/chat-drafts";
+import { rememberHostedChatConsent } from "../shared/hosted-chat-consent";
 import { CHAT_COPY, FIRST_RUN_CHAT_COPY, NOT_CONNECTED_COPY, PROVIDER_DETECTION_COPY } from "../copy";
 
 const LOCAL_NO_TENANT = "Local model. No organization. Questions and answers stay on this device.";
@@ -1116,6 +1119,126 @@ describe("IntuneChat hosted-provider disclosure", () => {
     expect(panel).toHaveTextContent(CODEX_LOCATION_DETAIL);
     expect(panel).toHaveTextContent("MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to learn.microsoft.com. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.");
     expect(trigger).not.toHaveTextContent("learn.microsoft.com");
+  });
+});
+
+describe("IntuneChat saved report questions", () => {
+  const conversation: IntuneChatConversation = {
+    id: "chat-mfa", title: "MFA gap audit", tenantId: mockTenant.id, scopeKind: "single-tenant",
+    createdAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:01:00.000Z",
+  };
+  const slot = chatDraftSlot(conversation.id, mockTenant);
+  const selection = { runId: "run-mfa", digest: "a".repeat(64), rowIds: ["r0", "r7"] };
+  const preview = {
+    runId: selection.runId, digest: selection.digest, conversationId: conversation.id, tenantId: mockTenant.id,
+    finishedAt: conversation.createdAt, total: 3, omitted: 0, thresholds: "", rows: [],
+    summary: { title: conversation.title, fields: [
+      { key: "r0", label: "Reported accounts", value: 35 },
+      { key: "r2", label: "Accounts without usable MFA", value: 28 },
+      { key: "r7", label: "Admins without usable MFA", value: 3 },
+    ] },
+  };
+  const renderReport = (messages: IntuneChatMessage[] = []) => {
+    const bridge = makeMockBridge({
+      listIntuneChatConversations: vi.fn(async () => [conversation]),
+      getIntuneChatMessages: vi.fn(async () => messages),
+      previewRunEvidence: vi.fn(async () => preview),
+      prepareRunEvidenceConsent: vi.fn(async () => "fresh-offer").mockResolvedValueOnce("initial-offer"),
+    }, createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: `/chat/${conversation.id}`, bridge });
+    return bridge;
+  };
+
+  it("restores only the chosen counts, drafts a question and requires fresh hosted confirmation after cancel", async () => {
+    const user = userEvent.setup();
+    const question = "Which accounts should I prioritize?";
+    rememberHostedChatConsent(mockTenant.id, "openai", "gpt-5");
+    writeChatDraft(slot, "", selection);
+    const bridge = renderReport();
+    const panel = within(await screen.findByRole("region", { name: "Run evidence" }));
+    expect(bridge.previewRunEvidence).toHaveBeenCalledWith(conversation.id, selection.runId);
+    expect(panel.getByRole("checkbox", { name: "Reported accounts 35" })).toBeChecked();
+    expect(panel.getByRole("checkbox", { name: "Accounts without usable MFA 28" })).not.toBeChecked();
+    expect(panel.getByRole("checkbox", { name: "Admins without usable MFA 3" })).toBeChecked();
+
+    await user.click(panel.getByRole("button", { name: question }));
+    const composer = screen.getByRole("combobox", { name: CHAT_COPY.composerLabel });
+    expect(composer).toHaveValue(question);
+    expect(panel.queryByRole("group", { name: "Draft a question" })).toBeNull();
+    expect(JSON.parse(window.sessionStorage.getItem(chatDraftKey(slot))!)).toEqual({ text: question, selection });
+    expect(bridge.prepareRunEvidenceConsent).not.toHaveBeenCalled();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Send this question through Codex?" }));
+    expect(bridge.prepareRunEvidenceConsent).toHaveBeenCalledWith(conversation.id, question, selection);
+    expect(dialog.getByText(/2 selected counts from MFA gap audit, with their labels and the report date/)).toBeVisible();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(panel.getByRole("checkbox", { name: "Reported accounts 35" })).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+    expect(composer).toHaveValue(question);
+
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.click(await screen.findByRole("button", { name: "Send through Codex" }));
+    expect(bridge.prepareRunEvidenceConsent).toHaveBeenCalledTimes(2);
+    expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
+    expect(vi.mocked(bridge.streamIntuneChatMessage).mock.calls[0]?.[0]).toMatchObject({
+      conversationId: conversation.id, content: question, runEvidence: selection,
+      hostedProviderConsent: {
+        tenantId: mockTenant.id, providerId: "openai", model: "gpt-5",
+        runEvidence: selection, runEvidenceOfferId: "fresh-offer",
+      },
+    });
+    expect(screen.queryByRole("region", { name: "Run evidence" })).toBeNull();
+    expect(window.sessionStorage.getItem(chatDraftKey(slot))).toBeNull();
+  });
+
+  it("keeps a changed report out of ordinary chat and requires a new selection", async () => {
+    const user = userEvent.setup();
+    const question = "Which count should I check first?";
+    writeChatDraft(slot, question, { ...selection, digest: "b".repeat(64) });
+    const bridge = renderReport();
+    const review = await screen.findByRole("button", { name: "Review result again" });
+    await waitFor(() => expect(review).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Review or remove the attached run before sending this question.")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(review);
+    const panel = within(await screen.findByRole("region", { name: "Run evidence" }));
+    for (const box of panel.getAllByRole("checkbox")) expect(box).not.toBeChecked();
+    expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveValue(question);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(bridge.prepareRunEvidenceConsent).not.toHaveBeenCalled();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+    await user.click(panel.getByRole("checkbox", { name: "Reported accounts 35" }));
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(bridge.prepareRunEvidenceConsent).toHaveBeenCalledWith(conversation.id, question, { ...selection, rowIds: ["r0"] });
+    expect(await screen.findByText(/1 selected count from MFA gap audit/)).toBeVisible();
+  });
+
+  it("reopens the original result from a saved answer only when asked and preserves a new draft", async () => {
+    const user = userEvent.setup();
+    const draft = "How do I validate that recommendation?";
+    writeChatDraft(slot, draft);
+    const bridge = renderReport([
+      { id: "user-mfa", conversationId: conversation.id, role: "user", status: "completed", createdAt: conversation.createdAt,
+        content: "Where should I start?", resultQuestion: true },
+      { id: "assistant-mfa", conversationId: conversation.id, role: "assistant", status: "completed", createdAt: conversation.updatedAt,
+        content: "Start with admins who lack MFA.", resultQuestion: true, resultRunId: selection.runId },
+    ]);
+    const ask = await screen.findByRole("button", { name: "Ask about this result" });
+    expect(screen.getByRole("button", { name: "Open run" })).toBeEnabled();
+    expect(bridge.previewRunEvidence).not.toHaveBeenCalled();
+    await user.click(ask);
+    const panel = await screen.findByRole("region", { name: "Run evidence" });
+    expect(bridge.previewRunEvidence).toHaveBeenCalledWith(conversation.id, selection.runId);
+    expect(panel).toHaveTextContent("MFA gap audit · 3 of 3 selected");
+    expect(ask).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveValue(draft);
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+    await user.click(within(panel).getByRole("button", { name: "Remove" }));
+    expect(ask).toBeEnabled();
   });
 });
 

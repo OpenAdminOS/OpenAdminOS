@@ -159,6 +159,7 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-intune-chat-messages", conversationId),
   sendIntuneChatMessage: (input) =>
     ipcRenderer.invoke("openadminos:send-intune-chat-message", input),
+  openRunConversation: (runId: string) => ipcRenderer.invoke("openadminos:open-run-conversation", runId),
   previewRunEvidence: (conversationId: string, runId: string) =>
     ipcRenderer.invoke("openadminos:preview-run-evidence", conversationId, runId),
   prepareRunEvidenceConsent: (conversationId, content, selection) =>
