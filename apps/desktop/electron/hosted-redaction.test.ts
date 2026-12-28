@@ -210,6 +210,22 @@ test("Chat keeps pasted name spellings out of provider calls without blocking di
   }
 }));
 
+test("Chat and Nova mask both parts of a name between other export columns", async () => withStore(async ({ calls, open, reply }) => {
+  const store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  const scope = { tenantId: tenant.id, providerId: "anthropic" as const, model, isLocal: false };
+  const content = "1001\tAnna Maria\tKapoor\tuser1@example.test\n1002\tAna\tGarcía López\tHuman Resources";
+  reply(() => '{"kind":"research"}');
+  await store.classifyNovaCommand(content, { agents: [] }, { scope, signal: new AbortController().signal });
+  assert.match(JSON.parse(calls[0]!.prompt).currentRequest, /^1001\tUSER_\d+\tUSER_\d+\n1002\tUSER_\d+\tHuman Resources$/);
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: scope.providerId, model, acknowledgedAt: new Date().toISOString() };
+  reply(() => "Reviewed.");
+  const result = await store.sendIntuneChatMessage({ content, hostedProviderConsent });
+  assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.error);
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.doesNotMatch(call.prompt + call.system, /Anna|Maria|Kapoor|\bAna\b|García|López|user1@example\.test/);
+}));
+
 test("Chat cannot expose a posture field when truncating a long record in follow-up memory", async () => withStore(async ({ calls, open, reply }) => {
   const store = open();
   await store.setChatInvestigationMode("always-deterministic");

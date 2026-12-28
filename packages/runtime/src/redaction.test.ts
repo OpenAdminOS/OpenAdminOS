@@ -184,6 +184,37 @@ test("compound given names and surnames stay masked across cells in Chat and typ
   }
 });
 
+test("other export columns do not expose part of a name in Chat or typed Nova", () => {
+  for (const [row, masked, restored] of [
+    ["1001\tAnna Maria\tKapoor", "1001\tUSER_1", "1001\tAnna Maria Kapoor"],
+    ["Anna Maria\tKapoor\tHuman Resources", "USER_1\tHuman Resources", "Anna Maria Kapoor\tHuman Resources"],
+    ["Ana\tGarcía López\tHuman Resources", "USER_1\tHuman Resources", "Ana García López\tHuman Resources"],
+    ["Anna Maria\tKapoor\tuser1@example.test", "USER_2\tUSER_1", "Anna Maria Kapoor\tuser1@example.test"],
+    ["user1@example.test\tAna\tGarcía López", "USER_1\tUSER_2", "user1@example.test\tAna García López"],
+    ["1001\tPriya\tKapoor\t42", "1001\tUSER_1\t42", "1001\tPriya Kapoor\t42"],
+    ["Priya Kapoor\tErik Holm\tAnna Maria\tKapoor", "USER_1\tUSER_2\tUSER_3", "Priya Kapoor\tErik Holm\tAnna Maria Kapoor"],
+  ] as const) {
+    for (const encode of [(s: string) => s, (s: string) => JSON.stringify({ currentRequest: s })]) {
+      const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
+      const session = new HostedRedactionSession({ categories: flags(), redactSecrets, disclosure });
+      const prompt = encode("Export\n" + row);
+      const sent = session.prepare({ prompt }).prompt;
+      assert.equal(sent, encode("Export\n" + masked));
+      assert.equal(session.restore(sent), encode("Export\n" + restored));
+      assert.deepEqual(disclosure.replacements.map(entry => entry.token).sort(), masked.match(/USER_\d+/g)?.sort());
+      assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt }).prompt, prompt);
+    }
+  }
+});
+
+test("literal backslashes in a JSON path are not spreadsheet boundaries", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const prompt = JSON.stringify({ currentRequest: "C:\\temp\\new for Priya Kapoor" });
+  const sent = session.prepare({ prompt }).prompt;
+  assert.equal(sent, JSON.stringify({ currentRequest: "C:\\temp\\new for USER_1" }));
+  assert.equal(session.restore(sent), prompt);
+});
+
 test("typed Nova keeps separate pseudonyms for two people in adjacent cells", () => {
   const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
   const prompt = JSON.stringify({ currentRequest: "for Priya Kapoor\tErik Holm\tBerlin" });

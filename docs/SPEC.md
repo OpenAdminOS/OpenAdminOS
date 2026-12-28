@@ -4231,9 +4231,11 @@ when pasting Unicode spaces, invisible marks, tabs, HTML entities or URL
 query values. Learning a name respects line boundaries. Tab-separated cells
 that each contain a full name get separate pseudonyms. A given name and
 surname in adjacent cells can still match as a pair, including compound
-names and tab-separated rows in typed Nova requests. Ambiguous columns can
-be grouped into one name. Known full names and group names can span a line
-break or contain extra whitespace.
+names and tab-separated rows in typed Nova requests. The detector considers
+adjacent pairs from left to right and checks the words at each boundary, so
+an ID, department or email column can sit beside a name. Ambiguous columns
+can be grouped into one name or leave parts unmatched. Known full names and
+group names can span a line break or contain extra whitespace.
 Only the matching span is replaced. Matches use the same local USER pseudonyms
 as cached names. This heuristic can mistake labels for people and miss names, especially
 single names, lowercase text and scripts without case. The final check cannot

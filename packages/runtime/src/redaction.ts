@@ -306,6 +306,15 @@ const JSON_STRING = /"(?:[^"\\]|\\[\s\S])*"/.source;
 const QUOTED_JSON = /"(?=(?:\s|\\[rnt])*(?:\\"(?:\s|\\\\[rnt])*)?[\[{])(?:[^"\\]|\\[\s\S])*"/y;
 const JSON_STRING_FIELD = new RegExp(`(?:(${JSON_STRING})(\\s*:\\s*))?(${JSON_STRING})`, "g");
 
+// Learn from the same field boundaries that replacement sees after JSON.parse.
+// In particular the t in a JSON tab must not become part of the next email.
+// Keep escaped backslashes intact, including those in Windows paths.
+function withJsonWhitespace(text: string): string {
+  if (!/\\[rnt]/.test(text)) return text;
+  return mapJson(text, (_data, _offset, original) =>
+    original.replace(/\\[\\rnt]/g, escape => escape === "\\t" ? "\t" : escape === "\\\\" ? escape : "\n"));
+}
+
 function mapJsonStrings(json: string, transform: (value: string, key?: string) => string): string {
   const update = (encoded: string, key?: string) => {
     const value = JSON.parse(encoded) as string;
@@ -467,7 +476,7 @@ export class HostedRedactionSession {
     const names = new Map<string, string>();
     for (const text of normalized) {
       if (text === undefined) continue;
-      const clean = this.config.redactSecrets(text);
+      const clean = withJsonWhitespace(this.config.redactSecrets(text));
       const decoded = canonical(clean);
       const payloads = decodedPayloads(decoded);
       for (const candidate of [decoded, ...payloads]) {
@@ -581,7 +590,7 @@ export class HostedRedactionSession {
       const length = disclosure.calls.reduce((sum, call) => sum + call.prompt.length + (call.system?.length ?? 0), 0);
       if (length + prompt.length + (system?.length ?? 0) <= 256_000 && disclosure.calls.length < 50) {
         disclosure.calls.push({ prompt, ...(system !== undefined ? { system } : {}) });
-        const sentTokens = new Set((prompt + "\n" + (system ?? "")).match(TOKEN));
+        const sentTokens = new Set(withJsonWhitespace(prompt + "\n" + (system ?? "")).match(TOKEN));
         const retainedTokens = new Set(disclosure.replacements.map(entry => entry.token));
         for (const entry of this.entries.values()) {
           if (sentTokens.has(entry.token) && !retainedTokens.has(entry.token)) disclosure.replacements.push({ token: entry.token, value: entry.value });

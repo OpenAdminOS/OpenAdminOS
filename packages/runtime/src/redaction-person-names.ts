@@ -15,20 +15,34 @@ export function nameQueryText(text: string): string {
  * be one person or the first part of "Anna Maria<TAB>Kapoor". Two adjacent
  * full names stay separate in both views. Replacement uses the original text. */
 export function nameRows(text: string): string {
-  // Typed Nova wraps the request in JSON, including its tab and row separators.
-  const rows = text.replace(/\\t/g, "\t").replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
+  const rows = text.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
   if (!rows.includes("\t")) return rows;
   return rows.replace(/[^|]+/g, row => {
     if (!row.includes("\t")) return row;
     const cells = row.split(/\t+/);
-    const full = cells.map(cell => [...personNames(canonicalEgressText(cell))].length > 0);
-    const separate = cells.map((cell, i) => full[i] ? "|" + cell + "|" : cell).join("\t");
-    const joined = cells.map((cell, i) => {
-      if (full[i] && (full[i - 1] || full[i + 1])) return "|" + cell + "|";
-      // An admin label in the next column, such as Sales, ends a name.
-      const label = /^\s*(\p{L}+)\s*(?:"|$)/u.exec(cell)?.[1]?.toLowerCase();
-      return label && isCommonWord(label) && !COMMON_NAMES.has(label) ? "|" + cell + "|" : cell;
-    }).join("\t");
+    const parts = cells.map(cell => {
+      const decoded = canonicalEgressText(cell).trim();
+      const words = decoded.split(/[ "]+/);
+      return { full: [...personNames(decoded)].length > 0, first: words[0], last: words.at(-1) };
+    });
+    const separate = cells.map((cell, i) => parts[i]!.full ? "|" + cell + "|" : cell).join("\t");
+    // Read pairs left to right. IDs, email addresses and departments bound
+    // the pair even when the row contains several unrelated text columns.
+    const pairs: string[] = [];
+    for (let i = 0; i < cells.length; i++) {
+      const left = parts[i]!;
+      const right = parts[i + 1];
+      if (left.full && right?.full) {
+        pairs.push(cells[i]!, cells[i + 1]!);
+        i++;
+      } else if (right && nameEdge(left.last) && nameEdge(right.first)) {
+        pairs.push(cells[i] + "\t" + cells[i + 1]);
+        i++;
+      } else {
+        pairs.push(cells[i]!);
+      }
+    }
+    const joined = pairs.join("|");
     return joined === separate ? joined : joined + "|" + separate;
   });
 }
@@ -79,7 +93,15 @@ function decodeNameUnits(text: string) {
 // An uncached name needs at least two capitalized words. Allow a middle
 // initial and particles between them, but never join separate lines or IDs.
 const WORD = /(?<![\p{L}\p{M}\p{N}_@])\p{Lu}[\p{L}\p{M}]*(?:['’‐‑-][\p{L}\p{M}]+)*(?![\p{L}\p{M}\p{N}_@])/gu;
-const JOIN = /^ +(?:(?:\p{Lu}\.|da|de|del|der|di|dos|du|la|van|von) +){0,2}$/u;
+const NAME_PART = /\p{Lu}\.|da|de|del|der|di|dos|du|la|van|von/u;
+const JOIN = new RegExp("^ +(?:(?:" + NAME_PART.source + ") +){0,2}$", "u");
+const EDGE_PART = new RegExp("^(?:" + NAME_PART.source + ")$", "u");
+const EDGE_WORD = new RegExp("^" + WORD.source + "$", "u");
+
+function nameEdge(token: string | undefined): boolean {
+  return !!token && (EDGE_PART.test(token) || (EDGE_WORD.test(token) && nameWord(token)));
+}
+
 // Some common admin words are also frequent given names or surnames.
 const COMMON_NAMES = new Set(["mark", "grant", "green", "white", "black", "west"]);
 const PERSON_CUES = new Set([
