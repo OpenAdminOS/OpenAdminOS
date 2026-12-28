@@ -282,7 +282,8 @@ const isMenuBarLaunch = process.argv.includes(MENU_BAR_ARG);
 const isMacosLoginItemLaunch = wasOpenedByMacosLoginItem();
 const isIntuneChatSmokeLaunch =
   !app.isPackaged && process.env.OPENADMINOS_INTUNE_CHAT_SMOKE === "1";
-const isAdminThreadsSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1";
+const isDailySmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_DAILY_SMOKE === "1";
+const isAdminThreadsSmoke = isDailySmoke || (isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1");
 const isChatThreadSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_CHAT_THREAD_SMOKE === "1";
 const isRoleCheckSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ROLE_CHECK_SMOKE === "1";
 const intuneChatSmokeUserData = process.env.OPENADMINOS_INTUNE_CHAT_SMOKE_USER_DATA;
@@ -694,7 +695,14 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
             installedAt: now,
           },
         ],
-        runs: isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
+        runs: isDailySmoke ? [1, 4].map((n, i) => ({
+          id: "smoke-check-" + i, agentSlug: "compliance-overview", tenantId: "smoke-tenant",
+          status: "completed", assessmentKey: "settings-a", trigger: "schedule",
+          queuedAt: new Date(Date.now() - (5 - i * 2) * 60_000).toISOString(),
+          finishedAt: new Date(Date.now() - (4 - i * 2) * 60_000).toISOString(),
+          briefSource: { mode: "read", homeAccountId: "smoke-home-account", clientId: GRAPH_CLI_CLIENT_ID },
+          result: { totalDevices: 8, counts: { noncompliant: n } }, steps: [], logs: [],
+        })) : isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
           id: "smoke-partial-run", agentSlug: "offboarding-agent", tenantId: "smoke-tenant",
           status: "completed", queuedAt: now, confirmedAt: now, finishedAt: now, steps: [], logs: [],
           result: { successCount: 1, failureCount: 1 },
@@ -1168,6 +1176,8 @@ function roleCheckSmokeRun(now: string, deletedChat = false): RunRecord {
   };
 }
 const smokeGraphCounts = { reads: 0, writes: 0 };
+const smokeGuest = "eeeeeeee-3333-4444-5555-666666666666";
+let smokeDisabled = false;
 function createIntuneChatSmokeGraph(): RunGraphApi {
   const captureTime = Date.now();
   const syncDaysAgo = (days: number) =>
@@ -1184,6 +1194,11 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
     async request(input) {
       if (input.method !== "GET") {
         smokeGraphCounts.writes++;
+        if (isDailySmoke && input.path === "/users/" + smokeGuest && input.method === "PATCH" &&
+            JSON.stringify(input.body) === '{"accountEnabled":false}' && !smokeDisabled) {
+          smokeDisabled = true;
+          return undefined;
+        }
         throw new Error("The Intune Chat smoke test must not perform write actions.");
       }
       smokeGraphCounts.reads++;
@@ -1199,6 +1214,22 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
         throw new Error("The role read was denied.");
       }
       if (isAdminThreadsSmoke) {
+        if (isDailySmoke) {
+          if (input.path === "/auditLogs/directoryAudits") return { value: [
+            { id: "audit", activityDateTime: syncDaysAgo(0), result: "failure" },
+          ] };
+          if (input.path === "/users/" + smokeGuest) return { id: smokeGuest, userType: "Guest", accountEnabled: !smokeDisabled };
+          const policy = "33333333-3333-4444-5555-666666666666";
+          const directory = "44444444-3333-4444-5555-666666666666";
+          if (input.path === "/deviceManagement/managedDevices") return { value: [{
+            id: "22222222-3333-4444-5555-666666666666", deviceName: "FIN-05", azureADDeviceId: directory,
+            lastSyncDateTime: syncDaysAgo(0), complianceState: "noncompliant",
+          }] };
+          if (input.path.endsWith("/deviceCompliancePolicyStates")) return { value: [{ id: policy, displayName: "Windows", state: "nonCompliant" }] };
+          if (input.path.endsWith("/settingStates")) return { value: [{ settingName: "Secure boot", state: "nonCompliant" }] };
+          if (input.path.endsWith("/devices")) return { value: [{ id: policy, deviceId: directory, accountEnabled: true, isManaged: true, isCompliant: false }] };
+          if (input.path.endsWith("/deviceConfigurationStates") || input.path.endsWith("/autopilotEvents") || input.path.endsWith("/alerts_v2")) return { value: [] };
+        }
         const groupId = "22222222-3333-4444-5555-666666666666";
         const userId = "99999999-3333-4444-5555-666666666666";
         if (input.path === "/groups" && input.query?.$filter === "displayName eq 'Finance'") {
@@ -1214,7 +1245,7 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
       }
       if (isAdminThreadsSmoke && input.path === "/users") {
         return { value: [{
-          id: "guest-smoke", accountEnabled: true, displayName: "Example Guest",
+          id: smokeGuest, userType: "Guest", accountEnabled: true, displayName: "Example Guest",
           userPrincipalName: "guest@smoke.invalid", externalUserState: "Accepted",
           signInActivity: { lastSignInDateTime: syncDaysAgo(200) },
           externalUserStateChangeDateTime: syncDaysAgo(300), createdDateTime: syncDaysAgo(300),
@@ -1462,7 +1493,7 @@ function failScreenshotCapture(error: unknown): void {
   app.exit(1);
 }
 
-type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated";
+type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record";
 
 async function runIntuneChatSmoke(): Promise<void> {
   if (!isIntuneChatSmokeLaunch) return;
@@ -1490,6 +1521,17 @@ async function runIntuneChatSmoke(): Promise<void> {
       }
     }
     console.log("[intune-chat-smoke] passed", JSON.stringify({ ...result, ...smokeGraphCounts, reviewAuditEvents: 3 }));
+    app.exit(0);
+    return;
+  }
+  if (isDailySmoke) {
+    await step("brief");
+    if (smokeGraphCounts.reads || smokeGraphCounts.writes) throw new Error("The local briefing used Graph.");
+    await step("daily");
+    await reload();
+    const saved = await step("record");
+    if (!smokeDisabled || smokeGraphCounts.writes !== 1) throw new Error("Expected one reviewed synthetic guest change.");
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...saved, ...smokeGraphCounts }));
     app.exit(0);
     return;
   }
@@ -3423,9 +3465,12 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
     const card = (slug: string) => document.querySelector(`section[aria-label="Agent run · ${slug}"]`);
     const readAgent = "find-inactive-devices";
     const writeAgent = "stale-guest-cleanup";
-    const launch = async (slug: string, button: string) => {
-      await setTextarea("/" + slug);
-      await clickNamedButton("Send");
+    const launch = async (slug: string, button: string, suggested = false) => {
+      if (suggested) await clickNamedButton(button);
+      else {
+        await setTextarea("/" + slug);
+        await clickNamedButton("Send");
+      }
       const dialog = () => Array.from(document.querySelectorAll('[role="dialog"]')).find(item => item.textContent?.includes("Review run"));
       await waitFor(() => Boolean(dialog()), "agent preflight");
       if (slug === readAgent) {
@@ -3436,6 +3481,56 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       action()!.click();
       await waitFor(() => location.hash.startsWith("#/runs/") && Boolean(findNamedButton("Back to conversation")), "linked run");
     };
+    const note = "Checked the guest owner and documented the approval.";
+    if (phase === "brief") {
+      await waitFor(newChatReady, "empty Chat");
+      await waitFor(() => bodyText().includes("Monitoring") && bodyText().includes("Noncompliant devices · 4 (+3)"), "changed compliance count");
+      await clickNamedButton("Brief me in Chat");
+      await waitFor(() => location.hash.startsWith("#/chat/") && bodyText().includes("Compared with run smoke-check-0") &&
+        Boolean(findNamedButton("Send")), "local briefing from two reports");
+      return {};
+    }
+    if (phase === "daily") {
+      await openNewChat("morning investigation");
+      await clickNamedButton("Investigate now");
+      await waitFor(() => bodyText().includes("Guest review · 1 of 1") && bodyText().includes("Directory audits · 1") &&
+        Boolean(findNamedButton("Prepare changes")), "suggested guest plan");
+      await launch(writeAgent, "Prepare changes", true);
+      await waitFor(() => Boolean(findNamedButton("Reject plan")), "guest diff");
+      if (!findNamedButton("Apply 1 change")?.disabled) throw Error("The unconfirmed change was enabled.");
+      const input = document.getElementById("run-confirmation-phrase") as HTMLInputElement;
+      const phrase = document.getElementById("run-confirmation-phrase-value")?.textContent;
+      if (!input || phrase !== "DISABLE 1 GUESTS") throw Error("Unexpected synthetic plan.");
+      document.querySelector<HTMLInputElement>('input[name="risk-acknowledgement"]')?.click();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, phrase);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await clickNamedButton("Apply 1 change");
+      await waitFor(() => bodyText().includes("Entra confirmed 1 of 1 guest account disabled"), "independent guest read-back");
+      await clickNamedButton("Back to conversation");
+      await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Guests verified")), "verified conversation receipt");
+      await clickNamedButton("Incident record");
+      const editor = () => document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea');
+      await waitFor(() => !!editor() && !editor()?.disabled, "resolution editor");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), note);
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      await clickNamedButton("Save resolution");
+      await waitFor(() => bodyText().includes("Resolution note saved"), "saved resolution");
+      if (JSON.stringify(await api.getAppState()).includes(note)) throw Error("Note leaked into the general snapshot.");
+      return {};
+    }
+    if (phase === "record") {
+      await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Guests verified")), "durable guest receipt");
+      await openNewChat("saved notes");
+      await clickButton("Resolution notes");
+      await waitFor(() => bodyText().includes(note) && Boolean(findNamedButton("Open source run")), "scoped note after reload");
+      await clickNamedButton("Delete note");
+      await clickNamedButton("Confirm deletion");
+      await waitFor(() => !bodyText().includes(note) && !document.querySelector('[role="dialog"]'), "note removal");
+      await setTextarea('Why is device "FIN-05" noncompliant?');
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("Intune reported 1 failed compliance setting.") && Boolean(findNamedButton("Send")), "device investigation");
+      return { trend: true, morning: true, verifiedGuest: true, localNote: true, device: true };
+    }
     if (phase === "role") {
       await waitFor(newChatReady, "empty Chat");
       location.hash = "/runs/smoke-role-run";

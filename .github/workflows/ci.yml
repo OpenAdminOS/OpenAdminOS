@@ -119,6 +119,9 @@ jobs:
       - name: Intune Chat smoke test
         run: xvfb-run -a node scripts/smoke-intune-chat.mjs
 
+      - name: Daily administration smoke test
+        run: OPENADMINOS_DAILY_SMOKE=1 xvfb-run -a node scripts/smoke-intune-chat.mjs
+
       - name: Office smoke test
         run: xvfb-run -a node scripts/smoke-office.mjs
 
