@@ -28,6 +28,31 @@ const persona: OfficePersona = {
 };
 
 describe("Office", () => {
+  it("opens one briefing title, filters decisions and switches to history with the keyboard", async () => {
+    const user = userEvent.setup();
+    const state = createMockAppState({
+      office: { personas: [{ ...persona, lastError: "Assignment stopped" }], missions: [] },
+    });
+    renderRoute(<Office />, { route: "/office", path: "/office", bridge: makeMockBridge({}, state) });
+    const inbox = await screen.findByRole("button", { name: "Review inbox" });
+    await user.click(inbox);
+    const dialog = within(screen.getByRole("dialog", { name: "Team briefing" }));
+    expect(dialog.getByText("Team briefing")).toBeVisible();
+    const review = dialog.getByRole("tab", { name: "Needs review (1)", selected: true });
+    await user.selectOptions(dialog.getByRole("combobox", { name: "Show" }), "approvals");
+    expect(dialog.getByText("No decisions match this filter.")).toBeVisible();
+    review.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(dialog.getByRole("tab", { name: "Finding history", selected: true })).toHaveFocus();
+    expect(dialog.getByRole("tabpanel", { name: "Finding history" })).toBeVisible();
+    expect(dialog.queryByRole("combobox", { name: "Show" })).toBeNull();
+    await user.keyboard("{Home}");
+    expect(review).toHaveFocus();
+    expect(dialog.getByRole("combobox", { name: "Show" })).toHaveValue("approvals");
+    await user.keyboard("{Escape}");
+    expect(inbox).toHaveFocus();
+  });
+
   it("uses the Agent Team header and opens the teammate wizard from the route", async () => {
     renderRoute(<Office />, {
       route: "/office?add=teammate",

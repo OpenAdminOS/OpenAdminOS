@@ -1,4 +1,6 @@
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
+import { CompanionDraftHandoff } from "./companion-draft.js";
+import { companionDraftScope } from "../src/shared/companion-draft.js";
 import { parseRunSelection } from "./intune-chat/run-evidence.js";
 import { ModelOverrideError } from "./intune-chat/model-fit.js";
 import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
@@ -433,6 +435,7 @@ let mainWindowLoad: Promise<void> | undefined;
 let companionWindow: BrowserWindow | null = null;
 let menuBarTray: Tray | null = null;
 let store: AppStateStore;
+const companionDraft = new CompanionDraftHandoff(async () => companionDraftScope(await store.getAppState()), openMainWindow);
 // Team features stay off until a valid licence is found; see enterprise.ts.
 let enterprise: EnterpriseService | undefined;
 /** The last schedule placements a team features module reported; set when the app starts. */
@@ -7451,6 +7454,7 @@ async function createWindow({
   const createdWindow = mainWindow;
   createdWindow.once("closed", () => {
     if (mainWindow === createdWindow) {
+      companionDraft.cancel();
       mainWindow = null;
       mainWindowLoad = undefined;
     }
@@ -7736,6 +7740,7 @@ async function createCompanionWindow(): Promise<BrowserWindow> {
     companionWindow?.hide();
   });
   companionWindow.on("closed", () => {
+    companionDraft.cancel();
     companionWindow = null;
   });
   companionWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -8685,6 +8690,18 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     }
     return sender;
   };
+  ipcMain.handle("openadminos:open-companion-draft", handleTrusted((event, scope: unknown, content: unknown) => {
+    if (chatWindow(event) !== companionWindow?.webContents) throw new Error("Open the menu bar to transfer a question.");
+    return companionDraft.open(scope, content);
+  }));
+  ipcMain.handle("openadminos:take-companion-draft", handleTrusted((event, id: unknown, scope: unknown) => {
+    if (chatWindow(event) !== mainWindow?.webContents) throw new Error("Open Chat in the main window.");
+    return companionDraft.take(id, scope);
+  }));
+  ipcMain.handle("openadminos:finish-companion-draft", handleTrusted((event, id: unknown, placed: unknown) => {
+    if (chatWindow(event) !== mainWindow?.webContents) throw new Error("Open Chat in the main window.");
+    companionDraft.finish(id, placed);
+  }));
   // Both IPC contracts share the same reservation, conversation lock and journal.
   const startWindowChat = (event: IpcMainInvokeEvent, input: unknown, streamId?: string) => {
     const sender = chatWindow(event);

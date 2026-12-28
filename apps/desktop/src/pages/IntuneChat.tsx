@@ -1,5 +1,6 @@
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
+import { useCompanionDraft } from "../state/useCompanionDraft";
 import { ChatRunCard } from "../components/ChatRunCard";
 import { briefTenantRun, morningIntent } from "../shared/daily-brief";
 import { runMetrics } from "../shared/run-metrics";
@@ -1623,6 +1624,20 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     activeModelByProviderId: state.activeModelByProviderId,
     managedPolicy: state.managedPolicy,
   });
+  // The choices shorten the transcript. Reveal the recovery details for the
+  // current turn instead of restoring the question or scrolling past them to
+  // the bottom of an attached table. Leave keyboard focus in the composer.
+  useLayoutEffect(() => {
+    if (!modelFitOfferShown || runInProgress || modelFitAccept) return;
+    const root = messagesScrollRef.current;
+    const recovery = root?.querySelector<HTMLElement>("[data-model-fit-recovery]");
+    if (!root || !recovery) return;
+    restoreConversationScrollRef.current = activeConversationId;
+    scrollRevision.current++;
+    followLatestRef.current = false;
+    recovery.scrollIntoView({ block: "center", behavior: "instant" });
+    setShowScrollToLatest(root.scrollHeight - root.scrollTop - root.clientHeight >= 56);
+  }, [activeConversationId, modelFitOfferShown, modelFitOffer?.assistantMessageId, runInProgress, modelFitAccept, checkingLocalContext]);
   useEffect(() => {
     if (!modelFitOfferShown || modelFitOffer?.issue.offerExpiresAt === undefined) return;
     const delay = modelFitOffer.issue.offerExpiresAt - Date.now();
@@ -2078,6 +2093,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     writeChatDraft(draftKey(activeConversationId), value, evidence.selection);
     window.requestAnimationFrame(() => composerRef.current?.focus());
   };
+
+  useCompanionDraft(
+    state, !loading && shellLoaded && !activeConversationId && !workspaceView,
+    Boolean(input || evidence.selection || attachedWorkspaceId || selectedSavedQueryId || scopeMode !== "active" ||
+      runInProgress || runningMultiTenant || hostedConsentPrompt || multiTenantPreflight || modelFitOfferShown),
+    fillComposer, setNotice,
+  );
 
   const scrollToLatest = () => {
     const scrollRoot = messagesScrollRef.current;
@@ -4949,7 +4971,8 @@ function ChatMessageBubble({
   // Older stored answers carry the suggested agent as a trailing sentence;
   // the Suggested agents block now shows it, so drop the duplicate line.
   const bodyContent = message.content.replace(/\n\nDetected matching agent: [^\n]*$/, "");
-  const displayContent = hasWebSources ? bodyContent.split("\n\nPublic web sources:")[0] : bodyContent;
+  // Cache notices can follow the source list the host appends for exports.
+  const displayContent = hasWebSources ? bodyContent.replace(/\n\nPublic web sources:(?:\n- [^\n]+)+/, "") : bodyContent;
   const timestamp = formatDateTime(message.createdAt);
   const cacheSources = new Map(
     (message.sources ?? [])
@@ -5047,10 +5070,19 @@ function ChatMessageBubble({
   );
 }
 
-function FailedAnswer({ message, content, liveModelFit }: { message: IntuneChatMessage; content: string; liveModelFit: boolean }) {
-  // The host can append a failure paragraph to an interrupted stream. Keep
-  // the partial answer readable without presenting the error as model output.
-  const error = message.error?.trim();
+function failedAnswerParts(message: IntuneChatMessage, content: string) {
+  const parts = message.failureParts;
+  if (parts) {
+    return {
+      partial: message.content.slice(0, parts.partialLength),
+      detail: message.error,
+      notice: parts.notices.join("\n\n"),
+      webFailure: parts.kind === "web-verification",
+    };
+  }
+  // Older Chat history only has a formatted transcript and a separate error.
+  const error = message.error?.trim().replace(/\r\n/g, "\n");
+  content = content.replace(/\r\n/g, "\n");
   // Cache and source notices can follow the failure paragraph.
   const errorStart = error ? content.lastIndexOf(error) : -1;
   const errorEnd = error && errorStart >= 0 ? errorStart + error.length : content.length;
@@ -5058,16 +5090,30 @@ function FailedAnswer({ message, content, liveModelFit }: { message: IntuneChatM
   const partial = split >= 0 ? content.slice(0, split) : "";
   const detail = content.slice(split >= 0 ? split + 2 : 0, errorEnd);
   const trailing = content.slice(errorEnd);
-  const notice = /^[ \t]*\r?\n\r?\n/.test(trailing) ? trailing.trimStart() : "";
+  const notice = /^[ \t]*\n\n/.test(trailing) ? trailing.trimStart() : "";
+  return { partial, detail, notice, webFailure: error?.startsWith("Public web research could not be verified.") };
+}
+
+function FailedAnswer({ message, content, liveModelFit }: { message: IntuneChatMessage; content: string; liveModelFit: boolean }) {
+  const { partial, detail, notice, webFailure } = failedAnswerParts(message, content);
+  // Model choices replace only the provider failure. A failed search is an
+  // independent warning about unverified evidence.
+  const showError = !liveModelFit || webFailure;
   return (
     <>
       {partial ? <AnswerBody message={message} content={partial} /> : null}
-      {!liveModelFit && (
-        <div role="alert" className="whitespace-pre-wrap rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] [overflow-wrap:anywhere]">
-          {userFacingFailureReason(detail) ?? userFacingFailureReason(error) ?? "Chat could not finish this answer. Check the provider in Settings and try again."}
+      {showError || notice ? (
+        <div data-model-fit-recovery={liveModelFit ? "" : undefined}>
+          {showError && (
+            <div role="alert" className="whitespace-pre-wrap rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] [overflow-wrap:anywhere]">
+              {userFacingFailureReason(detail) ?? userFacingFailureReason(message.error) ?? (webFailure
+                ? "Public web research could not be verified. Check your connection and try again."
+                : "Chat could not finish this answer. Check the provider in Settings and try again.")}
+            </div>
+          )}
+          {notice ? <AnswerBody message={message} content={notice} /> : null}
         </div>
-      )}
-      {notice ? <AnswerBody message={message} content={notice} /> : null}
+      ) : null}
     </>
   );
 }

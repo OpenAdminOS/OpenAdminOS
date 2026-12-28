@@ -152,7 +152,8 @@ describe("Agents schedule actions", () => {
     expect(await screen.findByRole("tab", { name: "Schedules" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Installed" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Browse" })).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Search installed agents…")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Search scheduled agents…")).toBeInTheDocument();
+    expect(screen.getByText("0 of 0 scheduled agents")).toBeInTheDocument();
     // The tab already says Schedules (design round).
     expect(screen.queryByText("Scheduled only")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Team" })).not.toBeInTheDocument();
