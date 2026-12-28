@@ -1120,7 +1120,11 @@ and stopped states. It displays no private model reasoning. The panel remains
 visible when enabled; hiding it never stops audio. Setup, errors,
 muted microphone and local recording submission remain discoverable. Full-window
 view traps keyboard focus and makes the background inert; exiting restores focus
-without restarting audio. Escape still stops the session. The Conversation toggle and
+without restarting audio. Opening the in-app panel moves focus into it. The
+topmost dialog handles Escape first. In Nova, Escape stops an active session
+and withdraws pending actions without approving them. When idle, Escape exits
+full-window view, then closes the focused compact panel and restores focus to
+the control that opened it. The Conversation toggle and
 separate microphone mute and session stop controls remain available. Orb motion follows microphone and WebRTC playback
 levels; transcript arrival does not imply speech playback. Orb artwork uses scalable
 vector ribbons, a crisp spherical rim and layered highlights. Interior animation
@@ -3982,6 +3986,15 @@ When deliberately backfilling an existing release tag, release publishing may ov
 
 The macOS menu bar companion must be created during any interactive app launch, including the case where a hidden background scheduler process already owns the Electron single-instance lock and receives the visible launch through the `second-instance` path.
 
+**Continue in app** moves a typed question into an empty new Chat draft.
+When a hosted provider needs confirmation, **Review in app** offers the same
+handoff. The host holds the question in memory and passes a single-use
+reference in the route. Both windows must agree on the organization, tenant
+connection, provider and model. Chat removes the reference, focuses the draft
+and waits for Send and any required consent. The companion clears its input
+only after Chat accepts the draft. Existing text, attachments and typing
+during the transfer take priority.
+
 ---
 
 ### EU AI Act position (2026-10-31)
@@ -4332,6 +4345,14 @@ Conversation and workspace state is shared by the shell and Chat so first-send
 pending insertion, search, reload reconciliation, rename, pin, export, move,
 and delete behavior is identical from either surface.
 
+Marketplace shows listing filters above an expandable Spotlight. Connections
+starts with a summary of data destinations in short or narrow windows, with
+the full map available on demand. Agents keeps batch actions in Schedules
+when schedules exist. In the Team briefing, arrow keys switch between Needs
+review and Finding history. The decision filter applies only to Needs review,
+and search applies only to findings. A dialog handles Escape as soon as it
+appears. If a menu opened it, keyboard focus settles inside the dialog.
+
 **Updated 2026-10-24:** Shell conversation reloads follow active-tenant changes,
 while conversation search follows only its query. Pin, rename, export, and move
 refresh the sidebar in place. Deleting a non-active conversation also stays on
@@ -4561,9 +4582,13 @@ Settings uses neutral badges for Not checked and No model yet, and a danger badg
   question alongside the destination and tenant list.
 - When redaction blocks a request, Chat and failed runs retain the full
   explanation of what was withheld, the destination and the recovery steps.
-  A provider failure appears separately from any partial answer or cache notice.
-  Offering another model replaces only the failure alert. The partial answer
-  and cache notice stay visible. Failed runs point to logs only when logs exist.
+  Failed runs point to logs only when logs exist.
+- Chat records where a partial answer ends, the failure kind and any notices
+  separately from the error on streamed failures. Older history can still
+  use the formatted text. Offering another model replaces only the provider
+  error. A failed public search, cache notices and partial answers remain
+  visible. Chat scrolls the recovery details into view above any results table
+  without moving keyboard focus.
 - Conversation drafts use per-conversation `sessionStorage` for v0.4. Drafts remain on the device, survive route changes within the session, clear after a successful send, and are never sent without the user action.
 - Persisted conversations use `/chat/:conversationId` and Settings sections use `/settings/:section`. Reload and browser history restore those selections; `/chat` remains a new draft, and deleted or unknown conversation links render an explicit local recovery state instead of silently selecting another conversation.
 - User-visible error details pass through the typed copy sanitizer before rendering. Stack frames, local paths, multiline exceptions, and oversized implementation details stay out of Chat, Settings, and write confirmation surfaces while short actionable provider or tenant messages remain visible.

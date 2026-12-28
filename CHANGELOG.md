@@ -4,7 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Detect more uncached full names on the device and withhold individual MFA, passwordless and password reset registration details when posture redaction is on.
+- Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
 
 - Cancel pending hosted Chat sends when the draft changes, open write reviews at the warnings, and improve keyboard navigation, setup, run history, Settings and narrow-window layouts.
 
@@ -15,6 +15,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Added a morning brief, monitoring alerts, device compliance investigations, Entra read-back after approved guest cleanup and searchable local resolution notes.
 
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
+
+- Detect more uncached full names on the device and withhold individual MFA, passwordless and password reset registration details when posture redaction is on.
 
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.
 

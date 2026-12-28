@@ -1796,6 +1796,13 @@ export interface IntuneChatMessage {
   toolTrace?: IntuneChatToolTraceEntry[];
   agentSuggestions?: IntuneChatAgentSuggestion[];
   error?: string;
+  /** Streamed failure details. The prefix length refers to content, so only
+   * one copy of the partial answer is saved. The cause stays in error. */
+  failureParts?: {
+    kind: "provider" | "web-verification";
+    partialLength: number;
+    notices: string[];
+  };
   /** How the question was classified, which decides whether the tenant is checked. */
   questionKind?: IntuneChatQuestionKind;
   /** What ran for this answer, in order, as the timeline shows it. */
@@ -4124,6 +4131,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   submitSupportIssue(input: SupportIssueSubmissionInput): Promise<SupportIssueSubmissionResult>;
   writeClipboardText(text: string): Promise<void>;
   openMainWindow(route?: string): Promise<void>;
+  /** One local transfer from the menu bar into an empty Chat composer. Never sends the question. */
+  openCompanionDraft(scope: string, content: string): Promise<"placed" | "busy" | "unavailable">;
+  takeCompanionDraft(id: string, scope: string): Promise<string | null>;
+  finishCompanionDraft(id: string, placed: boolean): Promise<void>;
   runDueReadSchedules(): Promise<CompanionRunDueReadSchedulesResult>;
   setCompanionLaunchEnabled(enabled: boolean): Promise<CompanionLaunchSettings>;
   setSandboxedCodeEnabled(enabled: boolean): Promise<SandboxSettings>;

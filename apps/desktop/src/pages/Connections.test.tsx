@@ -47,6 +47,34 @@ const intuneScopes = [
 const partialTenant = { ...createMockAppState().tenants[0]!, grantedScopes: intuneScopes };
 
 describe("Connections reach map", () => {
+  it("keeps destinations and service management visible when a compact window starts with the map folded", async () => {
+    const user = userEvent.setup();
+    const media = window.matchMedia;
+    vi.stubGlobal("matchMedia", (query: string) => ({ ...media(query), matches: query.includes("max-height") }));
+    try {
+      const state = createMockAppState({
+        activeProviderId: "openai",
+        mcpServers: createMockMcpServers({ "kql-search": { installed: true, enabled: true } }),
+        installedAgents: [createMockAgent({ delivery: { teams: { enabled: true } } })],
+      });
+      render(state, { listConnectors: vi.fn(async () => [teamsConnector()]) });
+      const toggle = await screen.findByRole("button", { name: "Show data flow map", expanded: false });
+      expect(screen.queryByRole("figure", { name: CONNECTIONS_COPY.map.label })).toBeNull();
+      expect(screen.getByRole("button", { name: "Manage Microsoft 365" })).toBeVisible();
+      const summary = screen.getByRole("link", { name: CONNECTIONS_COPY.networkCallsLink }).closest("p");
+      await waitFor(() => expect(summary).toHaveTextContent("Microsoft Teams"));
+      expect(summary).toHaveTextContent("www.kqlsearch.com");
+      expect(summary).toHaveTextContent("Prompts and tenant data leave this device through Codex");
+      await user.click(toggle);
+      expect(screen.getByRole("figure", { name: CONNECTIONS_COPY.map.label })).toBeVisible();
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await user.click(toggle);
+      expect(screen.queryByRole("figure", { name: CONNECTIONS_COPY.map.label })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("lists the same reference hosts as the status strip and the saved delivery rules", () => {
     const state = createMockAppState({
       tenants: [partialTenant],
