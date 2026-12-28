@@ -348,8 +348,9 @@ export function catalogQuantRef(quant: ModelQuant, runtime: LocalModelRuntime): 
   return source && (source.quantization ? `${source.model}#${source.quantization}` : source.model);
 }
 
-export function findCatalogQuant(ref: string, runtime: LocalModelRuntime = "ollama"): { model: CatalogModel; quant: ModelQuant } | undefined {
-  for (const model of localModelCatalog) {
+export function findCatalogQuant(ref: string, runtime: LocalModelRuntime = "ollama",
+  catalog: readonly CatalogModel[] = localModelCatalog): { model: CatalogModel; quant: ModelQuant } | undefined {
+  for (const model of catalog) {
     const quant = model.quants.find((entry) => catalogQuantRef(entry, runtime) === ref);
     if (quant) return { model, quant };
   }

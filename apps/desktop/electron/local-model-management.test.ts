@@ -3,7 +3,7 @@ import { type ServerResponse } from "node:http";
 import { createDirectHttpFixture as createServer } from "../../../tests/provider-test-guard.mjs";
 import { once } from "node:events";
 import { test, type TestContext } from "node:test";
-import { lmStudioSpeedKey, ollamaSpeedKey, type LocalModelSnapshot, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
+import { lmStudioSpeedKey, localModelCatalog, ollamaSpeedKey, type LocalModelCatalogStatus, type LocalModelSnapshot, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import { createHardwareProbe } from "./hardware-probe.js";
 import { LocalModelManagement, currentModelSpeed, lmStudioFingerprint } from "./local-model-management.js";
 
@@ -14,7 +14,8 @@ const fixtureHardware = createHardwareProbe({
 const ref = "openadminos/openadmin-8b:latest";
 const speed = { digest: "a", decodeTps: 31, prefillTps: 125 };
 
-async function fixture(t: TestContext, diskBytes = 10e9, cancel?: "before-progress" | "download" | "measurement") {
+async function fixture(t: TestContext, diskBytes = 10e9, cancel?: "before-progress" | "download" | "measurement",
+  ref = "openadminos/openadmin-8b:latest", catalog?: LocalModelCatalogStatus) {
   let digest: string | undefined;
   let stored: LocalModelSpeedMeasurement | undefined;
   const calls: string[] = [];
@@ -57,6 +58,7 @@ async function fixture(t: TestContext, diskBytes = 10e9, cancel?: "before-progre
   assert.ok(address && typeof address !== "string");
 
   const service = new LocalModelManagement({
+    catalog: catalog ? () => catalog : undefined,
     endpoint: async () => `http://127.0.0.1:${address.port}`,
     readSpeeds: async (): Promise<Record<string, LocalModelSpeedMeasurement>> => stored ? { [ollamaSpeedKey(ref, stored.digest)]: stored } : {},
     saveSpeed: async (_name, value) => { stored = value; calls.push("save"); },
@@ -191,4 +193,36 @@ test("LM Studio measurements are keyed by runtime, model, size and format", () =
   assert.equal(read(name, { ...model, format: "mlx" }), undefined);
   assert.equal(read("other-model", model), undefined);
   assert.equal(speeds.get(ollamaSpeedKey(name, fingerprint)), undefined);
+});
+
+test("uses the current signed catalog for both discovery and actions, refusing stale clicks", async t => {
+  const name = "fixture:1b";
+  const model = localModelCatalog[0]!;
+  const catalog = {
+    version: 3, canRefresh: true, signed: {
+      expiresAt: Date.now() + 60_000,
+      models: [{ ...model, id: name, quants: [{ ...model.quants[0]!, ollama: name }] }],
+    },
+  };
+  const { service, calls, done } = await fixture(t, 10e9, undefined, name, catalog);
+  assert.throws(() => service.start(ref, "download", 3), /current catalog/);
+  assert.throws(() => service.start(name, "download", 2), /catalog changed/);
+  assert.throws(() => service.start(name, "download"), /catalog changed/);
+  assert.deepEqual(calls, []);
+  service.start(name, "download", 3);
+  assert.equal(service.busy, true);
+  assert.deepEqual((await done).installed[name]?.measurement, speed);
+  assert.equal(service.busy, false);
+  assert.deepEqual(calls, ["pull", "recheck", "generate", "save"]);
+  assert.deepEqual((await service.get(false))?.catalog, catalog);
+});
+
+test("refuses a build exceeding memory at minimum context before starting the pull", async t => {
+  const name = "qwen3:32b-q8_0";
+  const { service, calls, done } = await fixture(t, 100e9, undefined, name);
+  service.start(name, "download");
+  const activity = (await done).activity[name];
+  assert.ok(activity?.phase === "error");
+  assert.match(activity.message, /smaller model/);
+  assert.deepEqual(calls, []);
 });

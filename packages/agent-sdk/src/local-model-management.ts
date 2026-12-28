@@ -1,4 +1,4 @@
-import type { LocalModelRuntime } from "./model-catalog.js";
+import type { CatalogModel, LocalModelRuntime } from "./model-catalog.js";
 import type { HardwareProfile } from "./hardware-profile.js";
 
 export interface LocalModelSpeedMeasurement {
@@ -23,7 +23,16 @@ export type LocalModelActivity =
   | { phase: "measuring"; automatic: boolean }
   | { phase: "error"; message: string };
 
+export interface LocalModelCatalogStatus {
+  version: number;
+  canRefresh: boolean;
+  warning?: string;
+  // Bundled rows are already available to the renderer.
+  signed?: { expiresAt: number; models: readonly CatalogModel[] };
+}
+
 export interface LocalModelSnapshot {
+  catalog?: LocalModelCatalogStatus;
   revision: number;
   runtime?: LocalModelRuntime;
   hardware?: HardwareProfile;

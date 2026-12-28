@@ -1,7 +1,7 @@
 import {
   assessModelFit, catalogQuantRef, findCatalogQuant, lmStudioSpeedKey, localModelCatalog, MODEL_GB,
   MODEL_MIN_CONTEXT, MODEL_RECOMMENDED_CONTEXT, ollamaSpeedKey, type CatalogModel, type LocalModelRuntime, type ModelQuant,
-  type LocalModelActivity, type LocalModelSnapshot, type LocalModelSpeedMeasurement,
+  type LocalModelCatalogStatus, type LocalModelActivity, type LocalModelSnapshot, type LocalModelSpeedMeasurement,
 } from "@openadminos/agent-sdk";
 import {
   classifyLmStudioEndpoint, classifyOllamaEndpoint, downloadLmStudioModel, loadLmStudioModel, measureLmStudioModelSpeed, measureOllamaModelSpeed, ollamaModelName, pullOllamaModel,
@@ -16,9 +16,8 @@ export function currentModelSpeed(digest: string | undefined, saved: LocalModelS
   return digest && saved?.digest === digest ? saved : undefined;
 }
 
-function installedQuant(ref: string, tags: Digests) {
-  const quant = findCatalogQuant(ref)?.quant;
-  if (!quant) return undefined;
+function installedQuant(quant: ModelQuant, tags: Digests) {
+  const ref = quant.ollama!;
   return tags.get(ollamaModelName(ref)) ?? [...tags.values()].find((tag) => tag.digest === quant.manifestDigest);
 }
 
@@ -50,6 +49,7 @@ function installedLmStudioQuant(entry: { model: CatalogModel; quant: ModelQuant 
 }
 
 interface ModelManagementHost {
+  catalog?(): LocalModelCatalogStatus;
   endpoint(): Promise<string | undefined>;
   readSpeeds(): Promise<Record<string, LocalModelSpeedMeasurement>>;
   saveSpeed(name: string, speed: LocalModelSpeedMeasurement): Promise<void>;
@@ -65,6 +65,9 @@ export class LocalModelManagement {
   constructor(private readonly host: ModelManagementHost, private readonly readDisk = readOllamaDisk,
     private readonly runtime: LocalModelRuntime = "ollama", private readonly readHardware = readModelHardware) {}
 
+  get busy() { return this.jobs.size > 0; }
+
+  private get models() { return this.host.catalog?.().signed?.models ?? localModelCatalog; }
   private get lmStudio() { return this.runtime === "lm-studio"; }
   private get runtimeName() { return this.lmStudio ? "LM Studio" : "Ollama"; }
 
@@ -75,7 +78,8 @@ export class LocalModelManagement {
 
   private update(patch: Partial<LocalModelSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch, runtime: this.runtime, revision: this.snapshot.revision + 1 };
-    this.host.changed(this.snapshot);
+    // Keep progress events small. Catalog data travels with inventory reads.
+    this.host.changed(patch.activity ? this.snapshot : { ...this.snapshot, catalog: this.host.catalog?.() });
   }
 
   private activity(ref: string, state?: LocalModelActivity) {
@@ -91,10 +95,11 @@ export class LocalModelManagement {
       const tags = await readOllamaLocalDigests(fetchLoopback, endpoint, signal);
       const speeds = await this.host.readSpeeds();
       const installed: LocalModelSnapshot["installed"] = {};
-      for (const model of localModelCatalog) {
-        for (const { ollama } of model.quants) {
+      for (const model of this.models) {
+        for (const quant of model.quants) {
+          const { ollama } = quant;
           if (!ollama) continue;
-          const tag = installedQuant(ollama, tags);
+          const tag = installedQuant(quant, tags);
           if (!tag) continue;
           const measurement = tag.digest ? currentModelSpeed(tag.digest, speeds[ollamaSpeedKey(tag.name, tag.digest)]) : undefined;
           installed[ollama] = { name: tag.name, ...(measurement ? { measurement } : {}) };
@@ -118,7 +123,7 @@ export class LocalModelManagement {
       const models = await readLmStudioLocalModels(fetchLoopback, endpoint, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
       const speeds = await this.host.readSpeeds();
       const installed: LocalModelSnapshot["installed"] = {};
-      for (const catalog of localModelCatalog) {
+      for (const catalog of this.models) {
         for (const quant of catalog.quants) {
           const ref = catalogQuantRef(quant, "lm-studio");
           const model = ref && installedLmStudioQuant({ model: catalog, quant }, models);
@@ -151,6 +156,15 @@ export class LocalModelManagement {
     }
   }
 
+  private async checkDownload(entry: { model: CatalogModel; quant: ModelQuant }) {
+    await this.checkDisk(entry.quant.downloadBytes);
+    const hardware = await this.readHardware();
+    // Disk was just checked on the actual runtime's volume.
+    if (assessModelFit(entry.model, entry.quant, hardware, true, this.runtime).rating === "no") {
+      throw new Error("This model does not fit at the minimum context. Choose a smaller model.");
+    }
+  }
+
   private async runLmStudio(endpoint: string, ref: string, entry: NonNullable<ReturnType<typeof findCatalogQuant>>,
     action: "download" | "measure", signal: AbortSignal) {
     const hardware = await this.readHardware();
@@ -158,7 +172,7 @@ export class LocalModelManagement {
     let model = installedLmStudioQuant(entry, await this.lmStudioModels(endpoint, signal));
     if (action === "download") {
       if (!model) {
-        await this.checkDisk(entry.quant.downloadBytes);
+        await this.checkDownload(entry);
         await downloadLmStudioModel(fetchLoopback, endpoint, entry.quant.lmStudio!, signal,
           progress => this.activity(ref, { phase: "downloading", progress }));
         signal.throwIfAborted();
@@ -198,16 +212,18 @@ export class LocalModelManagement {
     const endpoint = await this.endpoint();
     if (!endpoint) return undefined;
     const probed = await this.readHardware(refreshHardware);
-    const hardware = this.lmStudio ? { ...probed, freeDiskBytes: await this.readDisk() } : probed;
+    const hardware = { ...probed, freeDiskBytes: await this.readDisk() };
     this.update({ hardware });
     const signal = new AbortController().signal;
     await (this.lmStudio ? this.lmStudioModels(endpoint, signal) : this.tags(endpoint, signal)).catch(() => undefined);
-    return this.snapshot;
+    return { ...this.snapshot, catalog: this.host.catalog?.() };
   }
 
-  start(ref: string, action: "download" | "measure") {
-    const entry = findCatalogQuant(ref, this.runtime);
-    if (!entry) throw new Error("Choose a model from the bundled catalog.");
+  start(ref: string, action: "download" | "measure", version?: unknown) {
+    const catalog = this.host.catalog?.();
+    if (catalog && version !== catalog.version) throw new Error("The catalog changed. Refresh the model list and choose a model again.");
+    const entry = findCatalogQuant(ref, this.runtime, catalog?.signed?.models);
+    if (!entry) throw new Error("Choose a model from the current catalog.");
     if (this.jobs.has(ref)) return;
     const controller = new AbortController();
     this.jobs.set(ref, controller);
@@ -222,10 +238,10 @@ export class LocalModelManagement {
       if (!endpoint) throw new Error(`Use an ${this.runtimeName} endpoint on this device.`);
       if (this.lmStudio) return this.runLmStudio(endpoint, ref, entry, action, signal);
       const initialTags = await this.tags(endpoint, signal);
-      let tag = installedQuant(ref, initialTags);
+      let tag = installedQuant(entry.quant, initialTags);
       if (action === "download") {
         if (!tag) {
-          await this.checkDisk(entry.quant.downloadBytes);
+          await this.checkDownload(entry);
           signal.throwIfAborted();
           await pullOllamaModel(fetchLoopback, endpoint, ref, signal, (progress) => {
             if (!signal.aborted) this.activity(ref, { phase: "downloading", progress });
@@ -235,7 +251,7 @@ export class LocalModelManagement {
         // Refresh the provider list even when the admin skips calibration.
         await this.host.recheckProvider();
         const refreshedTags = await this.tags(endpoint, new AbortController().signal);
-        tag = installedQuant(ref, refreshedTags);
+        tag = installedQuant(entry.quant, refreshedTags);
       }
       signal.throwIfAborted();
       if (!tag?.digest) throw new Error("Ollama did not confirm the installed model and its revision. Check the model list and try again.");

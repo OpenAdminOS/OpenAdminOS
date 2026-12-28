@@ -170,8 +170,9 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-provider-destination", providerId),
   getLocalModelRecommendations: (refreshHardware?: boolean, runtime?: LocalModelRuntime) =>
     ipcRenderer.invoke("openadminos:get-local-model-recommendations", refreshHardware, runtime),
-  startLocalModelAction: (ref: string, action: "download" | "measure", runtime?: LocalModelRuntime) =>
-    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime),
+  refreshLocalModelCatalog: () => ipcRenderer.invoke("openadminos:refresh-local-model-catalog"),
+  startLocalModelAction: (ref, action, runtime, version) =>
+    ipcRenderer.invoke("openadminos:start-local-model-action", ref, action, runtime, version),
   cancelLocalModelAction: (ref: string, runtime?: LocalModelRuntime) =>
     ipcRenderer.invoke("openadminos:cancel-local-model-action", ref, runtime),
   onLocalModelChange: (listener: (snapshot: LocalModelSnapshot) => void) => {
