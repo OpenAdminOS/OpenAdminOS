@@ -104,7 +104,9 @@ test("picks the largest well-fitting quant and ranks evaluation, native tooling,
   assert.deepEqual(result.map(({ model }) => model.id), [openAdmin.id, "faster", "slower"]);
   assert.equal(result[0]!.fit.rating, "well");
   assert.equal(result[0]!.fit.contextLimit, MODEL_MIN_CONTEXT);
-  assert.equal(recommendLocalModels(profile).find(({ model }) => model.id === qwen.id)?.quant.name, "Q8_0");
+  assert.equal(recommendLocalModels(profile, new Set(), [qwen])[0]?.quant.name, "Q8_0");
+  assert.deepEqual(recommendLocalModels(profile).map(({ model }) => model.id),
+    [openAdmin.id, "llama3.2:3b", "mistral:7b"]);
 });
 
 test("catalog entries have unique refs, verified source URLs and at least one four-bit-or-better quant", () => {
