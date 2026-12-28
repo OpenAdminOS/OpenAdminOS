@@ -2,8 +2,9 @@
 
 OpenAdminOS is an open-source, local-first desktop platform for IT administrators
 to run agent workflows against the services they manage. It is not tied to one
-vendor. Microsoft 365, Intune, and Entra are supported today; ServiceNow, Jira,
-Google Workspace, Salesforce, and a generic webhook are planned.
+vendor. Microsoft 365 is supported today through Intune, Entra, and Defender;
+ServiceNow, Jira, Salesforce, and a generic webhook are planned. Google Workspace
+has been proposed.
 
 Primary website: https://www.openadminos.com/
 Source code: https://github.com/OpenAdminOS/OpenAdminOS
@@ -43,6 +44,7 @@ License: MIT
 - How to give an AI agent read-only access to your tenant and keep write access separate: https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate
 - Does an AI admin app need a client secret or application permissions in your tenant?: https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions
 - How do I make an AI agent show a diff and ask for confirmation before it changes my tenant?: https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant
+- Microsoft MCP Server for IT Admins vs Lokka vs OpenAdminOS: https://www.openadminos.com/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos
 
 ## Product facts
 
