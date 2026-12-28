@@ -1,3 +1,4 @@
+import { calendarLabel } from "../shared/calendar";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   IconActivity,
@@ -651,7 +652,7 @@ function SchedulesSection({
                   </Badge>
                 </span>
                 <span className="mt-0.5 block truncate text-xs text-[var(--color-text-muted)]">
-                  Every {formatInterval(item.intervalSeconds)}
+                  {item.calendar ? calendarLabel(item.calendar) : `Every ${formatInterval(item.intervalSeconds)}`}
                   {item.changeState ? ` - ${changeLabel(item.changeState)}` : ""}
                 </span>
               </span>

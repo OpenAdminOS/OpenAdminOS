@@ -1168,14 +1168,20 @@ function recordLeftoversDone(
  * install is per user, under the profile, so only a task whose program lies
  * under this account's profile counts as this account's. A copy installed
  * for all users (Program Files) or elsewhere could be shared, so its task is
- * left in place with a warning, even when it runs this same program.
+ * left in place with a warning on reset. Automatic idle cleanup can also
+ * recognize this exact scheduler installation after checking its principal.
  */
 export function windowsTaskBelongsToThisAccount(
   taskBinary: string | undefined,
   home: string,
-  principal?: { taskUserId: string | undefined; account: { name: string; sid: string } | undefined },
+  principal?: {
+    taskUserId: string | undefined;
+    account: { name: string; sid: string } | undefined;
+    idleSchedulerProgram?: string;
+  },
 ): boolean {
   if (!taskBinary) return false;
+  const binary = win32.normalize(taskBinary).toLowerCase();
   // The task must also run as this account: a task of a service account can
   // point at a program in anyone's profile. Unknown on either side: not ours.
   if (principal) {
@@ -1185,8 +1191,9 @@ export function windowsTaskBelongsToThisAccount(
     const name = account.name.toLowerCase();
     const bareName = name.includes("\\") ? name.slice(name.lastIndexOf("\\") + 1) : name;
     if (id !== account.sid.toLowerCase() && id !== name && id !== bareName) return false;
+    const installed = principal.idleSchedulerProgram;
+    if (installed && win32.isAbsolute(installed) && binary === win32.normalize(installed).toLowerCase()) return true;
   }
-  const binary = win32.normalize(taskBinary).toLowerCase();
   const homePrefix = `${win32.normalize(home).toLowerCase().replace(/\\+$/, "")}\\`;
   return binary.startsWith(homePrefix);
 }

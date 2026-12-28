@@ -1,3 +1,4 @@
+import { validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
 import { CompanionDraftHandoff } from "./companion-draft.js";
 import { companionDraftScope } from "../src/shared/companion-draft.js";
@@ -140,9 +141,12 @@ import {
   loadWindowState,
 } from "./window-state.js";
 import {
+  idleSchedulerCleanup,
   launchAgentState,
   macosSchedulerPlist,
+  ONE_TIME_SCHEDULE_CONSUMED,
   windowsTaskBinary,
+  windowsTaskRunsScheduler,
   windowsTaskState,
 } from "./scheduler-registration.js";
 import {
@@ -165,7 +169,6 @@ import type {
   CompanionLaunchSettings,
   AgentDiscordDelivery,
   AgentOutlookDelivery,
-  AgentScheduleInput,
   AgentSignalDelivery,
   AgentSlackDelivery,
   AgentTeamsDelivery,
@@ -642,6 +645,14 @@ function writeMacosLaunchAgent(): void {
 function removeMacosLaunchAgent(guard: () => void = () => undefined): void {
   const plistPath = macosSchedulerPlistPath();
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  // Unlink first. At quit a LaunchAgent may be unloading its own process.
+  guard();
+  if (existsSync(plistPath)) {
+    if (!lstatSync(plistPath).isFile()) {
+      throw new Error(`something other than the scheduler file is at ${plistPath}, so it was left in place`);
+    }
+    rmSync(plistPath, { force: true });
+  }
   // Only this service by its label: given a path, launchctl unloads every
   // job definition it finds there, which could be other apps' jobs.
   guard();
@@ -650,18 +661,6 @@ function removeMacosLaunchAgent(guard: () => void = () => undefined): void {
   } catch {
     // Already unloaded.
   }
-  let stat: ReturnType<typeof lstatSync> | undefined;
-  try {
-    stat = lstatSync(plistPath);
-  } catch {
-    stat = undefined;
-  }
-  if (!stat) return;
-  if (!stat.isFile()) {
-    throw new Error(`something other than the scheduler file is at ${plistPath}, so it was left in place`);
-  }
-  guard();
-  rmSync(plistPath, { force: true });
 }
 
 function seedIntuneChatSmokeState(userDataDir: string): void {
@@ -4790,7 +4789,7 @@ async function getCompanionSnapshot(): Promise<CompanionSnapshot> {
       status: run.status,
       route: `/runs/${run.id}`,
     }));
-  const upcomingSchedules = companionUpcomingSchedules(state, nowMs);
+  const upcomingSchedules = companionUpcomingSchedules(state);
   const recentActivity = state.runs
     .filter((run) => run.status !== "failed")
     .slice(0, 6)
@@ -4837,7 +4836,7 @@ async function runDueReadSchedules(): Promise<CompanionRunDueReadSchedulesResult
   const nowMs = Date.now();
   return runDueCompanionSchedules(state, nowMs, {
     startScheduledRun: async (agent) => {
-      const run = await store.startRun(agent.slug, { trigger: "schedule" });
+      const run = await store.startRun(agent.slug, { trigger: "schedule" }, { dueSchedule: agent.schedule });
       if (run.status === "failed") throw new Error(run.summary ?? run.error);
     },
   });
@@ -5310,6 +5309,7 @@ async function setSchedulerLaunchEnabled(enabled: boolean): Promise<SchedulerLau
     );
   }
 
+  if (enabled) schedulerCleanup.keep();
   if (process.platform === "darwin") {
     if (enabled) writeMacosLaunchAgent();
     else removeMacosLaunchAgent();
@@ -5325,6 +5325,7 @@ async function registerSchedulerIfReady(trigger: "tenant" | "schedule"): Promise
   try {
     if (!(await store.hasConnectedTenant())) return;
     if (!(await store.hasEnabledBackgroundWork())) return;
+    schedulerCleanup.keep();
     const settings = await getSchedulerLaunchSettings();
     if (!settings.supported || settings.enabled) return;
     await setSchedulerLaunchEnabled(true);
@@ -5333,12 +5334,24 @@ async function registerSchedulerIfReady(trigger: "tenant" | "schedule"): Promise
   }
 }
 
+const schedulerCleanup = idleSchedulerCleanup({
+  launchedByAgent: process.platform === "darwin" && isBackgroundSchedulerLaunch,
+  hasWork: () => store.hasEnabledBackgroundWork(),
+  remove: () => {
+    try {
+      if (process.platform === "darwin" && macosLaunchAgentState() !== "registered") return;
+      removeSchedulerRegistration(undefined, "idle");
+    } catch (error) {
+      console.warn("[scheduler] OS unregistration after schedule removal failed:", error);
+    }
+  },
+});
+app.on("quit", () => schedulerCleanup.quit());
+
 async function unregisterSchedulerIfUnused(): Promise<void> {
+  if (!app.isPackaged || process.platform === "linux") return;
   try {
-    if (await store.hasEnabledBackgroundWork()) return;
-    const settings = await getSchedulerLaunchSettings();
-    if (!settings.supported || !settings.enabled) return;
-    await setSchedulerLaunchEnabled(false);
+    await schedulerCleanup.check();
   } catch (error) {
     console.warn("[scheduler] OS unregistration after schedule removal failed:", error);
   }
@@ -5820,49 +5833,6 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
     };
   }
   return options;
-}
-
-function validateAgentSchedule(value: unknown): AgentScheduleInput | null {
-  if (value === null) return null;
-  if (!isPlainRecord(value)) {
-    throw new Error("agent schedule must be an object or null.");
-  }
-  const intervalSeconds = value.intervalSeconds;
-  if (
-    typeof intervalSeconds !== "number" ||
-    !Number.isFinite(intervalSeconds) ||
-    intervalSeconds < 60 ||
-    intervalSeconds > 31_536_000
-  ) {
-    throw new Error("agent schedule intervalSeconds must be between 60 and 31536000.");
-  }
-  if (typeof value.enabled !== "boolean") {
-    throw new Error("agent schedule enabled must be a boolean.");
-  }
-  const schedule: AgentScheduleInput = {
-    enabled: value.enabled,
-    intervalSeconds,
-  };
-  for (const key of ["notifyOnSuccess", "notifyOnFailure", "notifyOnChangeOnly", "reviewModelDestination"] as const) {
-    if (value[key] !== undefined) {
-      if (typeof value[key] !== "boolean") {
-        throw new Error(`agent schedule ${key} must be a boolean.`);
-      }
-      schedule[key] = value[key];
-    }
-  }
-  if (value.lastScheduledRunAt !== undefined) {
-    const lastScheduledRunAt = requireBoundedString(
-      value.lastScheduledRunAt,
-      "agent schedule lastScheduledRunAt",
-      64,
-    );
-    if (!Number.isFinite(Date.parse(lastScheduledRunAt))) {
-      throw new Error("agent schedule lastScheduledRunAt must be an ISO timestamp.");
-    }
-    schedule.lastScheduledRunAt = lastScheduledRunAt;
-  }
-  return schedule;
 }
 
 function validateAgentTeamsDelivery(value: unknown): AgentTeamsDelivery | null {
@@ -7990,7 +7960,7 @@ function finishLocalResetAfterReady(report: LocalResetReport): void {
  * the removal helpers treat any failure as "already removed", and a reset
  * must not report a scheduler as off while it still launches the app.
  */
-function removeSchedulerRegistration(guard: () => void = () => undefined): void {
+function removeSchedulerRegistration(guard: () => void = () => undefined, reason: "reset" | "idle" = "reset"): void {
   if (process.platform === "darwin") {
     removeMacosLaunchAgent(guard);
     const loaded = macosLaunchAgentLoaded();
@@ -8015,6 +7985,9 @@ function removeSchedulerRegistration(guard: () => void = () => undefined): void 
     if (!windowsTaskBelongsToThisAccount(xml === undefined ? undefined : windowsTaskBinary(xml), app.getPath("home"), {
       taskUserId: windowsTaskUserId(xml),
       account,
+      idleSchedulerProgram: reason === "idle" && xml && windowsTaskRunsScheduler(xml, BACKGROUND_SCHEDULER_ARG)
+        ? process.execPath
+        : undefined,
     })) {
       throw new Error(
         `the scheduled task ${WINDOWS_SCHEDULER_TASK} could not be confirmed as this account's (its program or the account it runs as is another), so it was left in place. Check Run As User in Task Scheduler and remove it there if it is yours`,
@@ -10727,6 +10700,8 @@ if (!gotLock) {
         void maybeShowRunNotification(run);
       },
       onStateChanged: (info) => {
+        if (info.reason === ONE_TIME_SCHEDULE_CONSUMED) void unregisterSchedulerIfUnused();
+        if (info.reason === "agent-schedule-changed") schedulerCleanup.keep();
         mainWindow?.webContents.send("openadminos:app-state-changed", info);
         sendNovaWindowEvent(novaBubble, info.reason);
         if (info.reason === TENANT_CLOSING_REASON) {

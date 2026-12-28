@@ -425,6 +425,20 @@ describe("schedule card: where it runs", () => {
     expect(reason).toHaveTextContent("Turn on Automatic runs first; a schedule can move only once it exists here.");
   });
 
+  it("keeps a calendar schedule on this computer until an interval is saved", async () => {
+    const bridge = makeMockBridge({ getEnterpriseStatus: async () => statusWith() });
+    const scheduled = createMockAgent({ mode: "read", scopes: [], id: agent.id, schedule: {
+      organizationId: "org-contoso", enabled: true, calendar: { weekdays: [1], time: "10:00", timeZone: "UTC" },
+      nextRunAt: "2099-01-05T10:00:00.000Z",
+    } });
+    renderWithAppState(<AgentScheduleCard agent={scheduled} onChange={vi.fn()} />, { bridge });
+    const target = await screen.findByRole("radio", { name: /Office mini PC/ });
+    expect(target).toBeDisabled();
+    expect(target).toHaveAccessibleDescription(/Calendar schedules run on this computer/);
+    await userEvent.click(screen.getByRole("radio", { name: "Interval" }));
+    expect(target).toBeDisabled();
+  });
+
   it("keeps a short desktop interval editable and waits for a saved 15-minute interval before offering a sandbox", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

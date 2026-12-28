@@ -1,3 +1,4 @@
+import { afterScheduledAttempt, savedTiming, sameTiming, scheduleDueAtMs, validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { isPortableSkill, PORTABLE_SKILL_SLUGS, lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
@@ -435,7 +436,7 @@ import {
 } from "./retrieval/install.js";
 import { DataFolderSealedError, dataFolderSealed, sealDataFolder, unsealDataFolder } from "./data-folder-seal.js";
 import { LOCAL_RESET_MARKER_FILES } from "./local-reset.js";
-import { LocalResetInProgressError, OrganizationBoundaryError, RunService, assessmentBinding, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
+import { LocalResetInProgressError, OrganizationBoundaryError, ScheduleUnavailableError, RunService, assessmentBinding, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
 import { RunDeliveryService } from "./run-delivery.js";
 import {
   OUTLOOK_CONNECTOR_ID,
@@ -842,19 +843,6 @@ function mergeInvalidManifests(
     ...installedIssues,
     ...listed.filter((entry) => !installedPaths.has(normalizedRegistryPath(entry.registryPath))),
   ];
-}
-
-function scheduleDueAtMs(agent: AgentSummary, nowMs: number): number {
-  const schedule = agent.schedule;
-  const lastFired = schedule?.lastScheduledRunAt
-    ? new Date(schedule.lastScheduledRunAt).getTime()
-    : scheduleFallbackAnchor(agent.installedAt, nowMs);
-  return lastFired + (schedule?.intervalSeconds ?? 0) * 1000;
-}
-
-function scheduleFallbackAnchor(installedAt: string, nowMs: number): number {
-  const installedMs = Date.parse(installedAt);
-  return Number.isFinite(installedMs) ? installedMs : nowMs;
 }
 
 function runHistorySortMs(run: RunRecord): number {
@@ -2385,6 +2373,7 @@ export class AppStateStore {
         host.requireIntelligenceStore().listDriftBaselinePinnedObjects(input),
     });
     this.runService = new RunService({
+      scheduleIsLocal: agent => !this.movingSchedules.has(agent.id) && !this.movingSchedules.has(agent.slug) && !this.scheduleRunsElsewhere?.(agent.id),
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       hasGraphWriteAttempt: (runId, tenantId) => this.auditLog.hasGraphWriteAttempt(runId, tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, work),
@@ -7414,36 +7403,8 @@ export class AppStateStore {
     slug: string,
     schedule: AgentScheduleInput | null,
   ): Promise<AppState> {
-    const updatedAt = new Date().toISOString();
-    // Keep the saved interval stable while the module is moving the schedule.
-    if (this.movingSchedules.size > 0) {
-      const agent = (await this.listAgents()).find((entry) => entry.slug === slug || entry.id === slug);
-      if (agent && (this.movingSchedules.has(agent.id) || this.movingSchedules.has(agent.slug))) {
-        throw new ScheduleMoveInProgressError(agent.name);
-      }
-    }
+    schedule = validateAgentSchedule(schedule);
     if (schedule !== null) {
-      if (isPortableSkill(slug)) throw new Error("PowerShell skills run manually. Open the skill in Agents to review a question.");
-      if (typeof schedule !== "object") {
-        throw new Error("updateAgentSchedule: schedule must be an object or null.");
-      }
-      if (
-        typeof schedule.intervalSeconds !== "number" ||
-        !Number.isFinite(schedule.intervalSeconds) ||
-        schedule.intervalSeconds < 60
-      ) {
-        throw new Error(
-          "updateAgentSchedule: intervalSeconds must be a number >= 60.",
-        );
-      }
-      if (typeof schedule.enabled !== "boolean") {
-        throw new Error("updateAgentSchedule: enabled must be a boolean.");
-      }
-      for (const key of ["notifyOnSuccess", "notifyOnFailure", "notifyOnChangeOnly"] as const) {
-        if (schedule[key] !== undefined && typeof schedule[key] !== "boolean") {
-          throw new Error(`updateAgentSchedule: ${key} must be a boolean when provided.`);
-        }
-      }
       if (schedule.enabled && schedule.reviewModelDestination !== true) await this.migrateScheduleDestinations();
     }
 
@@ -7460,6 +7421,14 @@ export class AppStateStore {
       }
       const next = [...persisted.installedAgents];
       const existing = next[idx];
+      if (this.movingSchedules.has(existing.id) || this.movingSchedules.has(existing.slug))
+        throw new ScheduleMoveInProgressError(existing.name);
+      if (schedule && isPortableSkill(existing.slug))
+        throw new Error("PowerShell skills run manually. Open the skill in Agents to review a question.");
+      if (schedule?.calendar && schedule.enabled) {
+        if (existing.mode !== "read") throw new Error("Calendar schedules require a read-only agent. Prepare changes manually.");
+        if (this.scheduleRunsElsewhere?.(existing.id)) throw new Error("Calendar schedules run on this computer. Bring the schedule back here first.");
+      }
       const manifestError = schedule?.enabled ? this.agentManifestError(existing) : undefined;
       if (manifestError) throw new Error(invalidAgentManifestCopy(existing.name, manifestError));
       if (schedule === null) {
@@ -7476,7 +7445,6 @@ export class AppStateStore {
             throw new Error(`OpenAdminOS could not confirm that ${modelDestination.model} still runs on this device. Refresh Ollama in Settings, Providers, then review the schedule again.`);
           }
         }
-        const activationAnchor = reviewModel ? updatedAt : undefined;
         const lastSkipReason = reviewModel ? undefined : existing.schedule?.lastSkipReason;
         // Ownership is decided once, when the schedule is created: it
         // belongs to the active organization, or waits unassigned with
@@ -7498,20 +7466,13 @@ export class AppStateStore {
           schedule: {
             ...(organizationId ? { organizationId } : {}),
             enabled: schedule.enabled,
-            intervalSeconds: Math.floor(schedule.intervalSeconds),
+            ...savedTiming(schedule, existing.schedule, Date.now()),
             modelDestination,
             ...(lastSkipReason ? { lastSkipReason } : {}),
             notifyOnSuccess: schedule.notifyOnSuccess ?? existing.schedule?.notifyOnSuccess ?? true,
             notifyOnFailure: schedule.notifyOnFailure ?? existing.schedule?.notifyOnFailure ?? true,
             notifyOnChangeOnly:
               schedule.notifyOnChangeOnly ?? existing.schedule?.notifyOnChangeOnly ?? false,
-            ...(activationAnchor
-              ? { lastScheduledRunAt: activationAnchor }
-              : schedule.lastScheduledRunAt
-                ? { lastScheduledRunAt: schedule.lastScheduledRunAt }
-                : existing.schedule?.lastScheduledRunAt
-                  ? { lastScheduledRunAt: existing.schedule.lastScheduledRunAt }
-                  : {}),
           },
         };
       }
@@ -7535,6 +7496,7 @@ export class AppStateStore {
       const existing = index < 0 ? undefined : persisted.installedAgents[index];
       if (!existing?.schedule) return "none" as const;
       if (existing.schedule.enabled === enabled) return "same" as const;
+      if (existing.schedule.calendar) throw new Error("Calendar schedules run on this computer. Edit the schedule in Agents.");
       if (enabled) {
         const manifestError = this.agentManifestError(existing);
         if (manifestError) throw new Error(invalidAgentManifestCopy(existing.name, manifestError));
@@ -7564,9 +7526,12 @@ export class AppStateStore {
   }
 
   /** The interval used for a move must be the one saved here, even if the schedule is disabled. */
-  async agentScheduleInterval(agentId: string): Promise<number | undefined> {
-    const persisted = await this.read();
-    return persisted.installedAgents.find((entry) => entry.id === agentId || entry.slug === agentId)?.schedule?.intervalSeconds;
+  async agentScheduleInterval(agentId: string): Promise<number | "calendar" | undefined> {
+    return this.serialize(async () => {
+      const persisted = await this.read();
+      const schedule = persisted.installedAgents.find(entry => entry.id === agentId || entry.slug === agentId)?.schedule;
+      return schedule?.calendar ? "calendar" : schedule?.intervalSeconds;
+    });
   }
 
   /**
@@ -7656,7 +7621,7 @@ export class AppStateStore {
     const pausedReason = !activeTenant ? "no tenant is connected" : undefined;
     if (pausedReason) {
       const dueCount = persisted.installedAgents.filter(
-        (agent) => agent.schedule?.enabled && nowMs >= scheduleDueAtMs(agent, nowMs),
+        (agent) => agent.schedule?.enabled && nowMs >= scheduleDueAtMs(agent),
       ).length;
       if (dueCount > 0) {
         console.info(
@@ -7673,7 +7638,8 @@ export class AppStateStore {
     for (const agent of persisted.installedAgents) {
       const schedule = agent.schedule;
       if (!schedule?.enabled || schedule.lastSkipReason) continue;
-      if (nowMs < scheduleDueAtMs(agent, nowMs)) continue;
+      if (nowMs < scheduleDueAtMs(agent) || this.movingSchedules.has(agent.id) || this.movingSchedules.has(agent.slug)) continue;
+      if (schedule.calendar && agent.mode !== "read") continue;
       // A placement the module reported, or the last one kept when the module
       // has not reported in this session or team features are off: the card
       // then says where it was last known to run and offers Run it here.
@@ -7705,8 +7671,9 @@ export class AppStateStore {
       if (inFlight) continue;
 
       try {
-        await this.startRun(agent.slug, { trigger: "schedule" });
+        await this.startRun(agent.slug, { trigger: "schedule" }, { dueSchedule: schedule });
       } catch (error) {
+        if (error instanceof ScheduleUnavailableError) continue;
         // The organization changed after this tick read the state, or the
         // schedule lost its assignment: it waits for its organization. No
         // failure is recorded and the due slot is kept.
@@ -7743,8 +7710,8 @@ export class AppStateStore {
     // A failed preflight must never appear under a newly active account.
     const current = await this.read();
     const active = current.tenants.find(t => t.id === current.activeTenantId);
-    // Keep the existing missed-slot accounting even after removal. Only
-    // persist the run itself when its original connection is still present.
+    // A calendar slot waits when its original connection is gone. Preserve
+    // the existing interval accounting even after tenant removal.
     const tenantId = active && incidentScope(active) === incidentScope(initial) &&
       organizationForTenant(current.organizations ?? [], active.id)?.id === schedule.organizationId &&
       this.tenantLifecycle.isWritable(active.id) ? active.id : undefined;
@@ -7779,15 +7746,17 @@ export class AppStateStore {
         },
       ],
     };
-    if (failedRun.tenantId) await this.persistRunSnapshot(failedRun);
+    if (failedRun.tenantId) return this.runService.persistRunSnapshot(failedRun, schedule);
+    if (schedule.calendar) return;
     await this.serialize(async () => {
       const latest = await this.read();
       const installedAgents = latest.installedAgents.map((entry) =>
         entry.slug === agent.slug && entry.schedule?.enabled && !entry.schedule.lastSkipReason &&
+          sameTiming(entry.schedule, schedule) && entry.schedule.nextRunAt === schedule.nextRunAt &&
           entry.schedule.lastScheduledRunAt === schedule.lastScheduledRunAt &&
           (entry.schedule.organizationId === schedule.organizationId || !entry.schedule.organizationId) &&
           JSON.stringify(entry.schedule.modelDestination) === JSON.stringify(schedule.modelDestination)
-          ? { ...entry, schedule: { ...entry.schedule, lastScheduledRunAt: now } }
+          ? { ...entry, schedule: afterScheduledAttempt(entry.schedule, now) }
           : entry);
       if (installedAgents.some((entry, index) => entry !== latest.installedAgents[index])) {
         await this.write({ ...latest, installedAgents });
@@ -9602,25 +9571,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const scheduledAgents = persisted.installedAgents.filter(
       (agent) => agent.schedule?.enabled === true,
     );
-    // The next due schedule is one that can run now: it belongs to the
-    // active organization.
-    const activeOrganizationId = organizationForTenant(
-      persisted.organizations ?? [],
-      persisted.activeTenantId,
-    )?.id;
-    const next = [...scheduledAgents
-      .filter((agent) => !agent.schedule?.lastSkipReason && activeOrganizationId !== undefined && agent.schedule?.organizationId === activeOrganizationId)
-      .map((agent) => {
-        const schedule = agent.schedule;
-        const last = schedule?.lastScheduledRunAt
-          ? new Date(schedule.lastScheduledRunAt).getTime()
-          : scheduleFallbackAnchor(agent.installedAt, Date.now());
-        return {
-          agent,
-          dueAt: last + (schedule?.intervalSeconds ?? 3600) * 1000,
-        };
-      }), ...this.officeService.state().personas.filter(p => p.enabled && p.nextRunAt).map(p => ({ agent: { name: p.name }, dueAt: Date.parse(p.nextRunAt!) }))]
-      .sort((a, b) => a.dueAt - b.dueAt)[0];
+    const localIds = new Set(this.localScheduleIds(persisted));
+    const next = [
+      ...scheduledAgents.filter(agent => localIds.has(agent.id))
+        .map(agent => ({ agent, dueAt: scheduleDueAtMs(agent) })),
+      ...this.officeService.state().personas.filter(p => p.enabled && p.nextRunAt)
+        .map(p => ({ agent: { name: p.name }, dueAt: Date.parse(p.nextRunAt!) })),
+    ].filter(item => Number.isFinite(item.dueAt)).sort((a, b) => a.dueAt - b.dueAt)[0];
     const scheduledRuns = persisted.runs.filter((run) => run.trigger === "schedule" && ranOnThisDesktop(run));
     const latestWake = scheduledRuns[0];
     const latestSuccess = scheduledRuns.find((run) => run.status === "completed");
@@ -10618,7 +10575,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   async startRun(
     agentSlug: string,
     options: StartRunOptions = {},
-    boundary: { activeOrganizationOnly?: boolean } = {},
+    boundary: { activeOrganizationOnly?: boolean; dueSchedule?: AgentSchedule } = {},
   ): Promise<RunRecord> {
     if (this.localResetStarted) throw new LocalResetInProgressError();
     this.localResetWorkInFlight += 1;
@@ -11385,10 +11342,6 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         ),
       });
     });
-  }
-
-  private async persistRunSnapshot(run: RunRecord): Promise<void> {
-    return this.runService.persistRunSnapshot(run);
   }
 
   async processPendingRunDeliveries(): Promise<void> {

@@ -1,3 +1,5 @@
+import { afterScheduledAttempt, sameSlot, scheduleDueAtMs } from "../src/shared/agent-schedule.js";
+import { ONE_TIME_SCHEDULE_CONSUMED } from "./scheduler-registration.js";
 import { DeviceControlRefusal } from "./device-control/refusal.js";
 import type { PortalRuns, WriteDecision, WriteOutcome } from "./device-control/write-gate.js";
 import type { RedactionScope } from "./hosted-redaction.js";
@@ -39,6 +41,7 @@ import {
   resolveRunModel,
   settingValues,
   runInitiator,
+  type AgentSchedule,
   type AgentSummary,
   type GraphAccessDenial,
   type RunFailureReason,
@@ -139,6 +142,11 @@ export const PLAN_NO_ORGANIZATION_COPY =
  */
 export class OrganizationBoundaryError extends Error {
   override readonly name = "OrganizationBoundaryError";
+}
+
+/** Another scheduler, an edit or a move won the slot before admission. */
+export class ScheduleUnavailableError extends Error {
+  override readonly name = "ScheduleUnavailableError";
 }
 
 /**
@@ -396,6 +404,7 @@ export interface SplashtopRunClient {
 }
 
 export interface RunServiceHost {
+  scheduleIsLocal?(agent: AgentSummary): boolean;
   /**
    * False once a disconnect of this tenant began, and for work of an
    * older generation of it (see tenant-lifecycle.ts).
@@ -694,7 +703,7 @@ export class RunService {
   async startRun(
     agentSlug: string,
     options: StartRunOptions = {},
-    boundary: { activeOrganizationOnly?: boolean } = {},
+    boundary: { activeOrganizationOnly?: boolean; dueSchedule?: AgentSchedule } = {},
   ): Promise<RunRecord> {
     const queued = await this.host.serialize(async () => {
       const persisted = await this.host.read();
@@ -819,7 +828,21 @@ export class RunService {
         if (!active || agent.schedule.organizationId !== active.id) {
           throw new OrganizationBoundaryError(SCHEDULE_OTHER_ORGANIZATION_COPY);
         }
+        // The timer, menu bar and Agents batch can all observe the same
+        // due slot. Recheck under the queue lock before any provider work.
+        if (this.host.scheduleIsLocal?.(agent) === false)
+          throw new ScheduleUnavailableError("This schedule is moving or runs elsewhere. Check Where it runs in Agents.");
+        if (boundary.dueSchedule && !sameSlot(agent.schedule, boundary.dueSchedule))
+          throw new ScheduleUnavailableError("The schedule changed. Check its next run in Agents.");
         if (!agent.schedule.enabled) throw new Error("This schedule is off. Enable automatic runs on the agent page.");
+        if (agent.schedule.calendar && agent.mode !== "read")
+          throw new ScheduleUnavailableError("Calendar schedules require a read-only agent. Prepare changes manually.");
+        if (agent.schedule.lastSkipReason) throw new Error(agent.schedule.lastSkipReason);
+        if ((agent.schedule.calendar || boundary.dueSchedule) && scheduleDueAtMs(agent) > Date.now())
+          throw new ScheduleUnavailableError("This schedule is not due. Check its next run in Agents.");
+        if ((agent.schedule.calendar || boundary.dueSchedule) && persisted.runs.some(run => run.agentSlug === agentSlug &&
+          (run.status === "queued" || run.status === "running" || run.status === "awaiting-confirmation")))
+          throw new ScheduleUnavailableError("This agent already has an active run. Review it in Runs.");
       }
       if (options.dryRun && (options.office || options.officeContext)) {
         throw new Error("Dry runs are available from the agent page or Chat. Run this assignment from Agent Team normally.");
@@ -879,7 +902,6 @@ export class RunService {
       let scheduledBinding: RunRecord["providerEndpointBinding"];
       if (agentSchedule && agent.schedule?.enabled) {
         const schedule = agent.schedule;
-        if (schedule.lastSkipReason) throw new Error(schedule.lastSkipReason);
 
         const current = scheduleModelDestination(persisted, agent, providers);
         const target = await this.host.providerTarget?.(current.providerId);
@@ -1291,17 +1313,19 @@ export class RunService {
         };
       }
 
+      if (agentSchedule && this.host.scheduleIsLocal?.(agent) === false)
+        throw new ScheduleUnavailableError("This schedule moved. Check Where it runs in Agents.");
       await this.host.write({
         ...persisted,
         ...(agentSchedule ? {
           installedAgents: persisted.installedAgents.map((entry) => entry.slug === agentSlug && entry.schedule
-            ? { ...entry, schedule: { ...entry.schedule, lastScheduledRunAt: queuedRun.queuedAt } }
+            ? { ...entry, schedule: afterScheduledAttempt(entry.schedule, queuedRun.queuedAt) }
             : entry),
         } : {}),
         runs: [queuedRun, ...persisted.runs],
       });
 
-      return { agent, providerId, model, queuedRun };
+      return { agent, providerId, model, queuedRun, once: agentSchedule && agent.schedule?.calendar?.date !== undefined };
     });
 
     this.recordChatReceipt(queued.queuedRun);
@@ -1316,7 +1340,7 @@ export class RunService {
       providerId: queued.providerId,
       model: queued.model,
     }));
-    this.host.emitStateChanged("run-updated", queued.queuedRun.id);
+    this.host.emitStateChanged(queued.once ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", queued.queuedRun.id);
     this.host.recordLearningEventSafely({
       tenantId: queued.queuedRun.tenantId,
       agentSlug: queued.agent.slug,
@@ -2619,7 +2643,7 @@ export class RunService {
     }
   }
 
-  async persistRunSnapshot(run: RunRecord): Promise<void> {
+  async persistRunSnapshot(run: RunRecord, failedSchedule?: AgentSchedule): Promise<void> {
     run = await this.withModelFitIssue(run);
     let deliveryCandidate: RunRecord | undefined;
     await this.host.serialize(async () => {
@@ -2679,8 +2703,20 @@ export class RunService {
         : [nextRun, ...persisted.runs];
       // Grants are recorded from the scopes tokens return during the run
       // (see the host's buildGraph), never from the agent's declaration.
-      await this.host.write({ ...persisted, runs: nextRuns });
-      if (previous?.status !== nextRun.status) this.host.emitStateChanged("run-updated", nextRun.id);
+      let installedAgents = persisted.installedAgents;
+      if (failedSchedule) {
+        // A failed preflight also uses the slot. Another tick may already
+        // have consumed it while the failure was being classified.
+        const agent = installedAgents.find(a => a.slug === run.agentSlug);
+        if (!agent?.schedule || !sameSlot(agent.schedule, failedSchedule) ||
+            this.host.scheduleIsLocal?.(agent) === false) return;
+        const schedule = afterScheduledAttempt(agent.schedule, run.queuedAt);
+        installedAgents = installedAgents.map(a => a === agent ? { ...a, schedule } : a);
+      }
+      await this.host.write({ ...persisted, installedAgents, runs: nextRuns });
+      if (previous?.status !== nextRun.status) {
+        this.host.emitStateChanged(failedSchedule?.calendar?.date ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", nextRun.id);
+      }
       if (!wasTerminal && isNowTerminal) {
         this.host.notifyRunFinished(nextRun);
       }

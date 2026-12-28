@@ -1,3 +1,4 @@
+import { calendarLabel } from "../shared/calendar";
 import { agentSettingError, isPortableSkill, isRemoteBackedModel, providerForModel, settingValues, type AgentSettingsPrecheck } from "@openadminos/agent-sdk";
 import { newChatRequestId } from "../shared/chat-runs";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -1011,6 +1012,7 @@ export default function AgentDetail({
                 toast.success(
                   next === null
                     ? "Schedule disabled."
+                    : next.calendar ? `Schedule saved. ${calendarLabel(next.calendar)}.`
                     : `Schedule saved, every ${Math.round(next.intervalSeconds / 60)}m.`,
                 );
               }}

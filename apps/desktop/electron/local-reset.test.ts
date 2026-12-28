@@ -1477,7 +1477,21 @@ describe("local reset: wipe at launch", () => {
     assert.equal(parseWhoamiUser("Access is denied."), undefined);
   });
 
-  it("removes the Windows scheduled task only when its program is under this account's profile", () => {
+  it("allows idle cleanup outside the profile only for this account and running installation", () => {
+    const home = "C:\\Users\\ada";
+    const program = "D:\\Apps\\OpenAdminOS\\OpenAdminOS.exe";
+    const account = { name: "CONTOSO\\ada", sid: "S-1-5-21-1-2-3-1001" };
+    const principal = { account, taskUserId: account.sid };
+    const idle = { ...principal, idleSchedulerProgram: program };
+    assert.equal(windowsTaskBelongsToThisAccount(program, home, principal), false); // Reset
+    assert.equal(windowsTaskBelongsToThisAccount("d:/apps/OpenAdminOS/OpenAdminOS.exe", home, idle), true);
+    assert.equal(windowsTaskBelongsToThisAccount("D:\\Other\\OpenAdminOS.exe", home, idle), false);
+    assert.equal(windowsTaskBelongsToThisAccount(program, home, { ...idle, taskUserId: "S-1-5-18" }), false);
+    assert.equal(windowsTaskBelongsToThisAccount(program, home, { ...idle, taskUserId: undefined }), false);
+    assert.equal(windowsTaskBelongsToThisAccount(program, home, { ...idle, account: undefined }), false);
+  });
+
+  it("removes the Windows scheduled task on reset only when its program is under this account's profile", () => {
     const home = "C:\\Users\\ada";
     assert.equal(windowsTaskBelongsToThisAccount("C:\\Users\\ada\\AppData\\Local\\Programs\\OpenAdminOS\\OpenAdminOS.exe", home), true);
     assert.equal(windowsTaskBelongsToThisAccount("c:\\users\\ADA\\AppData\\Local\\Programs\\OpenAdminOS\\openadminos.exe", home), true);

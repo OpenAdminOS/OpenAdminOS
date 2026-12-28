@@ -1,3 +1,4 @@
+import { scheduleDueAtMs } from "./agent-schedule.js";
 import {
   isPortableSkill,
   scheduleRunsInActiveOrganization,
@@ -220,16 +221,15 @@ export function dailyBrief(state: BriefState, now: number): Brief {
   const local = schedules.filter(agent => localIds.has(agent.id));
   for (const agent of local) {
     const schedule = agent.schedule!;
-    const anchor = Date.parse(schedule.lastScheduledRunAt ?? agent.installedAt);
-    const due = anchor + schedule.intervalSeconds * 1000;
+    const due = scheduleDueAtMs(agent);
     const issue = agent.manifestError ? "Agent unavailable" : schedule.lastSkipReason ? "Schedule paused"
-      : !Number.isFinite(new Date(due).getTime()) || !(schedule.intervalSeconds > 0) ? "Schedule needs review"
+      : !Number.isFinite(due) ? "Schedule needs review"
       : due + schedulerTick <= now && !inFlight.has(agent.slug) ? "Local check overdue" : undefined;
     if (!issue) { watch(due + schedulerTick); continue; }
     items.push({
       id: JSON.stringify(["schedule", schedule.organizationId, agent.slug, issue, due]),
       title: `${displaySlug(agent.slug)} · ${issue}`, href: schedulePath(agent.slug), alert: true,
-      detail: "Review the interval, destination and where this check runs.",
+      detail: "Review the schedule, destination and where this check runs.",
       ...(issue === "Local check overdue" ? { at: due } : {}),
     });
   }
