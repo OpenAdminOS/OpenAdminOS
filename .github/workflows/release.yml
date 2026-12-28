@@ -485,6 +485,7 @@ jobs:
       - name: Build the required Windows MCP helper and signed NSIS installer
         env:
           OPENADMINOS_REQUIRE_WINDOWS_MCP_HELPER: "1"
+          OPENADMINOS_REQUIRE_WINDOWS_AI: "1"
         run: npm run dist -w @openadminos/desktop -- --win --x64 --publish never
 
       - name: Smoke test the packaged Windows MCP helper
@@ -568,6 +569,15 @@ jobs:
             if ($helperSignature.Status -ne 'Valid' -or $helperSignature.SignerCertificate.GetNameInfo(
                 [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $expectedPublisher) {
               throw "Windows MCP helper signing failed: $($helperSignature.Status)."
+            }
+
+            $ai = 'apps/desktop/release/win-unpacked/resources/native/windows-ai'
+            $identity = Get-Content "$ai/identity.json" -Raw | ConvertFrom-Json
+            if ($identity.publisher -ne $actualSubject) { throw "Windows AI publisher mismatch." }
+            foreach ($arch in @('x64','arm64')) {
+              $package = "$ai/windows-ai-$arch.msix"
+              signtool verify /pa $package
+              if ($LASTEXITCODE -ne 0) { throw "Windows AI package verification failed for $arch." }
             }
 
             # The sign hook deliberately skips the bundled MXC SDK binaries so

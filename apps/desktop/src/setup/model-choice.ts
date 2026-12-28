@@ -44,7 +44,7 @@ export interface ChoiceOption {
   noRetry?: true;
 }
 
-const LOCAL_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation", "machines"];
+const LOCAL_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation", "windows-ai", "machines"];
 const HOSTED_ORDER: readonly ProviderId[] = ["anthropic", "openai", "copilot", "gemini", "azure-openai"];
 const SIGN_IN_COMMANDS: Partial<Record<ProviderId, string>> = {
   anthropic: "claude auth login",
@@ -66,6 +66,7 @@ export function isOpenAdmin8B(model: string | undefined): boolean {
 /** "OpenAdmin 8B" for the OpenAdmin model, the model name otherwise. */
 export function modelDisplayName(model: string | undefined): string | undefined {
   if (!model) return undefined;
+  if (model === "windows-language-model") return "Windows language model";
   return isOpenAdmin8B(model) ? "OpenAdmin 8B" : model;
 }
 
@@ -210,6 +211,8 @@ export function optionsFromProviders(
         const model = resolveProviderDefaultModel(provider, activeModelByProviderId).model;
         const whereLine = provider.id === "machines" ? machineTrustLabel(providerForModel(provider, model)) : MODEL_CHOICE_COPY.localReady(modelDisplayName(model));
         options.push({ providerId: provider.id, name, where: "local", whereLine, state: label, action: "open", ...(model ? { model } : {}) });
+      } else if (provider.id === "windows-ai" && provider.windowsAiSetup) {
+        options.push({ providerId: provider.id, name, where: "local", whereLine: provider.detail ?? "Set up Windows AI in Settings → Providers.", state: label, action: "rescan", unavailable: true, noRetry: true });
       } else if (provider.status === "connected" && provider.id === "lm-studio") {
         // Running without a loaded model: the scan's recovery.
         options.push({ providerId: "lm-studio", name, where: "local", whereLine: MODEL_CHOICE_COPY.localLoadModel, state: label, action: "rescan" });

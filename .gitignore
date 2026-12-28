@@ -15,6 +15,10 @@ apps/desktop/electron/native/macos-mcp/oaos-macos-mcp
 apps/desktop/native/macos-mcp/.build/
 apps/desktop/native/windows-mcp/**/bin/
 apps/desktop/native/windows-mcp/**/obj/
+apps/desktop/native/windows-ai/bin/
+apps/desktop/native/windows-ai/obj/
+apps/desktop/native/windows-ai/.mono/
+apps/desktop/electron/native/windows-ai/
 
 # QA gate cache (msgraph skill clone)
 .qa-cache/

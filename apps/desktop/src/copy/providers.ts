@@ -28,6 +28,7 @@ export const PROVIDER_TOOL_NAMES: Readonly<Partial<Record<string, string>>> = {
   lemonade: "Lemonade",
   machines: "Your machines",
   "apple-foundation": "Apple Intelligence",
+  "windows-ai": "Windows AI",
   anthropic: "Claude Code",
   openai: "Codex",
   copilot: "GitHub Copilot CLI",

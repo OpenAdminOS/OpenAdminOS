@@ -8534,6 +8534,22 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   ipcMain.handle("openadminos:save-first-run-checkpoint", handleTrusted((_event, checkpoint: unknown) => store.saveFirstRunCheckpoint(checkpoint)));
   ipcMain.handle("openadminos:dismiss-sample-data-removed-notice", handleTrusted(() => store.dismissSampleDataRemovedNotice()));
   ipcMain.handle("openadminos:refresh-providers", handleTrusted(() => store.refreshProviders()));
+  ipcMain.handle("openadminos:setup-windows-ai", handleTrusted(event =>
+    store.setupWindowsAi(async action => {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent || parent.isDestroyed()) return false;
+      const install = action === "install";
+      const result = await dialog.showMessageBox(parent, {
+        type: "question", defaultId: 0, cancelId: 0,
+        buttons: ["Cancel", install ? "Install helper" : "Download and prepare"],
+        message: install ? "Install the Windows AI helper?" : "Prepare the Windows language model?",
+        detail: install
+          ? "Windows will install the signed OpenAdminOS Windows AI package for your account and check model support on this PC. This step does not download a model or send a prompt. You can remove the helper separately in Windows Settings → Apps."
+          : "Windows Update may download several GB in the background. Check progress in Windows Update and manage the model in Windows Settings → System → AI components. Prompts stay on this device.",
+      });
+      return result.response === 1;
+    }),
+  ));
   ipcMain.handle(
     "openadminos:recheck-provider",
     handleTrusted((_event, providerId: unknown) => store.recheckProvider(validateProviderId(providerId, "providerId"))),

@@ -146,6 +146,12 @@ valid to Aug 2027) was fully working when replaced; see the git history of
 this file and `apps/desktop/scripts/sign-windows.cjs` before the Azure switch
 if it ever needs to be restored.
 
+### Windows AI helper packages
+
+The signed Windows distribution includes separate x64 and Arm64 helper packages under `resources/native/windows-ai`. Increment the four-part MSIX version in `scripts/build-windows-ai.mjs` when the installed code or its dependencies change. Keep the .NET SDK pins for both Windows helpers aligned. The signing hook signs each executable first so the MSIX publisher matches the certificate's full subject, then signs each package. Release verification checks both packages and the publisher against the installer.
+
+Windows CI uses an ephemeral test certificate on a disposable hosted runner. It checks installation consent and invokes the packaged readiness probe without downloading a model. Check inference on compatible hardware as part of the Windows release smoke test below.
+
 ### Windows: AppX build validation
 
 The values in `apps/desktop/package.json` `build.appx` are the Partner Center-assigned identity for this app:
@@ -370,6 +376,15 @@ The status must be `Valid`, and the signer certificate subject must include
 4. Run the installer as a normal user. It is a per-user NSIS install and should
    not require administrator rights.
 5. Launch OpenAdminOS and confirm update metadata reads from GitHub Releases.
+6. On a compatible Copilot+ PC, open **Settings → Providers → Windows AI**.
+   Cancel **Install helper** and verify no package was installed. Approve the
+   installation, check the Windows AI status and, if required, separately
+   approve **Prepare model**. On a PC without support, verify the recovery text.
+7. With the model ready, select Windows AI, disconnect from the network and
+   run **Test**, a text Chat without an organization and a read-only agent
+   with no service scopes. Verify the local label and Windows model in the
+   results. Check Stop and an oversized prompt. Remove the test helper from
+   Windows Settings and refresh providers to verify the setup prompt returns.
 
 Because this is an OV certificate, Windows SmartScreen may still show "Windows
 protected your PC" until the installer builds download reputation. That is not
