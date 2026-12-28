@@ -45,6 +45,7 @@ export const SETTINGS_ITEMS = {
   "change-history": { section: "general", title: "Change history", description: "Control pruning of local drift snapshots.", keywords: ["drift", "retention", "snapshots"] },
   "audit-log-export": { section: "general", title: "Audit log export", description: "Export retained audit records.", keywords: ["json", "csv", "events"] },
   "tenant-telemetry": { section: "privacy", title: "Tenant telemetry", description: "Review what OpenAdminOS does not collect.", keywords: ["analytics", "privacy"] },
+  redaction: { section: "privacy", title: "Redaction", description: "Choose which identifiers to replace in model requests.", keywords: ["masking", "pseudonyms", "sensitive values"] },
   "automatic-network-requests": { section: "privacy", title: "Automatic network requests", description: "Control update checks, registry refreshes, documentation downloads, and install counts.", keywords: ["background", "network", "updates", "downloads"] },
   "registry-install-counts": { section: "privacy", title: "Registry install counts", description: "Control aggregate public agent install counts.", keywords: ["registry", "counts", "telemetry"] },
   "documentation-auto-install": { section: "privacy", title: "Automatically install the documentation index", description: "Download the documentation index and embedding model at launch when Ollama is running.", keywords: ["docs", "download", "ollama", "embedding"] },

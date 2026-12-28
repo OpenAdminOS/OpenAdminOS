@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode, type Ref } from "react";
 
 import { MODEL_CHOICE_COPY, MODEL_SCAN_COPY } from "../copy";
 import { ProviderLogo } from "./ProviderLogo";
@@ -15,6 +15,8 @@ import type { ChoiceOption } from "../setup/model-choice";
  * prompts go, in amber.
  */
 export function ModelChoiceList({
+  ref,
+  className = "",
   options,
   selected,
   onSelect,
@@ -24,6 +26,8 @@ export function ModelChoiceList({
   onRetry,
   label = MODEL_CHOICE_COPY.groupLabel,
 }: {
+  ref?: Ref<HTMLDivElement>;
+  className?: string;
   options: readonly ChoiceOption[];
   selected: ProviderId | null;
   onSelect: (id: ProviderId) => void;
@@ -41,7 +45,7 @@ export function ModelChoiceList({
     ? state.managedPolicy?.values.defaultProvider
     : undefined;
   return (
-    <div role="radiogroup" aria-label={label} className="rounded-lg bg-[var(--color-surface)] p-1 ring-1 ring-inset ring-[var(--color-border-soft)]">
+    <div ref={ref} role="radiogroup" aria-label={label} className={`rounded-lg bg-[var(--color-surface)] p-1 ring-1 ring-inset ring-[var(--color-border-soft)] ${className}`}>
       {options.map((option) => {
         const id = `${name}-${option.providerId}`;
         const error = errors[option.providerId];
@@ -69,8 +73,8 @@ export function ModelChoiceList({
               <span className="mt-px">
                 <ProviderLogo provider={option.providerId} size={18} />
               </span>
-              <span className="min-w-0">
-                <span className="block text-base font-medium leading-5 text-[var(--color-text)]">{option.name}</span>
+              <span className="min-w-0 text-base font-medium leading-5 text-[var(--color-text)]">{option.name}</span>
+              <span className="col-start-3 col-end-5 row-start-2 min-w-0 [overflow-wrap:anywhere]">
                 <span className={`mt-0.5 block text-sm leading-5 ${option.where === "hosted" && !option.unavailable ? "text-[var(--color-warning)]" : "text-[var(--color-text-soft)]"}`}>
                   {option.whereLine}
                   {option.signInCommand && (
@@ -81,7 +85,7 @@ export function ModelChoiceList({
               </span>
               {/* A failed check keeps its state in view next to Retry; an endpoint that was not contacted, or a row a finished check ruled out, gets no Retry. */}
               {option.unavailable && onRetry && !signedOut && !option.notContacted && !option.noRetry ? (
-                <span className="flex items-center gap-1.5">
+                <span className="col-start-4 row-start-1 flex items-center gap-1.5">
                   <span className="max-w-[116px] pt-px text-right text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
                   <button
                     type="button"
@@ -98,7 +102,7 @@ export function ModelChoiceList({
                   </button>
                 </span>
               ) : (
-                <span className="max-w-[116px] pt-px text-right text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
+                <span className="col-start-4 row-start-1 max-w-[116px] pt-px text-right text-xs leading-5 text-[var(--color-text-muted)]">{option.state}</span>
               )}
             </label>
             {signedOut && (option.signInCommand || signInRetry) && (

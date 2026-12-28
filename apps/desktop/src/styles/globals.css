@@ -1217,6 +1217,7 @@ select { color-scheme: inherit; }
   background: #fff;
   box-shadow: inset 0 0 0 1px var(--color-border-soft);
 }
+.svc-mark[data-service="sophos"],
 .svc-mark[data-service="provider"],
 .svc-mark[data-service="reference"] {
   background: var(--color-surface);

@@ -97,7 +97,7 @@ import {
 } from "../shared/openAdminOS";
 import { csvCell } from "../shared/csv";
 import { copyTextToClipboard } from "../shared/clipboard";
-import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, deriveTrustCopy, modelTrustNote, pairedInferenceCopy, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
+import { CHAT_COPY, FIRST_RUN_CHAT_COPY, HOSTED_CONFIRM_COPY, LOCAL_BOUNDARY_COPY, PROVIDER_COMPANIES, PROVIDER_DETECTION_COPY, PROVIDER_TOOL_NAMES, chatErrorCopy, userFacingFailureReason, deriveTrustCopy, modelTrustNote, pairedInferenceCopy, promptsGoTo, providerDataLocation, providerDataLocationDetail, sendsThroughTool } from "../copy";
 import { FirstRunChatActions, ModelChoice, NoTenantChatHome, NotConnectedCard } from "../components/chat/ChatFirstRun";
 import { isProviderReady } from "../shared/provider-detection";
 import {
@@ -217,11 +217,6 @@ const defaultMultiTenantFilters: MultiTenantFilterState = {
   staleOnly: false,
 };
 
-type HostedBatchConsentPrompt = {
-  preflight: TenantScopePreflight;
-  content: string;
-};
-
 type IntuneChatRouteState = {
   initialQuestion?: unknown;
   screenQuestionDraft?: string;
@@ -327,7 +322,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     moveToWorkspace,
   } = useConversations();
   const [messages, setMessages] = useState<IntuneChatMessage[]>([]);
-  const [input, setInput] = useState("");
+  const [input, setInputValue] = useState("");
   const pendingDraftSlot = useRef<string | null>(null);
   const draftVersion = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -374,12 +369,25 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const [selectedSavedQueryId, setSelectedSavedQueryId] = useState<string>("");
   const [multiTenantPreflight, setMultiTenantPreflight] =
     useState<TenantScopePreflight | null>(null);
-  const [preflightPrompt, setPreflightPrompt] = useState("");
   const [runningMultiTenant, setRunningMultiTenant] = useState(false);
   const [activeMultiTenantJob, setActiveMultiTenantJob] =
     useState<MultiTenantChatJob | null>(null);
-  const [hostedBatchConsentPrompt, setHostedBatchConsentPrompt] =
-    useState<HostedBatchConsentPrompt | null>(null);
+  const [showBatchConsent, setShowBatchConsent] = useState(false);
+  // A local preview or multi-tenant check may still be in flight during an edit.
+  // Invalidate it as well as any visible confirmation, even for an edit back
+  // to the original text. Starters and retries can differ from the draft.
+  const sendReviewVersion = useRef(0);
+  const cancelSendReview = useCallback(() => {
+    sendReviewVersion.current++;
+    setHostedConsentPrompt(null);
+    setRememberHostedConsent(false);
+    setMultiTenantPreflight(null);
+    setShowBatchConsent(false);
+  }, []);
+  const setInput = useCallback((value: string) => {
+    cancelSendReview();
+    setInputValue(value);
+  }, [cancelSendReview]);
   const [multiTenantJobsByConversationId, setMultiTenantJobsByConversationId] =
     useState<Record<string, MultiTenantChatJob>>({});
   const [multiTenantFilters, setMultiTenantFilters] =
@@ -402,6 +410,14 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  // Editing the batch review can move the composer from the dock back to
+  // Chat home. The new textarea would otherwise insert the next key at zero.
+  const batchEditCursor = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const cursor = batchEditCursor.current;
+    batchEditCursor.current = null;
+    if (cursor !== null) composerRef.current?.setSelectionRange(cursor, cursor);
+  }, [multiTenantPreflight]);
   const [choiceDoneProviderId, setChoiceDoneProviderId] = useState<ProviderId | null>(null);
   const [modelReadyAnnouncement, setModelReadyAnnouncement] = useState<{ providerId: ProviderId; text: string } | null>(null);
   const sendInFlightRef = useRef(false);
@@ -538,6 +554,14 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     await evidence.open(id, undefined, reviewAgain);
     window.requestAnimationFrame(() => composerRef.current?.focus());
   };
+  const reviewHosts = JSON.stringify(chatToolHosts(state));
+  const reviewDestination = hostedOllamaDestination(provider, activeModel);
+  useLayoutEffect(() => {
+    cancelSendReview();
+    return () => { sendReviewVersion.current++; };
+  }, [cancelSendReview, activeConversationId, state.activeOrganizationId, state.activeTenantId, activeTenant?.connectionId,
+    state.activeProviderId, activeModel, provider?.isLocal, modelReady, reviewDestination, reviewHosts,
+    scopeMode, selectedTenantIds, selectedGroupIds, selectedSavedQueryId, currentAttachmentsKey, panelMode]);
 
   useEffect(() => {
     const api = window.openAdminOS;
@@ -760,8 +784,6 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     dispatchSend({ type: "reset" });
     setScopeMode("active");
     setSelectedSavedQueryId("");
-    setMultiTenantPreflight(null);
-    setPreflightPrompt("");
     setActiveMultiTenantJob(null);
     setBatchNotice(null);
     restoreConversationScrollRef.current = null;
@@ -817,7 +839,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   ) => {
     const content = (contentOverride ?? input).trim();
     const api = window.openAdminOS;
-    if (!api || !content) return;
+    if (!api || !content || runningMultiTenant) return;
     if (runInProgress) {
       setNotice("An answer is running here. Your draft is saved. Stop the answer or wait before sending.");
       return;
@@ -837,6 +859,9 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       return;
     }
     if (openingResult || hostedConsentPrompt) return;
+    cancelSendReview();
+    const reviewVersion = sendReviewVersion.current;
+    const reviewIsCurrent = () => mountedRef.current && inScope() && reviewVersion === sendReviewVersion.current;
     if (requestedAgentMatch?.extraInstructions && !isPortableSkill(requestedAgentMatch.agent.slug)) {
       writeChatDraft(draftKey(targetConversationId), content);
       setInput(content);
@@ -874,9 +899,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     // Let the host distinguish exact devices from fleet questions. A failed
     // preview keeps the usual setup and consent requirements.
     if (plainTenant && !localBrief && /complian(?:ce|t)\b/i.test(content)) {
-      const version = draftVersion.current;
       const preview = await api.previewIntuneChatSend?.({ content }).catch(() => undefined);
-      if (!mountedRef.current || !inScope() || version !== draftVersion.current) return;
+      if (!reviewIsCurrent()) return;
       localBrief = preview?.reachesModel === false;
     }
     const requireSetup = localBrief ? requireTenant : requireTenantAndProvider;
@@ -923,6 +947,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       !provider.isLocal &&
       requiresHostedChatConsent(provider, activeTenant, activeModel) &&
       (await window.openAdminOS?.previewIntuneChatSend?.({ content }).then((preview) => !preview.reachesModel).catch(() => false));
+    if (!reviewIsCurrent()) return;
     if (
       provider &&
       !provider.isLocal &&
@@ -936,10 +961,10 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
           if (targetConversationId) runEvidenceOfferId = await api.prepareRunEvidenceConsent?.(targetConversationId, content, runEvidence);
           if (!runEvidenceOfferId) throw new Error("Cannot confirm this selection. Reopen the result and try again.");
         } catch (caught) {
-          if (mountedRef.current && inScope()) setError(caught instanceof Error ? ipcErrorMessage(caught) : "Reopen the result and try again.");
+          if (reviewIsCurrent()) setError(caught instanceof Error ? ipcErrorMessage(caught) : "Reopen the result and try again.");
           return;
         }
-        if (!mountedRef.current || !inScope()) return;
+        if (!reviewIsCurrent()) return;
       }
       setHostedConsentPrompt({
         content,
@@ -992,17 +1017,19 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     setModelFitAccept(null);
     setError(null);
     setNotice(null);
-    setMultiTenantPreflight(null);
-    setPreflightPrompt(content);
+    const reviewVersion = sendReviewVersion.current;
     try {
       const preflight = await api.preflightMultiTenantIntuneChat({
         prompt: content,
         tenantScope: buildTenantScope(content),
         ...(selectedSavedQueryId ? { savedQueryId: selectedSavedQueryId } : {}),
       });
+      if (reviewVersion !== sendReviewVersion.current) return;
       setMultiTenantPreflight(preflight);
-      setInput(content);
+      // Reflect the reviewed prompt in the composer without cancelling this review.
+      setInputValue(content);
     } catch (caught) {
+      if (reviewVersion !== sendReviewVersion.current) return;
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   };
@@ -1012,10 +1039,10 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   ) => {
     const api = window.openAdminOS;
     const preflight = multiTenantPreflight;
-    const content = preflightPrompt.trim();
+    const content = preflight?.prompt.trim();
     if (!api || !preflight || !content || runningMultiTenant) return;
     if (!preflight.providerIsLocal && !consent) {
-      setHostedBatchConsentPrompt({ preflight, content });
+      setShowBatchConsent(true);
       return;
     }
     setRunningMultiTenant(true);
@@ -1055,8 +1082,6 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         }));
         setExpandedTenantIds(result.job.comparisons.slice(0, 1).map((row) => row.tenantId));
       }
-      setMultiTenantPreflight(null);
-      setPreflightPrompt("");
       setInput("");
       setMessages([result.userMessage, result.assistantMessage]);
       setPendingConversation(result.conversation);
@@ -1642,11 +1667,10 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   }, [modelFitAccept, state.activeModelByProviderId, state.managedPolicy, state.providers]);
 
   const confirmHostedBatchConsentAndRun = async () => {
-    const prompt = hostedBatchConsentPrompt;
-    if (!prompt) return;
-    setHostedBatchConsentPrompt(null);
+    if (!showBatchConsent || !multiTenantPreflight) return;
+    setShowBatchConsent(false);
     await runMultiTenantQuery(
-      createHostedBatchProviderConsent(prompt.preflight, new Date().toISOString()),
+      createHostedBatchProviderConsent(multiTenantPreflight, new Date().toISOString()),
     );
   };
 
@@ -1983,7 +2007,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       ? "All connected tenants"
       : scopeMode === "selected"
         ? `${selectedTenantIds.length} selected tenant${selectedTenantIds.length === 1 ? "" : "s"}`
-        : activeTenant?.displayName ?? "No active tenant";
+        : activeTenant?.displayName ?? "No organization";
   // Oldest, like the per-answer header: the stalest refreshed resource
   // bounds how current the cached picture can be. The epoch stale
   // marker is excluded here so one resource invalidated by a write
@@ -2181,12 +2205,16 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       placement={placement}
       textareaRef={composerRef}
       value={input}
-      onValueChange={(next) => { draftVersion.current++; setInput(next); }}
+      onValueChange={(value) => {
+        draftVersion.current++;
+        if (multiTenantPreflight) batchEditCursor.current = composerRef.current?.selectionStart ?? null;
+        setInput(value);
+      }}
       onSend={() => void handleSend()}
       onStop={() => void handleStopGeneration()}
       sending={runInProgress}
       stopping={stopping}
-      disabled={unknownConversation}
+      disabled={unknownConversation || runningMultiTenant}
       activeTenant={activeTenant}
       scopeProps={composerScopeProps}
       installedAgents={state.installedAgents}
@@ -2263,8 +2291,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const calmModals = (
     <>
       <HostedBatchConsentModal
-        prompt={hostedBatchConsentPrompt}
-        onClose={() => setHostedBatchConsentPrompt(null)}
+        preflight={showBatchConsent ? multiTenantPreflight : null}
+        onClose={() => setShowBatchConsent(false)}
         onConfirm={() => void confirmHostedBatchConsentAndRun()}
       />
       <SplitToWorkspacesModal
@@ -2526,8 +2554,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                   onGroupNameChange={setGroupName}
                   onSaveGroup={() => void saveCurrentTenantGroup()}
                   onCancel={() => {
-                    setMultiTenantPreflight(null);
-                    setPreflightPrompt("");
+                    cancelSendReview();
                     setActiveMultiTenantJob(null);
                     setBatchNotice(null);
                   }}
@@ -4367,31 +4394,34 @@ function DeviceRowsTable({ rows }: { rows: MultiTenantChatJob["deviceRows"] }) {
 }
 
 function HostedBatchConsentModal({
-  prompt,
+  preflight,
   onClose,
   onConfirm,
 }: {
-  prompt: HostedBatchConsentPrompt | null;
+  preflight: TenantScopePreflight | null;
   onClose: () => void;
   onConfirm: () => void;
 }) {
   return (
-    <Modal open={Boolean(prompt)} onClose={onClose} size="lg">
+    <Modal open={Boolean(preflight)} onClose={onClose} size="lg">
       <ModalHeader
         title="Send multi-tenant context to hosted provider"
-        subtitle={prompt?.preflight.providerName === OLLAMA_CLOUD_NAME
+        subtitle={preflight?.providerName === OLLAMA_CLOUD_NAME
           ? providerDataLocation({ id: "ollama", name: OLLAMA_CLOUD_NAME })
-          : prompt?.preflight.providerName ?? "Hosted provider"}
+          : preflight?.providerName ?? "Hosted provider"}
         badge={<Badge tone="warning">Hosted batch</Badge>}
         onClose={onClose}
       />
       <div className="space-y-4 p-6">
         <div className="rounded-lg bg-[var(--color-warning-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-warning)] ring-1 ring-[var(--color-warning)]/25">
-          Retrieved context from {prompt?.preflight.resolvedTenantIds.length ?? 0} tenant
-          {(prompt?.preflight.resolvedTenantIds.length ?? 0) === 1 ? "" : "s"} will be sent to {prompt?.preflight.providerName}.
+          Retrieved context from {preflight?.resolvedTenantIds.length ?? 0} tenant
+          {(preflight?.resolvedTenantIds.length ?? 0) === 1 ? "" : "s"} will be sent to {preflight?.providerName}.
+        </div>
+        <div className="max-h-28 overflow-y-auto whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+          {preflight?.prompt}
         </div>
         <div className="max-h-52 overflow-y-auto rounded-lg bg-[var(--color-bg-raised)] ring-1 ring-[var(--color-border-soft)]">
-          {prompt?.preflight.tenants.map((tenant) => (
+          {preflight?.tenants.map((tenant) => (
             <div key={tenant.tenantId} className="flex items-center justify-between gap-3 border-b border-[var(--color-border-soft)] px-3 py-2 last:border-b-0">
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-[var(--color-text)]">
@@ -4960,11 +4990,9 @@ function ChatMessageBubble({
           <StepSummary message={message} details={<AnswerDetails message={message} />} />
         </>
       )}
-      {message.status === "failed" && message.error === displayContent ? (
-        <div role="alert" className="rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
-          {message.error}
-        </div>
-      ) : displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
+      {message.status === "failed"
+        ? <FailedAnswer message={message} content={displayContent ?? ""} liveModelFit={liveModelFit} />
+        : displayContent ? <AnswerBody message={message} content={displayContent} /> : null}
       {!progress && message.redaction ? <AnswerRedaction disclosure={message.redaction} /> : null}
       {message.dataTables?.map((table, index) => <ChatAnswerTable key={index} table={table} />)}
       <AnswerSources trace={message.toolTrace ?? []} />
@@ -5003,6 +5031,31 @@ function ChatMessageBubble({
         </div>
       ) : null}
     </article>
+  );
+}
+
+function FailedAnswer({ message, content, liveModelFit }: { message: IntuneChatMessage; content: string; liveModelFit: boolean }) {
+  // The host can append a failure paragraph to an interrupted stream. Keep
+  // the partial answer readable without presenting the error as model output.
+  const error = message.error?.trim();
+  // Cache and source notices can follow the failure paragraph.
+  const errorStart = error ? content.lastIndexOf(error) : -1;
+  const errorEnd = error && errorStart >= 0 ? errorStart + error.length : content.length;
+  const split = errorStart > 0 ? content.lastIndexOf("\n\n", errorStart) : -1;
+  const partial = split >= 0 ? content.slice(0, split) : "";
+  const detail = content.slice(split >= 0 ? split + 2 : 0, errorEnd);
+  const trailing = content.slice(errorEnd);
+  const notice = /^[ \t]*\r?\n\r?\n/.test(trailing) ? trailing.trimStart() : "";
+  return (
+    <>
+      {partial ? <AnswerBody message={message} content={partial} /> : null}
+      {!liveModelFit && (
+        <div role="alert" className="whitespace-pre-wrap rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)] [overflow-wrap:anywhere]">
+          {userFacingFailureReason(detail) ?? userFacingFailureReason(error) ?? "Chat could not finish this answer. Check the provider in Settings and try again."}
+        </div>
+      )}
+      {notice ? <AnswerBody message={message} content={notice} /> : null}
+    </>
   );
 }
 

@@ -2,7 +2,9 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -22,27 +24,46 @@ interface ShellChromeContextValue {
 
 const ShellChromeContext = createContext<ShellChromeContextValue | undefined>(undefined);
 
-function initialCollapsed(): boolean {
+function savedPreference(): boolean | null {
   const stored = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
   if (stored === "true") return true;
   if (stored === "false") return false;
-  return window.innerWidth < 1000;
+  return null;
 }
 
 export function ShellChromeProvider({ children }: { children: ReactNode }) {
-  const [collapsed, setCollapsed] = useState(initialCollapsed);
+  const [preference, setCollapsed] = useState(savedPreference);
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1000);
+  const collapsed = preference ?? narrow;
+  const focusToggle = useRef(false);
   const [titleTarget, setTitleTarget] = useState<HTMLElement | null>(null);
   const [actionsTarget, setActionsTarget] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
-    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed));
+    if (preference !== null) {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(preference));
+      return;
+    }
+    const resize = () => setNarrow(window.innerWidth < 1000);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [preference]);
+
+  useLayoutEffect(() => {
+    if (!focusToggle.current) return;
+    focusToggle.current = false;
+    document.getElementById(collapsed ? "expand-sidebar" : "collapse-sidebar")?.focus();
   }, [collapsed]);
 
   const value = useMemo<ShellChromeContextValue>(
     () => ({
       collapsed,
       setCollapsed,
-      toggleSidebar: () => setCollapsed((current) => !current),
+      toggleSidebar: () => {
+        // Only move focus when the current control is about to disappear.
+        focusToggle.current = Boolean(document.activeElement?.matches("#expand-sidebar, .app-sidebar *"));
+        setCollapsed(!collapsed);
+      },
       titleTarget,
       actionsTarget,
       setTitleTarget,

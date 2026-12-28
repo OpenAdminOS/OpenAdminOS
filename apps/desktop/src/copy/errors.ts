@@ -10,9 +10,22 @@ export interface AppErrorCopy {
 }
 
 export function userFacingErrorReason(reason?: string): string | undefined {
+  return safeReason(reason, 240);
+}
+
+// A transcript or failed run has room for the host's whole explanation,
+// including the destination, whether anything was sent, and recovery steps.
+export function userFacingFailureReason(reason?: string): string | undefined {
+  // A provider can put the recovery instruction on a separate line.
+  const message = reason?.trim().replace(/\.(?:\r?\n){1,2}(?=(Run|Open|Check|Try|Sign in) )/, ". ");
+  return safeReason(message, 512);
+}
+
+function safeReason(reason: string | undefined, limit: number): string | undefined {
   const normalized = reason?.trim();
-  if (!normalized || normalized.length > 240) return undefined;
-  if (/\r|\n|\tat\s|\bat\s+\S+\s*\(|(?:[A-Za-z]:\\|\/home\/|\/Users\/|node:)/.test(normalized)) {
+  if (!normalized || normalized.length > limit) return undefined;
+  const localPath = /(?:\b[A-Za-z]:[\\/]|\\\\|file:\/\/|\/(?:home|Users|tmp|var|private|etc|opt|root|usr|Volumes|Library)\/)/;
+  if (/\r|\n|\tat\s|\bat\s+\S+\s*\(|node:/.test(normalized) || localPath.test(normalized)) {
     return undefined;
   }
   return normalized;

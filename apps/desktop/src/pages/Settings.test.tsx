@@ -275,6 +275,21 @@ describe("Settings provider section", () => {
     await waitFor(() => expect(heading).toHaveFocus());
   });
 
+  it("returns to the selected section even if it is already in the URL", async () => {
+    const user = userEvent.setup();
+    renderRoute(<Settings />, {
+      path: "/settings/:section?", route: "/settings/privacy", bridge: makeMockBridge(),
+    });
+    const heading = await screen.findByRole("heading", { name: "Privacy" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    const root = heading.closest(".app-page-body") as HTMLElement;
+    const scrollTo = vi.fn();
+    root.scrollTo = scrollTo;
+    await user.click(screen.getByRole("button", { name: "Privacy" }));
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(scrollTo).toHaveBeenCalled();
+  });
+
   it("sends a legacy Tenants or Connectors section link to Connections", async () => {
     renderRoute(
       <Routes>

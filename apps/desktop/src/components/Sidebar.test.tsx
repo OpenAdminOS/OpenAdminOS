@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SIDEBAR_COLLAPSED_KEY } from "./Sidebar";
@@ -92,6 +92,7 @@ describe("Sidebar", () => {
       "true",
     );
     expect(first.container.querySelector(".app-sidebar")).toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveFocus();
     expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("true");
     first.unmount();
 
@@ -112,6 +113,15 @@ describe("Sidebar", () => {
       bridge: makeMockBridge(),
     });
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBeNull();
+    window.innerWidth = 1440;
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
+    window.innerWidth = 960;
+    fireEvent(window, new Event("resize"));
+    await user.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toHaveFocus();
+    expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe("false");
   });
 
   it("keeps an older Team review ahead of later work and scopes findings to the current organization", async () => {

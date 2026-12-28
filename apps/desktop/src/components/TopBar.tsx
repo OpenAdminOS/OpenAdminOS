@@ -8,7 +8,7 @@ import { DeviceControlStatus } from "./DeviceControlStatus";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 import { Tooltip } from "./ui";
 
-export function TopBar() {
+export function TopBar({ inert = false }: { inert?: boolean }) {
   const navigate = useNavigate();
   const platform = window.openAdminOS?.platform;
   const { collapsed, toggleSidebar, setTitleTarget, setActionsTarget } = useShellChrome();
@@ -25,6 +25,7 @@ export function TopBar() {
 
   return (
     <header
+      inert={inert}
       aria-label="Current organization, provider, and data boundary"
       className={`flex shrink-0 flex-col border-b border-[var(--color-border-soft)] min-[1150px]:flex-row min-[1150px]:flex-wrap ${platform === "windows" ? "min-[1150px]:pr-[140px]" : ""}`}
     >
@@ -38,6 +39,7 @@ export function TopBar() {
               <Tooltip content="Expand sidebar" side="bottom">
                 <button
                   type="button"
+                  id="expand-sidebar"
                   aria-label="Expand sidebar"
                   onClick={toggleSidebar}
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-text-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"

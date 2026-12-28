@@ -274,13 +274,16 @@ export function preselect(options: readonly ChoiceOption[]): ProviderId | null {
 }
 
 /** The primary button's label follows the chosen row. */
-export function actionLabel(option: ChoiceOption | undefined, activeProviderId?: ProviderId, place: "scan" | "chat" = "scan"): string {
+export function actionLabel(option: ChoiceOption | undefined, activeProviderId?: ProviderId, place: "scan" | "first-run" | "chat" = "scan"): string {
   if (!option || option.action === "sign-in") return MODEL_CHOICE_COPY.chooseModel;
   switch (option.action) {
     case "open":
-      return option.providerId === activeProviderId && place === "scan" ? MODEL_CHOICE_COPY.openChat : MODEL_CHOICE_COPY.use(modelDisplayName(option.model) ?? option.name);
+      if (option.providerId === activeProviderId && place !== "chat") {
+        return place === "first-run" ? MODEL_CHOICE_COPY.continue : MODEL_CHOICE_COPY.openChat;
+      }
+      return MODEL_CHOICE_COPY.use(modelDisplayName(option.model) ?? option.name);
     case "start":
-      // In Chat the admin is already there: the button only starts and selects it.
+      if (place === "first-run") return MODEL_CHOICE_COPY.startAndContinue(option.name);
       return place === "chat" ? MODEL_CHOICE_COPY.start(option.name) : MODEL_CHOICE_COPY.startAndOpen(option.name);
     case "get-model":
       return MODEL_CHOICE_COPY.getOpenAdmin;

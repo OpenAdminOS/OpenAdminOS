@@ -29,6 +29,16 @@ describe("Agent library recovery", () => {
     expect(await screen.findByText("Agent Marketplace")).toBeVisible();
   });
 
+  it("points an empty schedule list to installed agents, even with other filters applied", async () => {
+    const agent = createMockAgent({ name: "Inventory summary", mode: "read", scopes: [], schedule: undefined });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [agent] }));
+    renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled&mode=write", bridge });
+
+    expect(await screen.findByRole("heading", { name: "No schedules enabled" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Choose an agent" }));
+    expect(await screen.findByRole("button", { name: "Run Inventory summary" })).toBeVisible();
+  });
+
   it("clears search and URL filters when installed agents are hidden", async () => {
     const user = userEvent.setup();
     const agent = createMockAgent({ name: "Inventory summary", mode: "read", scopes: [] });

@@ -301,7 +301,7 @@ describe("Office", () => {
     expect(draft.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("shows actual approval state and links to the existing write confirmation surface", async () => {
+  it.each(["running", "awaiting-review"] as const)("counts pending approvals separately while the assignment is %s and links to the write confirmation", async (status) => {
     const run = createAwaitingConfirmationRun({
       id: "office-run",
       office: { missionId: "mission-1", personaId: persona.id, step: 0 },
@@ -318,7 +318,7 @@ describe("Office", () => {
             providerId: "ollama",
             agentSlugs: persona.agentSlugs,
             runIds: [run.id],
-            status: "running",
+            status,
             trigger: "manual",
             startedAt: persona.createdAt,
             deadlineAt: "2026-09-10T10:30:00Z",
@@ -338,6 +338,7 @@ describe("Office", () => {
         name: "Policy Watcher, Needs approval",
       }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/awaiting approval/)).toHaveTextContent("0 working · 1 awaiting approval");
     await userEvent.click(screen.getByRole("button", { name: "Review inbox" }));
     expect(
       within(

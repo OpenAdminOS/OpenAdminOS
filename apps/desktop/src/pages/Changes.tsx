@@ -86,7 +86,7 @@ const DATE_RANGES: Array<{
   { value: "24h", label: "Last 24h", ms: 24 * 60 * 60 * 1000 },
   { value: "7d", label: "Last 7d", ms: 7 * 24 * 60 * 60 * 1000 },
   { value: "30d", label: "Last 30d", ms: 30 * 24 * 60 * 60 * 1000 },
-  { value: "all", label: "All" },
+  { value: "all", label: "All dates" },
 ];
 
 const INITIAL_LIMIT = 100;
@@ -144,9 +144,15 @@ export default function Changes() {
   const [loadAnnouncement, setLoadAnnouncement] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [selectedEntry, setSelectedEntry] = useState<DriftTimelineEntry | null>(
-    null,
-  );
+  const changeId = searchParams.get("change");
+  const selectedEntry =
+    changeId &&
+    view === "timeline" &&
+    !allTenantScope &&
+    timeline &&
+    timeline.tenantId === activeTenant?.id
+      ? timeline.entries.find((entry) => entry.id === changeId) ?? null
+      : null;
   const [detail, setDetail] = useState<DriftEntryDetail | null>(null);
   const [history, setHistory] = useState<DriftObjectHistoryResult | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -234,7 +240,6 @@ export default function Changes() {
       scope: resolved === "timeline" ? searchParams.get("scope") : null,
       change: null,
     });
-    setSelectedEntry(null);
   };
 
   const handleScopeChange = (nextScope: string) => {
@@ -243,7 +248,6 @@ export default function Changes() {
       view: nextScope === "all" ? null : searchParams.get("view"),
       change: null,
     });
-    setSelectedEntry(null);
   };
 
   useEffect(() => {
@@ -606,13 +610,6 @@ export default function Changes() {
   }, [selectedResource, status]);
 
   useEffect(() => {
-    const entryId = searchParams.get("change");
-    if (!entryId || !timeline) return;
-    const next = timeline.entries.find((entry) => entry.id === entryId);
-    if (next && next.id !== selectedEntry?.id) setSelectedEntry(next);
-  }, [searchParams, selectedEntry?.id, timeline]);
-
-  useEffect(() => {
     const api = window.openAdminOS;
     if (
       !api?.getDriftEntryDetail ||
@@ -759,14 +756,10 @@ export default function Changes() {
   };
 
   function openChangeDrawer(entry: DriftTimelineEntry) {
-    setSelectedEntry(entry);
     replaceSearchParams({ change: entry.id });
   }
 
   function closeChangeDrawer(replace = false) {
-    setSelectedEntry(null);
-    setDetail(null);
-    setHistory(null);
     replaceSearchParams({ change: null }, replace);
   }
 
@@ -1410,7 +1403,7 @@ function TimelineFilters({
         value={selectedResource}
         disabled={disabled}
         onChange={(event) => onResourceChange(event.target.value)}
-        className="h-7 min-w-44"
+        className="min-w-44"
       >
         <option value="all">All resources</option>
         {resources.map((resource) => (
@@ -1431,7 +1424,7 @@ function TimelineFilters({
         value={dateRange}
         disabled={disabled}
         onChange={(event) => onDateRangeChange(event.target.value)}
-        className="h-7 min-w-28"
+        className="min-w-28"
       >
         {DATE_RANGES.map((range) => (
           <option key={range.value} value={range.value}>
@@ -1456,7 +1449,7 @@ function TimelineFilters({
           onChange={(event) => onQueryChange(event.target.value)}
           placeholder="Search changes…"
           autoComplete="off"
-          className="h-7 w-full rounded-md bg-[var(--color-surface)] pl-8 pr-2 text-sm text-[var(--color-text)] ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+          className="h-9 w-full rounded-lg bg-[var(--color-surface)] pl-8 pr-2 text-sm text-[var(--color-text)] ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
         />
       </div>
     </>
@@ -1709,7 +1702,7 @@ function ChangeDetailDrawer({
                   Raw before and after bodies exceeded the local display cap. The field list is complete.
                 </CompactNotice>
               ) : null}
-              <FieldChangesTable changes={detail.changes} />
+              <FieldChanges changes={detail.changes} />
               {history && history.versions.length > 1 ? (
                 <Section title={`History (${history.versions.length})`}>
                   <ul className="divide-y divide-[var(--color-border-soft)] border-y border-[var(--color-border-soft)]">
@@ -2739,7 +2732,7 @@ function ComparisonDiffDrawer({
               Raw before and after bodies exceeded the local display cap. The field list is complete.
             </CompactNotice>
           ) : null}
-          <FieldChangesTable changes={entry.changes} />
+          <FieldChanges changes={entry.changes} />
         </div>
       ) : null}
     </Drawer>
@@ -2762,32 +2755,7 @@ function ComparisonLoading() {
   );
 }
 
-function FieldChangesTable({ changes }: { changes: DriftFieldChange[] }) {
-  const columns = useMemo<DataTableColumn<DriftFieldChange>[]>(
-    () => [
-      {
-        id: "path",
-        header: "Path",
-        accessor: "path",
-        render: (change) => (
-          <span className="break-all font-mono text-[var(--color-info)]">
-            {change.path}
-          </span>
-        ),
-      },
-      {
-        id: "before",
-        header: "Before",
-        render: (change) => <LongValue value={change.before} />,
-      },
-      {
-        id: "after",
-        header: "After",
-        render: (change) => <LongValue value={change.after} />,
-      },
-    ],
-    [],
-  );
+function FieldChanges({ changes }: { changes: DriftFieldChange[] }) {
   return (
     <Section title="Field changes">
       {changes.length === 0 ? (
@@ -2798,29 +2766,45 @@ function FieldChangesTable({ changes }: { changes: DriftFieldChange[] }) {
           className="py-8"
         />
       ) : (
-        <DataTable
-          caption="Field-level changes"
-          columns={columns}
-          rows={changes}
-          rowKey={(change) => `${change.path}:${change.kind}`}
-        />
+        <ul aria-label="Field-level changes" className="divide-y divide-[var(--color-border-soft)]">
+          {changes.map((change) => (
+            <li key={`${change.path}:${change.kind}`} className="py-3 first:pt-0">
+              <h3 className="font-mono text-sm text-[var(--color-info)] [overflow-wrap:anywhere]">
+                {change.path}
+              </h3>
+              <dl className="mt-2 grid grid-cols-2 gap-3">
+                {(["before", "after"] as const).map((side) => (
+                  <div key={side} className="min-w-0">
+                    <dt className="mb-1 text-xs font-medium text-[var(--color-text-muted)]">
+                      {side === "before" ? "Before" : "After"}
+                    </dt>
+                    <dd>
+                      <LongValue value={change[side]} label={`${side} value for ${change.path}`} />
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </li>
+          ))}
+        </ul>
       )}
     </Section>
   );
 }
 
-function LongValue({ value }: { value: unknown }) {
+function LongValue({ value, label }: { value: unknown; label: string }) {
   const [expanded, setExpanded] = useState(false);
   const text = valueToText(value);
   const long = text.length > 180 || text.includes("\n");
   return (
-    <div className="min-w-40">
-      <pre className="whitespace-pre-wrap break-words font-mono text-xs text-[var(--color-text-soft)]">
+    <>
+      <pre className="whitespace-pre-wrap font-mono text-xs text-[var(--color-text-soft)] [overflow-wrap:anywhere]">
         {long && !expanded ? `${text.slice(0, 180)}…` : text}
       </pre>
       {long ? (
         <button
           type="button"
+          aria-label={`${expanded ? "Collapse" : "Expand"} ${label}`}
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
           className="mt-1 text-xs font-medium text-[var(--color-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
@@ -2828,7 +2812,7 @@ function LongValue({ value }: { value: unknown }) {
           {expanded ? "Collapse" : "Expand"}
         </button>
       ) : null}
-    </div>
+    </>
   );
 }
 

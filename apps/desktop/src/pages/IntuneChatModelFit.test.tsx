@@ -32,7 +32,12 @@ const conversation: IntuneChatConversation = {
 };
 
 /** The first send fails for its size on the local model; a send with an override answers on the chosen provider. */
-function fitBridge(state = createMockAppState(), failedModel = "llama3.1", reason: "context-too-small" | "no-evidence" = "context-too-small") {
+function fitBridge(
+  state = createMockAppState(),
+  failedModel = "llama3.1",
+  reason: "context-too-small" | "no-evidence" = "context-too-small",
+  failedContent = "The selected LLM provider failed while answering this chat message.",
+) {
   let saved: IntuneChatMessage[] = [];
   let count = 0;
   return makeMockBridge(
@@ -52,7 +57,7 @@ function fitBridge(state = createMockAppState(), failedModel = "llama3.1", reaso
             }
           : {
               id: `assistant-${count}`, conversationId: conversation.id, role: "assistant", status: "failed", createdAt: "2026-11-19T09:00:01.000Z",
-              content: "The selected LLM provider failed while answering this chat message.",
+              content: failedContent,
               providerId: "ollama", model: failedModel,
               error: "Ollama context size too small",
               modelFit: { reason: "context-too-small", providerId: "ollama", model: failedModel, neededTokens: 40652, limitTokens: 16384, offerId: `fit_${count}`, offerExpiresAt: Date.now() + 15 * 60_000 },
@@ -132,6 +137,22 @@ describe("IntuneChat model fit (mockup 36)", () => {
     await waitFor(() => expect(within(notice).getByRole("status")).toHaveTextContent("llama3.1 cannot fit this request. Choices follow."));
     // The generic error is replaced by the notice.
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a partial answer and cache notice visible while offering another model and after dismissal", async () => {
+    const partial = "Three devices are stale.";
+    const cache = "Open the cached results below or export them as CSV.";
+    const failure = "The selected LLM provider failed while answering this chat message. Ollama context size too small ";
+    const bridge = fitBridge(undefined, undefined, "context-too-small", [partial, failure, cache].join("\n\n"));
+    const { user, notice } = await sendTooLarge(bridge);
+    expect(screen.getByText(partial)).toBeVisible();
+    expect(screen.getByText(cache)).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(within(notice).getByRole("button", { name: "Keep on llama3.1" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure.trim());
+    expect(screen.getByText(partial)).toBeVisible();
+    expect(screen.getByText(cache)).toBeVisible();
     expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
   });
 

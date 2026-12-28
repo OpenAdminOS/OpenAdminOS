@@ -35,7 +35,10 @@ export default function Runs() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useAppState();
-  const [query, setQuery] = useState("");
+  // Search can contain tenant data. Carry it back in navigation state, off the URL.
+  const [query, setQuery] = useState((): string =>
+    typeof location.state?.runSearch === "string" ? location.state.runSearch : "",
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const statusParam = searchParams.get("status");
@@ -150,7 +153,7 @@ export default function Runs() {
     navigate({
       pathname: `/runs/${encodeURIComponent(run.id)}`,
       search: search ? `?${search}` : "",
-    });
+    }, { state: { runSearch: query } });
   };
 
   const agentOptions = useMemo(() => {
@@ -236,7 +239,8 @@ export default function Runs() {
                     key={run.id}
                     run={run}
                     title={agentNameForRun(run, state.installedAgents)}
-                    description={runDescription(run, state.providers, state.tenants)}
+                    tenant={tenantNameForRun(run, state.tenants)}
+                    description={runDescription(run, state.providers, state.tenants, false)}
                     detail={reviewSummary(run)}
                     nowMs={nowMs}
                     action={<Button size="sm" variant="secondary" onClick={() => openRun(run)}>Review</Button>}
@@ -374,7 +378,7 @@ export default function Runs() {
                       </button>
                     </li>
                   ))}
-                {history.length === 0 ? (
+                {history.length === 0 && (statusFilter !== "review" || needsReview.length === 0) ? (
                   <li role="status" className="px-6 py-10 text-center">
                     <div className="font-medium text-[var(--color-text)]">{statusFilter === "review" ? "No runs awaiting review" : hasActiveHistoryFilters ? "No runs found" : "No finished runs yet"}</div>
                     <p className="mt-1 text-sm text-[var(--color-text-muted)]">{hasActiveHistoryFilters ? "Change the search or filters to see more runs." : state.runs.length === 0 ? "Runs appear here after an agent starts." : "Finished runs will appear here."}</p>
@@ -392,6 +396,7 @@ export default function Runs() {
 function RunListRow({
   run,
   title,
+  tenant,
   description,
   detail,
   nowMs,
@@ -399,6 +404,7 @@ function RunListRow({
 }: {
   run: RunRecord;
   title: string;
+  tenant: string;
   description: string;
   detail?: string;
   nowMs: number;
@@ -410,6 +416,7 @@ function RunListRow({
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2">
           <span className="truncate font-medium text-[var(--color-text)]">{title}</span>
+          <span className="text-sm text-[var(--color-text-soft)] [overflow-wrap:anywhere]">{tenant}</span>
           <span className="inline-flex items-center gap-1.5 text-sm text-[var(--color-text-muted)]"><StatusDot tone={statusDotTone(run.status)} />{statusLabel(run.status)}</span>
         </span>
         <span className="mt-0.5 block truncate text-sm text-[var(--color-text-muted)]">{detail ? `${detail} · ${description}` : description}</span>
@@ -432,6 +439,7 @@ function runDescription(
   run: RunRecord,
   providers: ProviderSummary[],
   tenants: { id: string; displayName: string }[],
+  includeTenant = true,
 ): string {
   // A sandbox run names the model on the sandbox, never a desktop provider
   // that happens to share its id.
@@ -447,7 +455,8 @@ function runDescription(
     : provider ? (provider.isLocal ? "local, stays on this device" : "hosted") : "location not recorded";
   const modelName = sandbox ? sandbox.model : run.model;
   const model = modelName ? ` · ${modelName}` : "";
-  return `${runLocationLabel(run.executedOn)} · ${providerName}${model} · ${boundary} · ${tenantNameForRun(run, tenants)} · ${capitalize(triggerForRun(run))}`;
+  const tenant = includeTenant ? ` · ${tenantNameForRun(run, tenants)}` : "";
+  return `${runLocationLabel(run.executedOn)} · ${providerName}${model} · ${boundary}${tenant} · ${capitalize(triggerForRun(run))}`;
 }
 
 /** The Where filter value of a run: "desktop", or "sandbox:<id>". */

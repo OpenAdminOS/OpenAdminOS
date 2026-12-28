@@ -36,6 +36,7 @@ interface PaletteItem {
   id: string;
   label: string;
   hint?: string;
+  keywords?: readonly string[];
   group: "Agents" | "Hub" | "Navigate" | "Actions" | "Conversations" | "Workspaces";
   icon: React.ReactNode;
   shortcut?: string;
@@ -71,6 +72,8 @@ export function CommandPalette({
 
   const items: PaletteItem[] = useMemo(() => {
     const go = (path: string) => () => {
+      // When navigating, let the destination focus its heading or selected setting.
+      returnFocusRef.current = null;
       navigate(path);
       onClose();
     };
@@ -281,6 +284,7 @@ export function CommandPalette({
       })),
       ...SETTINGS_SECTIONS.map((entry) => ({
         id: `settings-section-${entry.id}`,
+        keywords: entry.keywords,
         label: `Settings: ${entry.title}`,
         hint: entry.description,
         group: "Navigate" as const,
@@ -289,6 +293,7 @@ export function CommandPalette({
       })),
       ...Object.entries(SETTINGS_ITEMS).map(([id, entry]) => ({
         id: `settings-item-${id}`,
+        keywords: entry.keywords,
         label: entry.title,
         hint: `Settings · ${entry.description}`,
         group: "Navigate" as const,
@@ -312,12 +317,13 @@ export function CommandPalette({
 
   const filtered = useMemo(() => {
     if (!query.trim()) return items;
-    const q = query.toLowerCase();
+    const q = query.trim().toLowerCase();
     return items.filter(
       (i) =>
         i.matchesActiveQuery ||
         i.label.toLowerCase().includes(q) ||
         i.hint?.toLowerCase().includes(q) ||
+        i.keywords?.some((keyword) => keyword.toLowerCase().includes(q)) ||
         i.group.toLowerCase().includes(q),
     );
   }, [items, query]);
@@ -419,7 +425,13 @@ export function CommandPalette({
 
   const onPaletteKeyDown = (e: React.KeyboardEvent) => {
     if (e.defaultPrevented) return;
-    if (e.key === "Tab") {
+    if (e.key === "Escape") {
+      // The overlay stack leaves Escape to expanded comboboxes. Here the
+      // listbox is the palette itself, so dismiss the whole dialog.
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === "Tab") {
       const dialog = dialogRef.current;
       if (!dialog) return;
       const focusable = Array.from(

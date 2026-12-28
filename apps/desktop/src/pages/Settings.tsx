@@ -96,6 +96,7 @@ import {
   modelTrustNote,
   promptsGoTo,
   providerDataLocationDetail,
+  SETTINGS_ITEMS,
   SETTINGS_SECTIONS,
   TRADEMARK_NOTICE,
   SETTINGS_SECTIONS_MOVED_TO_CONNECTIONS,
@@ -156,7 +157,7 @@ function scrollWithinSettings(
   const rootRect = root.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const centeredOffset = block === "center"
-    ? (root.clientHeight - targetRect.height) / 2
+    ? Math.max(20, (root.clientHeight - targetRect.height) / 2)
     : 20;
   const top = Math.max(
     0,
@@ -243,18 +244,33 @@ export default function Settings() {
   }, [settingsQuery]);
 
   const showPolicyAnchor = location.hash === "#it-policy" && Boolean(state.managedPolicy);
+  const targetId = searchParams.get("target");
   useEffect(() => {
     if (!SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) return;
     const root = scrollRootRef.current;
     if (!root) return;
+    // A previous search can hide the destination of a sidebar or palette selection.
+    setSettingsQuery("");
     let frame = 0;
     let focused = false;
+    let lastScrollTop: number | undefined;
+    let highlighted: HTMLElement | null = null;
+    let highlightTimer = 0;
     const applyScroll = () => {
+      // Let the admin scroll away even if an earlier section is still loading.
+      if (lastScrollTop !== undefined && root.scrollTop !== lastScrollTop) return;
       const heading = document.getElementById(`settings-heading-${sectionParam}`);
       if (!(heading instanceof HTMLElement)) return;
+      const row = targetId ? document.getElementById(`setting-${targetId}`) : null;
       const policyAnchor = showPolicyAnchor ? document.getElementById("it-policy") : null;
-      const sectionElement = policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
-      scrollWithinSettings(root, sectionElement);
+      const destination = row ?? policyAnchor ?? heading.closest<HTMLElement>("[data-settings-section]") ?? heading;
+      scrollWithinSettings(root, destination, row ? "center" : "start");
+      lastScrollTop = root.scrollTop;
+      if (row && !highlighted) {
+        highlighted = row;
+        row.dataset.highlighted = "true";
+        highlightTimer = window.setTimeout(() => delete row.dataset.highlighted, 1800);
+      }
       // Focus moves to the section once, and never away from a field the
       // admin is already using, such as the settings search.
       // A deliberate choice (a search result or a section in the list)
@@ -263,7 +279,7 @@ export default function Settings() {
         document.activeElement instanceof HTMLElement &&
         document.activeElement !== document.body &&
         !root.contains(document.activeElement);
-      const focusTarget = policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
+      const focusTarget = row ?? policyAnchor?.querySelector<HTMLElement>("h2") ?? heading;
       if (!focused && (deliberateSelectionRef.current || !elsewhere)) focusTarget.focus({ preventScroll: true });
       deliberateSelectionRef.current = false;
       focused = true;
@@ -283,25 +299,11 @@ export default function Settings() {
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(stopObserving);
+      window.clearTimeout(highlightTimer);
+      if (highlighted) delete highlighted.dataset.highlighted;
       resizeObserver?.disconnect();
     };
-  }, [sectionParam, showPolicyAnchor]);
-
-  useEffect(() => {
-    const target = searchParams.get("target");
-    if (!target) return;
-    const root = scrollRootRef.current;
-    if (!root) return;
-    const frame = window.requestAnimationFrame(() => {
-      const row = document.getElementById(`setting-${target}`);
-      if (!(row instanceof HTMLElement)) return;
-      scrollWithinSettings(root, row, "center");
-      row.focus({ preventScroll: true });
-      row.dataset.highlighted = "true";
-      window.setTimeout(() => delete row.dataset.highlighted, 1800);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [searchParams, section]);
+  }, [location.key, sectionParam, showPolicyAnchor, targetId]);
 
   const selectSettingsTarget = (target: {
     section: SettingsSectionId;
@@ -375,7 +377,7 @@ export default function Settings() {
     <>
       <PageHeader title="Settings" wide />
       <div className="settings-page flex min-h-0 flex-1 max-sm:flex-col">
-        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 self-start flex-col gap-0.5 border-r border-[var(--color-border-soft)] px-3 py-5 max-sm:relative max-sm:grid max-sm:w-full max-sm:grid-cols-9 max-sm:border-r-0 max-sm:py-2">
+        <nav aria-label="Settings sections" className="settings-nav sticky top-0 flex w-[190px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[var(--color-border-soft)] px-3 py-5 max-sm:relative max-sm:grid max-sm:w-full max-sm:grid-cols-9 max-sm:border-r-0 max-sm:py-2">
           <div className="relative mb-3 max-sm:col-span-9 max-sm:mb-1">
             <IconSearch
               size={13}
@@ -581,7 +583,7 @@ function SettingsPageSection({
         <h2
           id={`settings-heading-${id}`}
           tabIndex={-1}
-          className={`scroll-mt-5 text-sm font-medium text-[var(--color-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] ${query.trim() ? "rounded bg-[var(--color-accent-soft)] px-1" : ""}`}
+          className={`scroll-mt-5 text-md font-semibold text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] ${query.trim() ? "rounded bg-[var(--color-accent-soft)] px-1" : ""}`}
         >
           {entry.title}
         </h2>
@@ -3961,8 +3963,8 @@ export function RedactionSettingsSection() {
   }
 
   return (
-    <section aria-labelledby="redaction-heading" className="mb-5 rounded-[10px] bg-[var(--color-surface)] p-4 ring-1 ring-[var(--color-border)]">
-      <h3 id="redaction-heading" className="font-medium">Redaction</h3>
+    <section id="setting-redaction" tabIndex={-1} aria-labelledby="redaction-heading" className="setting-row mb-5 rounded-[10px] bg-[var(--color-surface)] p-4 ring-1 ring-[var(--color-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
+      <h3 id="redaction-heading" className="font-medium">{SETTINGS_ITEMS.redaction.title}</h3>
       <ul className="mt-2 list-disc space-y-1 pl-4 text-sm text-[var(--color-text-muted)]">
         <li>OpenAdminOS finds sensitive values in known fields, the local cache, and common identifier formats.</li>
         <li>Pseudonyms stay stable within a conversation or run.</li>

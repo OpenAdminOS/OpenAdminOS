@@ -690,6 +690,7 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
             {showResult ? (
               <ScanResult
                 key={result.finishedAt}
+                firstRun={firstRun}
                 result={result}
                 options={options}
                 chosen={chosen}
@@ -724,7 +725,7 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
                         {MODEL_SCAN_COPY.scanAgain}
                       </Button>
                       <Button size="sm" variant="ghost" disabled={activity !== null} onClick={() => void finish("/chat")}>
-                        {MODEL_SCAN_COPY.continueToChat}
+                        {firstRun ? MODEL_SCAN_COPY.continueWithoutModel : MODEL_SCAN_COPY.continueToChat}
                       </Button>
                     </div>
                   </div>
@@ -735,7 +736,7 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
                   // A scan that stalls before its checks can still be left; nothing is selected.
                   <p className="mt-5 text-sm">
                     <button type="button" disabled={activity !== null} onClick={() => void finish("/chat")} className={linkClass}>
-                      {MODEL_SCAN_COPY.continueToChat}
+                      {firstRun ? MODEL_SCAN_COPY.continueSetup : MODEL_SCAN_COPY.continueToChat}
                     </button>
                   </p>
                 ) : null}
@@ -748,11 +749,13 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
             ) : null}
             {showResult || scanError ? (
               <div className="scan-rise mt-5 border-t border-[var(--color-border-soft)] pt-4" style={{ animationDelay: "180ms" }}>
-                <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-                  <button type="button" disabled={activity !== null} onClick={() => void finish("/chat")} className={linkClass}>
-                    {MODEL_SCAN_COPY.continueWithoutModel}
-                  </button>
-                </p>
+                {showResult ? (
+                  <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                    <button type="button" disabled={activity !== null} onClick={() => void finish("/chat")} className={linkClass}>
+                      {MODEL_SCAN_COPY.continueWithoutModel}
+                    </button>
+                  </p>
+                ) : null}
                 <div className="mt-3 flex flex-wrap items-start gap-x-4 gap-y-1 text-xs text-[var(--color-text-muted)]">
                   <details className="scan-what-ran min-w-0 flex-1">
                     <summary className="cursor-pointer select-none rounded-sm hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]">
@@ -779,7 +782,7 @@ export function ModelScanScreen({ firstRun, onClose, onFinishLater }: {
                         ))}
                     </div>
                   </details>
-                  {!installGuide ? (
+                  {showResult && !installGuide ? (
                     <button type="button" disabled={activity !== null} onClick={checkAgain} className={linkClass}>
                       {MODEL_SCAN_COPY.scanAgain}
                     </button>
@@ -990,6 +993,7 @@ function LocalInstallGuide({ disabled, onCheckAgain, onOpenDownload }: {
 
 /** The result: one choice of what answers in Chat and one button whose label follows it (mockup 32, section B). */
 function ScanResult({
+  firstRun,
   result,
   options,
   chosen,
@@ -1009,6 +1013,7 @@ function ScanResult({
   onShowProviders,
   installGuide,
 }: {
+  firstRun: boolean;
   result: ModelScanResult;
   options: readonly ChoiceOption[];
   chosen: ChoiceOption | undefined;
@@ -1028,6 +1033,15 @@ function ScanResult({
   onShowProviders: () => void;
   installGuide?: ReactNode;
 }) {
+  const choices = useRef<HTMLDivElement>(null);
+  // Orbit clicks do not focus the radio. Keep its disclosure or a failed
+  // start in view when the list is taller than the available space.
+  useEffect(() => {
+    const list = choices.current;
+    if (!selected || !list || list.scrollHeight <= list.clientHeight) return;
+    const row = list.querySelector<HTMLElement>(`[data-provider="${selected}"]`);
+    (row?.querySelector<HTMLElement>('[role="alert"]') ?? row)?.scrollIntoView?.({ block: "nearest" });
+  }, [selected, errors]);
   const title = resultTitle(result.outcome, options, chosen);
   const localReady = title !== MODEL_SCAN_COPY.chooseTitle && title !== MODEL_SCAN_COPY.nothingTitle;
   if (options.length === 0) {
@@ -1058,34 +1072,35 @@ function ScanResult({
     : chosen?.where === "local" && chosen.action === "open" ? localLine : actionNote(chosen);
   const starting = chosen && startingId === chosen.providerId;
   return (
-    <div className="scan-rise">
+    <div className={installGuide ? "scan-rise" : "scan-rise flex flex-col min-[860px]:max-h-[max(28rem,calc(100dvh-16rem))]"}>
       <p className="text-sm text-[var(--color-text-muted)]">{MODEL_SCAN_COPY.found(found, total)}</p>
-      <h1 id="model-scan-heading" ref={headingRef} tabIndex={-1} className="mt-1.5 font-serif text-display font-medium focus:outline-none">
+      <h1 id="model-scan-heading" ref={headingRef} tabIndex={-1} title={title} className="mt-1.5 line-clamp-3 shrink-0 font-serif text-display font-medium [overflow-wrap:anywhere] focus:outline-none">
         {title}
       </h1>
       <p className="mt-3 text-base text-[var(--color-text-soft)]">{localReady ? localLine : MODEL_SCAN_COPY.chooseBody}</p>
-      <div className="mt-5">
-        <ModelChoiceList
-          options={options}
-          selected={selected}
-          onSelect={onSelect}
-          disabled={activity !== null}
-          errors={Object.fromEntries(Object.entries(errors).map(([id, message]) => [id, <InlineCode key={id} text={message ?? ""} />]))}
-          retrying={retrying}
-          onRetry={onRetry}
-        />
-      </div>
+      <ModelChoiceList
+        ref={choices}
+        className="mt-5 min-h-20 overflow-y-auto"
+        options={options}
+        selected={selected}
+        onSelect={onSelect}
+        disabled={activity !== null}
+        errors={Object.fromEntries(Object.entries(errors).map(([id, message]) => [id, <InlineCode key={id} text={message ?? ""} />]))}
+        retrying={retrying}
+        onRetry={onRetry}
+      />
       {installGuide}
       {!installGuide ? (
         <div className="mt-4">
           <Button
             variant="primary"
             size="lg"
+            className="max-w-full"
             disabled={!chosen || chosen.unavailable || activity !== null}
             onClick={() => chosen && onAct(chosen)}
             leadingIcon={starting ? <span className="scan-spinner" aria-hidden="true" /> : undefined}
           >
-            {actionLabel(chosen, activeProviderId)}
+            <span className="truncate">{actionLabel(chosen, activeProviderId, firstRun ? "first-run" : "scan")}</span>
           </Button>
           {note ? <p className="mt-2 text-xs text-[var(--color-text-muted)]">{note}</p> : null}
         </div>

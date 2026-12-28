@@ -284,6 +284,8 @@ export default function AgentsHome() {
     return matchesQuery && matchesMode && matchesCategory && matchesService && matchesSchedule && matchesUpdates;
   });
 
+  const noSchedules = scheduledOnly && !sourceRows.some((row) => row.installed.schedule?.enabled);
+
   const setLibraryTab = (nextTab: string) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
@@ -684,9 +686,11 @@ export default function AgentsHome() {
             />
           ) : rows.length === 0 ? (
             <EmptyState
-              icon={<IconSearch size={20} />}
-              title="No installed agents match"
-              description="Clear filters or search for another agent."
+              icon={noSchedules ? <IconClock size={20} /> : <IconSearch size={20} />}
+              title={noSchedules ? "No schedules enabled" : "No installed agents match"}
+              description={noSchedules
+                ? "Choose an installed agent to set up a schedule."
+                : "Clear filters or search for another agent."}
               action={
                 <Button onClick={() => {
                   setQuery("");
@@ -696,7 +700,7 @@ export default function AgentsHome() {
                     return next;
                   });
                 }}>
-                  Clear filters
+                  {noSchedules ? "Choose an agent" : "Clear filters"}
                 </Button>
               }
             />

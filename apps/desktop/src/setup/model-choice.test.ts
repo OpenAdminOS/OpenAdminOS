@@ -80,6 +80,8 @@ describe("the choice of what answers in Chat (design round, B)", () => {
     expect(actionLabel(ollama, "ollama")).toBe("Open Chat");
     expect(actionLabel(ollama, "anthropic")).toBe("Use OpenAdmin 8B");
     expect(actionLabel(lm)).toBe("Start LM Studio and open Chat");
+    expect(actionLabel(ollama, "ollama", "first-run")).toBe("Continue");
+    expect(actionLabel(lm, undefined, "first-run")).toBe("Start LM Studio and continue");
     // In Chat the admin is already there.
     expect(actionLabel(lm, undefined, "chat")).toBe("Start LM Studio");
     expect(actionNote(lm)).toBe("LM Studio keeps running after you quit OpenAdminOS.");

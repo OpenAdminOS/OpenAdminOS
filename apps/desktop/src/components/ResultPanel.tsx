@@ -65,7 +65,9 @@ export function ResultPanel({ run }: { run: RunRecord }) {
 function describeEmpty(run: RunRecord): string | undefined {
   if (!isEmptyResult(run)) return undefined;
   if (run.status === "failed") {
-    return "Run failed before producing a result. See the Logs tab for details.";
+    return run.logs.length > 0
+      ? "Run failed before producing a result. See the Logs tab for details."
+      : "Run failed before producing a result.";
   }
   return "Run completed with no records matched. The agent's filters did not select anything from the current tenant inventory.";
 }
