@@ -6,7 +6,7 @@ import type {
   OfficePersona,
 } from "../../shared/openAdminOS";
 import { Button } from "../Button";
-import { Badge } from "../ui";
+import { Badge, Tabs } from "../ui";
 
 type Act = (action: () => Promise<unknown>) => Promise<unknown>;
 export function TeamInbox({
@@ -28,6 +28,10 @@ export function TeamInbox({
   );
   const failures = office.personas.filter((p) => p.lastError);
   const findings = office.findings ?? [];
+  const reviewCount = approvals.length + failures.length + findings.filter((f) => f.state === "open").length;
+  const showApprovals = tab === "decisions" && (kind === "all" || kind === "approvals");
+  const showFailures = tab === "decisions" && (kind === "all" || kind === "failures");
+  const showFindings = tab === "history" || kind === "all" || kind === "findings";
   const recent = office.missions.filter(
     (m) =>
       m.status === "completed" &&
@@ -35,12 +39,20 @@ export function TeamInbox({
   );
   const visible = findings.filter(
     (f) =>
-      (tab === "history" ||
-        (f.state === "open" && (kind === "all" || kind === "findings"))) &&
+      showFindings &&
+      (tab === "history" || f.state === "open") &&
       `${f.title} ${f.summary} ${office.personas.find((p) => p.id === f.personaId)?.name ?? ""}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  function emptyMessage() {
+    if (showFindings && query) return "No findings match this search.";
+    if (tab === "decisions" && kind !== "all") return "No decisions match this filter.";
+    if (!findings.length && !office?.missions.some((mission) => mission.status === "completed")) {
+      return "No completed assessments yet. Schedule a teammate or run an assignment to establish evidence.";
+    }
+    return tab === "history" ? "No findings recorded." : "No decisions need review.";
+  }
   const review = (f: OfficeFinding, next: OfficeFinding["state"]) =>
     void act(() =>
       window.openAdminOS!.reviewOfficeFinding!({
@@ -52,28 +64,27 @@ export function TeamInbox({
   return (
     <section className="team-inbox" aria-label="Team action inbox">
       <header>
-        <div>
-          <div className="office-eyebrow">Your next decision</div>
-          <h2>Team briefing</h2>
-        </div>
-        <div className="office-view">
-          <button
-            aria-pressed={tab === "decisions"}
-            onClick={() => setTab("decisions")}
-          >
-            Needs review (
-            {approvals.length +
-              failures.length +
-              findings.filter((f) => f.state === "open").length}
-            )
-          </button>
-          <button
-            aria-pressed={tab === "history"}
-            onClick={() => setTab("history")}
-          >
-            Finding history
-          </button>
-        </div>
+        <Tabs
+          ariaLabel="Team briefing views"
+          className="flex-wrap"
+          value={tab}
+          onValueChange={setTab}
+          tabs={[
+            { id: "decisions", label: `Needs review (${reviewCount})`, panelId: "team-inbox-panel" },
+            { id: "history", label: "Finding history", panelId: "team-inbox-panel" },
+          ]}
+        />
+        {tab === "decisions" && (
+          <label className="team-inbox-filter">
+            Show
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="all">All decisions</option>
+              <option value="approvals">Approvals</option>
+              <option value="findings">Findings</option>
+              <option value="failures">Operational issues</option>
+            </select>
+          </label>
+        )}
       </header>
       <p className="team-day-summary">
         {recent.length} completed assignments in the past 24 hours ·{" "}
@@ -89,31 +100,24 @@ export function TeamInbox({
         }{" "}
         awaiting a first completed check
       </p>
-      {tab === "decisions" && (
-        <label className="team-inbox-filter">
-          Show
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="all">All decisions</option>
-            <option value="approvals">Approvals</option>
-            <option value="findings">Findings</option>
-            <option value="failures">Operational issues</option>
-          </select>
-        </label>
-      )}
-      {(findings.length > 0 || query) && (
-        <label className="team-search">
-          Search findings
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Teammate or finding…"
-          />
-        </label>
-      )}
-      <div className="team-inbox-grid">
-        {tab === "decisions" &&
-          (kind === "all" || kind === "approvals") &&
-          approvals.map((r) => (
+      <div
+        id="team-inbox-panel"
+        role="tabpanel"
+        aria-label={tab === "decisions" ? "Needs review" : "Finding history"}
+        tabIndex={0}
+      >
+        {showFindings && (findings.length > 0 || query) && (
+          <label className="team-search">
+            Search findings
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Teammate or finding…"
+            />
+          </label>
+        )}
+        <div className="team-inbox-grid">
+          {showApprovals && approvals.map((r) => (
             <article key={r.id} className="team-decision">
               <Badge tone="warning">Approval required</Badge>
               <h3>
@@ -127,9 +131,7 @@ export function TeamInbox({
               <Link to={`/runs/${r.id}`}>Review proposed changes →</Link>
             </article>
           ))}
-        {tab === "decisions" &&
-          (kind === "all" || kind === "failures") &&
-          failures.map((p) => (
+          {showFailures && failures.map((p) => (
             <article key={p.id} className="team-decision">
               <Badge tone="danger">Operational issue</Badge>
               <h3>{p.name}</h3>
@@ -139,72 +141,68 @@ export function TeamInbox({
               </Link>
             </article>
           ))}
-        {visible.slice(0, 50).map((f) => (
-          <article key={f.id} className="team-decision">
-            <Badge tone={f.severity === "warning" ? "warning" : "info"}>
-              {f.state} · {f.severity} · revision {f.revision}
-            </Badge>
-            <h3>{f.title}</h3>
-            <p className="team-summary">{f.summary}</p>
-            <details>
-              <summary>Coverage and freshness</summary>
-              <small>{f.coverage}</small>
-              <small>
-                Last checked {new Date(f.lastSeen).toLocaleString()} ·{" "}
-                {state.tenants.find((t) => t.id === f.tenantId)?.displayName ??
-                  "Disconnected"}
-              </small>
-            </details>
-            <div className="team-evidence-links">
-              {f.runIds.slice(0, 2).map((id, i) => (
-                <Link key={id} to={`/runs/${id}`}>
-                  {i === 0 ? "Current evidence" : "Previous evidence"} →
-                </Link>
-              ))}
-            </div>
-            <div className="office-actions">
-              {f.state !== "acknowledged" && (
+          {visible.slice(0, 50).map((f) => (
+            <article key={f.id} className="team-decision">
+              <Badge tone={f.severity === "warning" ? "warning" : "info"}>
+                {f.state} · {f.severity} · revision {f.revision}
+              </Badge>
+              <h3>{f.title}</h3>
+              <p className="team-summary">{f.summary}</p>
+              <details>
+                <summary>Coverage and freshness</summary>
+                <small>{f.coverage}</small>
+                <small>
+                  Last checked {new Date(f.lastSeen).toLocaleString()} ·{" "}
+                  {state.tenants.find((t) => t.id === f.tenantId)?.displayName ??
+                    "Disconnected"}
+                </small>
+              </details>
+              <div className="team-evidence-links">
+                {f.runIds.slice(0, 2).map((id, i) => (
+                  <Link key={id} to={`/runs/${id}`}>
+                    {i === 0 ? "Current evidence" : "Previous evidence"} →
+                  </Link>
+                ))}
+              </div>
+              <div className="office-actions">
+                {f.state !== "acknowledged" && (
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => review(f, "acknowledged")}
+                  >
+                    Acknowledge
+                  </Button>
+                )}
+                {f.state !== "snoozed" && (
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => review(f, "snoozed")}
+                  >
+                    Snooze 1 day
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   disabled={busy}
-                  onClick={() => review(f, "acknowledged")}
+                  onClick={() =>
+                    review(f, f.state === "resolved" ? "open" : "resolved")
+                  }
                 >
-                  Acknowledge
+                  {f.state === "resolved" ? "Reopen" : "Resolve"}
                 </Button>
-              )}
-              {f.state !== "snoozed" && (
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => review(f, "snoozed")}
-                >
-                  Snooze 1 day
-                </Button>
-              )}
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() =>
-                  review(f, f.state === "resolved" ? "open" : "resolved")
-                }
-              >
-                {f.state === "resolved" ? "Reopen" : "Resolve"}
-              </Button>
-            </div>
-          </article>
-        ))}
-      </div>
-      {visible.length === 0 &&
-        (tab === "history" || (!approvals.length && !failures.length)) && (
-          <p className="team-quiet">
-            {findings.length
-              ? "No findings need review. Scheduled checks and their evidence remain available below."
-              : "No completed assessments yet. Schedule a teammate or run an assignment to establish evidence."}
-          </p>
+              </div>
+            </article>
+          ))}
+        </div>
+        {visible.length === 0 && !(showApprovals && approvals.length) && !(showFailures && failures.length) && (
+          <p className="team-quiet" role="status">{emptyMessage()}</p>
         )}
-      {visible.length > 50 && (
-        <p>Showing 50 of {visible.length} findings. Narrow the search.</p>
-      )}
+        {visible.length > 50 && (
+          <p>Showing 50 of {visible.length} findings. Narrow the search.</p>
+        )}
+      </div>
     </section>
   );
 }

@@ -4,13 +4,15 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Show or hide current Entra account names beside MFA gap audit IDs on this device. Saved results, exports, deliveries and model prompts stay free of those names.
+- Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
 
 - Cancel pending hosted Chat sends when the draft changes, open write reviews at the warnings, and improve keyboard navigation, setup, run history, Settings and narrow-window layouts.
 
 - Run macOS helper CI on Intel while retaining universal binary checks and Apple Silicon release verification.
 
 - Ask questions in Chat from a completed report, choose which counts to include and return to the same conversation for another question.
+
+- Show or hide current Entra account names beside MFA gap audit IDs on this device. Saved results, exports, deliveries and model prompts stay free of those names.
 
 - Added a morning brief, monitoring alerts, device compliance investigations, Entra read-back after approved guest cleanup and searchable local resolution notes.
 

@@ -304,6 +304,9 @@ export function makeMockBridge(
     })),
     writeClipboardText: vi.fn(async () => undefined),
     openMainWindow: vi.fn(async () => undefined),
+    openCompanionDraft: vi.fn(async () => "placed" as const),
+    takeCompanionDraft: vi.fn(async () => null),
+    finishCompanionDraft: vi.fn(async () => undefined),
     runDueReadSchedules: vi.fn(async () => ({
       queued: 0,
       skippedWrite: 0,

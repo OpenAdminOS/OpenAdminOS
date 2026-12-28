@@ -80,14 +80,14 @@ export function addCacheTable(tables: ChatDataTable[], table: ChatDataTable): bo
   return true;
 }
 
+export function cacheTableNotices(tableCount: number, notices: Set<string>): string[] {
+  return [...notices, ...(tableCount ? ["Open the cached results below or export them as CSV."] : [])];
+}
+
 export function cacheTableAnswer(content: string, tableCount: number, notices: Set<string>, usedCacheList: boolean): string {
   const attachmentClaim = /(?:^|(?<=[.!?\n]))[ \t]*(?:(?:I(?: have|'ve)? |we(?: have|'ve)? )(?:attached|exported)\b|attached (?:is|are)\b|(?:the )?attachment (?:follows|contains|includes)\b|(?:the |a )?(?:complete |full )?(?:cached )?(?:data|list|table|results|CSV|file)(?: of [^.!?\n]+?)? (?:is|are|has been|have been) attached\b|(?:you can )?download (?:the |a )?(?:complete |full )?(?:data|list|table|results|CSV|file)\b|(?:the )?CSV export (?:is ready|is available)\b)[^.!?\n]*(?:[.!?]|$)/gi;
   const stripped = usedCacheList && !tableCount ? content.replace(attachmentClaim, "").trim() : content;
-  return [
-    stripped || content,
-    ...notices,
-    tableCount ? "Open the cached results below or export them as CSV." : "",
-  ].filter(Boolean).join("\n\n");
+  return [stripped || content, ...cacheTableNotices(tableCount, notices)].filter(Boolean).join("\n\n");
 }
 
 export function cacheListLimitNotice(total: number): string {

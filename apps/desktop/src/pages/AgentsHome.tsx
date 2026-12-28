@@ -284,7 +284,8 @@ export default function AgentsHome() {
     return matchesQuery && matchesMode && matchesCategory && matchesService && matchesSchedule && matchesUpdates;
   });
 
-  const noSchedules = scheduledOnly && !sourceRows.some((row) => row.installed.schedule?.enabled);
+  const sectionSize = scheduledOnly ? sourceRows.filter((row) => row.installed.schedule?.enabled).length : sourceRows.length;
+  const noSchedules = scheduledOnly && sectionSize === 0;
 
   const setLibraryTab = (nextTab: string) => {
     setSearchParams((current) => {
@@ -493,8 +494,8 @@ export default function AgentsHome() {
               { id: "schedules", label: "Schedules" },
             ]}
           />
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-            <label className="relative min-w-[220px] sm:max-w-[280px]">
+          <div className="flex min-w-0 flex-[1_1_300px] items-center justify-end gap-2">
+            <label className="relative min-w-0 flex-1 sm:max-w-[280px]">
               <span className="sr-only">Search agents</span>
               <IconSearch size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
               <input
@@ -503,41 +504,47 @@ export default function AgentsHome() {
                 autoComplete="off"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search installed agents…"
+                placeholder={scheduledOnly ? "Search scheduled agents…" : "Search installed agents…"}
                 className="h-8 w-full rounded-lg bg-[var(--color-surface)] pl-9 pr-3 text-sm text-[var(--color-text)] ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-focus)]"
               />
             </label>
             <Menu ariaLabel="Filter agents" align="end" trigger={<Button size="sm" variant="ghost">Filter</Button>} items={filterItems} />
-            <Menu
-              ariaLabel="Schedule actions"
-              trigger={<IconButton label="Schedule actions" icon={<IconChevronDown size={14} />} />}
-              items={[
-                {
-                  id: "run-due",
-                  label: bulkRunning === "due" ? "Queueing due schedules" : `Run due now (${dueAgents.length})`,
-                  disabled: schedulesPaused || bulkRunning !== null || dueAgents.length === 0,
-                  icon: <IconPlay size={13} />,
-                  onSelect: () => void runScheduledBatch(dueAgents, "due"),
-                },
-                {
-                  id: "run-all",
-                  label: bulkRunning === "all" ? "Queueing schedules" : "Run all scheduled",
-                  disabled: schedulesPaused || bulkRunning !== null || scheduledAgents.length === 0,
-                  icon: <IconPlay size={13} />,
-                  onSelect: () => void runScheduledBatch(scheduledAgents, "all"),
-                },
-              ]}
-            />
           </div>
         </div>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-text-muted)]">
-          <span>{rows.length} of {sourceRows.length} installed agents</span>
+          <span>{rows.length} of {sectionSize} {scheduledOnly ? "scheduled" : "installed"} agents</span>
           <span className="flex items-center gap-2">
             {serviceFilter !== "all" ? (
               <Badge tone="info">{SERVICE_COPY.filterLabel(serviceById(serviceFilter).title)}</Badge>
             ) : null}
-            {!scheduledOnly && (
-              <Button size="sm" icon={<IconFlask size={14} />} onClick={() => setSkill("device-health-sample")}>
+            {noSchedules ? null : scheduledOnly ? (
+              <Menu
+                ariaLabel="Schedule actions"
+                align="end"
+                trigger={
+                  <Button size="sm" variant="ghost" trailingIcon={<IconChevronDown size={14} />}>
+                    Schedule actions
+                  </Button>
+                }
+                items={[
+                  {
+                    id: "run-due",
+                    label: bulkRunning === "due" ? "Queueing due schedules" : `Run due now (${dueAgents.length})`,
+                    disabled: schedulesPaused || bulkRunning !== null || dueAgents.length === 0,
+                    icon: <IconPlay size={13} />,
+                    onSelect: () => void runScheduledBatch(dueAgents, "due"),
+                  },
+                  {
+                    id: "run-all",
+                    label: bulkRunning === "all" ? "Queueing schedules" : "Run all scheduled",
+                    disabled: schedulesPaused || bulkRunning !== null || scheduledAgents.length === 0,
+                    icon: <IconPlay size={13} />,
+                    onSelect: () => void runScheduledBatch(scheduledAgents, "all"),
+                  },
+                ]}
+              />
+            ) : (
+              <Button size="sm" variant="ghost" icon={<IconFlask size={14} />} onClick={() => setSkill("device-health-sample")}>
                 PowerShell skill
               </Button>
             )}
@@ -641,6 +648,8 @@ export default function AgentsHome() {
                 </div>
                 <div
                   className="calm-row-actions flex shrink-0 items-center gap-1"
+                  role="group"
+                  aria-label={`Actions for ${formatAgentDisplayName(row.display)}`}
                   // The row's action is its next step: the fix, or Run.
                   data-persistent="true"
                   onClick={(event) => event.stopPropagation()}
@@ -654,6 +663,7 @@ export default function AgentsHome() {
                       <Button
                         size="sm"
                         variant={canPrepareChanges ? "primary" : "secondary"}
+                        leadingIcon={needs.action.kind === "run" && !canPrepareChanges ? <IconPlay size={13} /> : undefined}
                         aria-label={needs.action.kind === "run" ? `${canPrepareChanges ? "Prepare changes" : "Run"} ${formatAgentDisplayName(row.display)}` : undefined}
                         disabled={row.display.compatibility?.supported === false || Boolean(row.installed.manifestError)}
                         title={row.installed.manifestError ? AGENT_COPY.invalidRowHint : undefined}

@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
-import { createContext, useContext, useEffect, useId, useRef } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { COMMON_COPY } from "../copy";
 import { registerOverlay } from "../shared/overlay-stack";
@@ -45,14 +45,20 @@ export function Modal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  // Escape belongs to the dialog as soon as it appears, even before focus moves.
+  useLayoutEffect(() => {
+    if (!open) return;
+    return registerOverlay({
+      id: overlayId,
+      onEscape: () => onCloseRef.current(),
+    });
+  }, [open, overlayId]);
+
+  // Schedule focus after the menu that opened this dialog restores its trigger.
   useEffect(() => {
     if (!open) return;
     returnFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const unregister = registerOverlay({
-      id: overlayId,
-      onEscape: () => onCloseRef.current(),
-    });
     const frame = window.requestAnimationFrame(() => {
       const dialog = dialogRef.current;
       // A fast user may already have focused a field in the dialog;
@@ -69,10 +75,9 @@ export function Modal({
     });
     return () => {
       window.cancelAnimationFrame(frame);
-      unregister();
       (returnFocusTo?.current ?? returnFocusRef.current)?.focus();
     };
-  }, [open, overlayId, returnFocusTo]);
+  }, [open, returnFocusTo]);
 
   if (!open) return null;
 
