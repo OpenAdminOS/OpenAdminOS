@@ -67,6 +67,18 @@ Use **Open run** or **Review changes** on the conversation card. **Back to conve
 
 If the outcome is partial or uncertain, check the affected objects in the service. **Mark reviewed** records your decision locally and clears the reminder. The original outcome stays visible. Role checks have their own [verification steps](changes.md#verify-a-new-intune-role).
 
+## Ask about a saved report
+
+Open **Runs**, choose a completed report and click **Ask about this result** beside **Run again**. If the run started in Chat, it opens the original conversation. Other supported reports get a conversation of their own. Opening the preview sends nothing.
+
+For **MFA gap audit**, review the organization, report date and destination. Keep the counts you want to discuss, such as accounts without usable MFA, admins and guests. Click a suggested question to edit it or type your own. For example, “Which groups should I prioritize, and what should I check before enforcing MFA?” Choose **Send** when ready.
+
+The attachment includes the report title, date and selected counts with their labels. Account lists, IDs, logs and report prose stay out of the attachment. Counts can overlap. They cannot establish which individual accounts a policy protects. A hosted model requires a fresh confirmation for each question. Review anything you type separately.
+
+The selection applies to one question. Choose **Ask about this result** below the answer to attach the report again, or **Open run** to inspect the tables. Chat uses the saved snapshot and excludes the exchange from later prompts. For current data, choose **Run again**.
+
+This works for supported read-only desktop reports in their original organization and connection. If an older report has no saved account and connection, choose **Run again** and use the new result. If the conversation has an unrelated draft, finish or clear it before attaching a report.
+
 ## Ask about inactive devices
 
 On a completed **Find inactive devices** card, choose **Ask about this result**. Check the date, thresholds, destination and selected devices. The preview includes up to 20 distinct devices. Deselect any rows to omit, or choose **Remove** to detach the result.
