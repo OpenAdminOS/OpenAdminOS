@@ -11,6 +11,7 @@ import { novaScreenQuestion, novaContextualCommand, novaConnectorReply, novaDeli
 import { NOVA_SETTINGS_UNREADABLE, NOVA_VOICE_CONSENT_NOT_KEPT, novaConnectorSetupIssue, prepareNovaAction, prepareNovaFollowUp, prepareNovaNote, prepareNovaProfileChange, readNovaSettings, requireNovaCapability, type NovaActionHost, type NovaSettings, type PreparedNovaAction } from "./nova-actions.js";
 import { novaAttention } from "./nova-attention.js";
 import { hasStrongTenantReference } from "./intune-chat/planner.js";
+import { promptPrefix } from "./intune-chat/prompt-prefix.js";
 import { assertVoicePromptBudget, clipVoiceHistory, clipVoiceText, VOICE_PROMPT_BYTE_LIMIT } from "./intune-chat/voice-context.js";
 import { searchPublicWeb, type WebSearch } from "./intune-chat/web-search.js";
 import { randomUUID } from "node:crypto";
@@ -86,6 +87,13 @@ function hostedProfileChanged(hosted: { instructions: string; notes: string[] },
   if (!fresh?.profile) return true;
   const current = new Set(fresh.notes.map((note) => note.trim()));
   return hostedProfileKey(fresh.profile) !== hosted.instructions || hosted.notes.some((note) => !current.has(note));
+}
+
+// A correction can send the previous request back to the reasoning provider.
+// Keep complete fields for redaction, never a partial report or command.
+function commandContext(text: string) {
+  const request = promptPrefix(text, 1200);
+  return request.trim() ? { request, at: Date.now() } : undefined;
 }
 
 export class NovaService {
@@ -624,7 +632,7 @@ export class NovaService {
         return { text: NOVA_SETTINGS_UNREADABLE, answerError: NOVA_SETTINGS_UNREADABLE };
       if (!command) {
         // Keep the unfinished request available if a late speech fragment replaces classification.
-        session.commandContext = { request: (followUp ? previous.request : input.text).slice(0, 1200), at: Date.now() };
+        session.commandContext = commandContext(followUp ? previous.request : input.text);
         const controller = new AbortController();
         this.pendingAnswer = controller;
         const signal = AbortSignal.any([controller.signal, session.controller.signal, AbortSignal.timeout(15000)]);
@@ -653,7 +661,7 @@ export class NovaService {
           session.commandContext = previous;
           return { text: novaClarifications.approval, pendingAction: priorAction.preview, displayText: priorAction.preview.body };
         }
-        if (command.reason !== "approval") session.commandContext = { request: (followUp ? previous.request : input.text).slice(0, 1200), at: Date.now() };
+        if (command.reason !== "approval") session.commandContext = commandContext(followUp ? previous.request : input.text);
         return { text: novaClarifications[command.reason] };
       }
       if (command.kind === "navigate") {
@@ -747,11 +755,11 @@ export class NovaService {
             selectedNovaModel(latest) !== session.model || novaReasoningProvider(latest)?.isLocal !== session.reasoningIsLocal)
           throw new Error("This request was replaced or its tenant/provider changed.");
         if (failure) {
-          if (intent) session.commandContext = { request: JSON.stringify(intent.kind === "send" ? { ...intent, question: undefined } : intent).slice(0, 1200), at: Date.now() };
+          session.commandContext = commandContext(JSON.stringify(intent.kind === "send" ? { ...intent, question: undefined } : intent));
           return { text: failure, answerError: failure, conversationId: session.conversationId };
         }
         if (!prepared) return { text: "Name a connector and the result you want to send. Nothing has been sent." };
-        session.commandContext = { request: JSON.stringify(intent.kind === "send" ? { ...intent, question: undefined } : intent).slice(0, 1200), at: Date.now() };
+        session.commandContext = commandContext(JSON.stringify(intent.kind === "send" ? { ...intent, question: undefined } : intent));
         session.pendingAction = prepared;
         session.actionPreparedAt = Date.now();
         return { text: "Review the destination and content in Nova, then confirm. Nothing has been sent or started yet.", pendingAction: prepared.preview, displayText: prepared.preview.body, conversationId: session.conversationId };
@@ -770,7 +778,7 @@ export class NovaService {
         if (revision !== this.answerRevision || session !== this.session) throw new Error("This request was replaced.");
         const setupIssue = connector ? novaConnectorSetupIssue(connector) : "This connector is unavailable. Open Connectors to check setup.";
         if (setupIssue) {
-          session.commandContext = { request: JSON.stringify(intent).slice(0, 1200), at: Date.now() };
+          session.commandContext = commandContext(JSON.stringify(intent));
           return { text: setupIssue, answerError: setupIssue };
         }
         // A connector Nova may not send to is refused before any tenant research for the message.
