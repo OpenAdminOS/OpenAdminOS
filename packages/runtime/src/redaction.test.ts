@@ -139,6 +139,32 @@ test("encoded name spellings share one token without changing the surrounding te
   assert.deepEqual(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt, system }), { prompt, system });
 });
 
+test("pasted rows, wrapped repetitions and form queries keep unrelated fields unchanged", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const suffix = "한국".normalize("NFD");
+  const prompt = "First\tLast\tPhone\r\nPriya\tKapoor\t\r\nLee\tChan\t\t42\n" + suffix;
+  assert.equal(session.prepare({ prompt }).prompt, "First\tLast\tPhone\r\nUSER_1\t\r\nUSER_2\t\t42\n" + suffix);
+  const wrapped = "Ask Priya\r\nKapoor, priya  kapoor, Priya\t\tKapoor and Priya\u00a0 Kapoor.";
+  assert.equal(session.prepare({ prompt: wrapped }).prompt, "Ask USER_1, USER_1, USER_1 and USER_1.");
+  assert.equal(session.restore("USER_1 / USER_2"), "Priya Kapoor / Lee Chan");
+  const query = "https://learn.example/?q=for+Fabrikam+Falcon&n=a+b";
+  assert.equal(session.prepare({ prompt: query }).prompt, "https://learn.example/?q=for+USER_3&n=a+b");
+  assert.equal(session.prepare({ prompt: "Alice\nSmith" }).prompt, "Alice\nSmith");
+  assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt }).prompt, prompt);
+});
+
+test("posture redaction preserves quoting in JSON copied from logs", () => {
+  const item = { isMfaRegistered: false, note: 'stray } " and [', isMfaCapable: true };
+  for (const data of [item, [item]]) {
+    const prompt = "Payload " + JSON.stringify(JSON.stringify(data)) + " (logged)";
+    const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+    const output = session.prepare({ prompt }).prompt;
+    const safe = { ...item, isMfaRegistered: "[withheld: posture]", isMfaCapable: "[withheld: posture]" };
+    assert.equal(output, "Payload " + JSON.stringify(JSON.stringify(Array.isArray(data) ? [safe] : safe)) + " (logged)");
+    assert.equal(new HostedRedactionSession({ categories: flags("posture"), redactSecrets }).prepare({ prompt }).prompt, prompt);
+  }
+});
+
 test("uncached names in prose, tenant notes and system text share locally restorable user tokens", () => {
   const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
   const prompt = "Can Zoë O’Neill and Anne-Marie de la Cruz sign in? Check Zoë O’Neill’s account.";

@@ -192,13 +192,20 @@ test("Chat keeps pasted name spellings out of provider calls without blocking di
     "Check Priya\u00a0Kapoor's sign-in problem",
     "Review Contoso\u00a0Falcon. How do I deploy it?",
     "Explain https://learn.example/?q=for%20Fabrikam%20Falcon",
+    "Explain https://learn.example/?q=for+Fabrikam+Falcon",
+    "First\tLast\tPhone\nPriya\tKapoor\t\nLee\tChan\t\t42",
+    "Check Priya\u00a0Kapoor's sign-in problem.\nError:\n\t\tat line 4",
+    "Ask Priya Kapoor about this. The account of Priya\nKapoor is blocked.",
+    "User Priya Kapoor cannot sign in.\nPriya\nKapoor",
+    "Ask Priya Kapoor. Then Priya  Kapoor again.",
+    "Check Priya\u00a0Kapoor. " + "한국".normalize("NFD"),
   ]) {
     const before = calls.length;
     const result = await store.sendIntuneChatMessage({ content, hostedProviderConsent });
     assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.error);
     assert.ok(calls.length > before);
     assert.match(calls.at(-1)!.prompt, /USER_\d+/);
-    for (const call of calls.slice(before)) assert.doesNotMatch(call.prompt + call.system, /Priya|Kapoor|Falcon|Fabrikam/i);
+    for (const call of calls.slice(before)) assert.doesNotMatch(call.prompt + call.system, /Priya|Kapoor|Falcon|Fabrikam|\bLee\b|\bChan\b/i);
   }
 }));
 

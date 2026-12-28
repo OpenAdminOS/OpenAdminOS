@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { isGenericTokens, normalizeTokens } from "./redaction-stopwords.js";
-import { decodedNameText, personNames } from "./redaction-person-names.js";
+import { decodedNameText, nameQueryText, personNames } from "./redaction-person-names.js";
 import { canonicalEgressText as canonical } from "./canonical-egress.js";
 import type { LlmOptions, RedactionCategories, RedactionCategory, RedactionDisclosure, RunLlmApi } from "@openadminos/agent-sdk";
 
@@ -247,6 +247,24 @@ function mapJson(text: string, transform: (data: unknown, offset: number, origin
   let output = "";
   let copied = 0;
   for (let start = 0; start < text.length; start++) {
+    // A report copied from a log can itself be a JSON string containing
+    // serialized JSON. Keep the quoting and edit the contents once.
+    if (text[start] === '"' && (text[start + 1] === "{" || text[start + 1] === "[")) {
+      QUOTED_JSON.lastIndex = start;
+      const encoded = QUOTED_JSON.exec(text)?.[0];
+      if (!encoded) continue;
+      let inner: string;
+      let data: unknown;
+      try {
+        inner = JSON.parse(encoded);
+        data = JSON.parse(inner);
+      } catch { continue; }
+      const updated = transform(data, start, inner);
+      output += prose(text.slice(copied, start)) + (updated === inner ? encoded : JSON.stringify(updated));
+      copied = start + encoded.length;
+      start = copied - 1;
+      continue;
+    }
     if (text[start] !== "{" && text[start] !== "[") continue;
     const stack: string[] = [];
     let quoted = false;
@@ -276,6 +294,7 @@ function mapJson(text: string, transform: (data: unknown, offset: number, origin
 }
 
 const JSON_STRING = /"(?:[^"\\]|\\[\s\S])*"/.source;
+const QUOTED_JSON = new RegExp(JSON_STRING, "y");
 const JSON_STRING_FIELD = new RegExp(`(?:(${JSON_STRING})(\\s*:\\s*))?(${JSON_STRING})`, "g");
 
 function mapJsonStrings(json: string, transform: (value: string, key?: string) => string): string {
@@ -449,14 +468,18 @@ export class HostedRedactionSession {
         }
       }
       if (this.config.categories.users) {
-        // Keep real and JSON-escaped line breaks as boundaries instead of joining adjacent labels.
-        const lines = clean.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]/g, "|");
-        const prose = lines === clean ? decoded : canonical(lines);
+        // Learn names within a line or table row. Once learned, the same
+        // name can also be masked when it wraps across a line break.
+        const lines = clean.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
+        const prose = nameQueryText(lines === clean ? decoded : canonical(lines)).replace(/ +/g, " ");
         for (const candidate of [prose, ...payloads]) {
           for (const name of personNames(candidate)) names.set(name.toLowerCase(), name);
         }
         // Keep the original spelling (e.g. decomposed accents) for matching and restoration.
-        if (lines !== prose) for (const name of personNames(lines)) names.set(canonical(name).toLowerCase(), name);
+        if (lines !== prose) for (const name of personNames(lines)) {
+          const key = canonical(name).toLowerCase().replace(/ +/g, " ");
+          if (!name.includes("  ")) names.set(key, name);
+        }
       }
     }
     const cache = Object.values(this.config.categories).some(Boolean)
@@ -485,9 +508,8 @@ export class HostedRedactionSession {
           for (const match of view.decoded.matchAll(matcher)) {
             const entry = lookup(match[0].toLowerCase());
             if (entry?.kind !== "USER" || !match[0].includes(" ")) continue;
-            const start = view.offsets[match.index]!;
-            const end = view.offsets[match.index + match[0].length]!;
-            if (canonical(text.slice(start, end)) === match[0]) matches.push({ start, end, entry });
+            const span = view.span(match.index, match[0]);
+            if (span) matches.push({ ...span, entry });
           }
         }
       }

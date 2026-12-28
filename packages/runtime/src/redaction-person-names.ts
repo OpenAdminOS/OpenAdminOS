@@ -3,34 +3,47 @@ import { canonicalEgressText } from "./canonical-egress.js";
 
 // Keep UTF-8 percent escapes together one code point at a time. A delimiter
 // such as %20 immediately before a name also affects its word boundary.
-const ENCODED_UNIT = /%[\da-f]{2}(?:%[89ab][\da-f]){0,3}|&#(?:x[\da-f]{1,6}|\d{1,7});?|&[a-z]+;|\\(?:u\{[\da-f]{1,6}\}|u[\da-f]{4}|x[\da-f]{2})|.\p{M}+|[^\x20-\x7e\r\n\u0085\u2028\u2029]/giu;
+const ENCODED_UNIT = /[ \t\r\n\f\v\u0085\u2028\u2029]+|%[\da-f]{2}(?:%[89ab][\da-f]){0,3}|&#(?:x[\da-f]{1,6}|\d{1,7});?|&[a-z]+;|\\(?:u\{[\da-f]{1,6}\}|u[\da-f]{4}|x[\da-f]{2})|.\p{M}+|[^\x20-\x7e]/giu;
+
+// Only form-encoded query values use "+" as a word separator. This changes
+// no offsets, and the original URL survives outside the actual name span.
+export function nameQueryText(text: string): string {
+  return text.includes("+") ? text.replace(/[?&][\w.%-]+=[^&#\s"'<>]*/g, value => value.replaceAll("+", " ")) : text;
+}
 
 /** Project a matched name back to its original spelling. Never decode a
  * whole prompt in place: the URL, punctuation and JSON around it must survive. */
-export function decodedNameText(text: string): { decoded: string; offsets: number[] } | undefined {
-  if (!/[^\x20-\x7e\r\n]|[%&\\]/.test(text)) return;
-  const lines = text.replace(/[\r\n\u0085\u2028\u2029]/g, "|");
-  const target = canonicalEgressText(lines);
-  if (target === lines) return;
-  let decoded = lines;
+export function decodedNameText(text: string) {
+  if (!/[^\x20-\x7e]|[%&\\+]|  /.test(text)) return;
+  const source = nameQueryText(text);
+  let decoded = source;
   let offsets: number[] | undefined;
-  // Compose offsets for nested escapes, up to the canonical egress limit.
+  // Compose offsets for nested escapes. Validate each candidate locally:
+  // unrelated text may normalize across units (e.g. decomposed Hangul).
   for (let pass = 0; pass < 8; pass++) {
     const next = decodeNameUnits(decoded);
     if (next.decoded === decoded) break;
     const previous = offsets;
     offsets = previous ? next.offsets.map(index => previous[index]!) : next.offsets;
     decoded = next.decoded;
-    if (decoded === target) return { decoded, offsets };
   }
-  // The final canonical check still blocks any residue we could not map.
+  if (!offsets && source === text) return;
+  return {
+    decoded,
+    span(index: number, name: string) {
+      const start = offsets?.[index] ?? index;
+      const end = offsets?.[index + name.length] ?? index + name.length;
+      const value = canonicalEgressText(source.slice(start, end)).replace(/ +/g, " ");
+      if (value === name) return { start, end };
+    },
+  };
 }
 
 function decodeNameUnits(text: string) {
   const offsets: number[] = [];
   let cursor = 0;
   const decoded = text.replace(ENCODED_UNIT, (unit, index: number) => {
-    const value = canonicalEgressText(unit);
+    const value = /^[ \t\r\n\f\v\u0085\u2028\u2029]/.test(unit) ? " " : canonicalEgressText(unit);
     if (value === unit) return unit;
     while (cursor < index) offsets.push(cursor++);
     for (let i = 0; i < value.length; i++) offsets.push(index);
