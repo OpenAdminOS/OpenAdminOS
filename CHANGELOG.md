@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Added a morning brief, monitoring alerts, device compliance investigations, Entra read-back after approved guest cleanup and searchable local resolution notes.
+
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
 
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.

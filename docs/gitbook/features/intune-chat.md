@@ -7,6 +7,34 @@ description: "Ask read-only questions about a connected tenant and see exactly w
 
 Tenant Chat is the front door for investigating a connected tenant in plain language. It answers read-only questions about Intune and Entra by making bounded Microsoft Graph calls against the active tenant, then explaining the result.
 
+## Start with the morning brief
+
+Open **New chat** with one organization selected. **Morning brief** shows recent checks and alerts from this desktop. Click a count to open its report. **Baseline run** opens the earlier report with matching settings. The comparison uses the most recent check before the 24-hour window when available, otherwise the earliest comparable check inside it. Both reports can cover samples.
+
+**Monitoring** in the sidebar highlights increases in reported problems, failed checks and local schedules that need attention. Use **Manage schedules** to change what runs. A new connection needs its own reports before there is a trend. Opening the brief makes no live requests.
+
+Choose **Brief me in Chat** or ask “What changed since yesterday?” to add recorded configuration differences and outstanding decisions. The app records when it observed a difference. The actual change may have happened earlier.
+
+Choose **Investigate now** for live checks. Chat samples up to 50 sign-ins and 50 directory events from the past 24 hours, plus up to 50 enabled guests. Guest activity uses the last recorded sign-in attempt and the cleanup agent's inactivity threshold, normally 90 days. Missing dates do not establish inactivity. Review any gaps before acting. Both briefing options work without sending the question or response to a model.
+
+### Review a proposed fix
+
+If Chat suggests **Stale guest cleanup**, choose **Prepare changes**. The agent checks eligibility again and can find guests outside the sample. Review the settings, each target and the diff. Reject the plan or type the confirmation shown on the review page. A dry run changes nothing.
+
+After an approved disable, the desktop reads the affected guest back from Entra. If Entra still shows the account as enabled, the desktop checks once more to allow for replication. It never repeats the disable during verification. Check the result for each account. If an account is still enabled or could not be verified, inspect it in Entra before retrying. **Mark reviewed** clears the local reminder and preserves the recorded outcome. Return to the conversation from the run page.
+
+### Keep a resolution note
+
+Open **Incident record** on a finished run from this connection. Record what worked and select **Save resolution**. The app keeps the observed outcome alongside your note. **Resolution notes** in a new chat lets you search earlier incidents. A suggested agent also shows notes from its previous runs. **Use as draft** copies an earlier note into an empty incident record for editing.
+
+Notes stay on this device for your organization, account and app registration. They stay out of model prompts. Deleting a conversation or run leaves the note available. Delete it from **Resolution notes** or remove the organization's local data. Leave out secrets.
+
+## Investigate a noncompliant device
+
+Try “Why is device \"FIN-05\" noncompliant?” If the name is shared, use “Investigate compliance for Intune device ID &lt;GUID&gt;” with the managed-device ID from Intune.
+
+Chat checks reported policy failures and the settings for up to four failed policies. It also looks for related configuration deployments, Autopilot events, Entra registration and matching device evidence in a sample of recent Defender alerts. Read the coverage notes. A deployment near a compliance failure does not prove it caused the failure. The alert sample can miss threats.
+
 ## Work in two conversations
 
 Start a question and choose **New chat** or another conversation. The sidebar shows which answer is running and where a change needs review. Each conversation accepts one answer at a time. Two answers can use the same provider. You can keep typing while an answer runs. **Stop** affects the selected answer. Adding access in another conversation leaves the running answer on its original permissions. Losing access stops it. Switching the active provider or model stops running answers in other conversations too.
