@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import {
   nextOfficeRun,
   officeQuiet,
@@ -13,6 +14,18 @@ const daily = {
     weekdays: [1, 2, 3, 4, 5],
   },
 };
+test("saved teammate calendars and quiet hours keep fixed offsets without enabling them for agent schedules", () => {
+  const calendar = { ...daily.calendar, timeZone: "+01:00" };
+  const schedule = {
+    intervalMinutes: null, calendar,
+    quietHours: { start: 17, end: 4, timeZone: "-04:00" },
+  };
+  validateOfficeSchedule(schedule);
+  assert.equal(officeQuiet(schedule, Date.parse("2026-03-30T07:59:00Z")), true);
+  assert.equal(nextOfficeRun(schedule, Date.parse("2026-03-27T09:00:00Z")), "2026-03-30T08:00:00.000Z");
+  assert.throws(() => validateAgentSchedule({ enabled: true, calendar }), /IANA/);
+  assert.throws(() => validateOfficeSchedule({ ...daily, calendar: { ...calendar, timeZone: "+25:00" } }), /valid/);
+});
 test("calendar uses local weekdays and adjusts UTC execution across DST", () => {
   assert.equal(
     nextOfficeRun(daily, Date.parse("2026-03-27T09:00:00Z")),

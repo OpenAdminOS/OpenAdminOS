@@ -1,12 +1,11 @@
 import { providerForModel } from "@openadminos/agent-sdk";
 import { useMemo } from "react";
-import { resolveRunModel, type AgentSummary } from "../shared/openAdminOS";
+import { resolveRunModel, type AgentScheduleTiming, type AgentSummary } from "../shared/openAdminOS";
 import { forecastScheduleUsage, formatForecastRange, scheduleBillingMessage } from "../shared/schedule-forecast";
 import { useAppState } from "../state";
 
-export function ScheduleUsageForecast({ agent, intervalSeconds, compact = false }: {
+export function ScheduleUsageForecast({ agent, intervalSeconds, calendar, compact = false }: AgentScheduleTiming & {
   agent: AgentSummary;
-  intervalSeconds: number;
   compact?: boolean;
 }) {
   const { state } = useAppState();
@@ -18,9 +17,9 @@ export function ScheduleUsageForecast({ agent, intervalSeconds, compact = false 
   }).model;
   const provider = useMemo(() => providerForModel(endpoint, model), [endpoint, model]);
   const forecast = useMemo(() => forecastScheduleUsage({
-    intervalSeconds, agentSlug: agent.slug, provider, model,
+    ...(calendar ? { calendar } : { intervalSeconds }), agentSlug: agent.slug, provider, model,
     tenantId: state.activeTenantId, runs: state.runs,
-  }), [intervalSeconds, agent.slug, provider, model, state.activeTenantId, state.runs]);
+  }), [calendar, intervalSeconds, agent.slug, provider, model, state.activeTenantId, state.runs]);
   const tokens = provider && !provider.isLocal ? forecast.tokens : undefined;
   const cost = provider?.id === "azure-openai" && !provider.isLocal ? forecast.costUsd : undefined;
   const historyMessage = !provider ? undefined : !model
@@ -30,7 +29,9 @@ export function ScheduleUsageForecast({ agent, intervalSeconds, compact = false 
       : !forecast.tokens
         ? "Completed runs have no comparable token usage. Run it again with a provider that reports tokens."
         : undefined;
-  const counts = `About ${forecast.runsPerMonth.toLocaleString(undefined, { maximumFractionDigits: 1 })} runs per 30 days`;
+  const counts = calendar?.date !== undefined ? "1 run in total"
+    : calendar ? `${forecast.runsPerMonth} runs in the next 30 days`
+    : `About ${forecast.runsPerMonth.toLocaleString(undefined, { maximumFractionDigits: 1 })} runs per 30 days`;
   const tokenText = tokens ? ` · ${formatForecastRange(tokens)} tokens` : "";
   const costText = cost ? ` · ${formatForecastRange(cost, true)} reported cost estimate` : "";
   const basis = tokens

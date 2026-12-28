@@ -145,3 +145,11 @@ describe("Daily brief", () => {
     expect(dailyBrief(data, Date.parse(at(1))).alerts.length).toEqual(3);
   });
 });
+
+it("uses the saved calendar time for overdue checks even without an interval anchor", () => {
+  const schedule = { enabled: true, organizationId: "org-tenant-1", nextRunAt: at(1),
+    calendar: { time: "15:00", date: "2026-12-26", timeZone: "UTC" } };
+  const data = { ...state([]), installedAgents: [createMockAgent({ mode: "read", id: "local", schedule })], localScheduleIds: ["local"] };
+  expect(dailyBrief(data, now).nextUpdate).toBe(Date.parse(at(1)) + 60_000);
+  expect(dailyBrief(data, Date.parse(at(2))).alerts[0]?.title).toContain("Local check overdue");
+});

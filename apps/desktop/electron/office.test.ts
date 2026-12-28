@@ -108,6 +108,26 @@ async function fixture() {
   };
 }
 
+test("a saved teammate using fixed offset zones keeps running after restart", async () => {
+  const f = await fixture();
+  try {
+    const { personas: [p] } = await f.service.save({
+      ...f.input, intervalMinutes: null,
+      calendar: { time: "11:05", timeZone: "+01:00", weekdays: [4] },
+      quietHours: { start: 17, end: 6, timeZone: "-04:00" },
+    });
+    assert.equal(p.nextRunAt, "2026-09-10T10:05:00.000Z");
+    f.restart();
+    f.advance(5 * 60_000);
+    await f.service.tick();
+    assert.deepEqual(f.calls, ["one"]);
+    assert.equal(f.service.state().personas[0].enabled, true);
+    assert.equal(f.service.state().personas[0].nextRunAt, "2026-09-17T10:05:00.000Z");
+  } finally {
+    await f.close();
+  }
+});
+
 test("Office runs ordered, tenant-pinned work and waits for human approval", async () => {
   const f = await fixture();
   try {

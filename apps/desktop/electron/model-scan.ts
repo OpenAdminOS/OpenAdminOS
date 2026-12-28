@@ -21,6 +21,7 @@ import {
 
 import { PROVIDER_STATUS_LABELS, providerDisplayStatus } from "../src/shared/provider-status.js";
 import { LOCAL_AUTO_SELECT_ORDER, isProviderReady } from "../src/shared/provider-detection.js";
+import { checkWindowsAi } from "./windows-ai.js";
 import { checkAdditionalCli, checkAppleFoundation, checkClaudeCode, checkCodex, checkLemonade, checkLmStudio, checkOllama, lemonadeStartHint } from "./provider-detail.js";
 
 /**
@@ -60,6 +61,7 @@ export const SCAN_TARGETS: Readonly<Record<ProviderId, string>> = {
   lemonade: "localhost:13305",
   machines: "paired machines over encrypted loopback tunnels",
   "apple-foundation": "Apple Foundation helper",
+  "windows-ai": "Windows AI package and local model readiness",
   anthropic: "claude --version, claude auth status",
   openai: "codex --version, codex login status",
   copilot: "copilot --version",
@@ -189,7 +191,7 @@ export function scanOutcome(
 }
 
 /** Hosted providers are offered in this order, whatever order their checks finished in. */
-const SCAN_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation", "anthropic", "openai", "copilot", "gemini", "azure-openai"];
+const SCAN_ORDER: readonly ProviderId[] = ["ollama", "lm-studio", "lemonade", "apple-foundation", "windows-ai", "anthropic", "openai", "copilot", "gemini", "azure-openai"];
 
 /** Names as the admin knows them. */
 export const SCAN_NAMES: Readonly<Record<ProviderId, string>> = {
@@ -198,6 +200,7 @@ export const SCAN_NAMES: Readonly<Record<ProviderId, string>> = {
   lemonade: "Lemonade",
   machines: "Your machines",
   "apple-foundation": "Apple Intelligence",
+  "windows-ai": "Windows AI",
   anthropic: "Claude Code",
   openai: "Codex",
   copilot: "GitHub Copilot CLI",
@@ -284,6 +287,10 @@ export function scanProbeFromProvider(
     return { ...base, state: "not-found", ready: false, summary, facts: [] };
   }
 
+  if (provider.id === "windows-ai") {
+    return { ...base, ready, state: ready ? "found" : provider.windowsAiSetup ? "unavailable" : "not-found",
+      summary, facts: provider.detail ? [provider.detail] : [] };
+  }
   if (provider.id === "apple-foundation") {
     return ready
       ? { ...base, state: "found", ready, summary, facts: provider.models.slice(0, 1) }
@@ -329,6 +336,7 @@ export function buildModelScanChecks(input: {
 }): ModelScanCheck[] {
   const platform = input.platform ?? process.platform;
   return input.catalog
+    .filter((provider) => provider.id !== "windows-ai" || platform === "win32")
     .filter((provider) => provider.id !== "apple-foundation" || platform === "darwin")
     .map((provider): ModelScanCheck => {
       const endpoint =
@@ -403,6 +411,8 @@ export async function scanProviderCheck(
     case "copilot":
     case "gemini":
       return checkAdditionalCli(provider, { ...base, scan: true });
+    case "windows-ai":
+      return checkWindowsAi(provider, options.signal);
     case "apple-foundation":
       return checkAppleFoundation(provider, base);
     case "azure-openai":

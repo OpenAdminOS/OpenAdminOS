@@ -669,7 +669,7 @@ function ProvidersSection({
   const ordered = [
     ...providers.filter((provider) => detectedIds.has(provider.id)),
     ...providers.filter((provider) => !detectedIds.has(provider.id)),
-  ];
+  ].filter(provider => provider.id !== "windows-ai" || window.openAdminOS?.platform === "windows" || activeProviderId === provider.id);
   return (
     <div className="max-w-[1040px]">
       <DetectedHostedProviders
@@ -751,7 +751,23 @@ function ProviderRow({
     provider,
     activeModel ? { [provider.id]: activeModel } : undefined,
   ).model;
-  const canTest = implemented && provider.status !== "not-installed" && provider.cli?.state !== "unsupported-version";
+  const [settingUp, setSettingUp] = useState(false);
+  const [setupError, setSetupError] = useState<string>();
+  const setup = async () => {
+    setSettingUp(true);
+    setSetupError(undefined);
+    try {
+      if (!window.openAdminOS?.setupWindowsAi) throw new Error("Update OpenAdminOS to install Windows AI.");
+      await window.openAdminOS.setupWindowsAi();
+      await onRefresh();
+    } catch (error) {
+      const reason = error instanceof Error ? hostErrorMessage(error) : "";
+      setSetupError(reason || "Windows AI setup failed. Check Windows Update and refresh providers.");
+    } finally {
+      setSettingUp(false);
+    }
+  };
+  const canTest = implemented && (provider.id !== "windows-ai" || provider.status === "connected") && provider.status !== "not-installed" && provider.cli?.state !== "unsupported-version";
   const canActivate = implemented && (
     provider.status === "connected" ||
     (provider.status === "available" && !provider.cli)
@@ -804,6 +820,11 @@ function ProviderRow({
           />
           Active
         </label>
+        {provider.id === "windows-ai" && provider.windowsAiSetup ? (
+          <UiButton size="sm" variant="secondary" onClick={() => void setup()} disabled={settingUp}>
+            {provider.windowsAiSetup === "install" ? "Install helper" : "Prepare model"}
+          </UiButton>
+        ) : null}
         {canTest ? (
           <UiButton size="sm" variant="secondary" onClick={() => void handleTest()} disabled={testing}>Test</UiButton>
         ) : null}
@@ -817,6 +838,15 @@ function ProviderRow({
           {expanded ? "Hide details" : "Details"}
         </UiButton>
       </div>
+      {settingUp ? (
+        <p role="status" className="px-5 pb-4 text-sm text-[var(--color-text-soft)]">
+          {provider.windowsAiSetup === "prepare" ? "Preparing the local model. Check progress in Windows Update." : "Checking the Windows AI helper…"}
+        </p>
+      ) : setupError ? (
+        <p role="alert" className="px-5 pb-4 text-sm text-[var(--color-danger)]">{setupError}</p>
+      ) : !expanded && provider.id === "windows-ai" && provider.status === "error" && !provider.windowsAiSetup ? (
+        <p role="status" className="px-5 pb-4 text-sm text-[var(--color-text-soft)]">{provider.detail}</p>
+      ) : null}
       {provider.status === "connected" && provider.capabilityWarning ? (
         <p className="px-5 pb-4 text-sm text-[var(--color-warning)]">{provider.capabilityWarning}</p>
       ) : null}

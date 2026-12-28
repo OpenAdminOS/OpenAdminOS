@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         xmlns:systemai="http://schemas.microsoft.com/appx/manifest/systemai/windows10"
+         IgnorableNamespaces="uap uap10 rescap systemai">
+  <Identity Name="OpenAdminOS.WindowsAI" Publisher="@publisher@" Version="@version@" ProcessorArchitecture="@arch@" />
+  <Properties>
+    <DisplayName>OpenAdminOS Windows AI</DisplayName>
+    <PublisherDisplayName>OpenAdminOS</PublisherDisplayName>
+    <Logo>Square44x44Logo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.26100.0" MaxVersionTested="10.0.26226.0" />
+  </Dependencies>
+  <Resources><Resource Language="en-us" /></Resources>
+  <Applications>
+    <Application Id="WindowsAI" Executable="oaos-windows-ai.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
+      <uap:VisualElements AppListEntry="none" DisplayName="OpenAdminOS Windows AI"
+        Description="Local Windows language model for OpenAdminOS" BackgroundColor="transparent"
+        Square150x150Logo="Square150x150Logo.png" Square44x44Logo="Square44x44Logo.png" />
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <systemai:Capability Name="systemAIModels" />
+  </Capabilities>
+  <Extensions>
+    <!-- SDK 2.7.2's self-contained fragment omits the options activation factory. -->
+    <Extension Category="windows.activatableClass.inProcessServer">
+      <InProcessServer>
+        <Path>Microsoft.Windows.AI.Text.dll</Path>
+        <ActivatableClass ActivatableClassId="Microsoft.Windows.AI.Text.LanguageModelOptions" ThreadingModel="both" />
+      </InProcessServer>
+    </Extension>
+  </Extensions>
+</Package>

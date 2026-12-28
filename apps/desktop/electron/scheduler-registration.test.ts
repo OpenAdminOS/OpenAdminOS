@@ -1,11 +1,45 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  idleSchedulerCleanup,
   launchAgentState,
   macosSchedulerPlist,
   windowsTaskBinary,
+  windowsTaskRunsScheduler,
   windowsTaskState,
 } from "./scheduler-registration.js";
+
+test("the last one-time attempt releases the scheduler only when all background work is off", async () => {
+  let work = true;
+  let removed = 0;
+  const cleanup = idleSchedulerCleanup({
+    launchedByAgent: false, hasWork: async () => work, remove: () => { removed++; },
+  });
+  await cleanup.check();
+  assert.equal(removed, 0);
+  work = false;
+  const stale = cleanup.check();
+  cleanup.keep();
+  await stale;
+  assert.equal(removed, 0);
+  await cleanup.check();
+  assert.equal(removed, 1);
+});
+
+test("a macOS scheduler launch never unloads itself mid-run, and new work cancels deferred removal", async () => {
+  let removed = 0;
+  const cleanup = idleSchedulerCleanup({
+    launchedByAgent: true, hasWork: async () => false, remove: () => { removed++; },
+  });
+  await cleanup.check();
+  assert.equal(removed, 0);
+  cleanup.keep();
+  cleanup.quit();
+  assert.equal(removed, 0);
+  await cleanup.check();
+  cleanup.quit();
+  assert.equal(removed, 1);
+});
 
 const packaged = {
   label: "com.openadminos.scheduler",
@@ -99,6 +133,18 @@ function taskXml(command: string, args: string): string {
 </Task>
 `;
 }
+
+test("custom install cleanup requires the packaged Windows scheduler action alone", () => {
+  const command = '"D:\\Apps\\OpenAdminOS\\OpenAdminOS.exe"';
+  const arg = "--background-scheduler";
+  const xml = taskXml(command, '"--background-scheduler"');
+  assert.equal(windowsTaskRunsScheduler(xml, arg), true);
+  assert.equal(windowsTaskRunsScheduler(taskXml(command, arg), arg), true);
+  assert.equal(windowsTaskRunsScheduler(taskXml(command, "--other"), arg), false);
+  assert.equal(windowsTaskRunsScheduler(taskXml(command, "dev --background-scheduler"), arg), false);
+  assert.equal(windowsTaskRunsScheduler(xml.replace("</Actions>", "<Exec><Command>other.exe</Command></Exec></Actions>"), arg), false);
+  assert.equal(windowsTaskRunsScheduler(xml.replace("</Actions>", "<ComHandler/></Actions>"), arg), false);
+});
 
 test("a Windows task that runs a development checkout or a missing binary is stale", () => {
   const dev = taskXml(

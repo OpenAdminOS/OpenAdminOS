@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Schedule installed read-only agents for selected weekdays or a single date, review the next run and usage, and repair schedules affected by time zone changes. Existing Agent Team schedules keep their fixed UTC offsets.
+
 - Redesign the OpenAdminOS homepage with an interactive illustration, a desktop product tour and a filterable agent registry that shows required permissions.
 
 - Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
@@ -29,6 +31,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Start a fresh, reviewed Intune role removal from Runs after deleting the original Chat conversation.
 
 - Keep Chat investigations running across conversations and window reloads, follow agent reviews from the sidebar, ask about selected inactive devices, correlate sign-in failures, and distinguish pending Intune changes from verified roles and effective access.
+
+- Use Windows AI for local text Chat and agent runs on compatible Copilot+ PCs, with separate approval for helper installation and any model download.
 
 - Added a read-only MFA gap audit that flags admins and guests, distinguishes missing registration from unusable methods and reviews Conditional Access policies.
 

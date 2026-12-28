@@ -21,4 +21,4 @@ Run history, tenant configuration, installed agents, and app state are stored lo
 
 ## Local Providers
 
-Ollama, LM Studio, Lemonade, and Apple Foundation (on compatible Macs) are the local providers. Each processes prompts and responses on this device when you select a model that runs locally. See the LLM provider matrix for the full lineup and data-flow messaging.
+Ollama, LM Studio, Lemonade, Apple Foundation (on compatible Macs), and Windows AI (on compatible Copilot+ PCs) are the local providers. Each processes prompts and responses on this device when you select a model that runs locally. See the LLM provider matrix for the full lineup and data-flow messaging.

@@ -142,6 +142,7 @@ export {
   type AzureOpenAiProbeResult,
   type AzureOpenAiProviderOptions,
 } from "./llm-azure-openai.js";
+export { createWindowsAiLlm, probeWindowsAi, prepareWindowsAi, WINDOWS_AI_MODEL_ID } from "./llm-windows-ai.js";
 export {
   createAppleFoundationLlm,
   createAppleFoundationProcessEnv,

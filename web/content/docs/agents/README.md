@@ -23,15 +23,34 @@ Try the [Device health PowerShell skill](powershell-skill.md) with a local model
 
 ## Schedule usage preview
 
-In an agent's Schedule section, choose an interval to preview expected runs per
-30 days before turning on Automatic runs. For an existing schedule, select an
-interval and choose Save interval. Custom intervals update the preview as you
-edit. The Schedules list also shows a compact forecast.
+Open **Agents**, choose an installed agent and find **Schedule**. Choose an
+**Interval** or, for a read-only agent, choose **Weekdays** and select the days
+to run, or **Once** and pick a date on the calendar. Set the local time and time
+zone. Check the first run and expected usage, then turn on **Automatic runs**.
+To change a schedule, open **Agents → Schedules → Edit** and choose **Save
+schedule** or **Save interval** after editing.
+
+Calendar schedules run on this computer while their organization is active.
+Keep OpenAdminOS open on Linux and in development builds. Installed Windows
+and macOS builds can run in the background while you are signed in with the
+computer awake. Sandboxes accept intervals only.
+
+A missed date runs once when available. Several missed weekdays result in one
+run. A one-time schedule turns off after its attempt, including a failed start.
+Check **Runs** for the result. A clock change that skips the chosen time skips
+that weekday. For a one-time run, choose a time that exists on that date.
+A repeated time runs only at its first occurrence.
+
+If time zone rules change and the saved time no longer matches the calendar,
+automatic runs pause. Review the proposed next run and choose **Save schedule**.
+Choose a new date if the original date has passed. When you run several due
+agents together, a busy agent is skipped and the others can still start.
 
 Usage estimates use the latest 20 completed runs for that agent, tenant, provider,
 and selected model. The range runs from typical usage (median) to the 90th
-percentile, scaled to 30 days. The preview shows its sample count. One run gives
-equal bounds; more runs make the history more representative. Older runs without
+percentile, scaled to the next 30 days for recurring schedules or a single run
+for a specific date. The preview shows its sample count. One run gives equal
+bounds. More runs make the history more representative. Older runs without
 complete usage remain readable but cannot supply an estimate. Run the agent once
 with a provider that reports tokens to start collecting usage.
 

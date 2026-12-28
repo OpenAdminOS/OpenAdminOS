@@ -9,6 +9,7 @@ import { ServiceLogo, ServiceMark, serviceLogoKind } from "./ServiceMark";
 const PROVIDERS: Record<ProviderId, true> = {
   ollama: true,
   "apple-foundation": true,
+  "windows-ai": true,
   "lm-studio": true,
   lemonade: true,
   machines: true,

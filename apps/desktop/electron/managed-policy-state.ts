@@ -149,6 +149,8 @@ export function applyManagedPolicyToProviders(
           detail: `Your IT department set the model ${name}, which this account cannot use. ${unavailable.reason} Ask IT to choose another model, then refresh providers.`,
         };
       }
+      // The Windows model is supplied by the OS. An empty list means it is unavailable.
+      if (provider.id === "windows-ai" && !provider.models.length) return provider;
       // An empty list means the CLI picks the model, so the policy model is passed to it.
       // Not for Lemonade: its list holds only the local chat models it may use, so an
       // unlisted model would be downloaded or sent to a cloud API.
@@ -162,7 +164,7 @@ export function applyManagedPolicyToProviders(
         status: "error",
         models: [],
         // A local runtime can get the model; a hosted tool offers a fixed list, so only IT can change it.
-        detail: provider.isLocal
+        detail: provider.isLocal && provider.id !== "windows-ai"
           ? `Your IT department set the model ${model}, which ${provider.name} does not list. Install it, then refresh providers.`
           : `Your IT department set the model ${model}, which ${provider.name} does not offer. Ask IT to choose a model it offers, then refresh providers.`,
       };
