@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Intune role verification · OpenAdminOS</title>
+<link rel="stylesheet" href="_design.css"><style>
+body{height:auto;overflow:auto}main{max-width:760px;margin:36px auto;padding:16px}
+h1{font-size:20px}h2{font-size:15px}p,summary{margin-top:8px}small{color:var(--text-2)}
+section{padding:18px;border:1px solid var(--border);border-radius:14px;background:var(--bg-2);margin:14px 0}
+button{color:inherit;background:var(--bg-3);border:1px solid var(--border);border-radius:8px;padding:7px 12px;margin:12px 4px 0 0}
+.warning{color:var(--warning)}.success{color:var(--success)}header{display:flex;flex-wrap:wrap;justify-content:space-between}
+</style></head>
+<body><main><small>Contoso · Runs · Intune RBAC Hardener</small><h1>Server Operations (No Wipe)</h1>
+<section><header><h2>Role verification</h2><span class="success">Role verified</span></header>
+<p>Intune returned the reviewed custom role, permissions and tags with no assignments.</p>
+<small>Checked 27 Dec, 10:43 · 0 assignments</small>
+<h2>Server wipe access</h2><p>The same server wipe paths remain. An unassigned role does not revoke access.</p>
+<details><summary>Before · 4 principals · 12 enrolled servers · 2 Defender only</summary>4 direct paths</details>
+<details><summary>After · 4 principals · 12 enrolled servers · 2 Defender only</summary>4 direct paths</details>
+<button>Check again</button></section>
+<small>Alternative outcome</small>
+<section><header><h2>Role verification</h2><span class="warning">Pending</span></header>
+<p>Intune accepted the request. Check the role in Intune before retrying.</p>
+<p>Server wipe access remains unassessed. Keep the finding open.</p>
+<button>Close as unverified</button></section>
+</main></body></html>
