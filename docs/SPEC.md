@@ -802,6 +802,9 @@ keeps the previous valid list. An unusable cache falls back to the bundle.
 A download or measurement must still match the active catalog version and
 runtime reference. See [publishing the model catalog](../models/README.md).
 
+Rank recommendations by fit, admin task evaluation, native tools and usable
+context up to 32K. Break ties in catalog order. Keep a runnable evaluated
+model among the three suggestions when available, even if its fit is tight.
 Suitability combines tool calling, context, and generation speed. The minimum
 context is 16,384 tokens, and the recommendation target is 32,768. A runtime
 context pin remains binding, including the 16,384-token pin for OpenAdmin 8B.

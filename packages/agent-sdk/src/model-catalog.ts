@@ -167,14 +167,24 @@ export function recommendLocalModels(profile: HardwareProfile, installed: Readon
       .sort((a, b) => Number(b.quant.format === "mlx") - Number(a.quant.format === "mlx") || b.quant.bytes - a.quant.bytes);
     const well = choices.find(({ fit }) => fit.rating === "well");
     if (well) return [well];
-    const tight = runtime === "lm-studio" || model.id === "openadminos/openadmin-8b"
+    const tight = runtime === "lm-studio" || model.toolCalling.evalPassRate !== undefined
       ? choices.find(({ fit }) => fit.rating === "tight" && !fit.reasons.includes("memory-unknown"))
       : undefined;
     return tight ? [tight] : [];
   });
-  return candidates.sort((a, b) =>
-    (runtime === "lm-studio" ? Number(b.fit.rating === "well") - Number(a.fit.rating === "well") : 0)
+  // Speed already affects fit. Preserve the reviewed catalog order for ties
+  // so faster, unevaluated models do not displace equally suitable entries.
+  const context = (fit: ModelFit) => fit.reasons.includes("16k")
+    ? MODEL_MIN_CONTEXT : fit.contextLimit ?? MODEL_RECOMMENDED_CONTEXT;
+  candidates.sort((a, b) =>
+    Number(b.fit.rating === "well") - Number(a.fit.rating === "well")
     || (b.model.toolCalling.evalPassRate ?? -1) - (a.model.toolCalling.evalPassRate ?? -1)
     || Number(b.model.toolCalling.nativeTemplate) - Number(a.model.toolCalling.nativeTemplate)
-    || (b.fit.speed?.tps ?? 0) - (a.fit.speed?.tps ?? 0)).slice(0, 3);
+    || context(b.fit) - context(a.fit));
+  const picks = candidates.slice(0, 3);
+  // A tighter fit can still run the admin tasks it was evaluated on. Keep
+  // one such option visible without moving it ahead of better-fitting models.
+  const rated = candidates.find(({ model }) => model.toolCalling.evalPassRate !== undefined);
+  if (rated && !picks.includes(rated)) picks[picks.length - 1] = rated;
+  return picks;
 }

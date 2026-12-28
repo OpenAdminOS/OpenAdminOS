@@ -94,19 +94,44 @@ test("estimates dense, MoE, mixed GPU/CPU and CPU-only generation", () => {
   close(speed?.tps, 0.7 * 170 / ((gpt.quants[0]!.bytes * 3.6 / 20.9 + modelKvBytes(gpt, MODEL_MIN_CONTEXT)) / MODEL_GB));
 });
 
-test("picks the largest well-fitting quant and ranks evaluation, native tooling, then speed", () => {
+test("picks the largest well-fitting quant and ranks evaluation, native tooling and context before catalog order", () => {
   const lightweight: ModelQuant = { ...q4, bytes: 1e9 };
   const entry = (id: string, nativeTemplate: boolean, bytes: number): CatalogModel => ({
     ...qwen, id, quants: [{ ...lightweight, bytes }], toolCalling: { nativeTemplate },
   });
-  const strict = [entry("no-tools", false, 1e9), entry("slower", true, 4e9), entry("faster", true, 3e9), openAdmin];
+  const strict = [
+    entry("no-tools", false, 1e9), { ...entry("short", true, 1e9), maxContext: MODEL_MIN_CONTEXT },
+    entry("slower", true, 4e9), entry("faster", true, 3e9), openAdmin,
+  ];
   const result = recommendLocalModels(profile, new Set(), strict);
-  assert.deepEqual(result.map(({ model }) => model.id), [openAdmin.id, "faster", "slower"]);
+  assert.deepEqual(result.map(({ model }) => model.id), [openAdmin.id, "slower", "faster"]);
   assert.equal(result[0]!.fit.rating, "well");
   assert.equal(result[0]!.fit.contextLimit, MODEL_MIN_CONTEXT);
-  assert.equal(recommendLocalModels(profile, new Set(), [qwen])[0]?.quant.name, "Q8_0");
-  assert.deepEqual(recommendLocalModels(profile).map(({ model }) => model.id),
-    [openAdmin.id, "llama3.2:3b", "mistral:7b"]);
+  const recommended = recommendLocalModels(profile);
+  assert.equal(recommended.find(({ model }) => model.id === qwen.id)?.quant.name, "Q8_0");
+  assert.deepEqual(recommended.map(({ model }) => model.id), [openAdmin.id, "qwen3:4b", "qwen3:8b"]);
+});
+
+test("LM Studio keeps a runnable benchmarked model alongside better-fitting alternatives", () => {
+  const hardware = (ram: number, bandwidth: number, vram?: number): HardwareProfile => ({
+    ...profile,
+    appleSilicon: !vram,
+    ramBytes: reading(ram * MODEL_GIB),
+    ramBandwidthGBps: reading(vram ? 80 : bandwidth),
+    gpu: {
+      kind: vram ? "discrete" : "unified",
+      memoryBytes: reading((vram ?? ram) * MODEL_GIB),
+      bandwidthGBps: reading(bandwidth),
+    },
+  });
+  for (const device of [hardware(32, 504, 12), hardware(16, 120), hardware(32, 80)]) {
+    const recommended = recommendLocalModels(device, new Set(), localModelCatalog, "lm-studio");
+    assert.equal(recommended.length, 3);
+    assert.equal(recommended[0]?.fit.rating, "well");
+    assert.ok(recommended.some(entry => entry.model.id === openAdmin.id && entry.fit.rating === "tight"));
+  }
+  const tooSmall = recommendLocalModels(hardware(12, 120), new Set(), localModelCatalog, "lm-studio");
+  assert.ok(tooSmall.length > 0 && !tooSmall.some(entry => entry.model.id === openAdmin.id));
 });
 
 test("catalog entries have unique refs, verified source URLs and at least one four-bit-or-better quant", () => {

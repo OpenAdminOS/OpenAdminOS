@@ -376,8 +376,7 @@ describe("first-launch model scan screen", () => {
         gpu: {
           kind: "unified",
           memoryBytes: { value: 32 * MODEL_GIB, source: "Fixture" },
-          // Keep OpenAdmin above the 8 tok/s threshold in both runtimes.
-          bandwidthGBps: { value: 100, source: "Fixture" },
+          bandwidthGBps: { value: 80, source: "Fixture" },
         },
       },
     });
