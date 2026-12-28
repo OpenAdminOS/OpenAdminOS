@@ -79,7 +79,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "localBrief">;
+type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "resultRunId" | "localBrief">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -862,6 +862,44 @@ export class IntelligenceSqliteStore {
     if (!run.tenantId) return undefined;
     return readChatRunLinks(this.db, run.tenantId, [run]).find(link =>
       link.runId === run.id && (!conversationId || link.conversationId === conversationId));
+  }
+
+  // This mapping only remembers where to discuss a report. It creates no
+  // launch receipt. The host checks access to the original run on every use.
+  private resultChat(tenantId: string, runId: string): IntuneChatConversation | null | undefined {
+    const row = this.db.prepare(`SELECT c.* FROM chat_result_conversations r
+      LEFT JOIN chat_conversations c ON c.id = r.conversation_id
+      WHERE r.tenant_id = ? AND r.run_id = ?`).get(tenantId, runId) as unknown as ConversationRow | undefined;
+    if (!row) return undefined;
+    // Fail closed on a broken mapping or a changed scope, before the
+    // compatibility defaults in readConversation can mask either.
+    if (row.tenant_id !== tenantId || row.scope_kind !== "single-tenant" ||
+        row.scope_json !== null || row.multi_tenant_job_id !== null) return null;
+    return readConversation(row);
+  }
+
+  isResultChat(tenantId: string, runId: string, conversationId: string): boolean {
+    return !!tenantId && !!runId && !!conversationId && this.resultChat(tenantId, runId)?.id === conversationId;
+  }
+
+  getOrCreateResultChat(tenantId: string, runId: string, title: string): IntuneChatConversation {
+    if (!tenantId.trim() || !runId.trim()) throw new Error("Open a saved run in its organization to ask about the result.");
+    this.assertTenantWritable(tenantId, "result chat");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      let chat = this.resultChat(tenantId, runId);
+      if (chat === null) throw new Error("The result chat no longer matches this organization. Reopen the original report.");
+      if (!chat) {
+        chat = this.createConversation({ id: `chat_${randomUUID()}`, tenantId, title, now: new Date().toISOString() });
+        this.db.prepare("INSERT INTO chat_result_conversations (tenant_id, run_id, conversation_id) VALUES (?, ?, ?)")
+          .run(tenantId, runId, chat.id);
+      }
+      this.db.exec("COMMIT");
+      return chat;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   // A new connection can read the same account's local history, but only
@@ -2403,6 +2441,7 @@ export class IntelligenceSqliteStore {
         "drift_snapshots",
         "drift_baseline_pins",
         "chat_run_requests",
+        "chat_result_conversations",
         "incident_notes",
         "drift_baselines",
         "learning_events",
@@ -4349,6 +4388,13 @@ export class IntelligenceSqliteStore {
     )`);
     this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (6, 'incident-notes', ?)")
       .run(new Date().toISOString());
+    this.db.exec(`CREATE TABLE IF NOT EXISTS chat_result_conversations (
+      tenant_id TEXT NOT NULL, run_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL UNIQUE REFERENCES chat_conversations(id) ON DELETE CASCADE,
+      PRIMARY KEY (tenant_id, run_id)
+    )`);
+    this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (7, 'chat-result-conversations', ?)")
+      .run(new Date().toISOString());
     this.dropLegacyLogSnapshots();
     this.ensureDefaultSavedQueries(new Date().toISOString());
   }
@@ -4673,6 +4719,7 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
     ...(message.resultQuestion ? { resultQuestion: true } : {}),
+    ...(message.resultQuestion && message.resultRunId ? { resultRunId: message.resultRunId } : {}),
     ...(message.localBrief ? { localBrief: true } : {}),
     ...(message.redaction ? { redaction: message.redaction } : {}),
     ...(message.dataTables?.length ? { dataTables: message.dataTables } : {}),

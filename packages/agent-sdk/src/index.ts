@@ -1776,6 +1776,8 @@ export interface ChatDataTable {
 export interface IntuneChatMessage {
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
+  /** Navigation only. A second question requires a new preview and selection. */
+  resultRunId?: string;
   /** Model-free briefings and exact-device checks stay out of subsequent model prompts. */
   localBrief?: boolean;
   redaction?: RedactionDisclosure;
@@ -3482,6 +3484,8 @@ export interface RunEvidenceSelection {
 }
 
 export interface RunEvidencePreview {
+  /** Count reports expose only host-defined metrics. Device rows remain separate. */
+  summary?: { title: string; fields: Array<{ key: string; label: string; value: number }> };
   runId: string;
   conversationId: string;
   tenantId: string;
@@ -3494,7 +3498,7 @@ export interface RunEvidencePreview {
 }
 
 export interface SendIntuneChatMessageInput {
-  /** Explicit one-turn selection. Main rebuilds the preview from the linked read run. */
+  /** Explicit one-turn selection. Main rebuilds the preview from the original read run. */
   runEvidence?: RunEvidenceSelection;
   conversationId?: string;
   content: string;
@@ -4197,6 +4201,7 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   sendIntuneChatMessage(
     input: SendIntuneChatMessageInput,
   ): Promise<SendIntuneChatMessageResult>;
+  openRunConversation?(runId: string): Promise<{ conversation: IntuneChatConversation; preview: RunEvidencePreview }>;
   previewRunEvidence?(conversationId: string, runId: string): Promise<RunEvidencePreview>;
   prepareRunEvidenceConsent?(conversationId: string, content: string, selection: RunEvidenceSelection): Promise<string>;
   /** Whether a plain desktop Chat question needs the model. Excludes attachments and provider overrides. */
