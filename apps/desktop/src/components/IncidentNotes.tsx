@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import type { IncidentNote, RunRecord, TenantRecord } from "@openadminos/agent-sdk";
+import { userFacingErrorReason } from "../copy/errors";
 import { useAppState } from "../state";
 import { canDocumentRun, incidentOutcome, incidentScope } from "../shared/incidents";
 import { formatChatDateTime } from "../shared/chat-date-time";
+import { ipcErrorMessage } from "../shared/ipc-error";
 import { Button, Drawer } from "./ui";
 
 /** Notes are only fetched by opening the drawer. No note goes into a Chat message. */
@@ -29,14 +31,36 @@ function NoteDrawer({ tenant, run, subject, count }: { tenant: TenantRecord; run
   const [notes, setNotes] = useState<IncidentNote[]>([]);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [current, setCurrent] = useState<IncidentNote>();
   const [draft, setDraft] = useState("");
+  const [pendingExit, setPendingExit] = useState<{ sourceRunId?: string }>();
   const [removing, setRemoving] = useState<string>();
   const [notice, setNotice] = useState("");
   const scope = incidentScope(tenant);
-  const current = notes.find(n => n.runId === run?.id && n.agentSlug === run.agentSlug);
+  const dirty = draft.trim() !== (current?.note ?? "");
   const titleFor = (slug: string) => state.installedAgents.find(a => a.slug === slug)?.name ?? slug;
   const matches = notes.filter(n => n.runId !== run?.id && (!subject || n.agentSlug === subject) &&
     [titleFor(n.agentSlug), n.note, n.outcome, n.runId].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+
+  // Keep the draft and its revision together. Deleting a different note also
+  // returns a fresh collection, which may contain another editor's changes.
+  function loadDraft(entries: IncidentNote[]) {
+    const entry = entries.find(n => n.runId === run?.id && n.agentSlug === run.agentSlug);
+    setCurrent(entry);
+    setDraft(entry?.note ?? "");
+  }
+
+  function close(sourceRunId?: string) {
+    setPendingExit(undefined);
+    setOpen(false);
+    if (sourceRunId) navigate("/runs/" + encodeURIComponent(sourceRunId));
+  }
+
+  function requestClose(sourceRunId?: string) {
+    if (pendingExit) setPendingExit(undefined);
+    else if (!dirty) close(sourceRunId);
+    else if (!busy) setPendingExit({ sourceRunId });
+  }
 
   async function load() {
     setOpen(true);
@@ -46,11 +70,11 @@ function NoteDrawer({ tenant, run, subject, count }: { tenant: TenantRecord; run
     setQuery("");
     setNotes([]);
     setRemoving(undefined);
-    setDraft("");
+    loadDraft([]);
     try {
       const result = await window.openAdminOS!.listIncidentNotes!(scope);
       setNotes(result);
-      setDraft(result.find(n => n.runId === run?.id && n.agentSlug === run.agentSlug)?.note ?? "");
+      loadDraft(result);
     } catch {
       setError("Resolution notes could not be loaded. Check the organization and reopen the drawer.");
     } finally { setBusy(false); }
@@ -64,11 +88,12 @@ function NoteDrawer({ tenant, run, subject, count }: { tenant: TenantRecord; run
       const updated = await window.openAdminOS!.saveIncidentNote!(scope, runId, value, revision);
       setNotes(updated);
       setRemoving(undefined);
-      if (runId === run?.id) setDraft(value?.trim() ?? "");
+      if (runId === run?.id) loadDraft(updated);
       setNotice(value === null ? "Note deleted." : "Resolution note saved on this device.");
       await refresh({ rethrow: true }).catch(() => setError("The note changed. Reload the window to refresh the count."));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Check the account and reopen resolution notes to try again.");
+      const message = reason instanceof Error || typeof reason === "string" ? ipcErrorMessage(reason) : undefined;
+      setError(userFacingErrorReason(message) ?? "Check the account and reopen resolution notes to try again.");
     } finally { setBusy(false); }
   }
 
@@ -81,7 +106,14 @@ function NoteDrawer({ tenant, run, subject, count }: { tenant: TenantRecord; run
     <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load()}>
       {run ? "Incident record" : "Resolution notes"}{count ? " · " + count : ""}
     </Button>
-    <Drawer open={open} title={run ? "Incident record" : "Resolution notes"} onClose={() => setOpen(false)}>
+    <Drawer open={open} title={run ? "Incident record" : "Resolution notes"} onClose={() => requestClose()}>
+      {pendingExit ? <div className="space-y-4 p-5 text-sm text-[var(--color-text-soft)]">
+        <p role="alert">Discard unsaved changes to this resolution note?</p>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" autoFocus onClick={() => setPendingExit(undefined)}>Continue editing</Button>
+          <Button size="sm" variant="danger" onClick={() => close(pendingExit.sourceRunId)}>Discard changes</Button>
+        </div>
+      </div> :
       <div className="space-y-4 p-5 text-sm text-[var(--color-text-soft)]">
         <p>{tenant.displayName} · {tenant.username}</p>
         <p className="text-[var(--color-text-muted)]">Stored on this device for your account. Notes stay out of model prompts and remain after deleting a chat or run. Leave out secrets.</p>
@@ -92,11 +124,11 @@ function NoteDrawer({ tenant, run, subject, count }: { tenant: TenantRecord; run
           <p>{incidentOutcome(run)}</p>
           {run.guestVerification && <p>{run.guestVerification.detail}</p>}
           <label className="block">What happened and what worked?
-            <textarea className={field + " mt-2"} rows={5} maxLength={2000} disabled={busy} value={draft}
+            <textarea className={field + " mt-2"} rows={5} maxLength={2000} disabled={busy} value={draft} autoFocus={dirty}
               onChange={event => setDraft(event.target.value)} />
           </label>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="primary" disabled={busy || !draft.trim() || draft.trim() === current?.note}
+            <Button size="sm" variant="primary" disabled={busy || !draft.trim() || !dirty}
               onClick={() => void save(run.id, draft.trim(), current?.revision)}>Save resolution</Button>
             {current && remove(current)}
           </div>
@@ -114,14 +146,14 @@ function NoteDrawer({ tenant, run, subject, count }: { tenant: TenantRecord; run
             <p className="text-xs text-[var(--color-text-muted)]">{n.outcome} when recorded</p>
             <p className="whitespace-pre-wrap break-words">{n.note}</p>
             <div className="flex flex-wrap gap-2">
-              {source ? <Button size="sm" onClick={() => { setOpen(false); navigate("/runs/" + encodeURIComponent(n.runId)); }}>Open source run</Button>
+              {source ? <Button size="sm" disabled={busy} onClick={() => requestClose(n.runId)}>Open source run</Button>
                 : <span className="text-xs">Source unavailable on this connection</span>}
               {run && <Button size="sm" disabled={busy || !!draft.trim()} onClick={() => setDraft(n.note)}>Use as draft</Button>}
               {remove(n)}
             </div>
           </article>;
         })}
-      </div>
+      </div>}
     </Drawer>
   </>;
 }
