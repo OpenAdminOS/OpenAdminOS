@@ -8,6 +8,7 @@ import { ActivityFeed } from "../components/ActivityFeed";
 import { MarkdownPreview, stripMarkdownToPlainText } from "../components/MarkdownPreview";
 import { DeviceHealthReport, isDeviceHealthResult } from "../components/DeviceHealthReport";
 import { ResultPanel } from "../components/ResultPanel";
+import { inactiveDeviceCount } from "../components/RunEvidence";
 import { RunFailureRemediation } from "../components/RunFailureRemediation";
 import { ModelFitNotice } from "../components/ModelFitNotice";
 import { isOnDeviceModel, type ModelFitChoice, type ModelFitChoices } from "../shared/model-fit";
@@ -16,12 +17,14 @@ import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { RunProgressBar, RunStepTimeline } from "../components/RunProgress";
 import { RunSection } from "../components/RunSection";
 import { RoleVerification } from "../components/RoleVerification";
+import { IncidentNotes } from "../components/IncidentNotes";
 import { useToast } from "../components/Toast";
 import { TenantTile } from "../components/TenantTile";
 import { WritePlanRiskSummary } from "../components/WritePlanRiskSummary";
 import {
   IconArrowLeft,
   IconBolt,
+  IconChat,
   IconCheck,
   IconChevronDown,
   IconClock,
@@ -66,7 +69,11 @@ import {
   runReportMarkdown,
   runReportPlaintext,
 } from "../shared/runReport";
-import { useAppState } from "../state";
+import { useAppState, useConversationsOptional } from "../state";
+import { chatDraftSlot, readComposerDraft, writeChatDraft } from "../shared/chat-drafts";
+import { incidentScope } from "../shared/incidents";
+import { ipcErrorMessage } from "../shared/ipc-error";
+import { runMetrics } from "../shared/run-metrics";
 import type { RerunChoice } from "./AgentDetail";
 import {
   agentNameForRun,
@@ -476,6 +483,65 @@ function MissingRun({ onBack }: { onBack: () => void }) {
   );
 }
 
+function AskAboutRun({ run, tenant }: { run: RunRecord; tenant: TenantRecord }) {
+  const conversations = useConversationsOptional();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [opening, setOpening] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const devices = run.agentSlug === "find-inactive-devices";
+  if (run.status !== "completed" || run.dryRun || run.plan || run.origin || run.office ||
+      run.officeContext || run.attestedBy || run.executedOn?.kind === "sandbox" || run.confirmedAt ||
+      run.briefSource?.mode === "write" || (devices ? inactiveDeviceCount(run) === 0 : !runMetrics(run))) return null;
+
+  const open = async () => {
+    if (opening) return;
+    if (!run.briefSource && !(devices && run.chatSource)) {
+      toast.info("This older result has no saved account and connection. Choose Run again, then ask about the new result.", null);
+      return;
+    }
+    setOpening(true);
+    try {
+      const result = await window.openAdminOS?.openRunConversation?.(run.id);
+      if (!mounted.current) return;
+      if (!result || result.preview.runId !== run.id || result.preview.tenantId !== tenant.id ||
+          result.conversation.tenantId !== tenant.id || result.preview.conversationId !== result.conversation.id) {
+        throw new Error("Could not verify the conversation. Reopen this run in its original organization.");
+      }
+      const { conversation, preview } = result;
+      const slot = chatDraftSlot(conversation.id, tenant);
+      const draft = readComposerDraft(slot);
+      // Keep any previous deselections, including an empty selection. Chat
+      // verifies the digest again before showing the attachment or sending.
+      if (!draft.selection && !draft.text) {
+        const rowIds = (preview.summary?.fields ?? preview.rows).map(row => row.key);
+        writeChatDraft(slot, "", { runId: run.id, digest: preview.digest, rowIds });
+        if (readComposerDraft(slot).selection?.digest !== preview.digest) {
+          throw new Error("Could not save the selection on this device. Reopen the app and try again.");
+        }
+      } else if (draft.selection?.runId !== run.id) {
+        toast.info("Your existing draft was kept. Finish or clear it, then open the run again to attach this result.", null);
+      }
+      if (conversations) {
+        conversations.upsertConversation(conversation);
+        conversations.openConversation(conversation.id);
+      } else navigate("/chat/" + encodeURIComponent(conversation.id));
+    } catch (error) {
+      if (mounted.current) toast.error(userFacingErrorReason(ipcErrorMessage(error)) ??
+        "Could not open this result in Chat. Check the original connection and run the check again.");
+    } finally {
+      if (mounted.current) setOpening(false);
+    }
+  };
+  return <Button variant="secondary" size="sm" leadingIcon={<IconChat size={14} />}
+    disabled={opening} onClick={() => void open()}>{opening ? "Opening Chat…" : "Ask about this result"}</Button>;
+}
+
 function RunPage({
   run,
   canUpdate,
@@ -528,6 +594,7 @@ function RunPage({
   onRetargetCurrent: () => void;
 }) {
   const navigate = useNavigate();
+  const activeTenant = tenants.find(tenant => tenant.id === activeTenantId);
   const hardenerFailure = run.agentSlug === "intune-rbac-hardener" && run.status === "failed" && run.error;
   const failingField = run.errorField ?? (typeof hardenerFailure === "string" && /^Step ".+" is unavailable for automation/.test(hardenerFailure) ? "steps" : undefined);
   const configurePath = "/agents/intune-rbac-hardener?action=configure" + (failingField ? `&field=${encodeURIComponent(failingField)}` : "");
@@ -592,6 +659,8 @@ function RunPage({
         subtitle={`${capitalize(triggerForRun(run))} run · ${formatDate(run.startedAt ?? run.queuedAt)}`}
         actions={
           <>
+            {activeTenant && activeTenant.id === run.tenantId &&
+              <AskAboutRun key={incidentScope(activeTenant)} run={run} tenant={activeTenant} />}
             {live ? (
               <>
                 <Button variant="secondary" size="sm" onClick={onBack} title="The run continues in the background">
@@ -701,6 +770,31 @@ function RunPage({
           {!live && run.rbacVerification && (
             <RoleVerification runId={run.id} verification={run.rbacVerification} active={run.tenantId === activeTenantId} />
           )}
+          {!live && run.executedOn?.kind !== "sandbox" && run.agentSlug === "stale-guest-cleanup" && run.guestVerification && (
+            <RunSection title="Guest account verification" meta={formatDate(run.guestVerification.checkedAt)}
+              bodyClassName="space-y-2 px-5 pb-5 text-sm">
+              <p role="status" className={run.guestVerification.status === "matched" ? "" : "text-[var(--color-warning)]"}>
+                {run.guestVerification.detail}
+              </p>
+              {run.guestVerification.checks.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer">Reviewed accounts and observed state</summary>
+                  <ul className="mt-2 space-y-2">
+                    {run.guestVerification.checks.map(check => (
+                      <li key={check.actionId} className="break-words">
+                        {run.plan?.actions.find(action => action.id === check.actionId)?.label ?? check.actionId}
+                        <span className={check.status === "matched" ? "text-[var(--color-text-muted)]" : "text-[var(--color-warning)]"}>
+                          {" · "}{check.detail}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              <p className="text-[var(--color-text-muted)]">This checks the account setting only. Existing sessions may remain active.</p>
+            </RunSection>
+          )}
+          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <IncidentNotes run={run} />}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />

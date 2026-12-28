@@ -23,6 +23,7 @@ import type { ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { activeModelProvider, isOnDeviceModel, providerForModel } from "@openadminos/agent-sdk";
 import { OfficeService } from "./office.js";
 import { ranOnThisDesktop, sandboxRunBinding, storedSandboxRun, storedSandboxRunDigest } from "./sandbox-runs.js";
+import { incidentScope } from "../src/shared/incidents.js";
 import type { SchedulePlacement } from "./schedule-placements.js";
 import type { SandboxRunAttestation, SandboxRunWrite, SandboxRunAttestResult } from "./sandboxes/service.js";
 import { describeNetworkFailure, timeoutWhenAborted, type ProxyResolver } from "./network-failure.js";
@@ -429,7 +430,7 @@ import {
 } from "./retrieval/install.js";
 import { DataFolderSealedError, dataFolderSealed, sealDataFolder, unsealDataFolder } from "./data-folder-seal.js";
 import { LOCAL_RESET_MARKER_FILES } from "./local-reset.js";
-import { LocalResetInProgressError, OrganizationBoundaryError, RunService, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
+import { LocalResetInProgressError, OrganizationBoundaryError, RunService, assessmentBinding, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
 import { RunDeliveryService } from "./run-delivery.js";
 import {
   OUTLOOK_CONNECTOR_ID,
@@ -2285,6 +2286,7 @@ export class AppStateStore {
     });
     const host = this;
     this.chatService = new IntuneChatService({
+      localScheduleIds: snapshot => this.localScheduleIds(snapshot),
       timestampLocale: typeof options === "string" ? undefined : options.chatDateTimeLocale,
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, work),
@@ -4852,6 +4854,7 @@ export class AppStateStore {
       // Exclusion: queued/running runs are live runtime state and may still
       // receive progress snapshots, logs, connector audit entries, or results.
       if (run.status === "queued" || run.status === "running" || (run.office && officeMissionIds.has(run.office.missionId)) ||
+        (run.guestVerification && run.guestVerification.status !== "matched" && !run.writeReview) ||
         (run.rbacVerification && run.rbacVerification.status !== "matched" && !run.rbacVerification.closedAt)) {
         active.add(run.id);
         if (run.retryOfRunId && knownRunIds.has(run.retryOfRunId)) active.add(run.retryOfRunId);
@@ -4883,6 +4886,13 @@ export class AppStateStore {
   }
 
   private snapshotRevision = 0;
+
+  private localScheduleIds(state: Pick<PersistedState, "activeTenantId" | "organizations" | "installedAgents">) {
+    const org = state.activeTenantId && organizationForTenant(state.organizations ?? [], state.activeTenantId);
+    if (!org) return [];
+    return state.installedAgents.filter(a => a.schedule?.enabled && a.schedule.organizationId === org.id &&
+      !this.movingSchedules.has(a.id) && !this.movingSchedules.has(a.slug) && !this.scheduleRunsElsewhere?.(a.id)).map(a => a.id);
+  }
 
   async getAppState(): Promise<AppState> {
     const snapshotRevision = ++this.snapshotRevision;
@@ -4931,6 +4941,9 @@ export class AppStateStore {
     );
     const state: AppState = {
       snapshotRevision,
+      localScheduleIds: this.localScheduleIds(persisted),
+      incidentSubjects: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
+        ? this.intelligenceStore?.incidentSubjects(activeTenant) ?? [] : [],
       chatRunLinks: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
         ? this.intelligenceStore?.listChatRunLinks(activeTenant, persisted.runs) ?? []
         : [],
@@ -6324,6 +6337,10 @@ export class AppStateStore {
     return this.chatService.prepareRunEvidenceConsent(conversationId, content, selection);
   }
 
+  async openRunConversation(runId: string) {
+    return this.chatService.openRunConversation(runId);
+  }
+
   async previewRunEvidence(conversationId: string, runId: string) {
     return this.chatService.previewRunEvidence(conversationId, runId);
   }
@@ -7679,7 +7696,7 @@ export class AppStateStore {
           waiting += 1;
           continue;
         }
-        await this.persistScheduledRunFailure(agent, schedule, error, nowMs);
+        await this.persistScheduledRunFailure(agent, schedule, error, nowMs, activeTenant!);
         console.error(
           `[scheduler] agent "${agent.slug}" failed to start:`,
           error,
@@ -7702,23 +7719,23 @@ export class AppStateStore {
     schedule: AgentSchedule,
     error: unknown,
     nowMs: number,
+    initial: TenantRecord,
   ): Promise<void> {
     const now = new Date(nowMs).toISOString();
-    // Read the tenant at failure time: it can be switched or removed while
-    // earlier schedules in the same tick were starting. With no tenant
-    // left there is nothing to attribute the failure to, so the schedule
-    // only advances, like a skipped schedule.
+    // A failed preflight must never appear under a newly active account.
     const current = await this.read();
-    const tenantId = current.tenants.some(
-      (tenant) => tenant.id === current.activeTenantId,
-    )
-      ? current.activeTenantId
-      : undefined;
+    const active = current.tenants.find(t => t.id === current.activeTenantId);
+    // Keep the existing missed-slot accounting even after removal. Only
+    // persist the run itself when its original connection is still present.
+    const tenantId = active && incidentScope(active) === incidentScope(initial) &&
+      organizationForTenant(current.organizations ?? [], active.id)?.id === schedule.organizationId &&
+      this.tenantLifecycle.isWritable(active.id) ? active.id : undefined;
     const message = error instanceof Error ? error.message : String(error);
     const accessDenial = graphAccessDenialFromError(error);
     const summary = humanizeScheduledRunError(message, accessDenial, true);
     const runId = `run_${nowMs.toString(36)}_${randomUUID().slice(0, 8)}`;
     const failedRun: RunRecord = {
+      ...assessmentBinding(agent, active),
       id: runId,
       agentSlug: agent.slug,
       status: "failed",
@@ -10614,6 +10631,34 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
 
   async rejectRun(runId: string, boundary: { activeOrganizationOnly?: boolean } = {}): Promise<RunRecord> {
     return this.runService.rejectRun(runId, boundary);
+  }
+
+  private async incidentContext(scope: string) {
+    const persisted = await this.read();
+    if (this.localResetStarted) throw new LocalResetInProgressError();
+    const tenant = persisted.tenants.find(t => t.id === persisted.activeTenantId);
+    if (!tenant?.homeAccountId || scope !== incidentScope(tenant) || !this.tenantLifecycle.isWritable(tenant.id)) {
+      throw new Error("The organization or account changed. Reopen resolution notes in the original organization.");
+    }
+    return { tenant, persisted, store: this.requireIntelligenceStore() };
+  }
+
+  async listIncidentNotes(scope: string) {
+    return this.serialize(async () => {
+      const { tenant, store } = await this.incidentContext(scope);
+      return store.listIncidentNotes(tenant);
+    });
+  }
+
+  async saveIncidentNote(scope: string, runId: string, note: string | null, revision?: string) {
+    const notes = await this.serialize(async () => {
+      const { tenant, persisted, store } = await this.incidentContext(scope);
+      const run = persisted.runs.find(entry => entry.id === runId);
+      store.saveIncidentNote(tenant, runId, run, note, revision);
+      return store.listIncidentNotes(tenant);
+    });
+    this.emitStateChanged("incident-notes-changed");
+    return notes;
   }
 
   async markRunReviewed(runId: string): Promise<void> {

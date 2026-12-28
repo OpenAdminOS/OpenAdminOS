@@ -7,6 +7,7 @@ import { changeCounts, chatRunStatus, runNeedsDecision } from "../shared/chat-ru
 import { useAppState } from "../state";
 import { RunProgressBar } from "./RunProgress";
 import { Button } from "./Button";
+import { IncidentNotes } from "./IncidentNotes";
 
 export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: RunRecord; children?: ReactNode }) {
   const { state } = useAppState();
@@ -36,6 +37,7 @@ export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: 
       </div>
       {live && run ? <div className="overflow-hidden"><RunProgressBar run={run} /></div> : null}
       {detail ? <p className="break-words text-[var(--color-text-muted)]">{detail}</p> : null}
+      {run?.guestVerification && <p className="break-words">{run.guestVerification.detail}</p>}
       {link.missingReceipt ? <p role="alert">Chat could not save this receipt. Open the run to follow it. Reload OpenAdminOS to retry linking it.</p> : null}
       {run ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -43,6 +45,7 @@ export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: 
             {review ? "Review changes" : "Open run"}
           </Button>
           {!link.missingReceipt ? children : null}
+          <IncidentNotes run={run} />
         </div>
       ) : null}
     </section>

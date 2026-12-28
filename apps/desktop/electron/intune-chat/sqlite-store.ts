@@ -1,4 +1,5 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
+import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -15,6 +16,7 @@ const TENANT_IDENTITY_RESOURCES = [
 ] as const;
 import type {
   ChatRunLink,
+  IncidentNote,
   RunRecord,
   TenantRecord,
   ChatInvestigationMode,
@@ -77,7 +79,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion">;
+type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "resultRunId" | "localBrief">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -785,7 +787,7 @@ export class IntelligenceSqliteStore {
     // before voice, follow-up planning or model history can reuse either half.
     // Earlier profiles marked only the question. Receipts were removed above.
     const messages = forPrompt ? transcript.filter((message, index) =>
-      !message.resultQuestion && !(message.role === "assistant" && transcript[index - 1]?.resultQuestion)
+      !message.localBrief && !message.resultQuestion && !(message.role === "assistant" && transcript[index - 1]?.resultQuestion)
     ) : transcript;
     const traceByMessage = this.listInvestigationToolTraces(conversationId);
     return messages.map((message) => {
@@ -860,6 +862,93 @@ export class IntelligenceSqliteStore {
     if (!run.tenantId) return undefined;
     return readChatRunLinks(this.db, run.tenantId, [run]).find(link =>
       link.runId === run.id && (!conversationId || link.conversationId === conversationId));
+  }
+
+  // This mapping only remembers where to discuss a report. It creates no
+  // launch receipt. The host checks access to the original run on every use.
+  private resultChat(tenantId: string, runId: string): IntuneChatConversation | null | undefined {
+    const row = this.db.prepare(`SELECT c.* FROM chat_result_conversations r
+      LEFT JOIN chat_conversations c ON c.id = r.conversation_id
+      WHERE r.tenant_id = ? AND r.run_id = ?`).get(tenantId, runId) as unknown as ConversationRow | undefined;
+    if (!row) return undefined;
+    // Fail closed on a broken mapping or a changed scope, before the
+    // compatibility defaults in readConversation can mask either.
+    if (row.tenant_id !== tenantId || row.scope_kind !== "single-tenant" ||
+        row.scope_json !== null || row.multi_tenant_job_id !== null) return null;
+    return readConversation(row);
+  }
+
+  isResultChat(tenantId: string, runId: string, conversationId: string): boolean {
+    return !!tenantId && !!runId && !!conversationId && this.resultChat(tenantId, runId)?.id === conversationId;
+  }
+
+  getOrCreateResultChat(tenantId: string, runId: string, title: string): IntuneChatConversation {
+    if (!tenantId.trim() || !runId.trim()) throw new Error("Open a saved run in its organization to ask about the result.");
+    this.assertTenantWritable(tenantId, "result chat");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      let chat = this.resultChat(tenantId, runId);
+      if (chat === null) throw new Error("The result chat no longer matches this organization. Reopen the original report.");
+      if (!chat) {
+        chat = this.createConversation({ id: `chat_${randomUUID()}`, tenantId, title, now: new Date().toISOString() });
+        this.db.prepare("INSERT INTO chat_result_conversations (tenant_id, run_id, conversation_id) VALUES (?, ?, ?)")
+          .run(tenantId, runId, chat.id);
+      }
+      this.db.exec("COMMIT");
+      return chat;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // A new connection can read the same account's local history, but only
+  // a run from the current connection may create an incident record.
+  private noteOwner(tenant: TenantRecord) {
+    if (!tenant.id || !tenant.homeAccountId) throw new Error("Reconnect this account to open its resolution notes.");
+    return JSON.stringify([tenant.homeAccountId, tenant.appRegistration?.clientId]);
+  }
+
+  incidentSubjects(tenant: TenantRecord): string[] {
+    if (!tenant.id || !tenant.homeAccountId) return [];
+    return this.db.prepare("SELECT agent_slug FROM incident_notes WHERE tenant_id = ? AND owner = ?")
+      .all(tenant.id, this.noteOwner(tenant)).map(row => String(row.agent_slug));
+  }
+
+  listIncidentNotes(tenant: TenantRecord): IncidentNote[] {
+    return this.db.prepare(`SELECT run_id AS runId, agent_slug AS agentSlug, outcome, note, updated_at AS updatedAt, revision
+      FROM incident_notes WHERE tenant_id = ? AND owner = ? ORDER BY updated_at DESC, run_id`)
+      .all(tenant.id, this.noteOwner(tenant)) as unknown as IncidentNote[];
+  }
+
+  saveIncidentNote(tenant: TenantRecord, runId: string, run: RunRecord | undefined, note: string | null, revision?: string): void {
+    const owner = this.noteOwner(tenant);
+    const key = [tenant.id, owner, runId];
+    const conflict = "This resolution note changed. Reopen the notes and review the latest version.";
+    if (note !== null && (!note.trim() || note.length > 2000 || note.includes("\0"))) {
+      throw new Error("Enter a resolution note between 1 and 2,000 characters.");
+    }
+    if (note !== null && (!run || run.id !== runId || !canDocumentRun(run, tenant))) {
+      throw new Error("Open a finished run from this connection before saving a resolution note.");
+    }
+    if (revision !== undefined) {
+      const where = " WHERE tenant_id = ? AND owner = ? AND run_id = ? AND revision = ?";
+      const updated = note === null
+        ? this.db.prepare("DELETE FROM incident_notes" + where).run(...key, revision)
+        : this.db.prepare("UPDATE incident_notes SET note = ?, updated_at = ?, revision = ?" + where + " AND agent_slug = ?")
+          .run(note.trim(), new Date().toISOString(), randomUUID(), ...key, revision, run!.agentSlug);
+      if (!updated.changes) throw new Error(conflict);
+      return;
+    }
+    if (!note || !run) throw new Error(conflict);
+    if (this.incidentSubjects(tenant).length >= 200) {
+      throw new Error("This account has 200 resolution notes. Delete an old note before adding another.");
+    }
+    const result = this.db.prepare(`INSERT INTO incident_notes
+      (tenant_id, owner, run_id, agent_slug, outcome, note, updated_at, revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+      .run(...key, run.agentSlug, incidentOutcome(run), note.trim(), new Date().toISOString(), randomUUID());
+    if (!result.changes) throw new Error(conflict);
   }
 
   listChatRunLinks(tenant: TenantRecord, runs: readonly RunRecord[]): ChatRunLink[] {
@@ -2352,6 +2441,8 @@ export class IntelligenceSqliteStore {
         "drift_snapshots",
         "drift_baseline_pins",
         "chat_run_requests",
+        "chat_result_conversations",
+        "incident_notes",
         "drift_baselines",
         "learning_events",
         "audit_events",
@@ -4289,6 +4380,21 @@ export class IntelligenceSqliteStore {
     `);
     this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (5, 'chat-run-receipts', ?)")
       .run(new Date().toISOString());
+    this.db.exec(`CREATE TABLE IF NOT EXISTS incident_notes (
+      tenant_id TEXT NOT NULL, owner TEXT NOT NULL, run_id TEXT NOT NULL,
+      agent_slug TEXT NOT NULL, outcome TEXT NOT NULL, note TEXT NOT NULL,
+      updated_at TEXT NOT NULL, revision TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, owner, run_id)
+    )`);
+    this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (6, 'incident-notes', ?)")
+      .run(new Date().toISOString());
+    this.db.exec(`CREATE TABLE IF NOT EXISTS chat_result_conversations (
+      tenant_id TEXT NOT NULL, run_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL UNIQUE REFERENCES chat_conversations(id) ON DELETE CASCADE,
+      PRIMARY KEY (tenant_id, run_id)
+    )`);
+    this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (7, 'chat-result-conversations', ?)")
+      .run(new Date().toISOString());
     this.dropLegacyLogSnapshots();
     this.ensureDefaultSavedQueries(new Date().toISOString());
   }
@@ -4613,6 +4719,8 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
     ...(message.resultQuestion ? { resultQuestion: true } : {}),
+    ...(message.resultQuestion && message.resultRunId ? { resultRunId: message.resultRunId } : {}),
+    ...(message.localBrief ? { localBrief: true } : {}),
     ...(message.redaction ? { redaction: message.redaction } : {}),
     ...(message.dataTables?.length ? { dataTables: message.dataTables } : {}),
     ...(message.questionKind ? { questionKind: message.questionKind } : {}),

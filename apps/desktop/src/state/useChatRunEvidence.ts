@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunEvidencePreview, RunEvidenceSelection } from "../shared/openAdminOS";
 import { readComposerDraft } from "../shared/chat-drafts";
+import { ipcErrorMessage } from "../shared/ipc-error";
 
 type CheckedPreview = { destination: string; value: RunEvidencePreview };
 type Attachment = {
@@ -34,18 +35,19 @@ export function useChatRunEvidence(
       if (!value || value.tenantId !== tenantId || value.conversationId !== conversationId || value.runId !== runId) {
         throw new Error("Run preview is unavailable. Reopen this chat and try again.");
       }
-      if (restore && (restore.digest !== value.digest || restore.rowIds.some(id => !value.rows.some(row => row.key === id)))) {
+      const fields = value.summary?.fields ?? value.rows;
+      if (restore && (restore.digest !== value.digest || restore.rowIds.some(id => !fields.some(row => row.key === id)))) {
         // A new destination or revised report needs an explicit new selection.
         setRecord({ slot, selection: restore });
         return;
       }
       setRecord({
         slot, checked: { destination, value },
-        selection: restore ?? { runId, digest: value.digest, rowIds: reviewAgain ? [] : value.rows.map(row => row.key) },
+        selection: restore ?? { runId, digest: value.digest, rowIds: reviewAgain ? [] : fields.map(row => row.key) },
       });
     } catch (caught) {
       if (request.current === generation) {
-        onError(caught instanceof Error ? caught.message : "Could not open the preview. Check the original run.");
+        onError(caught instanceof Error ? ipcErrorMessage(caught) : "Could not open the preview. Check the original run.");
       }
     } finally {
       if (request.current === generation) setOpening(false);

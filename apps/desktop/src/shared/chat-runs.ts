@@ -55,6 +55,11 @@ export function chatRunStatus(run: RunRecord) {
     if (unknown) return "Outcome unknown";
     if (pending) return "Pending";
     if (failed) return "Failed";
+    if (run.guestVerification) {
+      if (run.guestVerification.status === "matched") return "Guests verified";
+      if (run.guestVerification.status === "different") return "Guest state differs";
+      return "Guest state unverified";
+    }
     if (run.rbacVerification) {
       switch (run.rbacVerification.status) {
         case "matched": return "Role verified";
@@ -72,7 +77,8 @@ export function hasReviewableWriteOutcome(run: RunRecord): boolean {
   if (!run.dryRun && !run.rbacVerification && run.confirmedAt &&
       (run.status === "completed" || run.status === "failed" || run.status === "cancelled")) {
     const { pending, unknown, success, failed } = changeCounts(run);
-    return Boolean(pending || unknown || (failed && success) || run.uncertainWrite || partialSystemApply(run));
+    return Boolean(pending || unknown || (failed && success) || run.uncertainWrite || partialSystemApply(run) ||
+      (run.guestVerification && run.guestVerification.status !== "matched"));
   }
   return false;
 }

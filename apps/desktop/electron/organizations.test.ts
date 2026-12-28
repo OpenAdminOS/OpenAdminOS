@@ -871,8 +871,21 @@ describe("applying a reviewed plan holds to the active organization (review roun
     assert.deepEqual(h.graphBuilds, []);
   });
 
+  it("keeps an unbound guest plan pending until it is rejected and reviewed again", async () => {
+    const run = pending("legacy-guest-plan");
+    const h = harness(run, woodgrove.id);
+    await assert.rejects(h.service.confirmRun(run.id, plan.confirmationPhrase, { activeOrganizationOnly: true }),
+      /review a new guest cleanup plan/);
+    assert.deepEqual(h.state().runs, [run]);
+    assert.deepEqual(h.graphBuilds, []);
+    assert.equal((await h.service.rejectRun(run.id, { activeOrganizationOnly: true })).status, "rejected");
+  });
+
   it("applies the plan when its organization is active", async () => {
-    const run = pending("run-agent");
+    const run = pending("run-agent", { briefSource: {
+      homeAccountId: woodgrove.homeAccountId, connectionId: woodgrove.connectionId,
+      clientId: woodgrove.appRegistration.clientId, mode: "write",
+    } });
     const h = harness(run, woodgrove.id);
     const confirmed = await h.service.confirmRun(run.id, plan.confirmationPhrase, { activeOrganizationOnly: true });
     assert.equal(confirmed.status, "running");

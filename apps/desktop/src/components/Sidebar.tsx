@@ -1,5 +1,6 @@
 import { chatRunStatus } from "../shared/chat-runs";
 import { useChatAttention } from "../state/useChatAttention";
+import { useDailyBrief } from "./DailyBrief";
 import { useLiveChatRuns } from "../state/live-chat-run";
 import { novaHint } from "../shared/nova-keyboard";
 import {
@@ -137,6 +138,8 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const running = state.runs.filter((run) => run.status === "queued" || run.status === "running");
   const reviewCount = state.runs.filter((run) => run.status === "awaiting-confirmation").length;
   const { findings, decisions, byConversation } = useChatAttention(state);
+  const { alerts } = useDailyBrief(state);
+  const [alertsOpen, setAlertsOpen] = useState(true);
   const findingCount = findings.length;
   const live = new Set(useLiveChatRuns().filter(run => run.tenantId === state.activeTenantId).map(run => run.conversationId));
   const [decisionsOpen, setDecisionsOpen] = useState(true);
@@ -308,6 +311,17 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
               ))}
             </SidebarSection>
           ) : null}
+          <span role="status" className="sr-only">{alerts.length > 0 ? `${alerts.length} monitoring alert${alerts.length === 1 ? "" : "s"}` : ""}</span>
+          {alerts.length > 0 && (
+            <SidebarSection label="Monitoring" count={alerts.length} open={alertsOpen} onToggle={() => setAlertsOpen(value => !value)}>
+              {alerts.map(alert => (
+                <button key={alert.id} type="button" onClick={() => navigate(alert.href)} title={alert.detail}
+                  className="block min-h-8 w-full truncate rounded-[8px] px-2.5 text-left text-sm text-[var(--color-warning)] hover:bg-[var(--color-hover)] focus-visible:ring-1">
+                  {alert.title}
+                </button>
+              ))}
+            </SidebarSection>
+          )}
           {pinned.length > 0 ? (
             <SidebarSection
               label="Pinned"

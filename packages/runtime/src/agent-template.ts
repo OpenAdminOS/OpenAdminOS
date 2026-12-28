@@ -44,6 +44,7 @@ import { PROMPT_INSTRUCTION_ROOTS, renderDeep, renderTemplate, renderPromptTempl
 import { stripTenantDataFences, withTenantDataInstructions } from "./tenant-data.js";
 import { compactConditionalAccessPolicies } from "./ca-compact.js";
 import { confirmationPhraseProblem } from "./confirmation-phrase.js";
+import { requestWithReceipt } from "./graph-adapter.js";
 
 export class ManifestValidationError extends Error {
   readonly path: string;
@@ -910,11 +911,18 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     // most honest signal admins can audit against.
     const targetId = request.path;
     if (ctx.realWrites) {
-      await ctx.graph.request({
+      const input = {
         method: request.method,
         path: request.path,
         body: request.body,
-      });
+      };
+      // The desktop binds guest approval to the connection checked immediately
+      // before dispatch. One receipt means one PATCH, including on HTTP 429.
+      if (ctx.agent.slug === "stale-guest-cleanup" && request.method === "PATCH") {
+        await requestWithReceipt(ctx.graph, input, { actionId: action.id });
+      } else {
+        await ctx.graph.request(input);
+      }
       return { outcome: "real", targetId };
     }
     return { outcome: "simulated", targetId };

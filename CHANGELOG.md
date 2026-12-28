@@ -4,6 +4,12 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Run macOS helper CI on Intel while retaining universal binary checks and Apple Silicon release verification.
+
+- Ask questions in Chat from a completed report, choose which counts to include and return to the same conversation for another question.
+
+- Added a morning brief, monitoring alerts, device compliance investigations, Entra read-back after approved guest cleanup and searchable local resolution notes.
+
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
 
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.

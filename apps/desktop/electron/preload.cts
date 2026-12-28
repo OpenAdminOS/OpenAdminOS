@@ -159,6 +159,7 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-intune-chat-messages", conversationId),
   sendIntuneChatMessage: (input) =>
     ipcRenderer.invoke("openadminos:send-intune-chat-message", input),
+  openRunConversation: (runId: string) => ipcRenderer.invoke("openadminos:open-run-conversation", runId),
   previewRunEvidence: (conversationId: string, runId: string) =>
     ipcRenderer.invoke("openadminos:preview-run-evidence", conversationId, runId),
   prepareRunEvidenceConsent: (conversationId, content, selection) =>
@@ -607,6 +608,9 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:confirm-run", runId, phrase),
   rejectRun: (runId: string) => ipcRenderer.invoke("openadminos:reject-run", runId),
   markRunReviewed: (runId: string) => ipcRenderer.invoke("openadminos:mark-run-reviewed", runId),
+  listIncidentNotes: (scope: string) => ipcRenderer.invoke("openadminos:list-incident-notes", scope),
+  saveIncidentNote: (scope: string, runId: string, note: string | null, revision?: string) =>
+    ipcRenderer.invoke("openadminos:save-incident-note", scope, runId, note, revision),
   cancelRun: (runId: string) => ipcRenderer.invoke("openadminos:cancel-run", runId),
   listTenants: () => ipcRenderer.invoke("openadminos:list-tenants"),
   getRequestedScopes: () =>

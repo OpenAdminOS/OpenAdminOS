@@ -7,6 +7,36 @@ description: "Ask read-only questions about a connected tenant and see exactly w
 
 Tenant Chat is the front door for investigating a connected tenant in plain language. It answers read-only questions about Intune and Entra by making bounded Microsoft Graph calls against the active tenant, then explaining the result.
 
+## Start with the morning brief
+
+Open **New chat** with one organization selected. **Morning brief** shows recent checks and alerts from this desktop. Click a count to open its report. **Baseline run** opens the earlier report with matching settings. The comparison uses the most recent check before the 24-hour window when available, otherwise the earliest comparable check inside it. Both reports can cover samples.
+
+**Monitoring** in the sidebar highlights increases in reported problems, failed checks and local schedules that need attention. Use **Manage schedules** to change what runs. A new connection needs its own reports before there is a trend. Opening the brief makes no live requests.
+
+Choose **Brief me in Chat** or ask “What changed since yesterday?” to add recorded configuration differences and outstanding decisions. A first snapshot sets a baseline. Only later differences count, and timestamp-only updates are excluded. If the local history is truncated, Chat flags the count as a minimum or tells you it could not establish a count. The app records when it observed a difference. The actual change may have happened earlier.
+
+Choose **Investigate now** for live checks. Chat samples up to 50 sign-ins and 50 directory events from the past 24 hours, plus up to 50 enabled guests. Guest activity uses the last recorded sign-in attempt and the cleanup agent's inactivity threshold, normally 90 days. Missing dates do not establish inactivity. Review any gaps before acting. Both briefing options work without setting up a model or approving a hosted send. Starting a suggested agent is a separate decision.
+
+### Review a proposed fix
+
+If Chat suggests **Stale guest cleanup**, choose **Prepare changes**. The agent checks eligibility again and can find guests outside the sample. Review the settings, each target and the diff. Reject the plan or type the confirmation shown on the review page. A dry run changes nothing.
+
+After an approved disable, the desktop reads the affected guest back from Entra. If Entra still shows the account as enabled, the desktop checks once more to allow for replication. It does not repeat the disable, even if Graph throttles the request. An accepted change may still be propagating when both reads finish. Check the result for each account. Copied and Markdown reports show both the apply result and what Entra returned. If an account is still enabled or could not be verified, inspect it in Entra before retrying. **Mark reviewed** clears the local reminder and preserves the recorded outcome. Return to the conversation from the run page.
+
+### Keep a resolution note
+
+Open **Incident record** on a finished run from this connection. Record what worked and select **Save resolution**. The app keeps the observed outcome alongside your note. **Resolution notes** in a new chat lets you search earlier incidents. A suggested agent also shows notes from its previous runs. **Use as draft** copies an earlier note into an empty incident record for editing.
+
+Notes stay on this device for your organization, account and app registration. They stay out of model prompts. Deleting a conversation or run leaves the note available. Delete it from **Resolution notes** or remove the organization's local data. Leave out secrets.
+
+## Investigate a noncompliant device
+
+Try “Why is device \"FIN-05\" noncompliant?” If the name is shared, use “Investigate compliance for Intune device ID &lt;GUID&gt;” with the managed-device ID from Intune.
+
+Ask about one exact device without attaching workspace or run evidence to use the live check without a model. The question and answer stay out of later model prompts. Questions about groups such as Windows 11 devices use ordinary Chat and its provider settings.
+
+Chat checks the settings for up to four affected policies. The table shows each policy and setting state, including errors and conflicts. It also looks for related configuration deployments, Autopilot events, Entra registration and matching device evidence in a sample of recent Defender alerts. Read the coverage notes. A deployment near a compliance failure does not prove it caused the failure. The alert sample can miss threats.
+
 ## Work in two conversations
 
 Start a question and choose **New chat** or another conversation. The sidebar shows which answer is running and where a change needs review. Each conversation accepts one answer at a time. Two answers can use the same provider. You can keep typing while an answer runs. **Stop** affects the selected answer. Adding access in another conversation leaves the running answer on its original permissions. Losing access stops it. Switching the active provider or model stops running answers in other conversations too.
@@ -36,6 +66,18 @@ Start an agent from a suggestion or its slash command in an existing organizatio
 Use **Open run** or **Review changes** on the conversation card. **Back to conversation** returns to the source. A dry run and a later live run have separate cards. Review or reject a proposed change on its run page. You can cancel queued or running work in its original organization. Pending decisions require approval or rejection. A pending decision stays in Runs even if you delete the conversation. The Runs badge covers all organizations.
 
 If the outcome is partial or uncertain, check the affected objects in the service. **Mark reviewed** records your decision locally and clears the reminder. The original outcome stays visible. Role checks have their own [verification steps](changes.md#verify-a-new-intune-role).
+
+## Ask about a saved report
+
+Open **Runs**, choose a completed report and click **Ask about this result** beside **Run again**. If the run started in Chat, it opens the original conversation. Other supported reports get a conversation of their own. Opening the preview sends nothing.
+
+For **MFA gap audit**, review the organization, report date and destination. Keep the counts you want to discuss, such as accounts without usable MFA, admins and guests. Click a suggested question to edit it or type your own. For example, “Which groups should I prioritize, and what should I check before enforcing MFA?” Choose **Send** when ready.
+
+The attachment includes the report title, date and selected counts with their labels. Account lists, IDs, logs and report prose stay out of the attachment. Counts can overlap. They cannot establish which individual accounts a policy protects. A hosted model requires a fresh confirmation for each question. Review anything you type separately.
+
+The selection applies to one question. Choose **Ask about this result** below the answer to attach the report again, or **Open run** to inspect the tables. Chat uses the saved snapshot and excludes the exchange from later prompts. For current data, choose **Run again**.
+
+This works for supported read-only desktop reports in their original organization and connection. If an older report has no saved account and connection, choose **Run again** and use the new result. If the conversation has an unrelated draft, finish or clear it before attaching a report.
 
 ## Ask about inactive devices
 

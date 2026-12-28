@@ -1,6 +1,11 @@
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { ChatRunCard } from "../components/ChatRunCard";
+import { briefTenantRun, morningIntent } from "../shared/daily-brief";
+import { runMetrics } from "../shared/run-metrics";
+import { ipcErrorMessage } from "../shared/ipc-error";
+import { DailyBrief } from "../components/DailyBrief";
+import { IncidentNotes } from "../components/IncidentNotes";
 import { chatRunStatus } from "../shared/chat-runs";
 import { useChatAttention } from "../state/useChatAttention";
 import { novaHint } from "../shared/nova-keyboard";
@@ -156,6 +161,7 @@ type HostedChatConsentPrompt = {
   workspaceContextSummary?: WorkspacePromptContextSummary;
   runEvidence?: RunEvidenceSelection;
   runEvidenceOfferId?: string;
+  reportTitle?: string;
   /** Hosts of the enabled MCP servers this answer can query. */
   toolHosts?: string[];
 };
@@ -293,7 +299,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     setActiveModel,
     dismissProviderAutoSelectNotice,
   } = useAppState();
-  const { requireTenantAndProvider } = useSetupFlow();
+  const { requireTenant, requireTenantAndProvider } = useSetupFlow();
   const shellChrome = useShellChromeOptional();
   const dataBoundaryContext = useDataBoundaryOptional();
   const updateContext = useUpdateStateOptional();
@@ -455,7 +461,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const providerReady = Boolean(
     provider && ["connected", "available"].includes(provider.status),
   );
-  // The model is the one thing Chat cannot answer without (SPEC.md 4a, 2026-11-08).
+  // General questions need a model. Fixed tenant checks can run independently.
   const modelReady = isProviderReady(provider);
   const dataBoundary = dataBoundaryContext?.boundary ?? (
     !providerReady
@@ -522,8 +528,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   };
   const evidence = useChatRunEvidence(activeDraftSlot, activeConversationId, state.activeTenantId,
     JSON.stringify([state.activeProviderId, activeModel, provider?.isLocal, provider?.remoteMachines]), setError);
-  const { ready: deviceAttachment, opening: openingResult } = evidence;
-  const runEvidence = deviceAttachment?.selection;
+  const { ready: reportAttachment, opening: openingResult } = evidence;
+  const runEvidence = reportAttachment?.selection;
   const currentAttachmentsKey = JSON.stringify(evidence.selection ?? buildWorkspaceContextInput() ?? null);
   const attachResult = async (id: string, reviewAgain = false) => {
     if (!activeConversationId || openingResult) return;
@@ -827,7 +833,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     }
     if (runEvidence && (contentOverride !== undefined || requestedAgentMatch || shouldUseMultiTenantFlow(content, scopeMode) ||
         buildWorkspaceContextInput() || !runEvidence.rowIds.length || targetConversationId !== activeConversationId)) {
-      setError("Select at least one device and ask a question in this conversation. Remove other attachments or remove the run to continue normally.");
+      setError("Select at least one item and ask a question in this conversation. Remove other attachments or remove the run to continue normally.");
       return;
     }
     if (openingResult || hostedConsentPrompt) return;
@@ -861,11 +867,23 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     }
     // With a tenant the setup flow gates the send as before. With nothing
     // connected, a question needs only a model unless it spans organizations.
-    const needsTenantSetup =
-      Boolean(activeTenant) || shouldUseMultiTenantFlow(content, scopeMode);
+    const workspaceContext = buildWorkspaceContextInput();
+    const multiTenant = shouldUseMultiTenantFlow(content, scopeMode);
+    const plainTenant = activeTenant && !multiTenant && !workspaceContext && !runEvidence;
+    let localBrief = !!plainTenant && !!morningIntent(content);
+    // Let the host distinguish exact devices from fleet questions. A failed
+    // preview keeps the usual setup and consent requirements.
+    if (plainTenant && !localBrief && /complian(?:ce|t)\b/i.test(content)) {
+      const version = draftVersion.current;
+      const preview = await api.previewIntuneChatSend?.({ content }).catch(() => undefined);
+      if (!mountedRef.current || !inScope() || version !== draftVersion.current) return;
+      localBrief = preview?.reachesModel === false;
+    }
+    const requireSetup = localBrief ? requireTenant : requireTenantAndProvider;
+    const needsTenantSetup = Boolean(activeTenant) || multiTenant;
     if (
       needsTenantSetup &&
-      !requireTenantAndProvider(
+      !requireSetup(
         createPendingIntent({
           kind: "chat-send",
           conversationId: targetConversationId,
@@ -888,11 +906,14 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       setNotice(FIRST_RUN_CHAT_COPY.noModelSendNotice);
       return;
     }
-    if (shouldUseMultiTenantFlow(content, scopeMode)) {
+    if (multiTenant) {
       await prepareMultiTenantReview(content);
       return;
     }
-    const workspaceContext = buildWorkspaceContextInput();
+    if (localBrief) {
+      await executeSend(content, { conversationIdOverride, localBrief });
+      return;
+    }
     const contextSummary = workspaceContext ? workspaceContextSummary : undefined;
     // With no tenant, a question blocked on the device (it gets the
     // not-connected card) sends nothing, so it needs no confirmation.
@@ -915,7 +936,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
           if (targetConversationId) runEvidenceOfferId = await api.prepareRunEvidenceConsent?.(targetConversationId, content, runEvidence);
           if (!runEvidenceOfferId) throw new Error("Cannot confirm this selection. Reopen the result and try again.");
         } catch (caught) {
-          if (mountedRef.current && inScope()) setError(caught instanceof Error ? caught.message : "Reopen the result and try again.");
+          if (mountedRef.current && inScope()) setError(caught instanceof Error ? ipcErrorMessage(caught) : "Reopen the result and try again.");
           return;
         }
         if (!mountedRef.current || !inScope()) return;
@@ -932,18 +953,18 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         ...(activeModel ? { model: activeModel } : {}),
         ...(workspaceContext ? { workspaceContext } : {}),
         ...(contextSummary ? { workspaceContextSummary: contextSummary } : {}),
-        ...(runEvidence ? { runEvidence, runEvidenceOfferId, conversationId: targetConversationId } : { toolHosts: chatToolHosts(state) }),
+        ...(runEvidence ? { runEvidence, runEvidenceOfferId, conversationId: targetConversationId,
+          reportTitle: reportAttachment?.preview.summary?.title } : { toolHosts: chatToolHosts(state) }),
       });
       setRememberHostedConsent(false);
       return;
     }
-    await executeSend(
-      content,
-      rememberedHostedProviderConsent(provider, activeTenant, activeModel),
+    await executeSend(content, {
+      hostedProviderConsent: rememberedHostedProviderConsent(provider, activeTenant, activeModel),
       conversationIdOverride,
       workspaceContext,
-      undefined, undefined, runEvidence,
-    );
+      resultSelection: runEvidence,
+    });
   };
 
   const buildTenantScope = (content: string): TenantScope => {
@@ -1054,17 +1075,19 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   };
 
 
-  const executeSend = async (
-    content: string,
-    hostedProviderConsent?: HostedProviderConsentInput,
-    conversationIdOverride?: string | null,
-    workspaceContext?: WorkspacePromptContextInput,
+  const executeSend = async (content: string, {
+    hostedProviderConsent, conversationIdOverride, workspaceContext, modelOverride, workspaceSummary, resultSelection, localBrief,
+  }: {
+    localBrief?: boolean;
+    hostedProviderConsent?: HostedProviderConsentInput;
+    conversationIdOverride?: string | null;
+    workspaceContext?: WorkspacePromptContextInput;
     /** This request only, on the provider the admin chose after the local model could not do it. */
-    modelOverride?: ChatModelOverride,
+    modelOverride?: ChatModelOverride;
     /** The summary of `workspaceContext` as the admin saw it; defaults to the composer's. */
-    workspaceSummary?: WorkspacePromptContextSummary,
-    resultSelection?: RunEvidenceSelection,
-  ) => {
+    workspaceSummary?: WorkspacePromptContextSummary;
+    resultSelection?: RunEvidenceSelection;
+  }) => {
     const api = window.openAdminOS;
     // The ref also stops a second click in the same tick, before `sending` updates.
     if (!api || !content || runInProgress || sendInFlightRef.current || !mountedRef.current || !inScope()) return;
@@ -1112,7 +1135,9 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                 } }
               : {}),
           }
-        : { providerId: provider?.id ?? state.activeProviderId, ...(activeModel ? { model: activeModel } : {}) }),
+        : localBrief
+          ? { localBrief: true }
+          : { providerId: provider?.id ?? state.activeProviderId, ...(activeModel ? { model: activeModel } : {}) }),
     };
 
     sendInFlightRef.current = true;
@@ -1438,16 +1463,15 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     if (!pending) return;
     if (pending.runEvidence && (JSON.stringify(runEvidence) !== JSON.stringify(pending.runEvidence) || pending.content !== input.trim())) {
       setHostedConsentPrompt(null);
-      setError("The question or selected rows changed. Review them and send again.");
+      setError("The question or selection changed. Review them and send again.");
       return;
     }
     if (rememberHostedConsent && !pending.runEvidence) {
       rememberHostedChatConsent(pending.tenantId, pending.providerId, pending.model, pending.ollamaDestination);
     }
     setHostedConsentPrompt(null);
-    await executeSend(
-      pending.content,
-      { ...createHostedProviderConsent(
+    await executeSend(pending.content, {
+      hostedProviderConsent: { ...createHostedProviderConsent(
         pending.tenantId,
         pending.providerId,
         rememberHostedConsent,
@@ -1456,10 +1480,10 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         undefined,
         pending.ollamaDestination,
       ), ...(pending.runEvidence ? { runEvidence: pending.runEvidence, runEvidenceOfferId: pending.runEvidenceOfferId } : {}) },
-      pending.conversationId,
-      pending.workspaceContext,
-      undefined, undefined, pending.runEvidence,
-    );
+      conversationIdOverride: pending.conversationId,
+      workspaceContext: pending.workspaceContext,
+      resultSelection: pending.runEvidence,
+    });
   };
 
   const expireModelFitOffer = useCallback((offer: ModelFitOffer) => {
@@ -1491,7 +1515,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     const workspaceContext = offer.workspaceContext;
     if (choice.isLocal) {
       modelFitChoiceRef.current += 1;
-      void executeSend(offer.content, undefined, offer.conversationId, workspaceContext, override, offer.workspaceContextSummary);
+      void executeSend(offer.content, { conversationIdOverride: offer.conversationId, workspaceContext,
+        modelOverride: override, workspaceSummary: offer.workspaceContextSummary });
       return;
     }
     const contextSummary = offer.workspaceContextSummary;
@@ -1529,14 +1554,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     if (!pending || checkModelFitExpiry(pending.offer)) return;
     setModelFitAccept(null);
     // Never a remembered acknowledgement: the host refuses one for an override.
-    await executeSend(
-      pending.prompt.content,
-      createHostedProviderConsent(pending.prompt.tenantId, pending.prompt.providerId, false, pending.prompt.workspaceContextSummary, pending.prompt.model, pending.override.offerId),
-      pending.prompt.conversationId,
-      pending.prompt.workspaceContext,
-      pending.override,
-      pending.prompt.workspaceContextSummary,
-    );
+    await executeSend(pending.prompt.content, {
+      hostedProviderConsent: createHostedProviderConsent(pending.prompt.tenantId, pending.prompt.providerId, false, pending.prompt.workspaceContextSummary, pending.prompt.model, pending.override.offerId),
+      conversationIdOverride: pending.prompt.conversationId,
+      workspaceContext: pending.prompt.workspaceContext,
+      modelOverride: pending.override,
+      workspaceSummary: pending.prompt.workspaceContextSummary,
+    });
   };
 
   const closeModelFit = (next: "split" | "keep") => {
@@ -1649,7 +1673,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       }
       const saved = readComposerDraft(draftKey(resumed.conversationId));
       if (resumed.withRunEvidence || saved.selection || evidence.selection) {
-        setNotice("Review the attached result and selected rows before sending your question.");
+        setNotice("Review your selection from the attached result before sending your question.");
         return;
       }
       const draft = saved.text.trim();
@@ -1834,7 +1858,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const handleEditPrompt = (message: IntuneChatMessage) => {
     if (sending || message.role !== "user") return;
     if (message.resultQuestion) {
-      setNotice("Use Ask about this result on the original run to review the rows again.");
+      setNotice("Choose Ask about this result on the original run to review your selection again.");
       return;
     }
     openConversation(message.conversationId);
@@ -2139,14 +2163,15 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         }}
       />
     ) : null}
-    {runEvidence && deviceAttachment && <RunEvidencePanel value={deviceAttachment}
+    {runEvidence && reportAttachment && <RunEvidencePanel value={reportAttachment}
       organization={activeTenant?.displayName ?? "No organization"} destination={dataBoundary.label}
+      onAsk={input.trim() ? undefined : fillComposer}
       locked={!!hostedConsentPrompt || sending} onChange={selection => {
         evidence.change(selection);
         setError(null);
       }} />}
-    {evidence.selection && !deviceAttachment && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-soft)]">
-      {openingResult ? "Checking the attached run…" : "The run or destination may have changed. Review the rows before sending."}
+    {evidence.selection && !reportAttachment && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-soft)]">
+      {openingResult ? "Checking the attached run…" : "The run or destination may have changed. Review the selection before sending."}
       <Button size="sm" variant="secondary" disabled={openingResult} onClick={() => void attachResult(evidence.selection!.runId, true)}>
         Review result again
       </Button>
@@ -2346,6 +2371,16 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
               {modelReady && modelReadyAnnouncement && modelReadyAnnouncement.providerId === provider?.id ? modelReadyAnnouncement.text : ""}
             </p>
             {renderComposer("home")}
+            {activeTenant && scopeMode === "active" && !attachedWorkspaceId && <>
+              <DailyBrief state={state} onAsk={question => {
+                if (input.trim()) {
+                  setNotice("Send or clear your draft before starting the morning briefing.");
+                  return;
+                }
+                void handleSend(question, null);
+              }} />
+              <IncidentNotes />
+            </>}
             {needsYouCount > 0 ? (
               <section className="mt-[30px]" aria-labelledby="needs-you-heading">
                 <div className="flex items-baseline justify-between px-0.5 pb-2 text-sm text-[var(--color-text-muted)]">
@@ -2518,7 +2553,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                     return (
                       <div key={message.id} data-message-id={message.id} className="scroll-mt-[18px]">
                         <ChatRunCard link={link} run={run}>
-                          <RunEvidenceAction run={run} disabled={runInProgress || openingResult || !!hostedConsentPrompt}
+                          <RunEvidenceAction run={run} disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
+                            allowSummary={!!run && !!activeTenant && briefTenantRun(run, activeTenant) && !!runMetrics(run)}
                             onSelect={() => void attachResult(link.runId)} />
                         </ChatRunCard>
                       </div>
@@ -2570,6 +2606,15 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                           setPinWorkspaceId(attachedWorkspaceId || workspaces[0]?.id || "");
                         }}
                       />
+                      {message.role === "assistant" && message.resultQuestion && message.resultRunId && (linkedRuns.has(message.resultRunId) ? (
+                        <div className="mb-3 flex flex-wrap gap-2">
+                          <Button variant="secondary" size="sm" disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
+                            onClick={() => void attachResult(message.resultRunId!)}>Ask about this result</Button>
+                          <Button variant="ghost" size="sm" onClick={() => navigate("/runs/" + encodeURIComponent(message.resultRunId!))}>Open run</Button>
+                        </div>
+                      ) : <p className="mb-3 text-xs text-[var(--color-text-muted)]">
+                        This report is no longer in Runs. Run the check again to ask another question.
+                      </p>)}
                       {message.role === "assistant" && message.status === "completed" && message.id !== shownProgressMessageId && message.followUps?.[0] ? (
                         <FollowUpChip
                           followUp={message.followUps[0]}
@@ -2581,6 +2626,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
+                          showNotes={!!activeTenant && messageConversation?.tenantId === activeTenant.id &&
+                            messageConversation.scopeKind !== "multi-tenant"}
                           onRun={(slug, dryRun) => void handleRunAgent(slug, message, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
@@ -4561,8 +4608,10 @@ function HostedChatConsentPanel({
     [HOSTED_CONFIRM_COPY.goesTo, providerDataLocation({ id: prompt.providerId, name: prompt.providerName }), true],
     // The acknowledgement is bound to the model, with or without a tenant.
     ...(modelName ? [[HOSTED_CONFIRM_COPY.model, modelName, false] as [string, string, boolean]] : []),
-    [HOSTED_CONFIRM_COPY.whatIsSent, prompt.runEvidence ? `This question and ${prompt.runEvidence.rowIds.length} selected device ${prompt.runEvidence.rowIds.length === 1 ? "row" : "rows"} from run ${prompt.runEvidence.runId}, with its date and thresholds. Exact ownership filters and counts can be answered on this device.` : noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
-    [HOSTED_CONFIRM_COPY.staysHere, prompt.runEvidence ? "Other rows, Chat history and the local cache" : noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
+    [HOSTED_CONFIRM_COPY.whatIsSent, prompt.runEvidence && prompt.reportTitle
+      ? `This question and ${prompt.runEvidence.rowIds.length} selected ${prompt.runEvidence.rowIds.length === 1 ? "count" : "counts"} from ${prompt.reportTitle}, with their labels and the report date.`
+      : prompt.runEvidence ? `This question and ${prompt.runEvidence.rowIds.length} selected device ${prompt.runEvidence.rowIds.length === 1 ? "row" : "rows"} from run ${prompt.runEvidence.runId}, with its date and thresholds. Exact ownership filters and counts can be answered on this device.` : noTenant ? HOSTED_CONFIRM_COPY.sentNoTenant(Boolean(prompt.toolHosts?.length)) : HOSTED_CONFIRM_COPY.sentTenant(tenant, workspace), false],
+    [HOSTED_CONFIRM_COPY.staysHere, prompt.reportTitle ? "Unselected counts, account details, report text, logs and Chat history" : prompt.runEvidence ? "Other rows, Chat history and the local cache" : noTenant ? HOSTED_CONFIRM_COPY.staysNoTenant : HOSTED_CONFIRM_COPY.staysTenant, false],
     ...(modelFit ? [[MODEL_FIT_COPY.cost, MODEL_FIT_COPY.costFact(prompt.providerId, tool), false] as [string, string, boolean]] : []),
   ];
   const toolHosts = prompt.toolHosts?.length ? deriveTrustCopy({ provider: { id: prompt.providerId, name: prompt.providerName, isLocal: false }, toolHosts: prompt.toolHosts, noTenant }).toolHosts : undefined;
@@ -5504,10 +5553,12 @@ function mergeSuggestedAgents(
 
 function SuggestedAgentsBlock({
   suggestions,
+  showNotes,
   onRun,
   onDismiss,
 }: {
   suggestions: UnifiedAgentSuggestion[];
+  showNotes: boolean;
   onRun: (slug: string, dryRun?: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -5546,6 +5597,7 @@ function SuggestedAgentsBlock({
               >
                 Details
               </Button>
+              {showNotes && <IncidentNotes subject={suggestion.slug} />}
               <Button
                 size="sm"
                 variant={suggestion.mode === "write" ? "primary" : "secondary"}

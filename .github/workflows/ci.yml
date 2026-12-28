@@ -119,6 +119,9 @@ jobs:
       - name: Intune Chat smoke test
         run: xvfb-run -a node scripts/smoke-intune-chat.mjs
 
+      - name: Daily administration smoke test
+        run: OPENADMINOS_DAILY_SMOKE=1 xvfb-run -a node scripts/smoke-intune-chat.mjs
+
       - name: Office smoke test
         run: xvfb-run -a node scripts/smoke-office.mjs
 
@@ -157,7 +160,9 @@ jobs:
 
   macos-mcp-helper:
     name: macOS MCP helper
-    runs-on: macos-latest
+    # Exercise the Intel slice here. The signed desktop build runs the
+    # packaged helper on Apple Silicon in release.yml.
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
