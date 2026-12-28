@@ -1,10 +1,10 @@
-import { checkWindowsAi, refreshWindowsAiPackage, requireWindowsAiHelper, setupWindowsAi, WINDOWS_AI_RETRY_MS, type ConfirmWindowsAi } from "./windows-ai.js";
 import { isPortableSkill, PORTABLE_SKILL_SLUGS, lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
 import type { GatewayRedactionContext } from "./gateway/redaction.js";
 import type { GatewayClientIdentity } from "./gateway/server.js";
+import { checkWindowsAi, refreshWindowsAiPackage, requireWindowsAiHelper, setupWindowsAi, WINDOWS_AI_RETRY_MS, type ConfirmWindowsAi } from "./windows-ai.js";
 import { directFetch } from "./retrieval/direct-fetch.js";
 import { DesktopControlSession } from "./device-control/desktop/session.js";
 import { desktopHelperPath, DesktopMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";

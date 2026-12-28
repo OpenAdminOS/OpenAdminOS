@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { providerCatalog, type ProviderSummary } from "@openadminos/agent-sdk";
 import { createWindowsAiLlm, WINDOWS_AI_MODEL_ID } from "@openadminos/runtime";
+import { assertProviderTestGuardActive } from "../../../tests/provider-test-guard.mjs";
 import { writeNodeCliFixture } from "../../../tests/node-cli-fixture.mjs";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { buildModelScanChecks, runModelScan, scanOutcome } from "./model-scan.js";
 import { checkWindowsAi, setupWindowsAi, windowsAiArchitecture, windowsAiPackageCache, windowsAiPackages } from "./windows-ai.js";
+
+assertProviderTestGuardActive();
 
 const windows = providerCatalog.find(p => p.id === "windows-ai")!;
 const ready: ProviderSummary = { ...windows, status: "connected", models: [WINDOWS_AI_MODEL_ID], defaultModel: WINDOWS_AI_MODEL_ID };
