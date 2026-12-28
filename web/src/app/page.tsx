@@ -533,7 +533,7 @@ export default async function HomePage() {
             changes, then type the exact phrase to enable Apply.
           </p>
           <p className="mt-8 inline-flex items-center gap-2 rounded-lg border border-brand-danger-line bg-brand-danger-surface px-4 py-3 font-mono text-lg text-brand-danger">
-            <LockIcon className="size-5" /> RETIRE 2 DEVICES
+            <LockIcon className="size-5" /> OFFBOARD 2 DEVICES
           </p>
           <p className="mt-4 text-sm text-brand-muted">
             Destructive actions always require typed confirmation.
@@ -547,11 +547,11 @@ export default async function HomePage() {
           />
           <AppCrop
             screen="write-confirmation"
-            alt="Destructive changes require acknowledgement and the phrase RETIRE 2 DEVICES before Apply is enabled"
+            alt="Confirmation instructions and a checkbox to acknowledge the flagged actions"
             x={660}
             y={1200}
-            width={1750}
-            aspect="1750 / 400"
+            width={1120}
+            aspect="1120 / 208"
             className="rounded-[12px] shadow-(--shadow-frame)"
           />
         </Stage>

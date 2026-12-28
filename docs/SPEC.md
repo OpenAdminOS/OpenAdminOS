@@ -276,7 +276,8 @@ vercel.com/docs/logs/runtime (1 day on Pro, 30 days with Observability Plus);
 the Pro plan and absence of log drains from the Vercel API; the
 EU tenant region from the openadminos.com Entra ID OpenID configuration
 (`tenant_region_scope: EU`); booking fields from the two public Cal.com booking
-forms. The Vercel function region (`fra1`) is pinned in `web/vercel.json`.
+forms. The fields on the agent build form were checked again on 2026-12-28.
+The Vercel function region (`fra1`) is pinned in `web/vercel.json`.
 Re-check these sources when the privacy notice changes.
 
 Marketing headers use a compact mobile stack menu below the desktop breakpoint.
@@ -298,9 +299,8 @@ and does not change the release channel or support status of the app.
 The mobile header keeps the theme and menu controls in view with enlarged
 browser fonts. Below 20rem, providers, registry filters and project stats
 stack vertically, and access labels sit below the agent names.
-The examples gallery at `/examples` is also a secondary marketing page, with
-copyable Build your own Agent prompts grouped by read investigations, confirmed
-write plans, and connector-backed delivery examples.
+Existing bookmarks to `/examples` still work. Omit the gallery from the sitemap
+and point readers looking for agents to `/registry`.
 The marketing homepage (2026-12-28) leads with "Sovereign local AI and
 agents for IT". Sovereign means local models run on the user's machine by
 default, with hosted models optional and labeled. The split hero pairs
@@ -324,7 +324,9 @@ it. Captures and stage art crossfade at a stable height. The tour preloads
 the active theme when it nears the viewport.
 
 A service and report delivery summary, three illustrated steps, a local and
-hosted data comparison with four guarantees, and two crops showing the risk warning and typed confirmation follow.
+hosted data comparison with four guarantees, and two crops showing the risk
+warning and acknowledgement follow. The confirmation phrase beside them
+matches the shipped Offboarding manifest for two devices.
 The registry filters by read or write access. Native disclosures keep every
 agent description and full Graph permissions available without JavaScript.
 The authoring link opens the guide to building a YAML agent. The build call,
@@ -354,8 +356,8 @@ values (`gpt-oss:20b`, `admin@contoso.invalid`, the simulated Ollama endpoint) i
 place of the smoke-test display values. Chat lists two devices from the
 fictional Intune cache, with their OS, sync age, and the snapshot used as
 evidence. Both themes reuse one conversation and capture it at the latest
-message. The mobile write confirmation shows the tenant and local provider
-in the top bar. Captures are taken with no focused control and the pointer parked,
+message. Both desktop and mobile show the write review as two details
+from the same capture. Captures are taken with no focused control and the pointer parked,
 so no focus rings or hover states appear. Crops scale a region of a capture
 and never redraw the interface. The earlier clickable screenshot viewer, its
 captures, and its interaction contract were removed with the calm redesign
