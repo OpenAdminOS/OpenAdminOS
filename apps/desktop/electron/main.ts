@@ -3220,7 +3220,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error(
-      `Timed out waiting for ${label}. Current page text: ${(document.body.textContent ?? "").slice(0, 1400)}`,
+      `Timed out waiting for ${label} at ${location.hash}. Current page text: ${(document.body.textContent ?? "").slice(0, 1400)}`,
     );
   };
   const bodyText = () => document.body.textContent ?? "";
@@ -3534,8 +3534,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       await waitFor(() => Boolean(findNamedButton("Reject plan")), "diff review");
       await clickNamedButton("Back to conversation");
       await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Needs review")), "pending receipt");
-      await clickButton("New chat");
-      await waitFor(newChatReady, "another conversation during review");
+      await openNewChat("another conversation during review");
       await waitFor(() => Array.from(document.querySelectorAll("button[title] [role=status]"))
         .some(row => row.textContent === "Needs review"), "sidebar review while elsewhere");
       location.hash = "/runs";
@@ -3568,8 +3567,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       return { id: rejected.id, rejected: true, pendingCancelBlocked: true, restoredRunLinks: chatRunLinks.length };
     }
     if (phase === "individual") {
-      await clickButton("New chat");
-      await waitFor(newChatReady, "new individual sign-in question");
+      await openNewChat("new individual sign-in question");
       await setTextarea("Why did Alex's sign-in fail? He was removed from the Finance group yesterday.");
       await pressEnterInTextarea();
       await waitFor(() => bodyText().includes("Check Alex’s individual sign-in event.") &&
@@ -3577,8 +3575,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       return {};
     }
     if (phase === "investigate") {
-      await clickButton("New chat");
-      await waitFor(newChatReady, "new investigation");
+      await openNewChat("new investigation");
       for (const question of [
         "Investigate sign-in failures for Alex in the Field Services group. Last 7 days.",
         "Investigate sign-in failures for Alex in the J. Smith group. Last 7 days.",
@@ -3587,9 +3584,12 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       ]) {
         await setTextarea(question);
         await pressEnterInTextarea();
-        await waitFor(() => bodyText().includes("Which exact Entra group") && Boolean(findNamedButton("Send")), "mixed or multiple group filters");
-        await clickButton("New chat");
-        await waitFor(newChatReady, "new scoped investigation");
+        await waitFor(() => {
+          const transcript = document.querySelector('[role="log"]')?.textContent ?? "";
+          return location.hash.startsWith("#/chat/") && transcript.includes(question) &&
+            transcript.includes("Which exact Entra group") && Boolean(findNamedButton("Send"));
+        }, "mixed or multiple group filters");
+        await openNewChat("new scoped investigation");
       }
       await setTextarea("Investigate sign-in failures for group Finance in the last 7 days only on Monday");
       await pressEnterInTextarea();
@@ -3630,8 +3630,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       await expectBusy(api.sendIntuneChatMessage({ conversationId: first.conversationId, content: "Duplicate A" }));
       await setTextarea(draft, true);
       await pressEnterInTextarea();
-      await clickButton("New chat");
-      await waitFor(newChatReady, "independent composer");
+      await openNewChat("independent composer");
       await setTextarea("Hold smoke answer B.");
       await pressEnterInTextarea();
       await waitFor(() => ready("B"), "second answer");
