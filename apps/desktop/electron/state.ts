@@ -1,4 +1,4 @@
-import { checkWindowsAi, refreshWindowsAiPackage, requireWindowsAiHelper, setupWindowsAi, type ConfirmWindowsAi } from "./windows-ai.js";
+import { checkWindowsAi, refreshWindowsAiPackage, requireWindowsAiHelper, setupWindowsAi, WINDOWS_AI_RETRY_MS, type ConfirmWindowsAi } from "./windows-ai.js";
 import { isPortableSkill, PORTABLE_SKILL_SLUGS, lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
 import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from "./device-control/origin.js";
@@ -5509,8 +5509,10 @@ export class AppStateStore {
     const found = new Map<ProviderId, ProviderSummary>();
     const checks = await this.modelScanChecks(found);
     if (!checks.some((entry) => entry.providerId === providerId)) throw new Error(`${providerId} is not checked on this device.`);
+    if (providerId === "windows-ai") refreshWindowsAiPackage();
+    const retryMs = providerId === "windows-ai" ? WINDOWS_AI_RETRY_MS : MODEL_SCAN_RETRY_TIMEOUT_MS;
     const probes = await Promise.all(
-      checks.map((check) => runScanCheck(check, check.providerId === providerId ? MODEL_SCAN_RETRY_TIMEOUT_MS : MODEL_SCAN_TIMEOUT_MS)),
+      checks.map((check) => runScanCheck(check, check.providerId === providerId ? retryMs : MODEL_SCAN_TIMEOUT_MS)),
     );
     this.modelScanProviders = scanResultsFor(found, probes);
     this.scanResultsServed = true;

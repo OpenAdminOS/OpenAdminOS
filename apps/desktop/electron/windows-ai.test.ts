@@ -8,10 +8,50 @@ import { createWindowsAiLlm, WINDOWS_AI_MODEL_ID } from "@openadminos/runtime";
 import { writeNodeCliFixture } from "../../../tests/node-cli-fixture.mjs";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { buildModelScanChecks, runModelScan, scanOutcome } from "./model-scan.js";
-import { checkWindowsAi, setupWindowsAi } from "./windows-ai.js";
+import { checkWindowsAi, setupWindowsAi, windowsAiArchitecture, windowsAiPackageCache } from "./windows-ai.js";
 
 const windows = providerCatalog.find(p => p.id === "windows-ai")!;
 const ready: ProviderSummary = { ...windows, status: "connected", models: [WINDOWS_AI_MODEL_ID], defaultModel: WINDOWS_AI_MODEL_ID };
+
+test("the helper matches the native PC architecture even when Electron is translated", () => {
+  assert.equal(windowsAiArchitecture("x64", false), "x64");
+  assert.equal(windowsAiArchitecture("x64", true), "arm64");
+  assert.equal(windowsAiArchitecture("arm64", false), "arm64");
+});
+
+test("package discovery shares in-flight reads, defers repeated failures and honors refresh", async () => {
+  let now = 100;
+  let calls = 0;
+  const cache = windowsAiPackageCache(async () => {
+    calls++;
+    if (calls < 2) throw new Error("Package lookup timed out");
+    return calls === 2 ? undefined : "installed";
+  }, () => now);
+  const pending = [cache.read(), cache.read()];
+  for (const result of pending) await assert.rejects(result, /timed out/);
+  await assert.rejects(cache.read(), /timed out/);
+  assert.equal(calls, 1);
+  now += 15_000;
+  assert.equal(await cache.read(), undefined);
+  assert.equal(await cache.read(), undefined);
+  assert.equal(calls, 2);
+  cache.clear();
+  assert.equal(await cache.read(), "installed");
+  assert.equal(calls, 3);
+});
+
+test("a cancelled first-run scan leaves the next Windows package check available", async () => {
+  const controller = new AbortController();
+  const cache = windowsAiPackageCache(async signal => {
+    if (signal) {
+      controller.abort();
+      signal.throwIfAborted();
+    }
+    return "installed";
+  });
+  await assert.rejects(cache.read(controller.signal), { name: "AbortError" });
+  assert.equal(await cache.read(), "installed");
+});
 
 test("only Windows scans the helper, with no choice until the OS reports ready", async () => {
   for (const platform of ["darwin", "linux", "win32"] as const) {
