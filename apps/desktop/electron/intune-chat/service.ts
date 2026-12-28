@@ -9,7 +9,7 @@ import type { DeviceControlApproval } from "@openadminos/agent-sdk";
 import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
 import type { RedactionScope } from "../hosted-redaction.js";
 import type { RedactionDisclosure } from "@openadminos/agent-sdk";
-import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheListLimitNotice } from "./cache-table.js";
+import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheTableNotices, cacheListLimitNotice } from "./cache-table.js";
 import type { ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import { hostedOllamaDestination, providerForModel } from "@openadminos/agent-sdk";
 import { voiceDeviceEvidenceAnswer, voiceDeviceEvidenceIntent } from "./voice-device-evidence.js";
@@ -3492,6 +3492,7 @@ export class IntuneChatService {
       ({ cacheStatus, rows, packCacheStatus, packAggregates, computed } = lazyPack ?? readPack());
     };
     let assistantContent = "";
+    let partialAnswer = "";
     let usedDeterministic = false;
     let assistantStatus: IntuneChatMessage["status"] = "completed";
     let assistantError: string | undefined;
@@ -3803,7 +3804,9 @@ export class IntuneChatService {
               },
               onToolFinish: (event) => {
                 toolSteps.finish(event.traceEntry);
-                if (roadmapQuestion) (toolTrace ??= []).push(event.traceEntry);
+                // In always-investigative mode a provider error can throw
+                // before the loop returns its completed search results.
+                if (roadmapQuestion || event.traceEntry.tool === "web_search") (toolTrace ??= []).push(event.traceEntry);
                 progressToolSteps = progressToolSteps.map((step, index) =>
                   index === progressToolSteps.length - 1
                     ? {
@@ -3946,9 +3949,13 @@ export class IntuneChatService {
             const failureMessage = caught instanceof CodexCliError
               ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
-            assistantContent = redactionBlocked ? assistantError : [assistantContent.trim(), failureMessage].filter(Boolean).join("\n\n");
+            partialAnswer = redactionBlocked ? "" : assistantContent.trim();
+            assistantContent = redactionBlocked ? assistantError : [partialAnswer, failureMessage].filter(Boolean).join("\n\n");
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
-            if (roadmapFailure && !redactionBlocked) assistantContent = `${roadmapFailure} ${assistantContent}`;
+            if (roadmapFailure && !redactionBlocked) {
+              partialAnswer = `${roadmapFailure} ${partialAnswer}`.trimEnd();
+              assistantContent = `${roadmapFailure} ${assistantContent}`;
+            }
           }
         }
       }
@@ -3972,13 +3979,18 @@ export class IntuneChatService {
 
     const webFailures = (toolTrace ?? []).filter(t => t.tool === "web_search" && t.error);
     const searched = (toolTrace ?? []).some(t => t.tool === "web_search" && !t.error);
-    if (!redactionBlocked && webFailures.length && !searched) {
+    const unverified = !redactionBlocked && webFailures.length > 0 && !searched;
+    const failureNotices: string[] = [];
+    if (unverified) {
       assistantStatus = "failed";
+      partialAnswer = "";
       assistantError = `Public web research could not be verified. ${webFailures[0]!.error}`;
       assistantContent = assistantError;
       emitDelta(assistantContent, "");
     } else if (!redactionBlocked && webFailures.length) {
-      assistantContent += "\n\nSome public searches failed; the web evidence is incomplete. See What ran for details.";
+      const notice = "Some public searches failed; the web evidence is incomplete. See What ran for details.";
+      failureNotices.push(notice);
+      assistantContent += `\n\n${notice}`;
     }
     const webSources = [...new Map((toolTrace ?? []).flatMap(t => t.webSources ?? []).map(source => [source.url, source])).values()];
     if (!redactionBlocked && webSources.length) {
@@ -4007,12 +4019,23 @@ export class IntuneChatService {
     if (computed?.dataTable && !attachTable(computed.dataTable)) {
       tableNotices.add(cacheListLimitNotice(computed.dataTable.totalCount));
     }
+    // Keep exports intact. Give Chat the boundaries before presentation copy
+    // or a provider's own line breaks can be mistaken for part of an answer.
+    const formatted = redactionBlocked ? assistantContent : cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList);
+    const partial = relabelUnverifiedLearn(partialAnswer, learnAnswered(toolTrace ?? []));
     const assistantMessage: IntuneChatMessage = {
       ...(disclosure.calls.length || disclosure.truncated ? { redaction: disclosure } : {}),
       id: assistantId,
       conversationId: conversation.id,
       role: "assistant",
-      content: redactionBlocked ? assistantContent : cacheTableAnswer(assistantContent, dataTables.length, tableNotices, usedCacheList),
+      content: formatted,
+      ...(assistantStatus === "failed" && !redactionBlocked && formatted.startsWith(partial) ? {
+        failureParts: {
+          kind: unverified ? "web-verification" : "provider",
+          partialLength: partial.length,
+          notices: [...failureNotices, ...cacheTableNotices(dataTables.length, tableNotices)],
+        },
+      } : {}),
       status: assistantStatus,
       createdAt: new Date().toISOString(),
       providerId,

@@ -271,6 +271,9 @@ it("failed web research cannot silently become an uncited current-facts answer",
     assert.equal(result.assistantMessage.status, "failed");
     assert.match(result.assistantMessage.content, /HTTP 429/);
     assert.doesNotMatch(result.assistantMessage.content, /unsupported current claim/);
+    assert.deepEqual(result.assistantMessage.failureParts, { kind: "web-verification", partialLength: 0, notices: [] });
+    const saved = await f.store.getIntuneChatMessages(result.conversation.id);
+    assert.deepEqual(saved.at(-1)?.failureParts, result.assistantMessage.failureParts);
   } finally { await f.cleanup(); }
 });
 

@@ -1796,6 +1796,13 @@ export interface IntuneChatMessage {
   toolTrace?: IntuneChatToolTraceEntry[];
   agentSuggestions?: IntuneChatAgentSuggestion[];
   error?: string;
+  /** Streamed failure details. The prefix length refers to content, so only
+   * one copy of the partial answer is saved. The cause stays in error. */
+  failureParts?: {
+    kind: "provider" | "web-verification";
+    partialLength: number;
+    notices: string[];
+  };
   /** How the question was classified, which decides whether the tenant is checked. */
   questionKind?: IntuneChatQuestionKind;
   /** What ran for this answer, in order, as the timeline shows it. */
