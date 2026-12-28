@@ -620,16 +620,39 @@ export class IntelligenceSqliteStore {
   }
 
   deleteConversation(id: string): void {
-    const result = this.db
-      .prepare(`DELETE FROM chat_conversations WHERE id = ?`)
-      .run(id);
-    if (result.changes === 0) {
+    if (!this.removeConversations("id = ?", id)) {
       throw new Error(`Chat conversation not found: ${id}`);
     }
   }
 
   clearChatHistory(): void {
-    this.db.prepare(`DELETE FROM chat_conversations`).run();
+    this.removeConversations("1");
+  }
+
+  // Deletion removes the evidence needed to decide whether a saved link can
+  // show its title. Retain the same visible title after the chat is gone.
+  private removeConversations(where: "id = ?" | "tenant_id = ?" | "multi_tenant_job_id = ?" | "1", ...params: string[]) {
+    this.db.exec("SAVEPOINT remove_chats");
+    try {
+      const links = this.db.prepare(`SELECT id, ref_id, tenant_id, title, workspace_id FROM workspace_links
+        WHERE type = 'conversation' AND ref_id IN (SELECT id FROM chat_conversations WHERE ${where})`)
+        .all(...params) as unknown as WorkspaceLinkRow[];
+      for (const link of links) {
+        const title = this.workspaceChatTitle(link.ref_id, link.tenant_id, link.title);
+        if (title === link.title) continue;
+        if (link.id === `wlink_${link.workspace_id}`) {
+          this.db.prepare("UPDATE workspaces SET title = ? WHERE id = ? AND title = ?")
+            .run(title, link.workspace_id, link.title);
+        }
+        this.db.prepare("UPDATE workspace_links SET title = ? WHERE id = ?").run(title, link.id);
+      }
+      const result = this.db.prepare(`DELETE FROM chat_conversations WHERE ${where}`).run(...params);
+      this.db.exec("RELEASE remove_chats");
+      return result.changes;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO remove_chats; RELEASE remove_chats");
+      throw error;
+    }
   }
 
   // Check stored evidence directly. Display traces omit some tenant tools and
@@ -2494,12 +2517,12 @@ export class IntelligenceSqliteStore {
       this.db.prepare(`DELETE FROM workspace_notes WHERE tenant_id = ?`).run(tenantId);
       this.db.prepare(`DELETE FROM workspace_links WHERE tenant_id = ?`).run(tenantId);
 
-      this.db.prepare(`DELETE FROM chat_conversations WHERE tenant_id = ?`).run(tenantId);
+      this.removeConversations("tenant_id = ?", tenantId);
       for (const conversationId of jobConversationIds) {
-        this.db.prepare(`DELETE FROM chat_conversations WHERE id = ?`).run(conversationId);
+        this.removeConversations("id = ?", conversationId);
       }
       for (const jobId of jobIds) {
-        this.db.prepare(`DELETE FROM chat_conversations WHERE multi_tenant_job_id = ?`).run(jobId);
+        this.removeConversations("multi_tenant_job_id = ?", jobId);
         this.db.prepare(`DELETE FROM multi_tenant_jobs WHERE id = ?`).run(jobId);
       }
       for (const batchId of batchIds) {
@@ -4636,7 +4659,8 @@ export class IntelligenceSqliteStore {
 
   private workspaceChatTitle(id: string, tenantId: string, title: string): string {
     const chat = this.getConversation(id);
-    if (!chat || chat.scopeKind === "multi-tenant" || (chat.tenantId && chat.tenantId !== tenantId) || this.unverifiedOwner(chat)) {
+    if (!chat) return title;
+    if (chat.scopeKind === "multi-tenant" || (chat.tenantId && chat.tenantId !== tenantId) || this.unverifiedOwner(chat)) {
       return UNVERIFIED_CHAT_TITLE;
     }
     return title;

@@ -1550,6 +1550,36 @@ describe("Chat with no tenant connected (SPEC.md 4a, 2026-11-08)", () => {
     });
   });
 
+  for (const removal of ["delete", "clear"] as const) {
+    it(`keeps workspace titles for verified and docs-only chats and masks unverified copies on ${removal}`, async () => {
+      await withHarness(async ({ store, cache }) => {
+        const now = new Date().toISOString();
+        const support = await store.createWorkspace({ tenantId: tenant.id, title: "Support" });
+        const cases = [];
+        for (const [id, title] of [["owned", "Contoso patch review"], ["docs", "Learn notes"], ["blocked", "Fabrikam laptops"]] as const) {
+          cache.createConversation({ id, title, tenantId: id === "owned" ? tenant.id : null, now });
+          const moved = await store.createWorkspace({ tenantId: tenant.id, title, conversationId: id });
+          await store.linkWorkspaceConversation(support.id, id);
+          cache.insertMessage({ id: "answer-" + id, conversationId: id, role: "assistant", content: "Answer",
+            status: "completed", createdAt: now, tenantContext: id !== "docs" });
+          cases.push({ id, workspaceId: moved.id, expected: id === "blocked" ? "Organization unverified" : title });
+        }
+        if (removal === "clear") await store.clearIntuneChatHistory();
+        else for (const { id } of cases) await store.deleteIntuneChatConversation(id);
+        const links = (await store.getWorkspace(support.id))!.links;
+        for (const { id, workspaceId, expected } of cases) {
+          assert.equal(cache.getConversation(id), undefined);
+          const workspace = await store.getWorkspace(workspaceId);
+          assert.equal(workspace?.title, expected);
+          assert.equal(workspace?.links[0]?.title, expected);
+          assert.equal(links.find(link => link.refId === id)?.title, expected);
+          assert.ok((await store.exportWorkspaceDossier(workspaceId)).includes(expected));
+        }
+        assert.doesNotMatch(await store.exportWorkspaceDossier(support.id), /Fabrikam/);
+      });
+    });
+  }
+
   it("recognizes source rows stored before Chat tracked tenant evidence explicitly", async () => {
     await withHarness(async ({ store, cache, prompts }) => {
       const now = new Date().toISOString();

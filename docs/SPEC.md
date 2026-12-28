@@ -4343,6 +4343,10 @@ tool calls in storage even when they have no visible trace. Refuse both
 workspace linking and workspace creation from an unverified conversation.
 Mask its title on existing links, in exports and on a workspace that still
 uses the copied title. Leave separately edited workspace titles intact.
+When deleting a chat or clearing history, save any necessary masking in the
+same transaction, before the evidence disappears. Keep titles for verified
+and documentation-only chats. Links whose original chats were already deleted
+retain their saved titles because their ownership can no longer be checked.
 
 Runs opens on the active organization. With no organization selected it
 shows unassigned runs. The header names the displayed scope. The Filter menu
