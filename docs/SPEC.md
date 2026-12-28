@@ -1316,6 +1316,9 @@ On supported Macs, only Settings > Nova can enable it. Settings search
 offers the switch only when the Mac supports capture and IT allows local voice.
 The desktop ignores older state snapshots and keeps the last reported
 shortcut and capture availability when a settings reply omits them.
+Automatic provider changes stop capture as soon as the selection is saved.
+A newer desktop snapshot that reports a missing or different local model
+also stops capture, even if the user never asks for a suggestion.
 The floating bubble asks for confirmation before every start and
 explains that Nova can hear playback from other apps and tabs. Start requires
 confirmation that the user may capture the call and has informed participants.

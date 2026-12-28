@@ -12,6 +12,7 @@ import {
 import type { TokenCacheStorage } from "@openadminos/runtime";
 
 import type { AppStateStore } from "./state.js";
+import { NovaCallSession } from "./nova-call-capture/session.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 type Readiness = Partial<Record<ProviderId, Partial<ProviderSummary>>>;
@@ -48,6 +49,38 @@ const READY_HOSTED_CLI: Partial<ProviderSummary> = {
 };
 
 describe("provider detection", () => {
+  for (const change of ["automatic switch", "scan switch", "model lost", "default model changed"] as const) {
+    it(`stops call assist on ${change} without waiting for a suggestion`, async t => {
+      const fixture = await makeFixture({ providers: { "apple-foundation": READY_APPLE } });
+      t.after(() => fixture.close());
+      let stops = 0;
+      const call = new NovaCallSession({
+        context: () => fixture.store.novaCallContext(),
+        capture: state => ({
+          start() { state("capturing"); },
+          stop() { stops++; state("stopped"); },
+        }),
+        transcriber: async () => ({ transcribe: async () => ({ text: "" }), stop() {} }),
+        vad: () => ({ score: async () => [] }),
+        retrieve: async () => [],
+        changed() {},
+      });
+      t.after(() => call.stop());
+      await call.start(true);
+      await fixture.store.dismissProviderAutoSelectNotice();
+      assert.equal(call.view().state, "capturing");
+      const switching = change === "automatic switch" || change === "scan switch";
+      if (switching) fixture.setProviders({ "lm-studio": READY_LM_STUDIO });
+      else if (change === "model lost") fixture.setProviders({});
+      else fixture.setProviders({ "apple-foundation": { ...READY_APPLE, models: ["other"], defaultModel: "other" } });
+      if (change === "scan switch") await fixture.store.scanModels();
+      else await fixture.store.getAppState();
+      assert.equal((await fixture.persisted()).activeProviderId, switching ? "lm-studio" : "apple-foundation");
+      assert.equal(stops, 1);
+      assert.deepEqual(call.view(), { state: "context-changed", canSuggest: false, suggesting: false });
+    });
+  }
+
   it("selects a ready LM Studio for a fresh install and shows the notice once", async () => {
     const fixture = await makeFixture({ providers: { "lm-studio": READY_LM_STUDIO } });
     try {

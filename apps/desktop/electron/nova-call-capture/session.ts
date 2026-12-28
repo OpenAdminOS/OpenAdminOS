@@ -16,6 +16,7 @@ const sessionMs = 60 * 60_000;
 
 export interface CallContext {
   key: string;
+  watch?(signal: AbortSignal, changed: () => void): void;
   model: () => Promise<Pick<RunLlmApi, "complete">>;
 }
 type Capture = { start(): void; stop(): void };
@@ -133,6 +134,7 @@ export class NovaCallSession {
       session.signal.throwIfAborted();
       if (!context) throw new Error("Select an on-device model before starting call assist.");
       this.context = context;
+      context.watch?.(session.signal, () => this.stop("context-changed"));
       const transcriber = await this.deps.transcriber(session.signal);
       if (session.signal.aborted) { transcriber.stop(); return; }
       this.transcriber = transcriber;

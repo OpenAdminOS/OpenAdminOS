@@ -5024,6 +5024,13 @@ export class AppStateStore {
         providerName: activeProvider.name,
       };
     }
+    // A provider can disappear or resolve a different default model without
+    // a settings write. Ignore late scans just as the renderer does.
+    const call = this.activeNovaCall;
+    if (call && snapshotRevision > call.revision) {
+      call.revision = snapshotRevision;
+      if (this.novaCallSelection(state)?.key !== call.key) call.stop();
+    }
     return state;
   }
 
@@ -6898,15 +6905,32 @@ export class AppStateStore {
     }
   }
 
-  async novaCallContext(): Promise<import("./nova-call-capture/session.js").CallContext | undefined> {
-    const state = await this.getAppState();
+  private activeNovaCall?: { key: string; revision: number; stop: () => void };
+
+  private novaCallSelection(state: AppState) {
     const provider = state.providers.find(candidate => candidate.id === state.activeProviderId);
     const model = resolveProviderDefaultModel(provider, state.activeModelByProviderId).model;
     if (provider?.status !== "connected" || !model || !isOnDeviceModel(provider, model)) return;
     const endpoint = modelFitProviderEndpoint(provider.id);
+    const key = JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint]);
+    return { key, provider, model, endpoint };
+  }
+
+  async novaCallContext(): Promise<import("./nova-call-capture/session.js").CallContext | undefined> {
+    const state = await this.getAppState();
+    const selection = this.novaCallSelection(state);
+    if (!selection) return;
+    const { key, provider, model, endpoint } = selection;
     if (!await verifyOnDeviceModel(provider.id, model, true)) return;
+    const revision = state.snapshotRevision ?? 0;
     return {
-      key: JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint]),
+      key,
+      watch: (signal, stop) => {
+        const call = this.activeNovaCall = { key, revision, stop };
+        signal.addEventListener("abort", () => {
+          if (this.activeNovaCall === call) this.activeNovaCall = undefined;
+        }, { once: true });
+      },
       model: async () => {
         // Call transcripts must go directly to the reviewed local endpoint,
         // even when a proxy or a custom global dispatcher is configured.
@@ -12211,6 +12235,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       });
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
+      // Automatic provider selection and model scans bypass the manual
+      // switch handlers. Revoke capture as soon as the change is committed.
+      if (this.activeNovaCall && previous && (
+        previous.activeTenantId !== state.activeTenantId ||
+        this.activeOrganizationIdOf(previous) !== this.activeOrganizationIdOf(state) ||
+        previous.activeProviderId !== state.activeProviderId ||
+        previous.activeModelByProviderId?.[previous.activeProviderId] !== state.activeModelByProviderId?.[state.activeProviderId]
+      )) this.activeNovaCall.stop();
       this.chatAttempts.invalidate();
       const controller = this.portalController;
       if (controller && !controller.eligible(state)) {

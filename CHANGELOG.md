@@ -6,6 +6,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Settings search shows Nova call assist only on supported Macs where IT allows local voice.
 - Keep Nova shortcut and call assist availability current when desktop updates arrive out of order.
+- Stop Nova call assist on an automatic provider switch or when a refresh finds the local model missing or changed.
 
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
 
