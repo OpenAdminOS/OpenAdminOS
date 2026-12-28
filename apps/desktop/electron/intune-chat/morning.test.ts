@@ -62,7 +62,7 @@ test("restricts the morning flow to the declared scope and never queues a change
   }
   const f = fixture();
   const result = await f.ask();
-  assert.match(result.content, /1 recorded configuration difference /);
+  assert.match(result.content, /At least 1 recorded configuration difference /);
   assert.match(result.content, /coverage is incomplete/i);
   assert.match(result.content, /1 failure in 1 usable event\./);
   assert.match(result.content, /Guest review · 1 of 4.*180 days.*2 had insufficient/);
@@ -75,6 +75,74 @@ test("restricts the morning flow to the declared scope and never queues a change
   const pending = await f.ask();
   assert.deepEqual(pending.agentSuggestions, []);
   assert.match(pending.content, /Needs review · run pending/);
+});
+
+test("only guest plans from the current desktop account and connection suppress cleanup suggestions", async () => {
+  const f = fixture();
+  const source = { mode: "write" as const, homeAccountId: tenant.homeAccountId, connectionId: tenant.connectionId };
+  const pending: RunRecord = { id: "blocked", agentSlug: agent.slug, tenantId: tenant.id, status: "awaiting-confirmation",
+    queuedAt: at, steps: [], logs: [], briefSource: source };
+  f.state.runs = [
+    { ...pending, id: "earlier", briefSource: { ...source, connectionId: "previous" } },
+    { ...pending, id: "another-admin", status: "running", briefSource: { ...source, homeAccountId: "different" } },
+    { ...pending, id: "another-app", status: "queued", briefSource: { ...source, clientId: "different" } },
+    { ...pending, id: "unbound", briefSource: undefined },
+    { ...pending, id: "remote", executedOn: { kind: "sandbox", model: "fixture", sandboxId: "s", organizationId: "org-a", name: "Lab" } },
+  ];
+  const result = await f.ask();
+  assert.deepEqual(result.agentSuggestions.map(s => s.agentSlug), [agent.slug]);
+  assert.doesNotMatch(result.content, /Guest cleanup is already active|Needs review · run/);
+  f.state.runs.push({ ...pending, status: "running" });
+  const active = await f.ask();
+  assert.deepEqual(active.agentSuggestions, []);
+  assert.match(active.content, /Guest cleanup is already active/);
+});
+
+test("finds two real changes beneath 50 newer timestamp-only rows in the local SQLite timeline", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "oa-morning-drift-"));
+  const filePath = join(dir, "state.json");
+  const f = fixture();
+  f.state.installedAgents = [{ ...agent, mode: "read", slug: "tenant-change-audit" }];
+  await writeFile(filePath, JSON.stringify({ ...f.state, installedAgents: [], retrievalAutoInstall: false,
+    automaticNetworkRequestsEnabled: false }));
+  const store = createTestAppStateStore({
+    filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => {} },
+    graphFactory: () => assert.fail("Local drift must not query Graph."),
+    llmFactory: () => assert.fail("Local drift must not use a model."),
+  });
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  await store.getAppState();
+  const db = new IntelligenceSqliteStore(join(dir, "openadminos.db"));
+  const resource = "conditionalAccessPolicies";
+  const seed = (hour: number, changed: number, modifiedDateTime: string) => db.replaceGraphResources({
+    tenantId: tenant.id, resource, label: "Conditional Access", scopeSet: ["Policy.Read.All"],
+    refreshedAt: new Date(now - hour * 3_600_000).toISOString(),
+    rows: Array.from({ length: 50 }, (_, index) => ({
+      id: "policy-" + index, state: index < changed ? "enabled" : "disabled", modifiedDateTime,
+    })),
+  });
+  try {
+    seed(3, 0, at);
+    seed(2, 2, at);
+    seed(1, 2, "2026-12-28T09:00:00Z");
+  } finally { db.close(); }
+  const ask = () => morningAnswer("local", f.state, f.ctx, new ChatStepRecorder(), now, async () => {});
+  f.ctx.getDriftTimeline = async input => {
+    assert.equal(input.limit, 5_000);
+    const history = await store.getDriftTimeline(input);
+    assert.equal(history.entries.length, 53);
+    assert.ok(history.entries.slice(0, 50).every(entry => entry.timestampOnly));
+    return history;
+  };
+  const result = await ask();
+  assert.match(result.content, /Changes · 2 recorded configuration differences \(conditionalAccessPolicies 2\)/);
+  assert.deepEqual(result.agentSuggestions.map(s => s.agentSlug), ["tenant-change-audit"]);
+  f.ctx.getDriftTimeline = input => store.getDriftTimeline({ ...input, limit: 50 });
+  const truncated = await ask();
+  assert.match(truncated.content, /change count is inconclusive/);
+  assert.doesNotMatch(truncated.content, /0 recorded configuration differences/);
+  assert.deepEqual(truncated.agentSuggestions, []);
+  assert.equal(f.calls.length, 0);
 });
 
 test("only requests configuration history available on admission and never counts a baseline as a change", async () => {

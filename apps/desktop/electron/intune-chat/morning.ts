@@ -9,7 +9,9 @@ import type { IntuneChatToolContext } from "./tools.js";
 
 const row = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && !!value && !Array.isArray(value);
-const cap = 50;
+const livePageLimit = 50;
+// DriftService counts baselines and timestamp-only rows toward its timeline limit.
+const driftTimelineLimit = 5_000;
 const day = 86_400_000;
 const plural = (n: number) => n === 1 ? "" : "s";
 
@@ -57,18 +59,22 @@ export async function morningAnswer(intent: "local" | "investigate",
   const resources = [...DRIFT_TRACKED_RESOURCES].filter(resource =>
     definitionForResource(resource).scopes.every(scope => ctx.grantedScopes.has(scope)));
   const history = resources.length
-    ? await ctx.getDriftTimeline({ tenantId: tenant.id, resources, from, to, limit: cap }).catch(() => undefined)
+    ? await ctx.getDriftTimeline({ tenantId: tenant.id, resources, from, to, limit: driftTimelineLimit }).catch(() => undefined)
     : undefined;
   await checked();
   if (history?.tenantId === tenant.id) {
-    const entries = history.entries.slice(0, cap).filter(e => resources.includes(e.resource) &&
+    const entries = history.entries.filter(e => resources.includes(e.resource) &&
       e.changeKind !== "baseline" && !e.timestampOnly && Date.parse(e.capturedAt) > now - day && Date.parse(e.capturedAt) <= now);
     const counts = new Map<string, number>();
     for (const entry of entries) counts.set(entry.resource, (counts.get(entry.resource) ?? 0) + 1);
-    parts.push(`Changes · ${entries.length} recorded configuration difference${plural(entries.length)}` +
+    const truncated = history.hasMore || history.historyTruncated;
+    const summary = truncated && !entries.length
+      ? "The history is truncated, so the change count is inconclusive"
+      : `${truncated ? "At least " : ""}${entries.length} recorded configuration difference${plural(entries.length)}`;
+    parts.push("Changes · " + summary +
       (entries.length ? " (" + [...counts].map(([key,n]) => key + " " + n).join(", ") + ")" : "") +
       ". Capture times can differ from change times. Open Changes for the recorded evidence." +
-      (resources.length < DRIFT_TRACKED_RESOURCES.size || history.hasMore || history.historyTruncated || history.omittedResources?.length ? " Coverage is incomplete." : ""));
+      (resources.length < DRIFT_TRACKED_RESOURCES.size || truncated || history.omittedResources?.length ? " Coverage is incomplete." : ""));
     if (entries.length) suggest("tenant-change-audit", "Check recent directory activity alongside the local changes.");
   } else parts.push("Local change history unavailable. Check access in Connections and open Changes.");
   if (intent === "local") {
@@ -85,7 +91,7 @@ export async function morningAnswer(intent: "local" | "investigate",
     await checked();
     const graph = await ctx.graphForScopes(scopes).catch(() => undefined);
     await checked();
-    const page = await graph?.request({ method: "GET", path, query: { $top: String(cap), $select: select, $filter: filter }, signal: ctx.signal })
+    const page = await graph?.request({ method: "GET", path, query: { $top: String(livePageLimit), $select: select, $filter: filter }, signal: ctx.signal })
       .catch(() => undefined);
     await checked();
     if (!row(page) || !Array.isArray(page.value)) {
@@ -94,7 +100,7 @@ export async function morningAnswer(intent: "local" | "investigate",
       return [];
     }
     const seen = new Set<string>();
-    const rows = page.value.slice(0, cap).filter(row).filter(item => {
+    const rows = page.value.slice(0, livePageLimit).filter(row).filter(item => {
       if (typeof item.id !== "string" || !item.id || seen.has(item.id)) return false;
       seen.add(item.id);
       return true;
@@ -140,7 +146,7 @@ export async function morningAnswer(intent: "local" | "investigate",
     if (guests.length) parts.push(`Guest review · ${stale} of ${guests.length} sampled account${plural(guests.length)} had a last sign-in attempt at least ${threshold} day${plural(threshold)} ago. ${guests.length - dates.length} had insufficient evidence. This check looks beyond the 24-hour window.`);
     if (stale) {
       if (!agent) parts.push("Review guest activity in Entra or install Stale guest cleanup.");
-      else if (state.runs.some(r => r.tenantId === tenant.id && r.agentSlug === agent.slug &&
+      else if (state.runs.some(r => briefTenantRun(r, tenant) && r.agentSlug === agent.slug &&
           (runNeedsDecision(r) || r.status === "running" || r.status === "queued"))) {
         parts.push("Guest cleanup is already active or needs review. Open Runs before starting another plan.");
       } else suggest(agent.slug, "Review up to 50 eligible guests in a fresh plan. It can include accounts outside this sample. Check each target.", "write");
