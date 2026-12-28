@@ -29,16 +29,20 @@ export function planDeviceInvestigation(question: string): Plan | undefined {
   }
   const id = /^(?:intune |managed )?device id\s+(.+)$/i.exec(target);
   if (id) return guid(id[1]) ? { id: guid(id[1]) } : {};
+  // A collection isn't a device called "groups". Quoting the name or using
+  // "device named" stays explicit even for names that are ordinary nouns.
+  if (/^(?:the )?(?:intune |managed )?device (?:groups?|collections?|categories|profiles|policies|types|platforms|filters)(?:\s|$)/i.test(target)) return;
   const name = target.replace(/^(?:the )?(?:intune |managed )?device(?: named)? /i, "");
   const quoted = /^"([^"]+)"$/.exec(name);
   if (quoted) return deviceName.test(quoted[1]!) ? { name: quoted[1] } : {};
   if (/^(?:it|that|this|my|our|the|a|an|all|same|previous|last|(?:\w+ )?(?:device|laptop|computer|machine|PC|phone|policy))$/i.test(name)) return {};
   if (guid(name)) return { id: guid(name) };
   if (deviceName.test(name) && !/\s/.test(name) && (name !== target || /[-_.\d]/.test(name))) return { name };
-  if (name !== target || target.includes('"')) return {};
-  // Versions and hyphens in fleet descriptions do not identify a device.
-  if (/\s(?:devices|laptops|computers|machines|PCs|phones|endpoints)$/i.test(target)) return;
-  if (/[\d_.-]/.test(target)) return {};
+  if (name !== target || target.startsWith('"') || /^[^\s\d_.-]*[\d_.-]\S*\s+(?:and|or)\b/i.test(target)) return {};
+  // Fleet descriptions can include versions and trailing filters. Leave
+  // the whole question, including a quoted group name, to ordinary Chat.
+  if (/(?:^|\s)(?:devices|laptops|computers|machines|PCs|phones|endpoints|desktops|workstations|tablets|servers|Macs|iPads|iPhones)\b/i.test(target)) return;
+  if (/["\d_.-]/.test(target)) return {};
   return;
 }
 

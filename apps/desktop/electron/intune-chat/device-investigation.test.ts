@@ -76,11 +76,17 @@ it("resolves one exact Intune name or ID, leaving fleet and general guidance to 
   assert.deepEqual(planDeviceInvestigation('Why is device "Finance room" noncompliant?'), { name: "Finance room" });
   assert.deepEqual(planDeviceInvestigation('Investigate compliance for "Windows 11 devices"'), { name: "Windows 11 devices" });
   assert.deepEqual(planDeviceInvestigation("Investigate compliance for FIN-devices"), { name: "FIN-devices" });
+  assert.deepEqual(planDeviceInvestigation('Investigate compliance for device "groups"'), { name: "groups" });
+  assert.deepEqual(planDeviceInvestigation("Investigate compliance for device named groups"), { name: "groups" });
   assert.deepEqual(planDeviceInvestigation("Investigate compliance for Intune device ID " + managed.toUpperCase()), { id: managed });
   for (const q of ["Why are these devices noncompliant?", "List noncompliant devices", "How do I investigate compliance for FIN-05?",
     "Investigate compliance issues for Windows 11 devices", "Investigate compliance for co-managed devices",
     "Investigate compliance for Windows 11 PCs", "Diagnose compliance on Windows 10 laptops",
     "Investigate compliance for co-managed endpoints",
+    "Investigate compliance for Windows 11 devices in Finance", 'Investigate compliance for Windows 11 devices in "Finance"',
+    "Investigate compliance for Windows 11 desktops", "Investigate compliance for device groups",
+    "Investigate compliance for device group Finance", "Investigate compliance for Windows 11 workstations with errors",
+    "Investigate compliance for tablets in Building 7",
     "Why did sign-ins fail for device FIN-05?", "Retire noncompliant devices"]) assert.equal(planDeviceInvestigation(q), undefined, q);
 });
 
@@ -89,6 +95,7 @@ it("refuses ambiguous targets and restrictions before any call", async () => {
   for (const q of ["Why is my device noncompliant?", "Why is this device noncompliant?",
     "Investigate compliance for device A and B", 'Why is device "A" or "B" noncompliant?',
     "Investigate compliance for device FIN-05 and other devices", 'Investigate compliance for "FIN-05" and other devices',
+    "Investigate compliance for FIN-05 and other devices",
     "Why is FIN-05 noncompliant since Monday?", "Why is device FIN-05 noncompliant for Alex?",
     "Investigate compliance for Intune device ID ../users", 'Why is device "foo?skip=1" noncompliant?',
     "Why is device FIN-05 noncompliant, and how did the rollout go?"]) {
@@ -252,7 +259,8 @@ it(`checks an exact device without model setup, consent or later prompt reuse on
       assert.deepEqual(await store.previewIntuneChatSend({ content }), { reachesModel: false });
     }
     if (providerId === "openai") {
-      for (const content of ["Investigate compliance issues for Windows 11 devices", "How do I investigate compliance for FIN-05?"]) {
+      for (const content of ["Investigate compliance issues for Windows 11 devices", "How do I investigate compliance for FIN-05?",
+        "Investigate compliance for Windows 11 devices in Finance", "Investigate compliance for device groups"]) {
         assert.deepEqual(await store.previewIntuneChatSend({ content }), { reachesModel: true });
         await assert.rejects(ask("other", content), /Hosted provider confirmation is required/);
       }
