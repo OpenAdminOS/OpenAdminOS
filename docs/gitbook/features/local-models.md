@@ -5,6 +5,8 @@ description: "Find a model that fits your device, download it with Ollama or LM 
 
 # Browse local models
 
+OpenAdminOS 0.8.1 doesn't include the model browser. You can try it in [nightly builds](../getting-started/installation.md#nightly-builds).
+
 Open **Settings → Local models → Browse local models**. You can also open **Settings → Providers** and choose **Browse all models** under **Recommended for this device**.
 
 Choose **Ollama** or **LM Studio** in the browser. This changes which builds you see. Your Chat model stays selected while you browse.
@@ -19,8 +21,8 @@ If a runtime is missing, install it and select **Refresh providers** in **Settin
 
 The bundled catalog contains 15 models. Each row represents a build for the selected runtime and processor. A model can have several builds. Both runtimes offer GGUF builds. LM Studio also offers MLX builds on Apple silicon. Searches stay on this device and cover only the catalog.
 
-1. Start with **Fits this device** and **Recommended**. To narrow the list, search by name, family, runtime reference, license, format or quantization. For example, try `qwen3 4b q4_k_m`.
-2. Use **Installed** to find models you already have, **Native tools** for builds with a tool-calling template, or **Downloads and tests** to see activity. If nothing matches, choose **Clear filters** or switch runtimes.
+1. Search by name, family, runtime reference, license, format or quantization. For example, try `llama 3.2 q4_k_m` with **All ratings** and **All builds** selected.
+2. Combine **Fits this device** with **Recommended** for a shortlist. Use **Installed** to find models you already have, **Native tools** for builds with a tool-calling template, or **Downloads and tests** to see activity. If nothing matches, choose **Clear filters** or switch runtimes.
 3. Open **Fit details** to check the download size and context limit. Compare the memory budget with the estimates for model weights, cached context (KV cache) and runtime overhead. Longer conversations need more memory.
 
 | Rating | What to check |
@@ -38,7 +40,7 @@ Select **Review download** and check the source, build and size. Choose **Back**
 - **Ollama** downloads from `registry.ollama.ai`. Choose **Cancel** to stop. If **Paused** shows how much data Ollama kept, choose **Resume** in the same session to continue.
 - **LM Studio** downloads from Hugging Face. **Stop tracking** stops progress updates while the download continues. To stop the transfer, use LM Studio. Choose **Check download** in OpenAdminOS to see if the model has finished downloading.
 
-If an installed model shows **Load in LM Studio**, select it before using the model. If **Loaded context** is below 16,384 tokens, raise **Context Length** to at least 16,384 in LM Studio under **My Models** or **Developer**, then reload the model.
+After a tracked download, OpenAdminOS asks LM Studio to load the model unless an instance is already running. If an installed model shows **Load in LM Studio**, select it before using the model. If **Loaded context** is below 16,384 tokens, raise **Context Length** to at least 16,384 in LM Studio under **My Models** or **Developer**, then reload the model.
 
 ## Measure speed and use the model in Chat
 
@@ -50,7 +52,7 @@ Select **Use in Chat** to activate the provider and model. Look for **Selected �
 
 ## Catalog updates
 
-The current release shows **Bundled catalog** and **Updated with OpenAdminOS**. It has no pinned publisher key and makes no catalog update requests.
+Current nightly builds show **Bundled catalog** and **Updated with OpenAdminOS**. They have no pinned publisher key and make no catalog update requests.
 
 Builds with a pinned key offer **Check for catalog updates**. Finish downloads and speed tests first. This manual check requests one public file from `raw.githubusercontent.com`. Search terms, installed model names and hardware readings stay on the device. There are no automatic catalog checks.
 
