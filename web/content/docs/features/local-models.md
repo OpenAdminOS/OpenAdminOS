@@ -5,8 +5,6 @@ description: "Find a model that fits your device, download it with Ollama or LM 
 
 # Browse local models
 
-OpenAdminOS 0.8.1 doesn't include the model browser. You can try it in [nightly builds](../getting-started/installation.md#nightly-builds).
-
 Open **Settings → Local models → Browse local models**. You can also open **Settings → Providers** and choose **Browse all models** under **Recommended for this device**.
 
 Choose **Ollama** or **LM Studio** in the browser. This changes which builds you see. Your Chat model stays selected while you browse.
@@ -52,8 +50,8 @@ Select **Use in Chat** to activate the provider and model. Look for **Selected �
 
 ## Catalog updates
 
-Current nightly builds show **Bundled catalog** and **Updated with OpenAdminOS**. They have no pinned publisher key and make no catalog update requests.
+If you see **Bundled catalog** and **Updated with OpenAdminOS**, the catalog updates with the app. OpenAdminOS makes no separate catalog requests.
 
-Builds with a pinned key offer **Check for catalog updates**. Finish downloads and speed tests first. This manual check requests one public file from `raw.githubusercontent.com`. Search terms, installed model names and hardware readings stay on the device. There are no automatic catalog checks.
+If the app has a pinned publisher key, you can select **Check for catalog updates**. Finish downloads and speed tests first. This manual check requests one public file from `raw.githubusercontent.com`. Search terms, installed model names and hardware readings stay on the device. There are no automatic catalog checks.
 
 OpenAdminOS verifies the signature and contents before using a new catalog. A failed check leaves the last valid catalog in place. If the saved copy expires or fails verification, the browser uses the bundled catalog. See [Network calls](../trust/network-calls.md) for other connections.

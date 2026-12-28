@@ -1,7 +1,5 @@
 ## Show and hide account names
 
-OpenAdminOS 0.8.1 doesn't include the account name controls. You can try them in [nightly builds](../../getting-started/installation.md#nightly-builds).
-
 The audit requires Microsoft Entra ID P1 or P2. In **Connections**, select **Sign-in logs** and **Conditional Access and policies** for Entra. A Security Reader can read the registration report (`AuditLog.Read.All`) and the policies (`Policy.Read.All`).
 
 The name lookup reuses `AuditLog.Read.All`. **Sign-in logs** also requests `IdentityRiskyUser.Read.All`, but this agent never reads risky users or sign-in events.

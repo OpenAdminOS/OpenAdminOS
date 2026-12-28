@@ -13,13 +13,12 @@ Creates safer Intune admin roles, scope tags and approval rules. A default run a
 | Field | Value |
 | --- | --- |
 | Agent ID | `intune-rbac-hardener` |
-| Version | `0.1.4` |
+| Agent version | `0.1.4` |
 | Mode | `write` |
 | Tier | `agent` |
 | Category | `devices` |
 | Required Entra tier | `free` |
 | Preferred model | `not pinned` |
-| Minimum app version | `0.8.2-nightly.20261208120000` |
 | Author | OpenAdminOS · verified |
 | Last changed | 2026-12-28 · `44562beb` |
 
