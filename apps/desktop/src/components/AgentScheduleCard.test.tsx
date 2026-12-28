@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AgentScheduleCard } from "./AgentScheduleCard";
@@ -76,4 +76,72 @@ describe("schedule usage before enabling", () => {
       }
     });
   }
+});
+
+describe("calendar schedules", () => {
+  it("previews selected weekdays and saves a wall clock without a fallback interval", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithAppState(<AgentScheduleCard agent={createMockAgent({ mode: "read", scopes: [] })} onChange={onChange} />);
+    await user.click(await screen.findByRole("radio", { name: "Weekdays" }));
+    for (const name of ["Mon", "Tue", "Wed", "Thu", "Fri"])
+      await user.click(screen.getByRole("button", { name }));
+    const enable = screen.getByRole("switch", { name: /Automatic runs/ });
+    expect(enable).toBeDisabled();
+    expect(screen.getByText(/Choose at least one weekday/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Sun" }));
+    await user.click(screen.getByRole("button", { name: "Sat" }));
+    fireEvent.change(screen.getByLabelText("Local time"), { target: { value: "06:15" } });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Time zone" }), "Asia/Tokyo");
+    expect(screen.getByText(/First run .*06:15 .*Asia\/Tokyo/)).toBeVisible();
+    expect(screen.getByText(/runs in the next 30 days/)).toBeVisible();
+    expect(onChange).not.toHaveBeenCalled();
+    await user.click(enable);
+    expect(onChange.mock.calls[0][0]).toMatchObject({
+      enabled: true, calendar: { time: "06:15", timeZone: "Asia/Tokyo", weekdays: [0, 6] },
+    });
+    expect(onChange.mock.calls[0][0]).not.toHaveProperty("intervalSeconds");
+  });
+
+  it("picks one date visually, keeps draft changes separate from notifications and allows interval edits", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const calendar = { date: "2092-01-19", time: "08:05", timeZone: "UTC" };
+    const agent = createMockAgent({ mode: "read", scopes: [], schedule: {
+      enabled: true, calendar, nextRunAt: "2092-01-19T08:05:00.000Z", organizationId: "org-tenant-1",
+    } });
+    renderWithAppState(<AgentScheduleCard agent={agent} onChange={onChange} />);
+    expect(await screen.findByRole("radio", { name: "Once" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: calendar.date })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/1 run in total/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Next month" }));
+    await user.click(screen.getByRole("button", { name: "2092-02-29" }));
+    expect(onChange).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("switch", { name: "Notify on success" }));
+    expect(onChange.mock.calls[0][0]).toMatchObject({ calendar, notifyOnSuccess: false });
+    await user.click(screen.getByRole("button", { name: "Save schedule" }));
+    expect(onChange.mock.calls[1][0].calendar).toEqual({ ...calendar, date: "2092-02-29" });
+    await user.click(screen.getByRole("radio", { name: "Interval" }));
+    await user.click(screen.getByRole("button", { name: "Save schedule" }));
+    expect(onChange.mock.calls[2][0]).toMatchObject({ enabled: true, intervalSeconds: 3600 });
+    expect(onChange.mock.calls[2][0]).not.toHaveProperty("calendar");
+  });
+
+  it("requires a future date and refuses missing daylight saving times", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithAppState(<AgentScheduleCard agent={createMockAgent({ mode: "read", scopes: [] })} onChange={onChange} />);
+    await user.click(await screen.findByRole("radio", { name: "Once" }));
+    const enable = screen.getByRole("switch", { name: /Automatic runs/ });
+    expect(enable).toBeDisabled();
+    const date = screen.getByLabelText("Run date", { selector: "input" });
+    fireEvent.change(date, { target: { value: "2001-01-01" } });
+    expect(screen.getByText(/Choose a future date/)).toBeVisible();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Time zone" }), "Europe/Berlin");
+    fireEvent.change(date, { target: { value: "2092-03-30" } });
+    fireEvent.change(screen.getByLabelText("Local time"), { target: { value: "02:30" } });
+    expect(screen.getByText(/does not exist/)).toBeVisible();
+    expect(enable).toBeDisabled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

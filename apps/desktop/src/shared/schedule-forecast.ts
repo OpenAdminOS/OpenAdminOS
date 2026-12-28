@@ -1,5 +1,6 @@
+import { nextCalendarRun } from "./calendar.js";
 import { OLLAMA_CLOUD_NAME } from "@openadminos/agent-sdk";
-import type { ProviderSummary, RunRecord } from "@openadminos/agent-sdk";
+import type { AgentScheduleTiming, ProviderSummary, RunRecord } from "@openadminos/agent-sdk";
 
 import { pairedInferenceCopy } from "../copy/trust.js";
 
@@ -12,8 +13,8 @@ export interface ForecastRange {
   samples: number;
 }
 
-export function forecastScheduleUsage(input: {
-  intervalSeconds: number;
+export function forecastScheduleUsage(input: AgentScheduleTiming & {
+  now?: number;
   agentSlug: string;
   provider: ProviderSummary | undefined;
   model: string | undefined;
@@ -21,8 +22,18 @@ export function forecastScheduleUsage(input: {
   runs: RunRecord[];
 }) {
   const { intervalSeconds, agentSlug, provider, model, tenantId, runs } = input;
-  const runsPerMonth = Number.isFinite(intervalSeconds) && intervalSeconds > 0
-    ? MONTH_SECONDS / intervalSeconds : 0;
+  let runsPerMonth = 0;
+  if (input.calendar?.date !== undefined) {
+    // One-time estimates cover the single run, even beyond this month.
+    runsPerMonth = 1;
+  } else if (input.calendar) {
+    const now = input.now ?? Date.now();
+    const end = now + MONTH_SECONDS * 1000;
+    let at = now;
+    while ((at = Date.parse(nextCalendarRun(input.calendar, at))) <= end) runsPerMonth++;
+  } else if (typeof intervalSeconds === "number" && Number.isFinite(intervalSeconds) && intervalSeconds > 0) {
+    runsPerMonth = MONTH_SECONDS / intervalSeconds;
+  }
   const completed = model && provider && tenantId ? runs
     .filter((run) => run.agentSlug === agentSlug && run.tenantId === tenantId &&
       run.status === "completed" && run.providerId === provider.id && run.model === model)

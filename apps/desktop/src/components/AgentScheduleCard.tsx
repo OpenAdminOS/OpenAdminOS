@@ -1,6 +1,9 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
-import type { AgentSchedule, AgentScheduleInput, AgentSummary } from "../shared/openAdminOS";
+import type { AgentCalendar, AgentScheduleTiming, AgentScheduleInput, AgentSummary } from "../shared/openAdminOS";
+import { AgentCalendarFields } from "./AgentCalendarFields";
+import { sameTiming, scheduleDueAtMs } from "../shared/agent-schedule";
+import { calendarLabel, localParts, nextCalendarRun, validateCalendar } from "../shared/calendar";
 import { ScheduleUsageForecast } from "./ScheduleUsageForecast";
 import {
   Badge,
@@ -89,14 +92,19 @@ export function AgentScheduleCard({
     }
   };
 
-  const buildSchedule = (intervalSeconds: number): AgentSchedule => ({
-    enabled: true,
-    intervalSeconds,
-    ...notificationPrefs,
-    ...(schedule?.lastScheduledRunAt
-      ? { lastScheduledRunAt: schedule.lastScheduledRunAt }
-      : {}),
-  });
+  const [calendar, setCalendar] = useState<AgentCalendar | undefined>(schedule?.calendar);
+  const savedCalendarKey = JSON.stringify(schedule?.calendar);
+  useEffect(() => setCalendar(schedule?.calendar), [savedCalendarKey]);
+
+  const selectedKind = !calendar ? "interval" : calendar.date !== undefined ? "once" : "weekly";
+  const chooseTiming = (kind: string) => {
+    if (kind === selectedKind) return;
+    const time = calendar?.time ?? schedule?.calendar?.time ?? "09:00";
+    const timeZone = calendar?.timeZone ?? schedule?.calendar?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    setCalendar(kind === "interval" ? undefined : kind === "once"
+      ? { time, timeZone, date: schedule?.calendar?.date ?? "" }
+      : { time, timeZone, weekdays: schedule?.calendar?.weekdays ?? [1, 2, 3, 4, 5] });
+  };
 
   const customSeconds = useMemo(() => {
     const parsed = Number(customValue);
@@ -105,9 +113,31 @@ export function AgentScheduleCard({
   }, [customUnit, customValue]);
   const draftSeconds = selectedInterval === "custom" ? customSeconds : Number(selectedInterval);
 
-  const nextFireMs = schedule?.lastScheduledRunAt
-    ? new Date(schedule.lastScheduledRunAt).getTime() + currentSeconds * 1000
-    : Date.now() + currentSeconds * 1000;
+  const timing: AgentScheduleTiming = calendar ? { calendar } : { intervalSeconds: draftSeconds };
+  const draft = { ...timing, enabled: true, ...notificationPrefs };
+  const changed = !schedule || !sameTiming(schedule, timing);
+  const nextFireMs = scheduleDueAtMs(agent);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (selectedKind === "interval") return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [selectedKind]);
+  const preview = useMemo(() => {
+    if (!calendar) return draftSeconds >= 60 && draftSeconds <= 31_536_000
+      ? {} : { error: "Enter an interval from one minute to 365 days." };
+    if (agent.mode !== "read") return { error: "Calendar schedules require a read-only agent. Prepare changes manually." };
+    if (!showLocalModel) return { error: "Bring the schedule back to this computer before choosing a calendar time." };
+    try {
+      const valid = validateCalendar(calendar);
+      const at = enabled && !changed && Number.isFinite(nextFireMs)
+        ? nextFireMs : Date.parse(nextCalendarRun(valid, now));
+      return { at };
+    } catch (caught) {
+      return { error: caught instanceof Error ? caught.message : String(caught) };
+    }
+  }, [calendar, draftSeconds, agent.mode, showLocalModel, enabled, changed, nextFireMs, now]);
 
   return (
     <div className="space-y-4">
@@ -144,17 +174,19 @@ export function AgentScheduleCard({
       ) : null}
       <Switch
         checked={enabled}
-        disabled={busy || locked || (!enabled && draftSeconds < 60)}
+        disabled={busy || locked || (!enabled && !!preview.error)}
         label="Automatic runs"
         description={
           elsewhere
             ? SCHEDULE_TARGET_COPY.runsElsewhere(elsewhere)
             : enabled
-              ? `Runs every ${formatInterval(currentSeconds)}.`
-              : "Manual only. Enabling starts one full interval from now."
+              ? schedule.calendar ? calendarLabel(schedule.calendar) : `Runs every ${formatInterval(currentSeconds)}.`
+              : !changed && schedule?.calendar?.date && schedule.lastScheduledRunAt
+                ? `Last attempt ${formatRelative(schedule.lastScheduledRunAt)}. Choose another date to run again.`
+                : calendar ? "Turn on to save this calendar schedule." : "Manual only. Enabling starts one full interval from now."
         }
         onCheckedChange={(checked) =>
-          void apply(checked ? buildSchedule(draftSeconds) : null)
+          void apply(checked ? draft : null)
         }
       />
 
@@ -168,7 +200,7 @@ export function AgentScheduleCard({
             </div>
           ) : null}
           <Button size="sm" variant="secondary" disabled={busy || locked || !reviewProvider}
-            onClick={() => void apply({ ...buildSchedule(currentSeconds), reviewModelDestination: true })}>
+            onClick={() => void apply({ ...schedule, reviewModelDestination: true })}>
             Use {reviewModel ?? "provider default"} · {reviewProvider?.name}
           </Button>
         </div>
@@ -178,65 +210,101 @@ export function AgentScheduleCard({
         </p>
       ) : null}
 
-      <div>
-        <div className="mb-2 text-sm font-medium text-[var(--color-text)]">Interval</div>
-        <SegmentedControl
-          ariaLabel="Schedule interval"
-          value={selectedInterval}
-          onValueChange={setSelectedInterval}
+      {agent.mode === "read" || calendar ? (
+        <SegmentedControl ariaLabel="Schedule type" fullWidth
+          value={selectedKind}
+          onValueChange={chooseTiming}
           options={[
-            ...PRESETS.map(({ id, label }) => ({ id, label, disabled: busy || locked })),
-            { id: "custom", label: "Custom", disabled: busy || locked },
-          ]}
-          className="max-w-full flex-wrap"
-        />
-      </div>
+            { id: "interval", label: "Interval", disabled: busy || locked },
+            { id: "weekly", label: "Weekdays", disabled: busy || locked || !showLocalModel },
+            { id: "once", label: "Once", disabled: busy || locked || !showLocalModel },
+          ]} />
+      ) : <p className="text-xs text-[var(--color-text-muted)]">Calendar schedules are available for read-only agents. Changes always require confirmation.</p>}
 
-      {selectedInterval === "custom" ? (
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="grid gap-1 text-sm text-[var(--color-text-muted)]">
-            Interval
-            <input
-              type="number"
-              name="schedule-interval"
-              autoComplete="off"
-              min={1}
-              step={1}
-              inputMode="numeric"
-              value={customValue}
-              disabled={busy || locked}
-              onChange={(event) => setCustomValue(event.target.value)}
-              className="h-9 w-24 rounded-md bg-[var(--color-surface)] px-3 text-base tabular-nums text-[var(--color-text)] ring-1 ring-[var(--color-border)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
-            />
-          </label>
-          <label className="grid gap-1 text-sm text-[var(--color-text-muted)]">
-            Unit
-            <select
-              name="schedule-interval-unit"
-              value={customUnit}
-              disabled={busy || locked}
-              onChange={(event) =>
-                setCustomUnit(event.target.value === "hours" ? "hours" : "minutes")
-              }
-              className="h-9 rounded-md bg-[var(--color-surface)] px-3 text-base text-[var(--color-text)] ring-1 ring-[var(--color-border)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
-            >
-              <option value="minutes">minutes</option>
-              <option value="hours">hours</option>
-            </select>
-          </label>
+      {calendar ? (
+        <div className="space-y-3">
+          <AgentCalendarFields value={calendar} onChange={setCalendar} disabled={busy || locked} />
+          {preview.at !== undefined && (!enabled || changed || (!schedule?.lastSkipReason && !!schedule?.organizationId)) && (
+            <p aria-live="polite" className="text-sm text-[var(--color-text)]">
+              {changed || !enabled ? "First run" : preview.at <= now ? "Due since" : "Next run"}{" "}
+              {localParts(preview.at, calendar.timeZone).date} at {calendar.time} ({calendar.timeZone})
+            </p>
+          )}
+          <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
+            Runs on this computer when the organization is active. {calendar.date !== undefined
+              ? "If missed, it runs once when available, then turns off."
+              : "Missed runs combine into one. Clock changes skip missing times and use the first occurrence of repeated times."}
+            {state.schedulerStatus?.supported
+              ? " Keep OpenAdminOS open unless background runs are enabled."
+              : " Keep OpenAdminOS open."}
+          </p>
         </div>
-      ) : null}
-
-      {showLocalModel && (draftSeconds >= 60 ? (
-        <ScheduleUsageForecast agent={agent} intervalSeconds={draftSeconds} />
       ) : (
-        <p className="text-xs text-[var(--color-text-muted)]">Enter an interval of at least one minute to see expected usage.</p>
-      ))}
-      {enabled && !elsewhere && draftSeconds !== currentSeconds && (
-        <Button size="sm" variant="secondary" disabled={busy || locked || draftSeconds < 60}
-          onClick={() => void apply(buildSchedule(draftSeconds))}>
-          Save interval
+        <>
+          <div>
+            {agent.mode !== "read" && <div className="mb-2 text-sm font-medium text-[var(--color-text)]">Interval</div>}
+            <SegmentedControl
+              ariaLabel="Schedule interval"
+              value={selectedInterval}
+              onValueChange={setSelectedInterval}
+              options={[
+                ...PRESETS.map(({ id, label }) => ({ id, label, disabled: busy || locked })),
+                { id: "custom", label: "Custom", disabled: busy || locked },
+              ]}
+              className="max-w-full flex-wrap"
+            />
+          </div>
+
+          {selectedInterval === "custom" ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="grid gap-1 text-sm text-[var(--color-text-muted)]">
+                Interval
+                <input
+                  type="number"
+                  name="schedule-interval"
+                  autoComplete="off"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={customValue}
+                  disabled={busy || locked}
+                  onChange={(event) => setCustomValue(event.target.value)}
+                  className="h-9 w-24 rounded-md bg-[var(--color-surface)] px-3 text-base tabular-nums text-[var(--color-text)] ring-1 ring-[var(--color-border)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+                />
+              </label>
+              <label className="grid gap-1 text-sm text-[var(--color-text-muted)]">
+                Unit
+                <select
+                  name="schedule-interval-unit"
+                  value={customUnit}
+                  disabled={busy || locked}
+                  onChange={(event) =>
+                    setCustomUnit(event.target.value === "hours" ? "hours" : "minutes")
+                  }
+                  className="h-9 rounded-md bg-[var(--color-surface)] px-3 text-base text-[var(--color-text)] ring-1 ring-[var(--color-border)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+                >
+                  <option value="minutes">minutes</option>
+                  <option value="hours">hours</option>
+                </select>
+              </label>
+            </div>
+          ) : null}
+        </>
+      )}
+      {preview.error ? (
+        <p role="status" className="text-sm text-[var(--color-warning)]">{preview.error}</p>
+      ) : showLocalModel && <ScheduleUsageForecast agent={agent} {...timing} />}
+      {enabled && !elsewhere && changed && (
+        <Button size="sm" variant="secondary" disabled={busy || locked || !!preview.error}
+          onClick={() => void apply(draft)}>
+          {calendar || schedule.calendar ? "Save schedule" : "Save interval"}
         </Button>
+      )}
+
+      {schedule?.lastMissedRunAt && !changed && (
+        <p className="text-xs text-[var(--color-text-muted)]">
+          The last attempt included a missed run from {new Date(schedule.lastMissedRunAt).toLocaleString()} (device time).
+        </p>
       )}
 
       {enabled ? (
@@ -253,7 +321,7 @@ export function AgentScheduleCard({
             disabled={busy || locked}
             onChange={(checked) =>
               void apply({
-                ...buildSchedule(currentSeconds),
+                ...schedule,
                 notifyOnSuccess: checked,
               })
             }
@@ -264,7 +332,7 @@ export function AgentScheduleCard({
             disabled={busy || locked}
             onChange={(checked) =>
               void apply({
-                ...buildSchedule(currentSeconds),
+                ...schedule,
                 notifyOnFailure: checked,
               })
             }
@@ -275,12 +343,12 @@ export function AgentScheduleCard({
             disabled={busy || locked}
             onChange={(checked) =>
               void apply({
-                ...buildSchedule(currentSeconds),
+                ...schedule,
                 notifyOnChangeOnly: checked,
               })
             }
           />
-          {!schedule?.lastSkipReason ? <div className="mt-3 text-xs text-[var(--color-text-muted)]">
+          {!calendar && !schedule?.calendar && !schedule?.lastSkipReason && Number.isFinite(nextFireMs) && showLocalModel ? <div className="mt-3 text-xs text-[var(--color-text-muted)]">
             Next run <NextFireCountdown targetMs={nextFireMs} />
             {schedule?.lastScheduledRunAt
               ? `, last fired ${formatRelative(schedule.lastScheduledRunAt)}`
@@ -291,8 +359,8 @@ export function AgentScheduleCard({
 
       {error ? (
         <div role="alert" className="text-sm text-[var(--color-danger)]">
-          {/* An error that already carries its own recovery step (such as a schedule held by a move) gets no interval hint. */}
-          {/try again\.?$/i.test(error.trim()) ? error : `${error} Review the interval and try again.`}
+          {/* A move refusal already includes its own recovery step. */}
+          {/try again\.?$/i.test(error.trim()) ? error : `${error} Review the schedule and try again.`}
         </div>
       ) : null}
     </div>
@@ -433,6 +501,7 @@ export const SCHEDULE_TARGET_COPY = {
   thisComputer: "This computer",
   thisComputerDetail: "Runs here while OpenAdminOS is open.",
   needsInterval: "Choose an interval from one minute to 365 days first.",
+  calendarHere: "Calendar schedules run on this computer. Save an interval to move this schedule.",
   sandboxInterval: "Save an interval from 15 minutes to 31 days before moving this schedule to a sandbox.",
   provenance: "Places other than this computer are provided by the team features module.",
   moduleBadge: "Team features",
@@ -599,6 +668,7 @@ function ScheduleTargetRow({
           ? undefined
           : !hasSchedule
             ? SCHEDULE_TARGET_COPY.needsSchedule
+            : agent.schedule?.calendar ? SCHEDULE_TARGET_COPY.calendarHere
             : where.blockedReason ?? target.disabledReason ?? (invalidSandbox ? SCHEDULE_TARGET_COPY.sandboxInterval : undefined),
     })),
   ];

@@ -136,8 +136,8 @@ export interface EnterprisePlacementStore {
 }
 
 export interface EnterpriseLocalSchedules {
-  /** The saved interval on this computer, even if disabled, or undefined when no schedule exists. */
-  intervalOf(agentId: string): Promise<number | undefined>;
+  /** The saved timing even if disabled. Calendar slots cannot be sent as intervals. */
+  intervalOf(agentId: string): Promise<number | "calendar" | undefined>;
   /** The organization the agent's schedule on this computer belongs to, for the host alone. */
   organizationOf(agentId: string): Promise<string | undefined>;
   /** Turns the agent's schedule on this computer off or back on, keeping its organization, interval and settings; false when it has none. */
@@ -279,6 +279,9 @@ export function createEnterpriseHost(options: CreateEnterpriseHostOptions): Ente
       if (input.kind === "schedule" && local) {
         try {
           const savedInterval = await local.intervalOf(input.agentId);
+          if (savedInterval === "calendar" && input.targetId !== "this-computer") {
+            return danger("The schedule did not move", "A sandbox only accepts intervals.", "Save an interval from 15 minutes to 31 days before moving this schedule.");
+          }
           noScheduleHere = savedInterval === undefined;
           if (!noScheduleHere && input.targetId !== "this-computer" && input.intervalSeconds !== savedInterval) {
             return danger("The schedule did not move", "The requested interval differs from the saved schedule.", "Reopen the schedule and save an interval from 15 minutes to 31 days before moving it.");
@@ -293,26 +296,39 @@ export function createEnterpriseHost(options: CreateEnterpriseHostOptions): Ente
         const refused = await scheduleRefusal(input);
         if (refused) return refused;
       }
-      // A move away is recorded as not certain before the module is asked, so a crash meanwhile leaves the
-      // schedule held, not free to run here as well.
       const placements = input.kind === "schedule" ? capabilities.placements : undefined;
-      if (input.kind === "schedule" && placements && input.targetId !== "this-computer") {
-        const target = scheduleTargets?.targets.find((candidate) => candidate.id === input.targetId);
-        try {
-          if (target) placements.begin(input.agentId, { targetId: target.id, label: target.label, organizationId: target.organizationId, reason: "uncertain" });
-        } catch (error) {
-          options.log("error", "enterprise: a move could not be recorded before it started", { agentId: input.agentId, error: errorMessage(error) });
-          if (error instanceof EnterprisePlacementsFullError) {
-            return danger("The schedule did not move", error.message, "Move a schedule that runs elsewhere back here in Where it runs, then try again.");
-          }
-          return danger("The schedule did not move", "The app could not record the move before it started, so it was not started.", "Check free disk space and the permissions of the OpenAdminOS data folder, then try again.");
-        }
-      }
       let outcome: EnterprisePlacement | "here" | "unknown" = "unknown";
+      let placementStarted = false;
       let settled = false;
-      // While a move runs, the app does not delete the schedule here.
+      // While a move runs, the app blocks edits to the schedule here.
       if (input.kind === "schedule") local?.beginMove?.(input.agentId);
       try {
+        if (input.kind === "schedule" && input.targetId !== "this-computer") {
+          // An edit may have changed an interval to a calendar while checking
+          // the organization. Re-read under the move lock before contacting the module.
+          try {
+            if (local && await local.intervalOf(input.agentId) !== input.intervalSeconds) {
+              return danger("The schedule did not move", "The saved schedule changed during the move.", "Reopen the schedule and check the interval before moving it.");
+            }
+          } catch (error) {
+            options.log("error", "enterprise: the saved interval could not be confirmed", { agentId: input.agentId, error: errorMessage(error) });
+            return danger("The schedule did not move", "The app could not confirm the saved interval.", "Reopen the schedule and try again.");
+          }
+          // Record the move before asking the module so a crash leaves the schedule held.
+          const target = scheduleTargets?.targets.find((candidate) => candidate.id === input.targetId);
+          if (target && placements) {
+            try {
+              placements.begin(input.agentId, { targetId: target.id, label: target.label, organizationId: target.organizationId, reason: "uncertain" });
+              placementStarted = true;
+            } catch (error) {
+              options.log("error", "enterprise: a move could not be recorded before it started", { agentId: input.agentId, error: errorMessage(error) });
+              if (error instanceof EnterprisePlacementsFullError) {
+                return danger("The schedule did not move", error.message, "Move a schedule that runs elsewhere back here in Where it runs, then try again.");
+              }
+              return danger("The schedule did not move", "The app could not record the move before it started, so it was not started.", "Check free disk space and the permissions of the OpenAdminOS data folder, then try again.");
+            }
+          }
+        }
         let reply: EnterpriseUiReply;
         try {
           reply = checkUiReply(await handler(input), new Set(uiChannels.keys()));
@@ -371,7 +387,7 @@ export function createEnterpriseHost(options: CreateEnterpriseHostOptions): Ente
       } finally {
         if (input.kind === "schedule") {
           local?.endMove?.(input.agentId);
-          if (placements && !settled && (input.targetId !== "this-computer" || outcome === "here")) {
+          if (placements && !settled && (placementStarted || outcome === "here")) {
             try {
               placements.settle(input.agentId, outcome);
             } catch (error) {

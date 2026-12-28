@@ -1,3 +1,4 @@
+import { validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
 import { CompanionDraftHandoff } from "./companion-draft.js";
 import { companionDraftScope } from "../src/shared/companion-draft.js";
@@ -164,7 +165,6 @@ import type {
   CompanionLaunchSettings,
   AgentDiscordDelivery,
   AgentOutlookDelivery,
-  AgentScheduleInput,
   AgentSignalDelivery,
   AgentSlackDelivery,
   AgentTeamsDelivery,
@@ -4764,7 +4764,7 @@ async function getCompanionSnapshot(): Promise<CompanionSnapshot> {
       status: run.status,
       route: `/runs/${run.id}`,
     }));
-  const upcomingSchedules = companionUpcomingSchedules(state, nowMs);
+  const upcomingSchedules = companionUpcomingSchedules(state);
   const recentActivity = state.runs
     .filter((run) => run.status !== "failed")
     .slice(0, 6)
@@ -4811,7 +4811,7 @@ async function runDueReadSchedules(): Promise<CompanionRunDueReadSchedulesResult
   const nowMs = Date.now();
   return runDueCompanionSchedules(state, nowMs, {
     startScheduledRun: async (agent) => {
-      const run = await store.startRun(agent.slug, { trigger: "schedule" });
+      const run = await store.startRun(agent.slug, { trigger: "schedule" }, { dueSchedule: agent.schedule });
       if (run.status === "failed") throw new Error(run.summary ?? run.error);
     },
   });
@@ -5794,49 +5794,6 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
     };
   }
   return options;
-}
-
-function validateAgentSchedule(value: unknown): AgentScheduleInput | null {
-  if (value === null) return null;
-  if (!isPlainRecord(value)) {
-    throw new Error("agent schedule must be an object or null.");
-  }
-  const intervalSeconds = value.intervalSeconds;
-  if (
-    typeof intervalSeconds !== "number" ||
-    !Number.isFinite(intervalSeconds) ||
-    intervalSeconds < 60 ||
-    intervalSeconds > 31_536_000
-  ) {
-    throw new Error("agent schedule intervalSeconds must be between 60 and 31536000.");
-  }
-  if (typeof value.enabled !== "boolean") {
-    throw new Error("agent schedule enabled must be a boolean.");
-  }
-  const schedule: AgentScheduleInput = {
-    enabled: value.enabled,
-    intervalSeconds,
-  };
-  for (const key of ["notifyOnSuccess", "notifyOnFailure", "notifyOnChangeOnly", "reviewModelDestination"] as const) {
-    if (value[key] !== undefined) {
-      if (typeof value[key] !== "boolean") {
-        throw new Error(`agent schedule ${key} must be a boolean.`);
-      }
-      schedule[key] = value[key];
-    }
-  }
-  if (value.lastScheduledRunAt !== undefined) {
-    const lastScheduledRunAt = requireBoundedString(
-      value.lastScheduledRunAt,
-      "agent schedule lastScheduledRunAt",
-      64,
-    );
-    if (!Number.isFinite(Date.parse(lastScheduledRunAt))) {
-      throw new Error("agent schedule lastScheduledRunAt must be an ISO timestamp.");
-    }
-    schedule.lastScheduledRunAt = lastScheduledRunAt;
-  }
-  return schedule;
 }
 
 function validateAgentTeamsDelivery(value: unknown): AgentTeamsDelivery | null {

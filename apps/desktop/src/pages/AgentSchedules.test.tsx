@@ -25,6 +25,24 @@ describe("Agents schedule actions", () => {
     expect(screen.getByRole("button", { name: `Edit the schedule of ${agent.name}` })).toBeInTheDocument();
   });
 
+  it("shows a saved calendar slot in its zone and excludes future dates and remote schedules from batches", async () => {
+    const user = userEvent.setup();
+    const timing = { enabled: true, organizationId: "org-tenant-1", calendar: {
+      date: "2092-01-19", time: "07:15", timeZone: "America/New_York",
+    }, nextRunAt: "2092-01-19T12:15:00.000Z" };
+    const agent = createMockAgent({ mode: "read", id: "local", schedule: timing });
+    const remote = createMockAgent({ id: "remote", slug: "remote", mode: "read", schedule: {
+      enabled: true, organizationId: timing.organizationId, intervalSeconds: 900, lastScheduledRunAt: "2020-01-01T00:00:00.000Z",
+    } });
+    const state = createMockAppState({ installedAgents: [agent, remote], localScheduleIds: ["local"] });
+    renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled", bridge: makeMockBridge({}, state) });
+    expect(await screen.findByText("Once on 2092-01-19 at 07:15 (America/New_York). Contoso IT")).toBeVisible();
+    expect(screen.getByText("Next run 2092-01-19 at 07:15 (America/New_York). Results stay in Runs.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Schedule actions" }));
+    expect(screen.getByRole("menuitem", { name: "Run due now (0)" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "Run intervals and due calendar schedules" })).toBeDisabled();
+  });
+
   it("says schedules are paused while no organization is active", async () => {
     const user = userEvent.setup();
     const scheduledAgent = createMockAgent({

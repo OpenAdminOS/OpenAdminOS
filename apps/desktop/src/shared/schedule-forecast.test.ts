@@ -74,3 +74,15 @@ describe("provider billing copy", () => {
     expect(scheduleBillingMessage(undefined)).toContain("Choose a provider in Settings");
   });
 });
+
+it("counts actual weekday occurrences across the spring gap and scales one-time usage once", () => {
+  const base = { runs: [run(1)], agentSlug: "report", provider, model: "deployment", tenantId: "tenant",
+    now: Date.parse("2026-03-01T10:00:00Z") };
+  const time = { timeZone: "Europe/Berlin", time: "02:30" };
+  const weekly = forecastScheduleUsage({ ...base, calendar: { ...time, weekdays: [0] } });
+  expect(weekly.runsPerMonth).toBe(3);
+  expect(weekly.tokens?.median).toBe(30);
+  const once = forecastScheduleUsage({ ...base, calendar: { ...time, date: "2027-01-02" } });
+  expect(once.tokens?.median).toBe(10);
+  expect(once.costUsd?.median).toBe(0.01);
+});

@@ -320,7 +320,7 @@ export interface AgentSummary extends AgentContract {
   settings?: Record<string, unknown>;
   /**
    * Per-install run schedule. When `enabled`, the host fires the agent
-   * automatically every `intervalSeconds`. The desktop host may also
+   * at an interval or a local calendar time. The desktop host may also
    * register a per-user OS scheduler after tenant sign-in so due runs
    * continue while the UI is closed. Absent / disabled = manual-only.
   */
@@ -591,9 +591,21 @@ export interface ScheduleModelDestination {
 
 export type AgentScheduleInput = AgentSchedule & { reviewModelDestination?: boolean };
 
-export interface AgentSchedule {
+/** Local HH:mm in an IANA zone. Sunday is 0. A date is YYYY-MM-DD. */
+export type AgentCalendar =
+  | { time: string; timeZone: string; weekdays: number[]; date?: never }
+  | { time: string; timeZone: string; date: string; weekdays?: never };
+
+export type AgentScheduleTiming =
+  | { intervalSeconds: number; calendar?: never }
+  | { calendar: AgentCalendar; intervalSeconds?: never };
+
+export type AgentSchedule = AgentScheduleTiming & {
   enabled: boolean;
-  intervalSeconds: number;
+  /** Host-owned UTC instant for an enabled calendar schedule. */
+  nextRunAt?: string;
+  /** The overdue calendar slot coalesced into the last attempt. */
+  lastMissedRunAt?: string;
   notifyOnSuccess?: boolean;
   notifyOnFailure?: boolean;
   notifyOnChangeOnly?: boolean;
@@ -3748,12 +3760,11 @@ export interface CompanionInFlightItem {
   route?: string;
 }
 
-export interface CompanionScheduleItem {
+export type CompanionScheduleItem = AgentScheduleTiming & {
   agentSlug: string;
   agentName: string;
   mode: AgentMode;
   nextRunAt: string;
-  intervalSeconds: number;
   lastStatus?: RunStatus;
   changeState?: RunRecord["changeState"];
   route: string;
@@ -4687,7 +4698,7 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   /**
    * Persist a per-install run schedule for the named agent. Pass `null`
    * to remove the schedule (i.e. revert to manual-only). The host's
-   * scheduler fires the agent every `intervalSeconds`; with OS scheduler
+   * scheduler fires the agent at the selected interval or calendar time; with OS scheduler
    * enabled, OpenAdminOS can run due schedules while the UI is closed.
   */
   updateAgentSchedule(slug: string, schedule: AgentScheduleInput | null): Promise<AppState>;

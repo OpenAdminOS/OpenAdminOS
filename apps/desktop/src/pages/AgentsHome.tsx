@@ -1,3 +1,5 @@
+import { calendarLabel, localParts } from "../shared/calendar";
+import { scheduleDueAtMs } from "../shared/agent-schedule";
 import {
   useCallback,
   useEffect,
@@ -119,13 +121,26 @@ export default function AgentsHome() {
         (agent) =>
           agent.schedule?.enabled === true &&
           activeOrganization !== undefined &&
-          agent.schedule.organizationId === activeOrganization.id,
+          agent.schedule.organizationId === activeOrganization.id &&
+          (state.localScheduleIds?.includes(agent.id) ?? true),
       ),
-    [activeOrganization, state.installedAgents],
+    [activeOrganization, state.installedAgents, state.localScheduleIds],
   );
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!scheduledAgents.length) return;
+    const id = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [scheduledAgents.length]);
   const dueAgents = useMemo(
-    () => scheduledAgents.filter((agent) => nextRunTime(agent) <= Date.now()),
-    [scheduledAgents],
+    () => scheduledAgents.filter(agent => scheduleDueAtMs(agent) <= now),
+    [scheduledAgents, now],
+  );
+  // Run all can request an interval early. A dated slot stays reserved
+  // until due, even when the user runs this agent separately.
+  const batchAgents = useMemo(
+    () => scheduledAgents.filter(agent => !agent.schedule?.calendar || dueAgents.includes(agent)),
+    [scheduledAgents, dueAgents],
   );
 
   useEffect(() => {
@@ -227,10 +242,10 @@ export default function AgentsHome() {
     resumedBatchRef.current = resumed.createdAt;
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
     void runScheduledBatch(
-      resumed.mode === "due" ? dueAgents : scheduledAgents,
+      resumed.mode === "due" ? dueAgents : batchAgents,
       resumed.mode,
     );
-  }, [dueAgents, location.pathname, location.search, location.state, navigate, runScheduledBatch, scheduledAgents]);
+  }, [dueAgents, location.pathname, location.search, location.state, navigate, runScheduledBatch, batchAgents]);
 
   const scheduledFailure = scheduledOnly && state.schedulerStatus?.lastWakeAt
     ? state.runs.find((run) => run.trigger === "schedule" && run.queuedAt === state.schedulerStatus?.lastWakeAt)
@@ -536,10 +551,10 @@ export default function AgentsHome() {
                   },
                   {
                     id: "run-all",
-                    label: bulkRunning === "all" ? "Queueing schedules" : "Run all scheduled",
-                    disabled: schedulesPaused || bulkRunning !== null || scheduledAgents.length === 0,
+                    label: bulkRunning === "all" ? "Queueing schedules" : batchAgents.length === scheduledAgents.length ? "Run all scheduled" : "Run intervals and due calendar schedules",
+                    disabled: schedulesPaused || bulkRunning !== null || batchAgents.length === 0,
                     icon: <IconPlay size={13} />,
-                    onSelect: () => void runScheduledBatch(scheduledAgents, "all"),
+                    onSelect: () => void runScheduledBatch(batchAgents, "all"),
                   },
                 ]}
               />
@@ -609,7 +624,9 @@ export default function AgentsHome() {
               (organization) => organization.id === row.installed.schedule?.organizationId,
             );
             const modeText = row.display.mode === "write" ? "Makes changes" : "Read-only";
-            const every = scheduled ? `Every ${intervalWords(row.installed.schedule!.intervalSeconds)}` : "";
+            const timing = row.installed.schedule;
+            const every = !timing?.enabled ? "" : timing.calendar ? calendarLabel(timing.calendar)
+              : `Every ${intervalWords(timing.intervalSeconds)}`;
             // A sentence, not a dotted string: what it does, then when.
             const meta = scheduledOnly
               ? `${every}. ${scheduleOrganization ? scheduleOrganization.name : "Unassigned, paused"}`
@@ -630,7 +647,7 @@ export default function AgentsHome() {
                     </span>
                     {scheduledOnly ? (
                       <span className="mt-0.5 block truncate text-sm text-[var(--color-text-soft)]">
-                        {scheduleLine(row.installed, scheduleOrganization, activeOrganization?.id, connectors)}
+                        {scheduleLine(row.installed, scheduleOrganization, activeOrganization?.id, connectors, state.localScheduleIds)}
                       </span>
                     ) : (
                       <>
@@ -655,7 +672,7 @@ export default function AgentsHome() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   {scheduledOnly ? (
-                    <Button size="sm" variant="ghost" onClick={() => openAgent(row.slug)} aria-label={`Edit the schedule of ${row.display.name}`}>
+                    <Button size="sm" variant="ghost" onClick={() => openAgent(row.slug, "schedule")} aria-label={`Edit the schedule of ${row.display.name}`}>
                       Edit
                     </Button>
                   ) : (
@@ -743,14 +760,6 @@ function toInstalledDisplay(agent: AgentSummary): AgentDisplay {
   };
 }
 
-function nextRunTime(agent: AgentSummary) {
-  const schedule = agent.schedule;
-  if (!schedule?.enabled || schedule.lastSkipReason) return Number.POSITIVE_INFINITY;
-  return schedule.lastScheduledRunAt
-    ? Date.parse(schedule.lastScheduledRunAt) + schedule.intervalSeconds * 1000
-    : Date.parse(agent.installedAt) + schedule.intervalSeconds * 1000;
-}
-
 /** "day", "week", "6 hours", "15 minutes": how often, in words. */
 export function intervalWords(seconds: number): string {
   const unit = (count: number, word: string) => (count === 1 ? word : `${count} ${word}s`);
@@ -778,13 +787,19 @@ function scheduleLine(
   organization: { id: string; name: string } | undefined,
   activeOrganizationId: string | undefined,
   connectors: readonly ConnectorSummary[] | "failed" | undefined,
+  localIds?: string[],
 ): string {
   if (agent.schedule?.lastSkipReason) return agent.schedule.lastSkipReason;
+  const due = scheduleDueAtMs(agent);
+  const calendar = agent.schedule?.calendar;
   const when = !organization
     ? "Paused until it is assigned to an organization."
     : organization.id !== activeOrganizationId
       ? `Runs only while ${organization.name} is active.`
-      : `Next run ${nextRunWords(Math.max(nextRunTime(agent), Date.now()))}.`;
+      : localIds && !localIds.includes(agent.id) ? "Check Where it runs for this schedule."
+      : !Number.isFinite(due) ? "Check the schedule and save a new time."
+      : calendar ? `${due <= Date.now() ? "Due since" : "Next run"} ${localParts(due, calendar.timeZone).date} at ${calendar.time} (${calendar.timeZone}).`
+      : `Next run ${nextRunWords(Math.max(due, Date.now()))}.`;
   return `${when} ${scheduleResults(agent, connectors)}`;
 }
 
