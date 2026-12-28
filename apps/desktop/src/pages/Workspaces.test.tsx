@@ -11,6 +11,25 @@ import { makeMockBridge, renderWithAppState } from "../test/test-utils";
 import Workspaces from "./Workspaces";
 
 describe("embedded Workspaces", () => {
+  it("omits unverified chats from the link picker without relying on title text", async () => {
+    const now = new Date().toISOString();
+    const workspace = {
+      id: "review", tenantId: "tenant", title: "Review", status: "active" as const,
+      evidenceCount: 0, conversationCount: 0, runCount: 0, noteCount: 0,
+      createdAt: now, updatedAt: now, notes: [], links: [], evidence: [],
+    };
+    const chat = { title: "Organization unverified", createdAt: now, updatedAt: now };
+    const bridge = makeMockBridge({
+      listIntuneChatConversations: async () => [
+        { ...chat, id: "blocked", unverifiedOwner: true }, { ...chat, id: "docs" },
+      ],
+      listWorkspaces: async () => [workspace],
+      getWorkspace: async () => workspace,
+    });
+    renderWithAppState(<Workspaces embedded selectedWorkspaceId={workspace.id} />, { bridge });
+    expect(await screen.findByRole("option", { name: chat.title })).toHaveValue("docs");
+  });
+
   it("consumes a shell create request once", async () => {
     const user = userEvent.setup();
     renderWithAppState(

@@ -141,6 +141,7 @@ export default function Workspaces({
     if (!detail) return [];
     return conversations.filter(
       (conversation) =>
+        !conversation.unverifiedOwner &&
         conversation.scopeKind !== "multi-tenant" &&
         (!conversation.tenantId || conversation.tenantId === detail.tenantId),
     );

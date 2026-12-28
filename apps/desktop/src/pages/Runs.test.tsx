@@ -22,6 +22,49 @@ const secondTenant = {
 };
 
 describe("Runs", () => {
+  it("scopes every section and its filter choices to the active organization until All is selected", async () => {
+    const user = userEvent.setup();
+    const foreign = { tenantId: secondTenant.id, agentSlug: "other-audit" };
+    const bridge = makeMockBridge({}, createMockAppState({
+      tenants: [mockTenant, secondTenant],
+      runs: [
+        createAwaitingConfirmationRun({ id: "local", status: "completed", plan: undefined }),
+        createAwaitingConfirmationRun({ ...foreign, id: "foreign-review" }),
+        createAwaitingConfirmationRun({ ...foreign, id: "foreign-live", status: "running" }),
+        createAwaitingConfirmationRun({ ...foreign, id: "foreign", status: "completed", plan: undefined }),
+      ],
+    }));
+    renderRoute(<Runs />, { path: "/runs", route: "/runs", bridge });
+    const history = await screen.findByRole("list", { name: "Run history" });
+    expect(history).toHaveTextContent("local");
+    expect(history).not.toHaveTextContent("foreign");
+    expect(screen.queryByRole("heading", { name: "Running" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Needs review" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    expect(screen.queryByRole("menuitem", { name: /other-audit/ })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Organization: All" }));
+    expect(history).toHaveTextContent("foreign");
+    expect(screen.getByRole("heading", { name: "Running" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Needs review" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Filter (1)" }));
+    await user.click(screen.getByRole("menuitem", { name: "Organization: Contoso IT" }));
+    expect(history).not.toHaveTextContent("foreign");
+    await user.click(screen.getByRole("button", { name: /1 awaiting review outside this view/ }));
+    expect(screen.getByRole("button", { name: "Review" })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Needs review" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("shows only runs without an organization by default when none is active", async () => {
+    const bridge = makeMockBridge({}, createMockAppState({ activeTenantId: undefined, runs: [
+      createAwaitingConfirmationRun({ id: "unassigned", tenantId: undefined, status: "completed", plan: undefined }),
+      createAwaitingConfirmationRun({ id: "private", status: "completed", plan: undefined }),
+    ] }));
+    renderRoute(<Runs />, { path: "/runs", route: "/runs", bridge });
+    const history = await screen.findByRole("list", { name: "Run history" });
+    expect(history).toHaveTextContent("unassigned");
+    expect(history).not.toHaveTextContent("private");
+  });
+
   it("shows the review target and retains the search when returning from a plan", async () => {
     const run = createAwaitingConfirmationRun({ tenantId: secondTenant.id });
     const bridge = makeMockBridge({}, createMockAppState({ tenants: [mockTenant, secondTenant], runs: [run] }));
@@ -31,7 +74,7 @@ describe("Runs", () => {
         <Route path="/runs" element={<Runs />} />
         <Route path="/runs/:id" element={<RunResult />} />
       </Routes>,
-      { route: "/runs?status=review", bridge },
+      { route: "/runs?status=review&tenant=all", bridge },
     );
     const search = await screen.findByRole("searchbox", { name: "Search runs" });
     await user.type(search, "absent");

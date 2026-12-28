@@ -8,6 +8,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Cancel pending hosted Chat sends when the draft changes, open write reviews at the warnings, and improve keyboard navigation, setup, run history, Settings and narrow-window layouts.
 
+- Keep chats with unverified tenant history out of workspaces, open Runs on the active organization and clarify which built-in scripts require MXC.
+
 - Run macOS helper CI on Intel while retaining universal binary checks and Apple Silicon release verification.
 
 - Ask questions in Chat from a completed report, choose which counts to include and return to the same conversation for another question.

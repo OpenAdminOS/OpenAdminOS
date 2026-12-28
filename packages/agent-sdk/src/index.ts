@@ -1704,6 +1704,8 @@ export type IntuneChatMessageStatus =
 export interface IntuneChatConversation {
   id: string;
   title: string;
+  /** List-only marker for a chat whose tenant evidence has no verified owner. */
+  unverifiedOwner?: boolean;
   createdAt: string;
   updatedAt: string;
   tenantId?: string;

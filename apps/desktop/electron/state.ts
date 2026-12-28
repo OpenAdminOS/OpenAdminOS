@@ -6548,20 +6548,11 @@ export class AppStateStore {
     const store = this.requireIntelligenceStore();
     const workspace = store.getWorkspace(workspaceId, tenantNamesById(persisted.tenants));
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`);
-    const conversation = store.getConversation(conversationId);
-    if (!conversation) throw new Error(`Conversation not found: ${conversationId}`);
-    if (conversation.scopeKind === "multi-tenant") {
-      throw new Error("Multi-tenant conversations cannot be linked directly to one workspace. Split the result into tenant-specific evidence instead.");
-    }
-    if (conversation.tenantId && conversation.tenantId !== workspace.tenantId) {
-      throw new Error("Conversation tenant does not match the workspace tenant.");
-    }
     return store.linkWorkspaceConversation({
       id: `wlink_${randomUUID()}`,
       workspaceId,
       tenantId: workspace.tenantId,
       conversationId,
-      title: conversation.title,
       now: new Date().toISOString(),
     });
   }

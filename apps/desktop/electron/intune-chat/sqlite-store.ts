@@ -1,5 +1,8 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
+import { isTenantTool } from "./tools.js";
+import { UNVERIFIED_CHAT_ERROR, UNVERIFIED_CHAT_TITLE } from "../../src/shared/chat-ownership.js";
+import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -492,7 +495,9 @@ export class IntelligenceSqliteStore {
          ORDER BY pinned_at IS NULL, pinned_at DESC, updated_at DESC`,
       )
       .all(...scope.params) as unknown as ConversationRow[];
-    return rows.map(readConversation);
+    return rows.map(readConversation).map(chat => this.unverifiedOwner(chat)
+      ? { id: chat.id, title: UNVERIFIED_CHAT_TITLE, unverifiedOwner: true, createdAt: chat.createdAt, updatedAt: chat.updatedAt, pinnedAt: chat.pinnedAt }
+      : chat);
   }
 
   searchConversations(query: string, tenantId?: string): IntuneChatConversation[] {
@@ -515,7 +520,7 @@ export class IntelligenceSqliteStore {
          ORDER BY c.pinned_at IS NULL, c.pinned_at DESC, c.updated_at DESC`,
       )
       .all(like, like, ...scope.params) as unknown as ConversationRow[];
-    return rows.map(readConversation);
+    return rows.map(readConversation).filter(chat => !this.unverifiedOwner(chat));
   }
 
   getConversation(id: string): IntuneChatConversation | undefined {
@@ -615,31 +620,86 @@ export class IntelligenceSqliteStore {
   }
 
   deleteConversation(id: string): void {
-    const result = this.db
-      .prepare(`DELETE FROM chat_conversations WHERE id = ?`)
-      .run(id);
-    if (result.changes === 0) {
+    if (!this.removeConversations("id = ?", id)) {
       throw new Error(`Chat conversation not found: ${id}`);
     }
   }
 
   clearChatHistory(): void {
-    this.db.prepare(`DELETE FROM chat_conversations`).run();
+    this.removeConversations("1");
   }
 
-  /**
-   * Binds a conversation started without a tenant to the tenant its next
-   * answer reads, so it is listed, continued and removed with that tenant
-   * from then on. A conversation that already has a tenant is unchanged.
-   */
+  // Deletion removes the evidence needed to decide whether a saved link can
+  // show its title. Retain the same visible title after the chat is gone.
+  private removeConversations(where: "id = ?" | "tenant_id = ?" | "multi_tenant_job_id = ?" | "1", ...params: string[]) {
+    this.db.exec("SAVEPOINT remove_chats");
+    try {
+      const links = this.db.prepare(`SELECT id, ref_id, tenant_id, title, workspace_id FROM workspace_links
+        WHERE type = 'conversation' AND ref_id IN (SELECT id FROM chat_conversations WHERE ${where})`)
+        .all(...params) as unknown as WorkspaceLinkRow[];
+      for (const link of links) {
+        const title = this.workspaceChatTitle(link.ref_id, link.tenant_id, link.title);
+        if (title === link.title) continue;
+        if (link.id === `wlink_${link.workspace_id}`) {
+          this.db.prepare("UPDATE workspaces SET title = ? WHERE id = ? AND title = ?")
+            .run(title, link.workspace_id, link.title);
+        }
+        this.db.prepare("UPDATE workspace_links SET title = ? WHERE id = ?").run(title, link.id);
+      }
+      const result = this.db.prepare(`DELETE FROM chat_conversations WHERE ${where}`).run(...params);
+      this.db.exec("RELEASE remove_chats");
+      return result.changes;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO remove_chats; RELEASE remove_chats");
+      throw error;
+    }
+  }
+
+  // Check stored evidence directly. Display traces omit some tenant tools and
+  // older refreshes can lack a message id. Never scan message text for names.
+  private unverifiedOwner(chat: IntuneChatConversation): boolean {
+    if (chat.tenantId || chat.scopeKind === "multi-tenant") return false;
+    if (chat.multiTenantJobId || (chat.tenantScope && chat.tenantScope.kind !== "active")) return true;
+    if (this.db.prepare("SELECT 1 FROM chat_result_context WHERE conversation_id = ?").get(chat.id)) return true;
+    const tools = this.db.prepare(`SELECT type FROM chat_tool_calls
+      WHERE conversation_id = ? AND (status = 'completed' OR type = 'agent-run')`);
+    for (const { type } of tools.iterate(chat.id)) {
+      if (type === "agent-run" || type === "graph-cache-refresh" || (typeof type === "string" && isTenantTool(type))) return true;
+    }
+    const messages = this.db.prepare(`SELECT sources_json, answer_meta_json FROM chat_messages
+      WHERE conversation_id = ? AND (sources_json IS NOT NULL OR answer_meta_json IS NOT NULL)`);
+    for (const row of messages.iterate(chat.id)) {
+      const sources = row.sources_json ? readJson<IntuneChatMessage["sources"]>(String(row.sources_json), undefined) : [];
+      const meta = row.answer_meta_json ? readJson<AnswerMeta | null>(String(row.answer_meta_json), null) : {};
+      if (!Array.isArray(sources) || sources.some(source => !source || (!source.error && source.rows > 0)) ||
+          !meta || (meta.steps && !Array.isArray(meta.steps)) || usedTenantEvidence(meta) ||
+          meta.resultQuestion || meta.resultRunId || meta.localBrief || meta.dataTables?.length) return true;
+    }
+    return false;
+  }
+
+  assertUnassignedHistory(chat: IntuneChatConversation): void {
+    if (chat.tenantId || chat.scopeKind === "multi-tenant") {
+      throw new Error("This conversation belongs to a tenant. Switch to that tenant, or start a new conversation.");
+    }
+    if (this.unverifiedOwner(chat)) throw new Error(UNVERIFIED_CHAT_ERROR);
+  }
+
+  /** A savepoint also works inside the transaction that admits a window chat. */
   bindConversationTenant(id: string, tenantId: string): void {
-    this.db
-      .prepare(
-        `UPDATE chat_conversations
-         SET tenant_id = ?
-         WHERE id = ? AND tenant_id IS NULL AND scope_kind = 'single-tenant'`,
-      )
-      .run(tenantId, id);
+    this.db.exec("SAVEPOINT bind_chat");
+    try {
+      const saved = this.getConversation(id);
+      if (!saved) throw new Error("This conversation has been removed. Start a new conversation.");
+      this.assertUnassignedHistory(saved);
+      const result = this.db.prepare(`UPDATE chat_conversations SET tenant_id = ?
+        WHERE id = ? AND tenant_id IS NULL AND COALESCE(scope_kind, 'single-tenant') = 'single-tenant'`).run(tenantId, id);
+      if (result.changes !== 1) throw new Error("This conversation changed. Open it again before sending.");
+      this.db.exec("RELEASE bind_chat");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO bind_chat; RELEASE bind_chat");
+      throw error;
+    }
   }
 
   touchConversation(id: string, title: string | undefined, now: string): void {
@@ -2457,12 +2517,12 @@ export class IntelligenceSqliteStore {
       this.db.prepare(`DELETE FROM workspace_notes WHERE tenant_id = ?`).run(tenantId);
       this.db.prepare(`DELETE FROM workspace_links WHERE tenant_id = ?`).run(tenantId);
 
-      this.db.prepare(`DELETE FROM chat_conversations WHERE tenant_id = ?`).run(tenantId);
+      this.removeConversations("tenant_id = ?", tenantId);
       for (const conversationId of jobConversationIds) {
-        this.db.prepare(`DELETE FROM chat_conversations WHERE id = ?`).run(conversationId);
+        this.removeConversations("id = ?", conversationId);
       }
       for (const jobId of jobIds) {
-        this.db.prepare(`DELETE FROM chat_conversations WHERE multi_tenant_job_id = ?`).run(jobId);
+        this.removeConversations("multi_tenant_job_id = ?", jobId);
         this.db.prepare(`DELETE FROM multi_tenant_jobs WHERE id = ?`).run(jobId);
       }
       for (const batchId of batchIds) {
@@ -3440,17 +3500,28 @@ export class IntelligenceSqliteStore {
     workspaceId: string;
     tenantId: string;
     conversationId: string;
-    title: string;
+    title?: string;
     now: string;
   }): WorkspaceLink {
     this.assertTenantWritable(input.tenantId, "workspace link");
+    // Both Link conversation and Move to workspace pass through here. For a
+    // new workspace a refusal rolls back the insert in the same transaction.
+    const conversation = this.getConversation(input.conversationId);
+    if (!conversation) throw new Error(`Conversation not found: ${input.conversationId}`);
+    if (conversation.scopeKind === "multi-tenant") {
+      throw new Error("Multi-tenant conversations cannot be linked directly to one workspace. Split the result into tenant-specific evidence instead.");
+    }
+    if (conversation.tenantId && conversation.tenantId !== input.tenantId) {
+      throw new Error("Conversation tenant does not match the workspace tenant.");
+    }
+    if (!conversation.tenantId) this.assertUnassignedHistory(conversation);
     return this.insertWorkspaceLink({
       id: input.id,
       workspaceId: input.workspaceId,
       tenantId: input.tenantId,
       type: "conversation",
       refId: input.conversationId,
-      title: input.title,
+      title: input.title ?? conversation.title,
       now: input.now,
     });
   }
@@ -4375,6 +4446,8 @@ export class IntelligenceSqliteStore {
         tenant_id TEXT NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_chat_tools_conversation ON chat_tool_calls(conversation_id, status, type);
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id);
       CREATE INDEX IF NOT EXISTS idx_chat_run_receipts
         ON chat_tool_calls(conversation_id, message_id) WHERE type = 'agent-run';
     `);
@@ -4538,11 +4611,16 @@ export class IntelligenceSqliteStore {
     const freshness = freshnessRow?.freshness_json
       ? readJson<{ refreshedAt?: string }>(freshnessRow.freshness_json, {}).refreshedAt
       : undefined;
+    // Move to workspace copied the original chat title to both records.
+    // Protect existing copies, but preserve a separately renamed workspace.
+    const source = conversationCount && this.db.prepare(
+      "SELECT ref_id FROM workspace_links WHERE workspace_id = ? AND id = ? AND type = 'conversation' AND title = ?",
+    ).get(row.id, `wlink_${row.id}`, row.title);
     return {
       id: row.id,
       tenantId: row.tenant_id,
       tenantName: tenantNames.get(row.tenant_id),
-      title: row.title,
+      title: source ? this.workspaceChatTitle(String(source.ref_id), row.tenant_id, row.title) : row.title,
       status: row.status,
       evidenceCount,
       conversationCount,
@@ -4579,6 +4657,15 @@ export class IntelligenceSqliteStore {
     return rows.map(readWorkspaceNote);
   }
 
+  private workspaceChatTitle(id: string, tenantId: string, title: string): string {
+    const chat = this.getConversation(id);
+    if (!chat) return title;
+    if (chat.scopeKind === "multi-tenant" || (chat.tenantId && chat.tenantId !== tenantId) || this.unverifiedOwner(chat)) {
+      return UNVERIFIED_CHAT_TITLE;
+    }
+    return title;
+  }
+
   private listWorkspaceLinks(workspaceId: string): WorkspaceLink[] {
     const rows = this.db
       .prepare(
@@ -4588,7 +4675,9 @@ export class IntelligenceSqliteStore {
          ORDER BY created_at DESC`,
       )
       .all(workspaceId) as unknown as WorkspaceLinkRow[];
-    return rows.map(readWorkspaceLink);
+    return rows.map(readWorkspaceLink).map(link => link.type === "conversation"
+      ? { ...link, title: this.workspaceChatTitle(link.refId, link.tenantId, link.title) }
+      : link);
   }
 
   private listInvestigationToolTraces(

@@ -135,7 +135,8 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const activeTenant = state.activeTenantId
     ? state.tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
-  const running = state.runs.filter((run) => run.status === "queued" || run.status === "running");
+  const activeRuns = state.runs.filter((run) => (run.tenantId || undefined) === state.activeTenantId);
+  const running = activeRuns.filter((run) => run.status === "queued" || run.status === "running");
   const reviewCount = state.runs.filter((run) => run.status === "awaiting-confirmation").length;
   const { findings, decisions, byConversation } = useChatAttention(state);
   const { alerts } = useDailyBrief(state);
@@ -150,10 +151,10 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
   };
   const runningLabel = useMemo(() => {
     if (running.length !== 1) return `${running.length} runs in progress`;
-    const personaId = running[0]?.tenantId === state.activeTenantId ? running[0]?.office?.personaId : undefined;
+    const personaId = running[0]?.office?.personaId;
     const persona = state.office?.personas.find((entry) => entry.id === personaId);
     return persona ? `${persona.name} is working` : "1 run in progress";
-  }, [running, state.office?.personas, state.activeTenantId]);
+  }, [running, state.office?.personas]);
   const pinned = conversations.filter((conversation) => conversation.pinnedAt);
   const recentGroups = useMemo(() => {
     const groups = new Map<string, typeof conversations>();
@@ -569,10 +570,10 @@ function ConversationRow({
           </button>
         }
         items={[
-          { id: "pin", label: conversation.pinnedAt ? "Unpin" : "Pin", icon: <IconStar size={11} />, onSelect: onPin },
-          { id: "rename", label: "Rename", icon: <IconChat size={11} />, onSelect: onRename },
-          { id: "move", label: "Move to workspace", icon: <IconHardDrive size={11} />, disabled: conversation.scopeKind === "multi-tenant", onSelect: onMove },
-          { id: "export", label: "Export", icon: <IconDownload size={11} />, onSelect: onExport },
+          { id: "pin", label: conversation.pinnedAt ? "Unpin" : "Pin", icon: <IconStar size={11} />, disabled: conversation.unverifiedOwner, onSelect: onPin },
+          { id: "rename", label: "Rename", icon: <IconChat size={11} />, disabled: conversation.unverifiedOwner, onSelect: onRename },
+          { id: "move", label: "Move to workspace", icon: <IconHardDrive size={11} />, disabled: conversation.unverifiedOwner || conversation.scopeKind === "multi-tenant", onSelect: onMove },
+          { id: "export", label: "Export", icon: <IconDownload size={11} />, disabled: conversation.unverifiedOwner, onSelect: onExport },
           { type: "separator", id: "delete-separator" },
           { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
         ]}

@@ -1,4 +1,4 @@
-import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, type ProviderSummary } from "@openadminos/agent-sdk";
+import { OLLAMA_CLOUD_LOCATION, OLLAMA_CLOUD_NAME, tenantsNamedByOrganization, type ProviderSummary } from "@openadminos/agent-sdk";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
@@ -35,23 +35,35 @@ export default function Runs() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useAppState();
+  const tenants = useMemo(() => tenantsNamedByOrganization({
+    organizations: state.organizations, tenants: state.tenants,
+  }), [state.organizations, state.tenants]);
   // Search can contain tenant data. Carry it back in navigation state, off the URL.
-  const [query, setQuery] = useState((): string =>
-    typeof location.state?.runSearch === "string" ? location.state.runSearch : "",
-  );
+  const [search, setSearch] = useState(() => ({
+    owner: state.activeTenantId,
+    text: location.state?.runSearchOwner === state.activeTenantId && typeof location.state?.runSearch === "string"
+      ? location.state.runSearch as string : "",
+  }));
+  const query = search.owner === state.activeTenantId ? search.text : "";
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const statusParam = searchParams.get("status");
   const statusFilter: RunFilter =
     statusParam === "failed" || statusParam === "review" || statusParam === "planned" ? statusParam : "all";
-  const tenantFilter = searchParams.get("tenant") ?? "";
+  // An absent filter follows the active organization, including No organization.
+  const tenantParam = searchParams.get("tenant") || undefined;
+  const tenantFilter = tenantParam ?? (state.activeTenantId || "none");
+  const scopedRuns = useMemo(() => tenantFilter === "all" ? state.runs :
+    state.runs.filter(run => (run.tenantId || "none") === tenantFilter), [state.runs, tenantFilter]);
+  const scopeLabel = tenantFilter === "all" ? "All organizations" : tenantFilter === "none" ? "No organization" :
+    tenants.find(tenant => tenant.id === tenantFilter)?.displayName ?? "Unknown organization";
   const agentFilter = searchParams.get("agent") ?? "";
   const triggerParam = searchParams.get("trigger");
   const triggerFilter: RunTrigger | "" = isRunTrigger(triggerParam) ? triggerParam : "";
   // "desktop" for this computer, otherwise a sandbox id.
   const whereFilter = searchParams.get("where") ?? "";
 
-  const runningCount = state.runs.filter(
+  const runningCount = scopedRuns.filter(
     (run) => run.status === "queued" || run.status === "running",
   ).length;
 
@@ -63,14 +75,13 @@ export default function Runs() {
 
   const filteredRuns = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
-    return state.runs.filter((run) => {
-      if (tenantFilter && run.tenantId !== tenantFilter) return false;
+    return scopedRuns.filter((run) => {
       if (agentFilter && run.agentSlug !== agentFilter) return false;
       if (triggerFilter && triggerForRun(run) !== triggerFilter) return false;
       if (whereFilter && runLocationKey(run) !== whereFilter) return false;
       if (!normalizedQuery) return true;
       const agentName = agentNameForRun(run, state.installedAgents);
-      const tenantName = tenantNameForRun(run, state.tenants);
+      const tenantName = tenantNameForRun(run, tenants);
       return [
         agentName,
         run.agentSlug,
@@ -86,9 +97,8 @@ export default function Runs() {
     agentFilter,
     query,
     state.installedAgents,
-    state.runs,
-    state.tenants,
-    tenantFilter,
+    scopedRuns,
+    tenants,
     triggerFilter,
     whereFilter,
   ]);
@@ -116,7 +126,7 @@ export default function Runs() {
     });
   }, [filteredRuns, statusFilter]);
   const hasActiveHistoryFilters = Boolean(
-    query.trim() || statusFilter !== "all" || tenantFilter || agentFilter || triggerFilter || whereFilter,
+    query.trim() || statusFilter !== "all" || tenantParam || agentFilter || triggerFilter || whereFilter,
   );
 
   useEffect(() => {
@@ -149,39 +159,48 @@ export default function Runs() {
   };
 
   const openRun = (run: RunRecord) => {
-    const search = searchParams.toString();
+    const filters = searchParams.toString();
     navigate({
       pathname: `/runs/${encodeURIComponent(run.id)}`,
-      search: search ? `?${search}` : "",
-    }, { state: { runSearch: query } });
+      search: filters ? `?${filters}` : "",
+    }, { state: { runSearch: query, runSearchOwner: state.activeTenantId } });
   };
 
   const agentOptions = useMemo(() => {
     const options = new Map<string, string>();
-    for (const run of state.runs) {
+    for (const run of scopedRuns) {
       options.set(run.agentSlug, agentNameForRun(run, state.installedAgents));
     }
     return [...options.entries()].sort((left, right) => left[1].localeCompare(right[1]));
-  }, [state.installedAgents, state.runs]);
+  }, [state.installedAgents, scopedRuns]);
 
   const sandboxOptions = useMemo(() => {
     const options = new Map<string, string>();
-    for (const run of state.runs) {
+    for (const run of scopedRuns) {
       if (run.executedOn?.kind === "sandbox") options.set(run.executedOn.sandboxId, run.executedOn.name);
     }
     return [...options.entries()].sort((left, right) => left[1].localeCompare(right[1]));
-  }, [state.runs]);
+  }, [scopedRuns]);
 
+  const selectTenant = (id: string) => {
+    if (id !== tenantFilter) setSearch({ owner: state.activeTenantId, text: "" });
+    updateParam("tenant", id === (state.activeTenantId || "none") ? undefined : id);
+  };
   const filterMenuItems: MenuEntry[] = [
     {
       id: "tenant-all",
-      label: `Tenant: All${tenantFilter ? "" : " (selected)"}`,
-      onSelect: () => updateParam("tenant"),
+      label: `Organization: All${tenantFilter === "all" ? " (selected)" : ""}`,
+      onSelect: () => selectTenant("all"),
     },
-    ...state.tenants.map<MenuEntry>((tenant) => ({
+    {
+      id: "tenant-none",
+      label: `No organization${tenantFilter === "none" ? " (selected)" : ""}`,
+      onSelect: () => selectTenant("none"),
+    },
+    ...tenants.map<MenuEntry>((tenant) => ({
       id: `tenant-${tenant.id}`,
-      label: `Tenant: ${tenant.displayName}${tenantFilter === tenant.id ? " (selected)" : ""}`,
-      onSelect: () => updateParam("tenant", tenant.id),
+      label: `Organization: ${tenant.displayName}${tenantFilter === tenant.id ? " (selected)" : ""}`,
+      onSelect: () => selectTenant(tenant.id),
     })),
     { id: "separator-trigger", type: "separator" },
     {
@@ -225,12 +244,24 @@ export default function Runs() {
     })),
   ];
 
-  const activeFilterCount = [tenantFilter, agentFilter, triggerFilter, whereFilter].filter(Boolean).length;
+  const reviewsOutsideScope = tenantFilter === "all" ? 0 : state.runs.filter(
+    run => run.status === "awaiting-confirmation" && (run.tenantId || "none") !== tenantFilter,
+  ).length;
+  const activeFilterCount = [tenantParam, agentFilter, triggerFilter, whereFilter].filter(Boolean).length;
   return (
     <>
-      <PageHeader title="Runs" />
+      <PageHeader title="Runs" subtitle={<span className="block truncate">{scopeLabel}</span>} />
       <PageBody>
         <div className="calm-page-column space-y-7">
+          {reviewsOutsideScope > 0 && (
+            <button type="button" className="text-sm text-[var(--color-text-soft)] underline underline-offset-2"
+              onClick={() => {
+                setSearch({ owner: state.activeTenantId, text: "" });
+                setSearchParams({ tenant: "all", status: "review" }, { replace: true });
+              }}>
+              {reviewsOutsideScope} awaiting review outside this view. Show all reviews
+            </button>
+          )}
           {needsReview.length > 0 && (statusFilter === "all" || statusFilter === "review") ? (
             <Section id="needs-review" title="Needs review" className="scroll-mt-4">
               <div>
@@ -239,8 +270,8 @@ export default function Runs() {
                     key={run.id}
                     run={run}
                     title={agentNameForRun(run, state.installedAgents)}
-                    tenant={tenantNameForRun(run, state.tenants)}
-                    description={runDescription(run, state.providers, state.tenants, false)}
+                    tenant={tenantNameForRun(run, tenants)}
+                    description={runDescription(run, state.providers, tenants, false)}
                     detail={reviewSummary(run)}
                     nowMs={nowMs}
                     action={<Button size="sm" variant="secondary" onClick={() => openRun(run)}>Review</Button>}
@@ -274,7 +305,7 @@ export default function Runs() {
                           </span>
                           <span className="inline-flex items-center gap-1.5 text-sm text-[var(--color-text-muted)]"><StatusDot tone={run.status === "running" ? "info" : "warning"} />{statusLabel(run.status)}</span>
                         </span>
-                        <span className="mt-0.5 block truncate text-sm text-[var(--color-text-muted)]">{runDescription(run, state.providers, state.tenants)}</span>
+                        <span className="mt-0.5 block truncate text-sm text-[var(--color-text-muted)]">{runDescription(run, state.providers, tenants)}</span>
                         <span className="mt-1 block max-w-sm">
                           <span className="mb-1 flex items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
                           <span>{total > 0 ? `${completed} of ${total} steps` : "Preparing pipeline"}</span>
@@ -317,7 +348,7 @@ export default function Runs() {
                       name="run-search"
                       type="search"
                       value={query}
-                      onChange={(event) => setQuery(event.target.value)}
+                      onChange={(event) => setSearch({ owner: state.activeTenantId, text: event.target.value })}
                       placeholder="Search runs"
                       autoComplete="off"
                       className="h-9 w-full rounded-lg bg-[var(--color-surface)] pl-9 pr-3 text-base text-[var(--color-text)] ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
@@ -367,8 +398,8 @@ export default function Runs() {
                             <span className="truncate font-medium text-[var(--color-text)]">{agentNameForRun(run, state.installedAgents)}</span>
                             <span className="inline-flex items-center gap-1.5 text-sm text-[var(--color-text-muted)]"><StatusDot tone={statusDotTone(run.status)} />{statusLabel(run.status)}</span>
                           </span>
-                          <span className="mt-0.5 block truncate text-sm text-[var(--color-text-muted)]">{runDescription(run, state.providers, state.tenants)}</span>
-                          <span className="sr-only">{tenantNameForRun(run, state.tenants)}</span>
+                          <span className="mt-0.5 block truncate text-sm text-[var(--color-text-muted)]">{runDescription(run, state.providers, tenants)}</span>
+                          <span className="sr-only">{tenantNameForRun(run, tenants)}</span>
                           <span className="sr-only">{run.id}</span>
                         </span>
                         <span className="shrink-0 text-right text-sm text-[var(--color-text-muted)]">
@@ -381,7 +412,7 @@ export default function Runs() {
                 {history.length === 0 && (statusFilter !== "review" || needsReview.length === 0) ? (
                   <li role="status" className="px-6 py-10 text-center">
                     <div className="font-medium text-[var(--color-text)]">{statusFilter === "review" ? "No runs awaiting review" : hasActiveHistoryFilters ? "No runs found" : "No finished runs yet"}</div>
-                    <p className="mt-1 text-sm text-[var(--color-text-muted)]">{hasActiveHistoryFilters ? "Change the search or filters to see more runs." : state.runs.length === 0 ? "Runs appear here after an agent starts." : "Finished runs will appear here."}</p>
+                    <p className="mt-1 text-sm text-[var(--color-text-muted)]">{hasActiveHistoryFilters ? "Change the search or filters to see more runs." : scopedRuns.length === 0 ? "Runs appear here after an agent starts. Use Filter to see other organizations." : "Finished runs will appear here."}</p>
                   </li>
                 ) : null}
               </ul>

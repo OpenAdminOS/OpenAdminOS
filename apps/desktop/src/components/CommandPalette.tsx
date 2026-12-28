@@ -214,10 +214,10 @@ export function CommandPalette({
       },
       {
         id: "nav-runs-failed",
-        label: "Runs: Failed",
+        label: "Runs: Failed across all organizations",
         group: "Navigate",
         icon: <IconActivity size={13} className="text-[var(--color-danger)]" />,
-        action: go("/runs?status=failed#history"),
+        action: go("/runs?status=failed&tenant=all#history"),
       },
       {
         id: "nav-data",
