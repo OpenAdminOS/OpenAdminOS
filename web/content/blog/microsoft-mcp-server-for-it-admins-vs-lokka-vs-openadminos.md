@@ -72,7 +72,7 @@ OpenAdminOS puts chat, agent workflows and approval screens in one desktop app. 
 - Intune changes. Write agents can change Intune. For example, the offboarding agent identifies stale devices, shows the proposed retirements and asks you to type `OFFBOARD` followed by the device count and `DEVICES`.
 - Repeatable work. Agents declare their Graph scopes and read or write mode in a manifest that you can read before you run them. They can also run on a schedule. Scheduled runs need an existing sign-in and permissions that were already granted, and on Linux they run only while the app is open. A scheduled write still waits for your confirmation.
 
-It is not the right choice for everything. It is in public preview, and Microsoft does not support it. Exchange, SharePoint and Teams are planned as services but not available. The desktop app does not manage Azure resources, and it calls Graph only with the signed-in user's delegated permissions. If you want free-form Graph calls from a coding tool, an MCP server is the more direct route.
+Microsoft does not support OpenAdminOS. Exchange, SharePoint and Teams are planned as services but not available. The desktop app does not manage Azure resources, and it calls Graph only with the signed-in user's delegated permissions. If you want free-form Graph calls from a coding tool, an MCP server is the more direct route.
 
 ## Can you use them together?
 

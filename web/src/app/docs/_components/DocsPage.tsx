@@ -72,7 +72,7 @@ export async function docsMetadata({
           url: absoluteUrl(SOCIAL_IMAGE_PATH),
           width: 1200,
           height: 630,
-          alt: "OpenAdminOS social preview",
+          alt: "OpenAdminOS for IT administration",
         },
       ],
     },

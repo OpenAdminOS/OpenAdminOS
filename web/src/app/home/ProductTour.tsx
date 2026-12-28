@@ -5,6 +5,7 @@ import { type FocusEvent, type KeyboardEvent, useEffect, useRef, useState } from
 
 import type { AppScreen } from "./AppShot";
 import { AppCrop, AppShot } from "./AppShot";
+import { ArrowIcon } from "./icons";
 import type { StageTone } from "./Stage";
 
 export interface TourItem {
@@ -23,8 +24,8 @@ const ADVANCE_MS = 7000;
 const MOBILE_CROP = { x: 540, y: 0, width: 2020, aspect: "2020 / 1600" } as const;
 
 /**
- * Product areas with the matching real capture on an art stage: tabs over a
- * full-width capture on large screens, an accordion below that. Advances on
+ * Product areas with the matching real capture on an art stage: vertical tabs beside a
+ * capture on large screens, an accordion below that. Advances on
  * its own while visible until the visitor picks an item. It pauses while the
  * pointer rests on it or keyboard focus is inside it, and a Pause button stops
  * it outright (WCAG 2.2.2). The progress line drives the advance, so pausing
@@ -66,10 +67,9 @@ export function ProductTour({ items }: { items: readonly TourItem[] }) {
       return () => preload.disconnect();
     }
     setAuto(true);
-    const observer = new IntersectionObserver(
-      ([entry]) => setVisible(Boolean(entry?.isIntersecting)),
-      { threshold: 0.3 },
-    );
+    const observer = new IntersectionObserver(([entry]) => setVisible(Boolean(entry?.isIntersecting)), {
+      threshold: 0.3,
+    });
     observer.observe(root);
     return () => {
       preload.disconnect();
@@ -89,7 +89,11 @@ export function ProductTour({ items }: { items: readonly TourItem[] }) {
   // Arrow keys move between tabs, as in the WAI-ARIA tabs pattern.
   function onTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const step =
-      event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+      event.key === "ArrowDown" || event.key === "ArrowRight"
+        ? 1
+        : event.key === "ArrowUp" || event.key === "ArrowLeft"
+          ? -1
+          : 0;
     const target =
       event.key === "Home"
         ? 0
@@ -121,7 +125,7 @@ export function ProductTour({ items }: { items: readonly TourItem[] }) {
       <button
         type="button"
         onClick={() => setStopped((value) => !value)}
-        aria-label={stopped ? "Play the product tour" : "Pause the product tour"}
+        aria-label={stopped ? "Resume screen rotation" : "Pause screen rotation"}
         title={stopped ? "Play" : "Pause"}
         className={`inline-flex h-8 w-8 items-center justify-center rounded-full text-brand-muted transition-colors hover:bg-brand-hover hover:text-brand-ink ${className}`}
       >
@@ -159,13 +163,14 @@ export function ProductTour({ items }: { items: readonly TourItem[] }) {
       onFocus={() => setFocused(true)}
       onBlur={onBlur}
     >
-      {/* Large screens: tabs over one full-width capture. */}
-      <div className="hidden lg:block">
+      {/* Large screens: a vertical tab list beside one stable frame. */}
+      <div className="hidden items-center gap-12 lg:grid lg:grid-cols-[minmax(0,0.82fr)_minmax(0,2fr)] xl:gap-16">
         <div
           role="tablist"
           aria-label="Product areas"
+          aria-orientation="vertical"
           onKeyDown={onTabKeyDown}
-          className="grid grid-cols-5 gap-8"
+          className="border-b border-brand-line"
         >
           {items.map((item, index) => {
             const isActive = index === active;
@@ -182,85 +187,67 @@ export function ProductTour({ items }: { items: readonly TourItem[] }) {
                 aria-controls="tour-tabpanel"
                 tabIndex={isActive ? 0 : -1}
                 onClick={() => choose(index)}
-                className="group relative border-t border-brand-line pt-4 text-left"
+                className="group relative flex w-full items-center gap-4 border-t border-brand-line py-6 text-left"
               >
                 {isActive ? progress(item, "-top-px") : null}
-                <span
-                  className={`block font-mono text-xs transition-colors duration-300 ${
-                    isActive ? "text-brand-ink" : "text-brand-faint"
-                  }`}
-                >
+                <span aria-hidden className="font-mono text-xs text-brand-faint">
                   {String(index + 1).padStart(2, "0")}
                 </span>
                 <span
-                  className={`font-display mt-1.5 block text-[1.45rem] leading-tight transition-colors duration-300 ${
-                    isActive ? "text-brand-ink" : "text-brand-faint group-hover:text-brand-ink"
-                  }`}
+                  className={`font-display text-[1.55rem] leading-tight transition-colors ${isActive ? "text-brand-ink" : "text-brand-faint group-hover:text-brand-ink"}`}
                 >
                   {item.title}
                 </span>
+                {isActive ? (
+                  <span className="ml-auto">
+                    <ArrowIcon />
+                  </span>
+                ) : null}
               </button>
             );
           })}
         </div>
 
-        <div
-          id="tour-tabpanel"
-          role="tabpanel"
-          aria-labelledby={`tour-tab-${current.id}`}
-          className="mt-8"
-        >
-          {/*
-           * Every description is laid out in the same cell, only the active
-           * one visible, so the block keeps the height of the longest and the
-           * capture below never moves.
-           */}
-          <div className="grid max-w-3xl">
-            {items.map((item, index) => (
-              <div
-                key={item.id}
-                aria-hidden={index !== active}
-                inert={index !== active}
-                className={`tour-copy flex flex-wrap items-baseline gap-x-6 gap-y-2 [grid-area:1/1] ${
-                  index === active ? "is-active" : ""
-                }`}
-              >
-                <p className="text-[17px] leading-8 text-brand-muted">{item.text}</p>
-                {item.link ? (
-                  <Link href={item.link.href} className="text-link text-sm">
-                    {item.link.label}
-                  </Link>
-                ) : null}
-              </div>
-            ))}
-          </div>
-
-          <div className="relative mt-10 overflow-hidden rounded-[20px]">
+        <div id="tour-tabpanel" role="tabpanel" tabIndex={0} aria-labelledby={`tour-tab-${current.id}`}>
+          <div className="relative overflow-hidden rounded-[18px]">
             {tones.map((tone) => (
               <div
                 key={tone}
                 aria-hidden
-                className={`stage stage-${tone} tour-layer ${
-                  tone === current.tone ? "is-active" : ""
-                }`}
+                className={`stage stage-${tone} tour-layer ${tone === current.tone ? "is-active" : ""}`}
               />
             ))}
-            {pauseControl(
-              "absolute right-3 top-3 z-20 bg-brand-raised/85 shadow-(--shadow-pop) backdrop-blur",
-            )}
-            <div className="relative z-10 grid px-12 pt-12">
+            {pauseControl("absolute right-3 top-3 z-20 bg-brand-raised shadow-(--shadow-pop)")}
+            <div className="relative z-10 grid px-10 pt-12">
               {items.map((item, index) => (
                 <figure
                   key={item.id}
                   aria-hidden={index !== active}
-                  className={`tour-shot overflow-hidden rounded-t-[12px] bg-brand-raised shadow-(--shadow-frame) [grid-area:1/1] ${
-                    index === active ? "is-active" : ""
-                  }`}
+                  className={`tour-shot overflow-hidden rounded-t-[12px] bg-brand-raised shadow-(--shadow-frame) [grid-area:1/1] ${index === active ? "is-active" : ""}`}
                 >
                   <AppShot screen={item.screen} alt={item.alt} className="block h-auto w-full" />
                 </figure>
               ))}
             </div>
+          </div>
+          <div className="mt-5 grid">
+            {items.map((item, index) => (
+              <div
+                key={item.id}
+                aria-hidden={index !== active}
+                inert={index !== active}
+                className={`tour-copy text-base leading-7 text-brand-muted [grid-area:1/1] ${index === active ? "is-active" : ""}`}
+              >
+                <p>
+                  {item.text}{" "}
+                  {item.link ? (
+                    <Link href={item.link.href} className="text-link">
+                      {item.link.label}
+                    </Link>
+                  ) : null}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
       </div>

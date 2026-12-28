@@ -1,0 +1,143 @@
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+}
+
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, light-dark(#384b4240, #9fb6ae44) 0.8px, transparent 1px) center / 16px
+    16px;
+  mask-image: radial-gradient(ellipse 42% 70% at 75% 48%, black, transparent);
+  z-index: -1;
+}
+
+.intro {
+  display: grid;
+  align-items: center;
+  padding-block: 36px 44px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.title {
+  margin: 32px 0 20px -0.035em;
+  font-size: clamp(52px, 6vw, 79px);
+  letter-spacing: -0.036em;
+  line-height: 1.01;
+  text-wrap: balance;
+}
+
+.diagram {
+  margin-inline: -2% -6%;
+}
+
+.models {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-top: 1px solid var(--color-brand-line);
+  border-left: 1px solid var(--color-brand-line);
+}
+
+.models li {
+  position: relative;
+  border-bottom: 1px solid var(--color-brand-line);
+  border-right: 1px solid var(--color-brand-line);
+}
+
+.models li::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  right: -5px;
+  width: 9px;
+  height: 9px;
+  background:
+    linear-gradient(currentColor, currentColor) center / 1px 100% no-repeat,
+    linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat;
+  color: var(--color-brand-faint);
+  opacity: 0.7;
+  z-index: 1;
+}
+
+@media (max-width: 1023px) {
+  .intro {
+    grid-template-columns: 1fr;
+    padding-block: 56px 32px;
+    text-align: center;
+  }
+  .intro p {
+    margin-inline: auto;
+  }
+  .title {
+    font-size: clamp(2.5rem, 10.1vw, 4.65rem);
+  }
+  .diagram {
+    width: min(100%, 560px);
+    margin: 16px auto 0;
+  }
+  .hero::before {
+    mask-image: radial-gradient(ellipse 75% 35% at 50% 75%, black, transparent);
+  }
+  .models {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .intro {
+    padding-block: 40px 24px;
+  }
+  .title {
+    font-size: 11.15vw;
+    margin-block: 24px 16px;
+  }
+  .diagram {
+    width: calc(100% + 24px);
+    margin-inline: -12px;
+  }
+  .models {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.registryRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6rem 1rem;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 16px;
+}
+
+@media (min-width: 640px) {
+  .registryRow {
+    padding-inline: 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .registryRow {
+    grid-template-columns: 1fr 16% minmax(0, 38%) 1rem;
+  }
+}
+
+/* Large browser fonts can leave less than 20rem across a phone screen. */
+@media (width < 20rem) {
+  .models {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .registryRow[aria-hidden] {
+    display: none;
+  }
+
+  summary.registryRow {
+    grid-template-columns: minmax(0, 1fr) 1rem;
+  }
+
+  .registryRow > [aria-hidden] {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+}

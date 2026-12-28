@@ -154,26 +154,19 @@ The docs GitHub Action checks generated docs on pull requests and, after commits
 
 ### Marketing website: booking calls
 
-Approved 2026-11-17. The marketing site offers two free calls with the
-maintainer, both on Microsoft Teams and booked on Cal.com under the
-maintainer's account: a 30-minute demo (`cal.com/ugur-koc/openadminos-demo`)
-and a 60-minute call where we build an agent for one of the customer's tasks
-(`cal.com/ugur-koc/openadminos-agent-build`, event title "We build an
-OpenAdminOS agent for you"). Both booking forms require a name and email address
-and accept optional notes and additional guests' email addresses. The agent-build
-form also requires an answer to "What should the agent do?" Cal.com processes
-booking details in the United States on our behalf. We keep booking details for
-12 months after the call. Calls use our EU-hosted Microsoft 365 tenant, and we
-do not record them.
-The header shows "Book a demo" as an outlined button next to Download and links
-to `/book`, which presents both calls. The homepage hero and closing section
-link to the demo, and a band after the registry section presents the build
-call. On the build call the customer shares their screen and runs every step
-in their own app and tenant. We never sign in to their tenant or ask for a
-password. The site only links to Cal.com and loads
-nothing from it, and the privacy policy names Cal.com as the booking service.
-Between the `lg` and `xl` breakpoints the header leaves out Blog and Roadmap so
-both buttons fit; the footer and the mobile menu keep them.
+The marketing site offers a free 60-minute call to build an agent with the
+maintainer. The homepage links to the build call after the registry and
+explains the session at `/book`. The booking link opens
+`cal.com/ugur-koc/openadminos-agent-build`. The site loads nothing from Cal.com.
+The form requires a name, email address and an answer to "What should the
+agent do?" and accepts optional notes and additional guests' email addresses.
+Cal.com processes booking details in the United States on our behalf. We keep
+them for 12 months after the call. Calls use Microsoft Teams in our EU-hosted
+tenant. The customer shares their screen and runs the steps in their own app.
+We never sign in to their tenant, ask for a password or record the call.
+The homepage groups Blog and Roadmap under Resources. Inner pages omit them
+from the header between `lg` and `xl`. The footer and
+mobile menu keep them.
 
 ### Marketing website canonical host
 
@@ -283,7 +276,8 @@ vercel.com/docs/logs/runtime (1 day on Pro, 30 days with Observability Plus);
 the Pro plan and absence of log drains from the Vercel API; the
 EU tenant region from the openadminos.com Entra ID OpenID configuration
 (`tenant_region_scope: EU`); booking fields from the two public Cal.com booking
-forms. The Vercel function region (`fra1`) is pinned in `web/vercel.json`.
+forms. The fields on the agent build form were checked again on 2026-12-28.
+The Vercel function region (`fra1`) is pinned in `web/vercel.json`.
 Re-check these sources when the privacy notice changes.
 
 Marketing headers use a compact mobile stack menu below the desktop breakpoint.
@@ -294,52 +288,54 @@ the "What is OpenAdminOS?" FAQ, not in standalone SEO cards or hidden text.
 FAQ content may use native `<details>/<summary>` accordions when the answer
 text is server-rendered in the initial HTML and remains directly accessible to
 users. Keep the primary product definition expanded by default.
-The marketing navbar keeps a compact primary set: Blog, Documentation, GitHub,
-and Download. The Intune use-case page, registry page, and trust-model page
-remain published and indexable even though they are no longer primary navbar
-items, because they target durable admin search and product-evaluation topics.
-The examples gallery at `/examples` is also a secondary marketing page, with
-copyable Build your own Agent prompts grouped by read investigations, confirmed
-write plans, and connector-backed delivery examples.
-The marketing homepage (calm identity, 2026-10-23) follows the art direction
-of large AI product sites (researched: Anthropic, Claude Code, OpenAI, Cursor,
-Mistral, Cohere, Sierra, Harvey, Factory, Cognition, Linear, ElevenLabs,
-Decagon, Glean): product windows always sit on an art stage, the site owns a
-visual language, and credibility comes from real momentum rather than claims.
-The homepage leads with "Sovereign local AI and agents for IT" (2026-12-24).
-Sovereign means local models run on the user's machine by default, with hosted
-models optional and labeled.
-Order: a release announcement bar; a split hero (serif headline left, deck and
-OS-aware download right); the Offboarding agent paused for write confirmation
-in a window frame on a relief-map stage, with the proposed device retirements
-and typed confirmation field visible; a
-works-with grid of model providers and model families (Ollama, LM Studio,
-Apple Foundation, Mistral, Muse by Meta, Claude Code, OpenAI Codex, GitHub
-Copilot, Google Gemini, Microsoft AI, Azure OpenAI, and a closing "Other local
-models" cell for anything run through Ollama or LM Studio; Microsoft tenant
-services are not listed
-there), with Simple Icons (CC0) marks for Ollama, LM Studio, Claude Code, and
-GitHub Copilot and the monochrome icon from Mistral's official brand kit;
-Microsoft, Apple, OpenAI, Google, and Meta entries stay as names because those
-vendors restrict third-party logo use (Meta requires brand review for every
-use of its logo); on hover each cell
-fills from the bottom with
-a shaded tint of that company's brand color; a
-two-tone lead and three isometric line figures (FIG 0.1 to 0.3) that draw
-themselves once on reveal; a product tour of real captures (Chat, Marketplace,
-Agent Team, Write confirmation, Connections), shown as five tabs over one
-full-width capture on large screens and as an accordion with a sidebar-free
-crop below that, that auto-advances while visible unless reduced motion is
-set, pauses under the pointer or while keyboard focus is inside it, offers a
-Pause/Play button (WCAG 2.2.2), crossfades captures and stage art (the
-captures for the active theme are preloaded), and keeps one height so the page
-does not shift; a
-Security band with a local versus hosted data table and four guarantees; a
-write-confirmation spotlight on the real capture; a registry table; benchmark
-bars; open source stats, a changelog of the latest stable GitHub releases
-(nightlies and the documentation index are excluded; the section is omitted if
-GitHub is unavailable), one named quote, and a Member of row; FAQ; and a
-closing stage. The Member of row (decided 2026-11-13) shows the NVIDIA
+The homepage navigation groups the product tour, trust model, model providers
+and Intune use cases under Product. Registry and Benchmarks have direct links.
+Resources contains documentation, the blog and the roadmap.
+GitHub, theme and download actions sit together on the right.
+The marketing pages focus on the current release. Omit release-stage badges,
+sample galleries and demo bookings from the homepage and shared navigation.
+The separate agent build call stays available. This is a presentation choice
+and does not change the release channel or support status of the app.
+The mobile header keeps the theme and menu controls in view with enlarged
+browser fonts. Below 20rem, providers, registry filters and project stats
+stack vertically, and access labels sit below the agent names.
+Existing bookmarks to `/examples` still work. Omit the gallery from the sitemap
+and point readers looking for agents to `/registry`.
+The marketing homepage (2026-12-28) leads with "Sovereign local AI and
+agents for IT". Sovereign means local models run on the user's machine by
+default, with hosted models optional and labeled. The split hero pairs
+the latest release notes, OS-aware download and documentation link
+with an original exploded illustration of agents, a local model and the
+device. Its three locally served WebP layers can be assembled or separated.
+Reduced motion skips the opening animation and transitions.
+
+The provider grid links to the model provider page and lists model providers
+and families, separate from the services that agents connect to. Use Simple
+Icons (CC0) for Ollama, LM Studio, Claude Code and GitHub Copilot and the
+official monochrome Mistral mark. Microsoft, Apple, OpenAI, Google and Meta
+stay text-only due to their logo restrictions. A cell fills from the bottom
+with a light brand tint on hover.
+
+The product section shows real captures of Chat, Agent Team and Connections. On desktop, vertical tabs sit beside the
+capture. Narrow screens use an accordion with a sidebar-free crop. While
+visible it advances automatically unless the visitor selects a screen or
+prefers reduced motion. Hover, keyboard focus and the Pause/Play button pause
+it. Captures and stage art crossfade at a stable height. The tour preloads
+the active theme when it nears the viewport.
+
+A service and report delivery summary, three illustrated steps, a local and
+hosted data comparison with four guarantees, and two crops showing the risk
+warning and acknowledgement follow. The confirmation phrase beside them
+matches the shipped Offboarding manifest for two devices.
+The registry filters by read or write access. Native disclosures keep every
+agent description and full Graph permissions available without JavaScript.
+The authoring link opens the guide to building a YAML agent. The build call,
+benchmarks, open source stats, latest stable releases, attributed quote,
+memberships, FAQ and closing download follow. The changelog excludes nightlies
+and the documentation index, and is omitted when GitHub is unavailable.
+For release summaries that promote other builds or sample workflows, show a
+release notes link without the excerpt.
+The Member of row (decided 2026-11-13) shows the NVIDIA
 Inception Program badge and the KI Bundesverband logo, each linking to its
 owner's home page (nvidia.com and ki-verband.de). It states memberships as
 facts, not endorsements: the label is "Member of" and nothing more, it lists
@@ -360,26 +356,25 @@ values (`gpt-oss:20b`, `admin@contoso.invalid`, the simulated Ollama endpoint) i
 place of the smoke-test display values. Chat lists two devices from the
 fictional Intune cache, with their OS, sync age, and the snapshot used as
 evidence. Both themes reuse one conversation and capture it at the latest
-message. The mobile write confirmation shows the tenant and local provider
-in the top bar. Captures are taken with no focused control and the pointer parked,
+message. Both desktop and mobile show the write review as two details
+from the same capture. Captures are taken with no focused control and the pointer parked,
 so no focus rings or hover states appear. Crops scale a region of a capture
 and never redraw the interface. The earlier clickable screenshot viewer, its
 captures, and its interaction contract were removed with the calm redesign
 (decided 2026-10-25); the homepage shows only the landing captures.
-The traction strip and CTA star count only render
-real numbers: GitHub stars from the unauthenticated repo API (revalidated
+The open source section only renders real numbers, including GitHub stars from the unauthenticated repo API (revalidated
 hourly), total release asset downloads across all releases (revalidated every
 15 minutes with the shared releases request), and the registry agent count from
 the synced `agents/index.json`. Downloads replace the
 aggregate agent installation count and match the README's total-downloads badge.
 When a source is unavailable its cell is omitted, never faked. Registry
-agent display metadata (names, mode, scopes) and the homepage "Registry
+agent display metadata (names, descriptions, mode and scopes) and the homepage "Registry
 agents" count both come from repo-root `agents/index.json`, which
 `web/scripts/sync-stats.mjs` copies (or, on Vercel, fetches at the deployed
 commit) into the gitignored `web/src/generated/` before dev, build, and
 typecheck, so the two numbers cannot disagree. The homepage changelog and the
 download total share one paginated GitHub releases request per render. The
-release announcement bar only appears when GitHub reported a version tag.
+release notes link in the hero only appears when GitHub reported a version tag.
 The primary download button server-renders a platform-neutral "Download"
 link to `/download` (also the no-JavaScript state); after hydration a
 recognized Windows, macOS, or Linux desktop gets its installer directly, and
@@ -443,8 +438,8 @@ guarantee.
 
 The website sends a Content Security Policy, a referrer policy, MIME sniffing
 protection, a permissions policy, and HSTS on all routes. Next renders HTML
-per request so its scripts, JSON-LD, the theme initializer, and the homepage
-image preload can use a fresh nonce. Fingerprinted static assets keep their
+per request so its scripts, JSON-LD and theme initializer can use a fresh
+nonce. Fingerprinted static assets keep their
 immutable caching. The policy allows self-hosted assets and limits
 Plausible to its configured script and event URLs on marketing pages. Docs
 HTML allows same-origin connections for search. Inline style attributes are

@@ -1,29 +1,27 @@
 import { type Metadata } from "next";
 import Link from "next/link";
 
-import {
-  benchmarkData as benchmarks,
-  leadOverHosted,
-  ownModel,
-  rankedModels,
-} from "~/lib/benchmarks/data";
+import { benchmarkData as benchmarks, leadOverHosted, ownModel, rankedModels } from "~/lib/benchmarks/data";
 
 import { getGitHubDownloadCount } from "./github-downloads";
 import { getRecentReleases } from "./github-releases";
 import { getGitHubRepoStats } from "./github-repo";
 import { REGISTRY_AGENTS } from "./home/agents";
+import { RegistryList } from "./home/RegistryList";
 import { BRAND_MARKS } from "./home/brandMarks";
+import { AppCrop } from "./home/AppShot";
 import { AppWindow } from "./home/AppWindow";
 import { DownloadCta } from "./home/DownloadCta";
 import { FigureApproval, FigureEvidence, FigureLocal } from "./home/Figures";
-import { LockIcon } from "./home/icons";
+import { StackDiagram } from "./home/StackDiagram";
+import styles from "./home/Landing.module.css";
+import { ArrowIcon, LockIcon } from "./home/icons";
 import { ProductTour, type TourItem } from "./home/ProductTour";
 import { Stage } from "./home/Stage";
 import { MarketingShell } from "./MarketingShell";
 import { getLatestReleaseDownloads } from "./release-downloads";
 import {
   AGENT_BUILD_BOOKING_URL,
-  DEMO_BOOKING_URL,
   DOCS_URL,
   GITHUB_URL,
   HOME_DESCRIPTION,
@@ -36,7 +34,7 @@ import {
   webPageSchema,
   websiteSchema,
 } from "./seo";
-import { buttonPrimary, buttonSecondary, card, eyebrow, sectionTitle } from "./ui";
+import { buttonPrimary, buttonSecondary } from "./ui";
 
 export const metadata: Metadata = pageMetadata({
   title: HOME_TITLE,
@@ -48,36 +46,33 @@ export const metadata: Metadata = pageMetadata({
 const benchmarkTiles = rankedModels();
 const benchmarkLead = leadOverHosted();
 
-// Hover tints use each company's brand color. Black-and-white brands use the
-// page ink so they tint neutrally in light and dark.
-// Only local providers are auto-selected. The app sends no tenant telemetry,
-// OS-backed encryption protects tokens, writes require approval,
-// and the source is MIT licensed.
-const HERO_GUARANTEES = [
-  "Local models by default",
-  "No tenant telemetry",
-  "Keychain-encrypted tokens",
-  "Every change approved",
-  "Open source, MIT",
-] as const;
+const wrap = "mx-auto w-full max-w-7xl px-[24px] sm:px-10";
+const heading = "font-display text-balance text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.05]";
+const spacing = "py-16 sm:py-24 lg:py-28";
+const textLink = "inline-flex items-center gap-2 text-sm font-medium hover:underline underline-offset-4";
 
-// Keep in sync with "What agents connect to" in README.md. Only list a
-// service as available when the app can use it today.
+// List generally available connections here. The docs cover the full connector catalog.
 const STACK = [
-  { status: "Available today", services: "Microsoft 365, Intune, Entra, and Defender data through Microsoft Graph" },
+  {
+    status: "Available today",
+    services: "Microsoft 365 (Intune, Entra and Defender) and Splashtop",
+  },
   { status: "Run report delivery", services: "Teams, Slack, Discord, Outlook, WhatsApp Web, Signal" },
-  { status: "Planned, not available yet", services: "ServiceNow, Jira, Google Workspace, Salesforce, generic webhook" },
+  {
+    status: "Planned, not available yet",
+    services: "ServiceNow, Jira, Google Workspace, Salesforce, generic webhook",
+  },
 ] as const;
 
 const WORKS_WITH: readonly { name: string; color: string }[] = [
   { name: "Ollama", color: "var(--color-brand-ink)" },
   { name: "LM Studio", color: "var(--color-brand-ink)" },
-  { name: "Apple Foundation", color: "#8E8E93" },
   { name: "Mistral", color: "#FA520F" },
-  { name: "Muse by Meta", color: "#0866FF" },
   { name: "Claude Code", color: "#D97757" },
-  { name: "OpenAI Codex", color: "#10A37F" },
   { name: "GitHub Copilot", color: "#8534F3" },
+  { name: "OpenAI Codex", color: "#10A37F" },
+  { name: "Apple Foundation", color: "#8E8E93" },
+  { name: "Muse by Meta", color: "#0866FF" },
   { name: "Google Gemini", color: "#8E75B2" },
   { name: "Microsoft AI", color: "#0078D4" },
   { name: "Azure OpenAI", color: "#0089D6" },
@@ -87,20 +82,20 @@ const WORKS_WITH: readonly { name: string; color: string }[] = [
 const FIGURES = [
   {
     fig: "FIG 0.1",
-    title: "Local by default",
-    text: "A local model processes tenant data and prompts on your computer. The app names the destination when you use a hosted model.",
+    title: "Run locally by default",
+    text: "OpenAdminOS runs the agent on your computer. A local model processes your prompt and tenant data there.",
     Figure: FigureLocal,
   },
   {
     fig: "FIG 0.2",
-    title: "Evidence with every answer",
-    text: "Answers open with the tenant, the Graph sources they read, and how old the data is. Claims carry numbered citations.",
+    title: "Check the evidence",
+    text: "See which tenant the agent checked, when the data was collected, and which Microsoft Graph sources support the answer.",
     Figure: FigureEvidence,
   },
   {
     fig: "FIG 0.3",
-    title: "Nothing changes unsigned",
-    text: "Write agents stop at a diff. Destructive changes stay disabled until you type the exact phrase.",
+    title: "Review the changes",
+    text: "A write agent shows the proposed changes and waits for approval. You can inspect each change or cancel the run.",
     Figure: FigureApproval,
   },
 ] as const;
@@ -115,37 +110,21 @@ const TOUR: readonly TourItem[] = [
     tone: "sage",
   },
   {
-    id: "marketplace",
-    title: "Marketplace",
-    text: "Browse agents and MCP tools. Review what a listing reads, where its queries go, and where it runs before you install it.",
-    screen: "marketplace",
-    alt: "Marketplace Discover tab featuring the read-only Microsoft Learn MCP tool alongside a spotlight list of MCP tools",
-    tone: "sand",
-    link: { href: "/registry", label: "How the registry works" },
-  },
-  {
     id: "team",
     title: "Agent Team",
     text: "Give a teammate a role, an organization, a provider, and up to eight installed agents. Run it once or on a schedule. Each result links back to its run.",
     screen: "agent-team",
+    link: { href: "/registry", label: "How the registry works" },
     alt: "Agent Team office with three teammates and a link to the review inbox",
     tone: "slate",
-  },
-  {
-    id: "changes",
-    title: "Write confirmation",
-    text: "A write agent prepares a plan and stops for review. Acknowledge flagged actions and type the confirmation phrase before applying a destructive change.",
-    screen: "write-confirmation",
-    alt: "Write confirmation for the Offboarding agent listing two device retirements and a typed phrase field",
-    tone: "clay",
-    link: { href: "/trust-model", label: "Read the trust model" },
   },
   {
     id: "connections",
     title: "Connections",
     text: "See what Chat and agents can read for the active organization, which model is in use, and where queries and reports can go.",
     screen: "connections",
-    alt: "Contoso Connections reach map showing Microsoft 365 services, this device, and where data can go",
+    link: { href: "/trust-model", label: "Read the trust model" },
+    alt: "Connections map showing Microsoft 365 services, this device, and where data can go",
     tone: "sage",
   },
 ];
@@ -153,7 +132,7 @@ const TOUR: readonly TourItem[] = [
 const DATA_ROWS = [
   {
     label: "Prompts and tenant context",
-    local: "Stay on this device. Enabled public references can receive filtered words from a prompt.",
+    local: "Processed on this device. Public references you enable can receive filtered terms.",
     hosted: "Sent to the provider you selected",
   },
   {
@@ -173,16 +152,22 @@ const DATA_ROWS = [
   },
   {
     label: "Desktop telemetry to OpenAdminOS",
-    local: "Public agent install counts, with a Settings opt-out",
-    hosted: "Public agent install counts, with a Settings opt-out",
+    local: "Public agent install counts. Turn off in Settings.",
+    hosted: "Public agent install counts. Turn off in Settings.",
   },
 ] as const;
 
 const GUARANTEES = [
-  ["01", "No tenant telemetry", "The app sends no tenant data, prompts, run results, or crash reports to us as telemetry."],
-  ["02", "Service access requires a connection", "Agents use only services connected in the active organization shown in the app. Agents that call no service API can run without an organization."],
-  ["03", "No write without review", "No skip toggle and no trust-this-agent exception, for any agent."],
-  ["04", "Open source, MIT", "Read the code that touches your tenant before you connect it."],
+  [
+    "No tenant telemetry",
+    "The app sends no tenant data, prompts, run results, or crash reports to us as telemetry.",
+  ],
+  ["Connected services only", "Agents can only access services connected to the active organization."],
+  [
+    "No write without review",
+    "Every write plan waits for your approval. You cannot waive review for a trusted agent.",
+  ],
+  ["Open source, MIT", "Read the code that touches your tenant before you connect it."],
 ] as const;
 
 // What happens on the free agent build call. Keep in sync with /book and the
@@ -194,7 +179,7 @@ const BUILD_CALL_STEPS = [
   },
   {
     title: "We build it with you.",
-    text: "On the call we build the agent in your app with Build your own Agent, check its Graph scopes, and test it.",
+    text: "You share your screen and run each step. We never sign in to your tenant or record the call.",
   },
   {
     title: "You keep it.",
@@ -206,7 +191,7 @@ const COMMON_QUESTIONS = [
   {
     question: "What is OpenAdminOS?",
     answer:
-      "OpenAdminOS is an open-source desktop app that gives IT administrators sovereign local AI and agents. It is not tied to one vendor: each service it works with is a separate connector behind a common interface. Microsoft 365, Intune, and Entra are supported today. For those, the app connects to a tenant through MSAL, reads data through Microsoft Graph, and runs declared agent workflows from the admin's machine. Local LLM providers keep prompts and tenant context on-device; hosted providers remain optional and are labeled before data leaves the workstation.",
+      "OpenAdminOS is an open-source desktop app for IT administrators. Its agents run recurring checks, investigate issues, and propose changes in Microsoft 365, including Intune and Entra. The app signs in with Microsoft and uses Microsoft Graph to access your tenant. It runs models locally by default. Hosted models are optional.",
   },
   {
     question: "Does OpenAdminOS send company data to the cloud?",
@@ -216,7 +201,7 @@ const COMMON_QUESTIONS = [
   {
     question: "What can agents connect to?",
     answer:
-      "Today, Microsoft 365 through Microsoft Graph: Intune and Entra devices, users, groups, sign-ins, Conditional Access, compliance posture, app assignments, audit logs, and related signals. Run reports can be delivered to Teams, Slack, Discord, Outlook, WhatsApp Web, and Signal. ServiceNow, Jira, Google Workspace, Salesforce, and a generic webhook are planned and not available yet.",
+      "Agents use Microsoft Graph to check Intune and Entra devices, users, groups, sign-ins, Conditional Access, compliance posture, app assignments, audit logs, and related signals. Chat also connects to Splashtop. Run reports can be delivered to Teams, Slack, Discord, Outlook, WhatsApp Web, and Signal. ServiceNow, Jira, Google Workspace, Salesforce, and a generic webhook are planned and not available yet.",
   },
   {
     question: "What Microsoft Graph permissions do agents need?",
@@ -231,7 +216,7 @@ const COMMON_QUESTIONS = [
   {
     question: "Can you build an agent for us?",
     answer:
-      "Yes. Book a free 60-minute call and bring one task you do by hand today. We build the agent with you on the call, in your own copy of the app, and you keep it. We never sign in to your tenant. A free 30-minute demo is also available.",
+      "Yes. Book a free 60-minute call and bring one task you do by hand today. We build the agent with you on the call, in your own copy of the app, and you keep it. We never sign in to your tenant.",
   },
   {
     question: "Is OpenAdminOS a Microsoft product?",
@@ -314,13 +299,8 @@ export default async function HomePage() {
   ]);
   // Live numbers only. A source that is unavailable is left out, never faked.
   const stats = [
-    ...(githubRepoStats
-      ? [{ value: formatStat(githubRepoStats.stars), label: "GitHub stars" }]
-      : []),
-    ...(downloadCount !== null
-      ? [{ value: formatStat(downloadCount), label: "Downloads" }]
-      : []),
-    // Same source as the registry table below, so the two counts agree.
+    ...(githubRepoStats ? [{ value: formatStat(githubRepoStats.stars), label: "GitHub stars" }] : []),
+    ...(downloadCount !== null ? [{ value: formatStat(downloadCount), label: "Downloads" }] : []),
     { value: formatStat(REGISTRY_AGENTS.length), label: "Registry agents" },
     { value: "MIT", label: "License" },
   ];
@@ -329,10 +309,6 @@ export default async function HomePage() {
     windows: latestRelease.windowsExeUrl,
     linux: latestRelease.linuxAppImageUrl,
   };
-  const latestNote = releases.find((release) => release.version === latestRelease.version);
-  const announcementSummary = latestRelease.version === "v0.8.0"
-    ? "Organizations and Connections, Chat without Microsoft sign-in, and hosted model locations"
-    : latestNote?.summary;
   const structuredData = {
     "@context": "https://schema.org",
     "@graph": [
@@ -353,184 +329,137 @@ export default async function HomePage() {
   };
 
   return (
-    <MarketingShell
-      bare
-      announcement={
-        // Only announce a release whose version GitHub actually reported.
-        latestRelease.version
-          ? {
-              href: latestRelease.releaseNotesUrl,
-              label: announcementSummary
-                ? `${latestRelease.version}: ${announcementSummary}`
-                : `${latestRelease.version} is out`,
-            }
-          : undefined
-      }
-    >
+    <MarketingShell landing>
       <JsonLd data={structuredData} />
-
-      {/* Hero */}
-      <section className="mx-auto w-full max-w-7xl px-6 pt-14 sm:px-10 sm:pt-20">
-        <div className="grid gap-8 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:items-end lg:gap-16">
-          <h1 className="font-display text-balance text-[2.9rem] leading-[1.02] sm:text-[4.4rem] lg:text-[4.9rem]">
-            Sovereign local AI and agents for IT.
-          </h1>
-          <div className="lg:pb-3">
-            <p className="text-pretty text-lg leading-8 text-brand-muted">
-              Stale devices, forgotten guest accounts, access policies nobody
-              has reviewed in a year. OpenAdminOS agents find them on a
-              schedule and prepare the fix. The model runs on your own machine
-              unless you pick a clearly labeled hosted one. Nothing changes
-              until you approve it.
-            </p>
-            <DownloadCta urls={downloadUrls} className="mt-7">
+      <section className={styles.hero}>
+        <div className={`${wrap} ${styles.intro}`}>
+          <div className="relative z-10 py-2 lg:py-12">
+            {latestRelease.version ? (
               <a
-                href={DEMO_BOOKING_URL}
+                href={latestRelease.releaseNotesUrl}
                 target="_blank"
                 rel="noreferrer"
-                className={`${buttonSecondary} h-12 px-5 text-[15px]`}
+                className="inline-flex items-center gap-2 text-sm font-medium text-brand-muted hover:text-brand-ink hover:underline"
               >
-                Book a demo
-                <span aria-hidden>↗</span>
+                {latestRelease.version} release notes <ArrowIcon diagonal />
+              </a>
+            ) : null}
+            <h1 className={`font-display ${styles.title}`}>
+              Sovereign local AI
+              <br /> and agents for IT.
+            </h1>
+            <p className="max-w-[29rem] text-pretty text-lg leading-[1.6] tracking-[-0.01em] text-brand-muted max-sm:text-base">
+              Run open-source agents to review Microsoft 365 access and find stale devices. Models run locally
+              by default. Hosted models are optional and clearly labeled. You approve every change.
+            </p>
+            <DownloadCta urls={downloadUrls} className="mt-8 max-lg:[&>div]:justify-center">
+              <a
+                href={DOCS_URL}
+                target="_blank"
+                rel="noreferrer"
+                className={`${buttonSecondary} h-12 px-5 text-[15px] max-[365px]:px-3`}
+              >
+                Read the docs <ArrowIcon diagonal />
               </a>
             </DownloadCta>
-            <ul className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm text-brand-faint">
-              {HERO_GUARANTEES.map((item) => (
-                <li key={item} className="flex items-center gap-2">
-                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
-                  {item}
-                </li>
-              ))}
-            </ul>
+          </div>
+          <div className={styles.diagram}>
+            <StackDiagram />
           </div>
         </div>
       </section>
 
-      <section className="mx-auto mt-12 w-full max-w-[96rem] px-3 sm:mt-16 sm:px-6">
-        <Stage
-          tone="sand"
-          className="overflow-hidden rounded-[18px] px-4 pb-0 pt-8 sm:rounded-[24px] sm:px-12 sm:pt-16 lg:px-24 lg:pt-20"
-        >
-          <div className="relative mx-auto max-w-6xl">
-            <AppWindow
-              screen="write-confirmation"
-              alt="Offboarding agent paused for approval with two proposed device retirements and the required confirmation phrase"
-              crop={{ x: 536, y: 0, width: 2024, aspect: "2024 / 1600" }}
-              className="rounded-b-none sm:hidden"
-            />
-            <AppWindow
-              screen="write-confirmation"
-              alt="Offboarding agent paused for approval with two proposed device retirements and the required confirmation phrase"
-              priority
-              className="hidden rounded-b-none sm:block"
-            />
-          </div>
-        </Stage>
-      </section>
-
-      {/* Works with */}
-      <section className="mx-auto w-full max-w-7xl px-6 pt-16 sm:px-10">
-        <p className="text-center text-sm text-brand-faint">
-          Works with the models you already use
-        </p>
-        <ul className="mt-6 grid grid-cols-2 border-l border-t border-brand-line sm:grid-cols-4 lg:grid-cols-6">
+      <section className={wrap} aria-labelledby="providers">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="providers" className="text-sm font-medium text-brand-muted">
+            Works with the models you already use
+          </h2>
+          <Link className={textLink} href="/llm-providers">
+            All providers <ArrowIcon />
+          </Link>
+        </div>
+        <ul className={styles.models}>
           {WORKS_WITH.map(({ name, color }) => {
             const mark = BRAND_MARKS[name];
             return (
-              <li
-                key={name}
-                style={{ ["--brand" as string]: color }}
-                className="brand-cell flex h-16 items-center justify-center gap-2.5 border-b border-r border-brand-line px-3 text-center text-[15px] text-brand-muted"
-              >
-                {mark ? (
-                  <svg
-                    aria-hidden
-                    viewBox={mark.viewBox}
-                    className={`h-5 w-5 shrink-0 fill-current ${mark.className ?? "text-brand-ink"}`}
-                  >
-                    <path d={mark.d} />
-                  </svg>
-                ) : null}
-                {name}
+              <li key={name}>
+                <span
+                  style={{ ["--brand" as string]: color }}
+                  className="brand-cell flex h-full min-h-20 items-center justify-center gap-2.5 px-2 py-4 text-center text-base font-medium tracking-[-0.025em] max-sm:text-sm"
+                >
+                  {mark ? (
+                    <svg
+                      aria-hidden
+                      viewBox={mark.viewBox}
+                      className={`size-6 shrink-0 fill-current ${mark.className ?? ""}`}
+                    >
+                      <path d={mark.d} />
+                    </svg>
+                  ) : null}
+                  {name}
+                </span>
               </li>
             );
           })}
         </ul>
       </section>
 
-      {/* What agents connect to */}
-      <section className="mx-auto w-full max-w-7xl px-6 pt-16 sm:px-10">
-        <p className="text-center text-sm text-brand-faint">
-          What agents connect to
-        </p>
-        <ul className="mt-6 grid border-l border-t border-brand-line md:grid-cols-3">
-          {STACK.map(({ status, services }) => (
-            <li key={status} className="border-b border-r border-brand-line px-6 py-5">
-              <p className="font-mono text-xs text-brand-faint">{status}</p>
-              <p className="mt-2 text-[15px] leading-7 text-brand-muted">{services}</p>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {/* Lead + figures */}
-      <section className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-        <p
-          data-reveal
-          className="font-display lead-two-tone max-w-5xl text-balance text-[1.9rem] leading-[1.2] sm:text-[2.6rem]"
-        >
-          <strong>Sovereign means it runs on your machine.</strong> The agents,
-          the run history, and the tenant tokens live there. So does the model,
-          by default.
-        </p>
-        <div className="mt-16 grid gap-px overflow-hidden rounded-[18px] border border-brand-line bg-brand-line md:grid-cols-3">
-          {FIGURES.map(({ fig, title, text, Figure }) => (
-            <article key={fig} data-reveal className="flex flex-col bg-brand-bg p-8">
-              <p className="font-mono text-xs text-brand-faint">{fig}</p>
-              <div className="my-8 text-brand-ink">
-                <Figure />
-              </div>
-              <h2 className="font-display text-[1.6rem] leading-tight">{title}</h2>
-              <p className="mt-2 text-[15px] leading-7 text-brand-muted">{text}</p>
-            </article>
-          ))}
+      <section id="tour" className={`${wrap} ${spacing} scroll-mt-14`}>
+        <h2 className={heading} data-reveal>
+          Inside OpenAdminOS
+        </h2>
+        <div className="mt-12">
+          <ProductTour items={TOUR} />
         </div>
+        <h3 className="font-display mt-14 border-t border-brand-line pt-8 text-[1.65rem] leading-tight text-balance">
+          What OpenAdminOS connects to
+        </h3>
+        <dl className="mt-6 grid gap-8 md:grid-cols-3">
+          {STACK.map(({ status, services }) => (
+            <div key={status}>
+              <dt className="font-medium">{status}</dt>
+              <dd className="mt-2 text-pretty leading-7 text-brand-muted">{services}</dd>
+            </div>
+          ))}
+        </dl>
       </section>
 
-      {/* Product tour */}
-      <section className="border-t border-brand-line">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-          <h2 data-reveal className={`${sectionTitle} max-w-3xl`}>
-            One app, from the first question to the reviewed change.
+      <section className="border-t border-brand-line bg-brand-surface">
+        <div className={`${wrap} ${spacing}`}>
+          <h2 data-reveal className={`${heading} text-center`}>
+            How an agent works
           </h2>
-          <div className="mt-14">
-            <ProductTour items={TOUR} />
+          <div className="mt-12 grid gap-10 md:grid-cols-3 md:gap-6">
+            {FIGURES.map(({ fig, title, text, Figure }) => (
+              <article key={fig} data-reveal>
+                <div className="brand-dots relative rounded-[14px] border border-brand-line bg-brand-bg p-6">
+                  <span className="absolute left-5 top-4 font-mono text-xs text-brand-faint">{fig}</span>
+                  <Figure />
+                </div>
+                <h3 className="font-display mt-7 text-[1.65rem] leading-tight">{title}</h3>
+                <p className="mt-2 text-pretty leading-7 text-brand-muted">{text}</p>
+              </article>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* Security */}
       <section id="security" className="band-ink scroll-mt-16">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:items-end">
-            <div data-reveal>
-              <p className={eyebrow}>Security</p>
-              <h2 className="font-display mt-4 text-balance text-[2.5rem] leading-[1.03] sm:text-[4rem]">
-                Local models keep processing on your machine.
-              </h2>
-            </div>
-            <p data-reveal className="text-lg leading-8 text-brand-muted">
-              The model you pick decides where prompts go. The app says which
-              before tenant context is sent, and names the provider rather
-              than guessing at a region.
+        <div className={`${wrap} ${spacing}`}>
+          <div className="grid gap-6 lg:grid-cols-2 lg:items-end lg:gap-16">
+            <h2 className={heading} data-reveal>
+              Where does your data go?
+            </h2>
+            <p data-reveal className="text-pretty leading-7 text-brand-muted">
+              OpenAdminOS looks for a local model first. If you choose a hosted model, the app names the
+              provider before you send tenant data.
             </p>
           </div>
-
           <dl data-reveal className="mt-12 divide-y divide-brand-line border-y border-brand-line md:hidden">
             {DATA_ROWS.map((row) => (
               <div key={row.label} className="py-4">
                 <dt className="text-sm text-brand-faint">{row.label}</dt>
-                <dd className="mt-2 grid grid-cols-2 gap-4 text-[15px]">
+                <dd className="mt-2 grid gap-4 text-[15px] min-[20rem]:grid-cols-2">
                   <span>
                     <span className="block text-xs text-brand-ok">Local model</span>
                     {row.local}
@@ -544,7 +473,7 @@ export default async function HomePage() {
             ))}
           </dl>
           <div data-reveal className="mt-14 hidden md:block">
-            <table className="w-full border-collapse text-left text-[15px]">
+            <table className="w-full table-fixed border-collapse text-left text-[15px] leading-6 [&_td]:px-5 [&_th]:px-5 [&_tr>*:nth-child(2)]:bg-brand-ok-surface">
               <thead>
                 <tr className="border-b border-brand-line-strong">
                   <th scope="col" className="py-4 pr-6 font-normal text-brand-faint">
@@ -577,430 +506,324 @@ export default async function HomePage() {
               </tbody>
             </table>
           </div>
-          <p className="mt-4 text-sm text-brand-faint">
-            Installing a public registry agent sends an anonymous install
-            count, which you can turn off in Settings.
-          </p>
-
-          <div className="mt-16 grid gap-px overflow-hidden rounded-[18px] border border-brand-line bg-brand-line sm:grid-cols-2 lg:grid-cols-4">
-            {GUARANTEES.map(([number, title, text]) => (
-              <div key={number} data-reveal className="bg-brand-bg p-7">
-                <p className="font-mono text-xs text-brand-faint">{number}</p>
-                <p className="font-display mt-6 text-[1.4rem] leading-tight">{title}</p>
-                <p className="mt-2 text-sm leading-6 text-brand-muted">{text}</p>
+          <div className="mt-12 grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+            {GUARANTEES.map(([title, text]) => (
+              <div key={title} data-reveal>
+                <h3 className="font-medium">{title}</h3>
+                <p className="mt-2 text-pretty text-[15px] leading-6 text-brand-muted">{text}</p>
               </div>
             ))}
           </div>
-
-          <div className="mt-10 flex flex-wrap gap-3">
-            <Link href="/trust-model" className={buttonSecondary}>
-              Read the trust model
+          <div className="mt-10 flex flex-wrap gap-8">
+            <Link href="/trust-model" className={textLink}>
+              Read the trust model <ArrowIcon />
             </Link>
-            <Link href="/privacy" className={buttonSecondary}>
-              Privacy policy
+            <Link href="/privacy" className={textLink}>
+              Privacy policy <ArrowIcon />
             </Link>
           </div>
         </div>
       </section>
 
-      {/* Write confirmation spotlight */}
-      <section className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-        <div className="grid gap-12 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] lg:items-center lg:gap-16">
-          <div data-reveal>
-            <p className={eyebrow}>Write confirmation</p>
-            <h2 className={`${sectionTitle} mt-4`}>Type it to mean it.</h2>
-            <p className="mt-6 text-lg leading-8 text-brand-muted">
-              A write agent stops for review with a list of planned changes
-              and the devices or accounts they affect. Destructive changes
-              require a typed confirmation phrase.
-            </p>
-            <p className="mt-8 font-mono text-[clamp(1.4rem,3vw,2.1rem)] tracking-tight text-brand-danger">
-              RETIRE 2 DEVICES
-              <span
-                aria-hidden
-                className="figure-caret ml-1 inline-block h-[0.9em] w-[2px] translate-y-[0.12em] bg-current"
-              />
-            </p>
-          </div>
-          <Stage tone="clay" className="overflow-hidden rounded-[18px] p-5 sm:p-10">
-            <div data-reveal>
-              <AppWindow
-                screen="write-confirmation"
-                alt="Offboarding review with two proposed device retirements and a field requiring RETIRE 2 DEVICES before Apply unlocks"
-                crop={{ x: 680, y: 120, width: 1720, aspect: "1720 / 1480" }}
-              />
-            </div>
-          </Stage>
+      <section className={`${wrap} ${spacing} grid items-center gap-10 lg:grid-cols-[1fr_1.2fr] lg:gap-20`}>
+        <div data-reveal>
+          <h2 className={heading}>You approve every change.</h2>
+          <p className="mt-6 max-w-lg text-pretty leading-7 text-brand-muted">
+            The Offboarding agent found two devices to retire. Review the affected devices and the proposed
+            changes, then type the exact phrase to enable Apply.
+          </p>
+          <p className="mt-8 inline-flex items-center gap-2 rounded-lg border border-brand-danger-line bg-brand-danger-surface px-4 py-3 font-mono text-lg text-brand-danger">
+            <LockIcon className="size-5" /> OFFBOARD 2 DEVICES
+          </p>
+          <p className="mt-4 text-sm text-brand-muted">
+            Destructive actions always require typed confirmation.
+          </p>
         </div>
+        <Stage tone="clay" className="grid gap-5 overflow-hidden rounded-[18px] p-5 sm:p-10">
+          <AppWindow
+            screen="write-confirmation"
+            alt="Offboarding review warning that two device retirements can interrupt access"
+            crop={{ x: 660, y: 120, width: 1750, aspect: "1750 / 458" }}
+          />
+          <AppCrop
+            screen="write-confirmation"
+            alt="Confirmation instructions and a checkbox to acknowledge the flagged actions"
+            x={660}
+            y={1200}
+            width={1120}
+            aspect="1120 / 208"
+            className="rounded-[12px] shadow-(--shadow-frame)"
+          />
+        </Stage>
       </section>
 
-      {/* Registry */}
-      <section className="border-t border-brand-line">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-          <div className="grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-            <div data-reveal>
-              <p className={eyebrow}>Community registry</p>
-              <h2 className={`${sectionTitle} mt-4`}>
-                Read an agent before it reads your tenant.
-              </h2>
-              <p className="mt-6 text-lg leading-8 text-brand-muted">
-                Each agent is a TypeScript module with a manifest: the Graph
-                scopes it needs, whether it reads or makes changes, and the
-                models it works with. Use the public registry, contribute to
-                it, or point the app at your organization&apos;s own.
-              </p>
-              <div className="mt-8 flex flex-wrap gap-3">
-                <Link href="/registry" className={buttonSecondary}>
-                  How the registry works
-                </Link>
-                <Link
-                  href={DOCS_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={buttonSecondary}
-                >
-                  Write an agent
-                </Link>
-              </div>
-            </div>
-            <div data-reveal>
-              <table className="w-full table-fixed border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-brand-line-strong text-brand-faint">
-                    <th scope="col" className="w-[42%] py-3 pr-4 font-normal">Agent</th>
-                    <th scope="col" className="w-[24%] py-3 pr-4 font-normal">Mode</th>
-                    <th scope="col" className="hidden py-3 font-normal sm:table-cell">
-                      Graph scopes
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {REGISTRY_AGENTS.filter((agent) => agent.scopes.length > 0)
-                    .slice(0, 9)
-                    .map((agent) => (
-                      <tr key={agent.name} className="border-b border-brand-line">
-                        <th scope="row" className="truncate py-3.5 pr-4 font-medium">
-                          {agent.name}
-                        </th>
-                        <td className="whitespace-nowrap py-3.5 pr-4">
-                          <span
-                            className={`inline-flex items-center gap-1.5 ${
-                              agent.mode === "write" ? "text-brand-warn" : "text-brand-ok"
-                            }`}
-                          >
-                            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                            {agent.mode === "write" ? "Makes changes" : "Read-only"}
-                          </span>
-                        </td>
-                        <td className="hidden truncate py-3.5 font-mono text-xs text-brand-muted sm:table-cell">
-                          {agent.scopes.join(", ")}
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-              <p className="mt-4 text-sm text-brand-faint">
-                {REGISTRY_AGENTS.length} agents in the public registry.
-              </p>
+      <section className={`${wrap} border-t border-brand-line ${spacing}`}>
+        <div className="mb-12 grid gap-6 lg:grid-cols-2 lg:gap-16" data-reveal>
+          <h2 className={heading}>Explore the agent registry</h2>
+          <div>
+            <p className="text-pretty leading-7 text-brand-muted">
+              See what an agent does and which Microsoft Graph permissions it needs before you install it. You
+              can also use a private registry or write your own agent in YAML.
+            </p>
+            <div className="mt-5 flex flex-wrap gap-x-8 gap-y-4">
+              <Link href="/registry" className={textLink}>
+                How the registry works <ArrowIcon />
+              </Link>
+              <a
+                href={`${DOCS_URL}agents/build-your-own-agent`}
+                target="_blank"
+                rel="noreferrer"
+                className={textLink}
+              >
+                Write an agent <ArrowIcon diagonal />
+              </a>
             </div>
           </div>
         </div>
+        <RegistryList agents={REGISTRY_AGENTS} />
       </section>
 
-      {/* Agent build call */}
-      <section id="build-call" className="scroll-mt-16 px-3 sm:px-6">
-        <Stage
-          tone="clay"
-          className="mx-auto max-w-[96rem] overflow-hidden rounded-[18px] sm:rounded-[24px]"
-        >
-          <div className="mx-auto grid w-full max-w-7xl gap-12 px-3 py-20 sm:px-4 sm:py-28 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] lg:items-center">
-            <div data-reveal>
-              <p className={eyebrow}>Free 60-minute call</p>
-              <h2 className="font-display mt-4 text-balance text-[2.5rem] leading-[1.03] sm:text-[3.6rem]">
-                Tell us the task. We build the agent for you.
-              </h2>
-              <p className="mt-6 max-w-xl text-lg leading-8 text-brand-muted">
-                Book a call with us and bring one job you want off
-                your plate. You share your screen, we build the agent together,
-                and you leave with it running against your own tenant.
+      <section id="build-call" className={`${wrap} scroll-mt-24`}>
+        <div className="band-ink relative isolate overflow-hidden rounded-[18px] p-[28px] sm:p-14 lg:p-16">
+          <div
+            aria-hidden
+            className="brand-dots absolute inset-0 -z-10 opacity-60 [mask-image:linear-gradient(90deg,black,transparent_65%)]"
+          />
+          <div className="grid gap-10 lg:grid-cols-[1.15fr_1fr] lg:gap-20">
+            <div>
+              <p className="mb-6 text-sm text-brand-muted">Free agent build call · Microsoft Teams</p>
+              <h2 className={heading}>Build an agent with us.</h2>
+              <p className="mt-5 max-w-md text-pretty leading-7 text-brand-muted">
+                Bring a task you do by hand. We’ll build and test an agent together in your copy of
+                OpenAdminOS.
               </p>
-              <div className="mt-8 flex flex-wrap gap-3">
+              <div className="mt-8 flex flex-wrap gap-4 sm:gap-6">
                 <a
                   href={AGENT_BUILD_BOOKING_URL}
                   target="_blank"
                   rel="noreferrer"
-                  className={`${buttonPrimary} h-12 px-5 text-[15px]`}
+                  className={`${buttonPrimary} h-12 px-5 text-[15px] max-[365px]:px-3`}
                 >
-                  Book a build call
-                  <span aria-hidden>↗</span>
+                  Book a build call <ArrowIcon diagonal />
                 </a>
-                <Link href="/book#build" className={`${buttonSecondary} h-12 px-5 text-[15px]`}>
-                  What happens on the call
+                <Link href="/book#build" className={textLink}>
+                  About the call <ArrowIcon />
                 </Link>
               </div>
-              <p className="mt-5 text-sm leading-6 text-brand-faint">
-                Microsoft Teams. We never sign in to your tenant and do not
-                record the call.
-              </p>
             </div>
-            <ol data-reveal className={`${card} divide-y divide-brand-line`}>
+            <ol className="divide-y divide-brand-line">
               {BUILD_CALL_STEPS.map((step, index) => (
-                <li key={step.title} className="flex gap-5 p-6 sm:p-7">
-                  <span className="font-mono text-xs leading-7 text-brand-faint">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
+                <li key={step.title} className="flex gap-5 py-5 first:pt-0 last:pb-0">
+                  <span className="font-mono text-xs leading-6 text-brand-faint">0{index + 1}</span>
                   <div>
-                    <h3 className="text-lg font-medium">{step.title}</h3>
-                    <p className="mt-1 text-[15px] leading-7 text-brand-muted">{step.text}</p>
+                    <h3 className="font-medium">{step.title}</h3>
+                    <p className="mt-1 text-[15px] leading-6 text-brand-muted">{step.text}</p>
                   </div>
                 </li>
               ))}
             </ol>
           </div>
-        </Stage>
-      </section>
-
-      {/* Benchmarks */}
-      <section className="border-t border-brand-line bg-brand-surface">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-          <div className="grid gap-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-center">
-            <div data-reveal>
-              <p className={eyebrow}>Research · {benchmarks.taskCount} tasks</p>
-              <h2 className={`${sectionTitle} mt-4`}>
-                You do not need a frontier model for this work.
-              </h2>
-              <p className="mt-6 text-lg leading-8 text-brand-muted">
-                We put {ownModel.name}, Claude Opus 5, and GPT-5.6-sol through
-                the same Microsoft 365 administration tasks and scored them
-                mechanically. The {ownModel.sizeOnDisk} local model came out{" "}
-                {benchmarkLead} tasks ahead, mostly on write safety.
-              </p>
-              <Link href="/benchmarks" className="text-link mt-6 inline-flex text-base">
-                Read the benchmark
-              </Link>
-            </div>
-            <div data-reveal className="space-y-6">
-              {benchmarkTiles.map((model) => (
-                <div key={model.id}>
-                  <div className="flex items-baseline justify-between gap-4">
-                    <p className={model.kind === "own" ? "font-medium" : "text-brand-muted"}>
-                      {model.name}
-                      <span className="ml-2 text-sm text-brand-faint">
-                        {model.kind === "own" ? "runs locally" : "hosted"}
-                      </span>
-                    </p>
-                    <p className="font-display text-[2.4rem] leading-none tabular-nums">
-                      {model.score}
-                      <span className="text-base text-brand-faint">/{benchmarks.taskCount}</span>
-                    </p>
-                  </div>
-                  <div className="mt-3 h-2 overflow-hidden rounded-full bg-brand-line-soft">
-                    <div
-                      className={`h-full rounded-full ${
-                        model.kind === "own" ? "bg-brand-ink" : "bg-brand-line-strong"
-                      }`}
-                      style={{ width: `${(model.score / benchmarks.taskCount) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
       </section>
 
-      {/* Open source, changelog, voice */}
-      <section className="border-t border-brand-line">
-        <div className="mx-auto w-full max-w-7xl px-6 py-24 sm:px-10 sm:py-32">
-          <div className="grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
-            <div data-reveal>
-              <p className={eyebrow}>Open source</p>
-              <h2 className={`${sectionTitle} mt-4`}>Built in the open, shipped often.</h2>
+      <section className={`${wrap} ${spacing} grid items-center gap-12 lg:grid-cols-2 lg:gap-20`}>
+        <div data-reveal>
+          <h2 className={heading}>Local vs. hosted models</h2>
+          <p className="mt-6 max-w-xl text-pretty leading-7 text-brand-muted">
+            We scored each model on the same {benchmarks.taskCount} Microsoft 365 administration tasks.{" "}
+            {ownModel.name} runs locally and takes {ownModel.sizeOnDisk} on disk.
+            {benchmarkLead > 0
+              ? ` It passed ${benchmarkLead} more tasks than the best hosted model in this test.`
+              : null}
+          </p>
+          <Link href="/benchmarks" className={`${textLink} mt-6`}>
+            Read the benchmark <ArrowIcon />
+          </Link>
+        </div>
+        <div className="space-y-7" data-reveal>
+          {benchmarkTiles.map((model, index) => (
+            <div key={model.id}>
+              <div className="flex items-baseline justify-between gap-4 max-[20rem]:flex-wrap">
+                <p className="font-medium">
+                  {model.name}
+                  <span className="ml-2 text-sm font-normal text-brand-muted">
+                    {model.kind === "own" ? "local" : "hosted"}
+                  </span>
+                </p>
+                <p className="font-display text-[2rem] leading-none tabular-nums">
+                  {model.score}
+                  <span className="text-base text-brand-faint">/{benchmarks.taskCount}</span>
+                </p>
+              </div>
+              <div className="mt-3 h-2 overflow-hidden rounded-sm bg-brand-line-soft">
+                <div
+                  className="h-full"
+                  style={{
+                    width: `${(model.score / benchmarks.taskCount) * 100}%`,
+                    backgroundColor: `var(--color-chart-${index + 1})`,
+                  }}
+                />
+              </div>
             </div>
-            <dl data-reveal className="grid grid-cols-2 gap-x-8 gap-y-6 sm:grid-cols-4">
-              {stats.map((item) => (
-                <div key={item.label} className="flex flex-col-reverse">
-                  <dt className="mt-2 text-sm text-brand-muted">{item.label}</dt>
-                  <dd className="font-display text-[2.1rem] leading-none tabular-nums">
-                    {item.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+          ))}
+        </div>
+      </section>
+
+      <section className="border-y border-brand-line bg-brand-surface">
+        <div className={`${wrap} ${spacing}`}>
+          <div className="flex flex-wrap items-center justify-between gap-6">
+            <h2 className={heading}>Open source, from day one.</h2>
+            <a href={GITHUB_URL} target="_blank" rel="noreferrer" className={textLink}>
+              View on GitHub <ArrowIcon diagonal />
+            </a>
           </div>
+          <dl data-reveal className="mt-12 grid gap-y-8 min-[20rem]:grid-cols-2 md:flex">
+            {stats.map((item) => (
+              <div key={item.label} className="flex-1 border-l border-brand-line-strong px-5 sm:px-8">
+                <dt className="text-sm text-brand-muted">{item.label}</dt>
+                <dd className="font-display mt-5 text-[clamp(2rem,4vw,4rem)] leading-none tracking-tight tabular-nums">
+                  {item.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
 
           {releases.length > 0 ? (
-            <div className="mt-14">
-              <div className="flex items-baseline justify-between">
-                <h3 className="text-sm text-brand-faint">Changelog</h3>
-                <Link
-                  href={`${GITHUB_URL}/releases`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-link text-sm"
-                >
-                  All releases
-                </Link>
+            <div className="mt-16">
+              <div className="flex flex-wrap items-center justify-between">
+                <h3 className="font-medium">Changelog</h3>
+                <a href={`${GITHUB_URL}/releases`} target="_blank" rel="noreferrer" className={textLink}>
+                  All releases <ArrowIcon diagonal />
+                </a>
               </div>
-              <ul className="mt-4 grid gap-px overflow-hidden rounded-[14px] border border-brand-line bg-brand-line sm:grid-cols-2 lg:grid-cols-4">
+              <ul className="mt-5 divide-y divide-brand-line border-y border-brand-line">
                 {releases.map((release) => (
-                  <li key={release.version} className="bg-brand-bg">
-                    <Link
+                  <li key={release.version}>
+                    <a
                       href={release.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex h-full flex-col p-6 transition-colors hover:bg-brand-hover"
+                      className="grid grid-cols-[1fr_auto_auto] items-center gap-x-5 gap-y-2 py-5 text-[15px] text-brand-muted transition-colors hover:bg-brand-hover md:grid-cols-[8rem_6rem_1fr_auto]"
                     >
-                      <span className="text-sm text-brand-faint">
+                      <time dateTime={release.publishedAt}>
                         {dateFormat.format(new Date(release.publishedAt))}
-                      </span>
-                      <span className="mt-2 font-medium">{release.version}</span>
-                      {release.summary ? (
-                        <span className="mt-1 line-clamp-3 text-sm leading-6 text-brand-muted">
-                          {release.summary}
-                        </span>
-                      ) : null}
-                    </Link>
+                      </time>
+                      <span className="font-mono text-sm text-brand-ink">{release.version}</span>
+                      <span className="max-md:col-span-3 max-md:row-start-2">{release.summary}</span>
+                      <ArrowIcon diagonal />
+                    </a>
                   </li>
                 ))}
               </ul>
             </div>
           ) : null}
+        </div>
+      </section>
 
-          <figure
-            data-reveal
-            className="mt-16 grid gap-6 border-t border-brand-line pt-10 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]"
-          >
-            <figcaption className="flex items-center gap-3 md:items-start">
-              <img
-                src={TESTIMONIAL.image}
-                alt=""
-                width="44"
-                height="44"
-                loading="lazy"
-                className="h-11 w-11 rounded-full object-cover"
-              />
-              <div className="text-sm">
+      <section className={`${wrap} ${spacing}`}>
+        <figure data-reveal className="mx-auto max-w-4xl text-center">
+          <blockquote className="font-display text-balance text-[clamp(1.7rem,3vw,2.7rem)] leading-[1.18]">
+            &ldquo;{TESTIMONIAL.quote}&rdquo;
+          </blockquote>
+          <figcaption className="mt-8 inline-flex items-center gap-3 text-left">
+            <img
+              src={TESTIMONIAL.image}
+              alt=""
+              width="44"
+              height="44"
+              loading="lazy"
+              className="size-11 rounded-full object-cover"
+            />
+            <div className="text-sm">
+              <a
+                href={TESTIMONIAL.href}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium hover:underline"
+              >
+                {TESTIMONIAL.name}
+              </a>
+              <p className="text-brand-muted">{TESTIMONIAL.role}</p>
+            </div>
+          </figcaption>
+        </figure>
+
+        <div className="mx-auto mt-14 flex max-w-3xl flex-col items-center justify-center gap-8 border-t border-brand-line pt-10 sm:flex-row">
+          <h3 className="text-sm text-brand-faint">Member of</h3>
+          <ul className="flex flex-wrap items-center justify-center gap-x-10 gap-y-6">
+            {MEMBERSHIPS.map((member) => (
+              <li key={member.name} className={member.className}>
                 <Link
-                  href={TESTIMONIAL.href}
+                  href={member.href}
                   target="_blank"
                   rel="noreferrer"
-                  className="font-medium hover:underline"
+                  className="block rounded-md transition-opacity hover:opacity-75"
                 >
-                  {TESTIMONIAL.name}
+                  {(typeof member.src === "string"
+                    ? [{ src: member.src, theme: "" }]
+                    : [
+                        { src: member.src.light, theme: "theme-img-light" },
+                        { src: member.src.dark, theme: "theme-img-dark" },
+                      ]
+                  ).map(({ src, theme }) => (
+                    <img
+                      key={src}
+                      src={src}
+                      alt={member.name}
+                      width={member.width}
+                      height={member.height}
+                      loading="lazy"
+                      decoding="async"
+                      className={`${member.size} w-auto object-contain object-left ${theme}`}
+                    />
+                  ))}
                 </Link>
-                <p className="text-brand-muted">{TESTIMONIAL.role}</p>
-              </div>
-            </figcaption>
-            <blockquote className="font-display max-w-3xl text-balance text-[1.7rem] leading-[1.3] sm:text-[2rem]">
-              &ldquo;{TESTIMONIAL.quote}&rdquo;
-            </blockquote>
-          </figure>
-
-          <div
-            data-reveal
-            className="mt-10 grid gap-6 border-t border-brand-line pt-10 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] md:items-center"
-          >
-            <h3 className="text-sm text-brand-faint">Member of</h3>
-            <ul className="flex flex-wrap items-center gap-x-10 gap-y-6">
-              {MEMBERSHIPS.map((member) => (
-                <li key={member.name} className={member.className}>
-                  <Link
-                    href={member.href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block rounded-md transition-opacity hover:opacity-75"
-                  >
-                    {(typeof member.src === "string"
-                      ? [{ src: member.src, theme: "" }]
-                      : [
-                          { src: member.src.light, theme: "theme-img-light" },
-                          { src: member.src.dark, theme: "theme-img-dark" },
-                        ]
-                    ).map(({ src, theme }) => (
-                      <img
-                        key={src}
-                        src={src}
-                        alt={member.name}
-                        width={member.width}
-                        height={member.height}
-                        loading="lazy"
-                        decoding="async"
-                        className={`${member.size} w-auto object-contain object-left ${theme}`}
-                      />
-                    ))}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      {/* Questions */}
-      <section className="border-t border-brand-line">
-        <div className="mx-auto grid w-full max-w-7xl gap-12 px-6 py-24 sm:px-10 sm:py-32 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-          <h2 data-reveal className={`${sectionTitle} max-w-[14ch]`}>
-            What admins ask first.
-          </h2>
-          <div className="border-t border-brand-line" data-reveal>
-            {COMMON_QUESTIONS.map((item, index) => (
-              <details
-                key={item.question}
-                open={index === 0}
-                className="group border-b border-brand-line"
-              >
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-left [&::-webkit-details-marker]:hidden">
-                  <span className="text-lg font-medium">{item.question}</span>
-                  <span
-                    aria-hidden
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-brand-line text-lg leading-none text-brand-muted transition-transform duration-200 group-open:rotate-45"
-                  >
-                    +
-                  </span>
-                </summary>
-                <p className="max-w-2xl pb-6 text-base leading-7 text-brand-muted">
-                  {item.answer}
-                </p>
-              </details>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       </section>
 
-      {/* Closing */}
-      <section className="px-3 pb-3 sm:px-6 sm:pb-6">
-        <Stage
-          tone="sage"
-          className="mx-auto flex max-w-[96rem] flex-col items-center overflow-hidden rounded-[18px] px-6 py-24 text-center sm:rounded-[24px] sm:py-32"
-        >
-          <h2 className="font-display max-w-[16ch] text-balance text-[2.8rem] leading-[1.02] sm:text-[4.6rem]">
-            Connect a tenant. Ask it something.
-          </h2>
-          <p className="mt-6 max-w-xl text-lg leading-8 text-brand-muted">
-            Install the app, sign in with Microsoft, and pick a model.
-            Read-only agents run once consent is granted. Changes wait for
-            you.
-          </p>
-          <DownloadCta urls={downloadUrls} className="mt-10" centered>
-            <a
-              href={DEMO_BOOKING_URL}
-              target="_blank"
-              rel="noreferrer"
-              className={`${buttonSecondary} h-12 px-5 text-[15px]`}
-            >
-              Book a demo
-              <span aria-hidden>↗</span>
-            </a>
-          </DownloadCta>
-          <p className="mt-6 text-[15px] text-brand-muted">
-            Or{" "}
-            <Link href="/book#build" className="text-link">
-              book a free call and we build an agent for you
-            </Link>
-            .
-          </p>
-        </Stage>
+      <section className={`${wrap} ${spacing} border-t border-brand-line`}>
+        <h2 className={heading} data-reveal>
+          Frequently asked questions
+        </h2>
+        <div className="mt-12 border-t border-brand-line">
+          {COMMON_QUESTIONS.map((item, index) => (
+            <details key={item.question} open={index === 0} className="group border-b border-brand-line">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-6 hover:text-brand-ok [&::-webkit-details-marker]:hidden">
+                <span className="text-lg font-medium tracking-tight sm:text-xl">{item.question}</span>
+                <svg
+                  aria-hidden
+                  className="size-5 shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  viewBox="0 0 20 20"
+                >
+                  <path d="M2 10h16" />
+                  <path d="M10 2v16" className="group-open:hidden" />
+                </svg>
+              </summary>
+              <p className="max-w-3xl text-pretty pb-7 leading-7 text-brand-muted">{item.answer}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      <section className={`band-ink relative isolate px-6 text-center ${spacing}`}>
+        <div
+          aria-hidden
+          className="brand-dots absolute inset-0 -z-10 [mask-image:radial-gradient(ellipse,transparent_24%,black)]"
+        />
+        <h2 className={heading}>Run your first local agent.</h2>
+        <p className="mx-auto mt-5 max-w-lg text-pretty leading-7 text-brand-muted">
+          Install OpenAdminOS, choose a model, and connect your tenant. Start with a read-only check.
+        </p>
+        <DownloadCta urls={downloadUrls} className="mt-8" centered />
+        <Link href="/book#build" className={`${textLink} mt-8`}>
+          Build an agent with us for free <ArrowIcon />
+        </Link>
       </section>
     </MarketingShell>
   );

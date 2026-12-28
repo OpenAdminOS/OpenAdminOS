@@ -1,11 +1,9 @@
 # OpenAdminOS
 
 OpenAdminOS is a free, open-source, local-first desktop app for IT admins.
-It is in public preview on Windows, macOS, and Linux. The app connects to
-Microsoft 365 through Intune, Entra, and Defender, to Sophos Central
-(Preview), and to Splashtop through its Open API. Registry agents use
-Microsoft Graph for Microsoft 365. For Sophos Central and Splashtop,
-use Chat to inspect data and plan changes that require typed confirmation.
+It runs on Windows, macOS, and Linux. Registry agents use Microsoft Graph
+to work with Intune, Entra, and Defender. Chat also connects to Splashtop
+through its Open API. Changes require approval.
 
 Primary website: https://www.openadminos.com/
 Source code: https://github.com/OpenAdminOS/OpenAdminOS
@@ -17,7 +15,6 @@ License: MIT
 
 - Homepage: https://www.openadminos.com/
 - Download: https://www.openadminos.com/download
-- Examples gallery: https://www.openadminos.com/examples
 - Agent registry: https://www.openadminos.com/registry
 - Trust model: https://www.openadminos.com/trust-model
 - Blog: https://www.openadminos.com/blog
@@ -27,7 +24,7 @@ License: MIT
 - Terms of use: https://www.openadminos.com/terms
 - Legal notice: https://www.openadminos.com/legal-notice
 - Benchmarks: https://www.openadminos.com/benchmarks
-- Book a call: https://www.openadminos.com/book
+- Book an agent build call: https://www.openadminos.com/book
 
 ## Comparisons
 

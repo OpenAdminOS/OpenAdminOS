@@ -301,7 +301,7 @@ function readBlogPost(filePath: string): BlogPost {
     authorName: author ?? AUTHOR_NAME,
     authorType: author === undefined ? "Organization" : "Person",
     imagePath: `/blog/og/${slug}.png`,
-    imageAlt: `${title} - OpenAdminOS blog preview`,
+    imageAlt: `${title} - OpenAdminOS blog`,
     publishedAt: optionalString(frontmatter.published_at, "published_at", filePath) ?? PUBLISHED_AT,
     updatedAt: optionalString(frontmatter.updated_at, "updated_at", filePath) ?? UPDATED_AT,
     readingTime: `${Math.max(4, Math.ceil(wordCount / 220))} min read`,

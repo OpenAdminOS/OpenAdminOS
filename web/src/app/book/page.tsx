@@ -4,7 +4,6 @@ import Link from "next/link";
 import { MarketingShell, PageIntro } from "../MarketingShell";
 import {
   AGENT_BUILD_BOOKING_URL,
-  DEMO_BOOKING_URL,
   JsonLd,
   breadcrumbSchema,
   organizationSchema,
@@ -14,44 +13,15 @@ import {
 } from "../seo";
 import { buttonPrimary, card, eyebrow } from "../ui";
 
-const TITLE = "Book a demo or an agent build call";
+const TITLE = "Book an agent build call";
 const DESCRIPTION =
-  "Book a free 30-minute demo of OpenAdminOS, or a free 60-minute call where we build an agent for one of your admin tasks with you.";
+  "Bring one recurring admin task to a free 60-minute call. We’ll build and test an agent with you in your own copy of OpenAdminOS.";
 
 export const metadata: Metadata = pageMetadata({
   title: TITLE,
   description: DESCRIPTION,
   path: "/book",
 });
-
-const CALLS = [
-  {
-    id: "demo",
-    meta: "30 minutes · Free · Microsoft Teams",
-    title: "Book a demo",
-    text: "A walkthrough of OpenAdminOS with us. Bring your questions and your use case.",
-    points: [
-      "Agents answering questions about a Microsoft 365 tenant",
-      "How write agents pause for approval before any change",
-      "Local and hosted models, and where data goes with each",
-    ],
-    href: DEMO_BOOKING_URL,
-    action: "Pick a demo time",
-  },
-  {
-    id: "build",
-    meta: "60 minutes · Free · Microsoft Teams",
-    title: "We build an agent for you",
-    text: "Bring one task you do by hand today, such as a weekly report or a cleanup. You leave the call with a working agent for it.",
-    points: [
-      "Tell us the task when you book, so we can prepare",
-      "We build the agent with you in Build your own Agent and test it",
-      "It is saved on your machine, and its changes still wait for your approval",
-    ],
-    href: AGENT_BUILD_BOOKING_URL,
-    action: "Book a build call",
-  },
-] as const;
 
 export default function BookPage() {
   const structuredData = {
@@ -63,11 +33,11 @@ export default function BookPage() {
         path: "/book",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-11-17",
+        dateModified: "2026-12-28",
       }),
       breadcrumbSchema([
         { name: "Home", path: "/" },
-        { name: "Book a call", path: "/book" },
+        { name: TITLE, path: "/book" },
       ]),
     ],
   };
@@ -77,67 +47,56 @@ export default function BookPage() {
       <JsonLd data={structuredData} />
       <PageIntro
         tone="clay"
-        eyebrow="Book a call"
-        title="See it run, or leave with your own agent."
-        description="Two free calls with us. A short demo of the app, or a longer session where we build an agent for one of your tasks together."
+        eyebrow="Agent build call"
+        title="Build an agent with us."
+        description={DESCRIPTION}
       />
 
-      <div className="mt-12 grid gap-6 md:grid-cols-2">
-        {CALLS.map((call) => (
-          <section
-            key={call.id}
-            id={call.id}
-            aria-labelledby={`${call.id}-title`}
-            className={`${card} flex scroll-mt-24 flex-col p-8`}
-            data-reveal
+      <section
+        id="build"
+        aria-labelledby="build-title"
+        className={`${card} mt-12 grid scroll-mt-24 gap-8 p-6 sm:p-8 md:grid-cols-2`}
+        data-reveal
+      >
+        <div>
+          <p className={eyebrow}>60 minutes · Free · Microsoft Teams</p>
+          <h2 id="build-title" className="font-display mt-4 text-[2rem] leading-tight">
+            What should the agent do?
+          </h2>
+          <p className="mt-3 max-w-md leading-7 text-brand-muted">
+            Tell us when you book. You might need a weekly compliance report, a device
+            cleanup plan or an access review.
+          </p>
+          <a
+            href={AGENT_BUILD_BOOKING_URL}
+            target="_blank"
+            rel="noreferrer"
+            className={`${buttonPrimary} mt-8 h-12 px-5 text-[15px]`}
           >
-            <p className={eyebrow}>{call.meta}</p>
-            <h2
-              id={`${call.id}-title`}
-              className="font-display mt-4 text-[2rem] leading-tight"
-            >
-              {call.title}
-            </h2>
-            <p className="mt-3 text-base leading-7 text-brand-muted">{call.text}</p>
-            <ul className="mt-6 flex-1 space-y-3 border-t border-brand-line pt-6 text-[15px] leading-6">
-              {call.points.map((point) => (
-                <li key={point} className="flex gap-3">
-                  <span
-                    aria-hidden
-                    className="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-muted"
-                  />
-                  {point}
-                </li>
-              ))}
-            </ul>
-            <a
-              href={call.href}
-              target="_blank"
-              rel="noreferrer"
-              className={`${buttonPrimary} mt-8 h-12 self-start px-5 text-[15px]`}
-            >
-              {call.action}
-              <span aria-hidden>↗</span>
-            </a>
-          </section>
-        ))}
-      </div>
-
-      <section className="mt-12 border-t border-brand-line pt-8" data-reveal>
-        <h2 className="font-display text-[1.45rem] leading-tight">
-          How both calls work
-        </h2>
-        <p className="mt-3 max-w-3xl text-[15px] leading-7 text-brand-muted">
-          You share your screen and do every click. We never sign in to your
-          tenant or ask for a password. For a build call, have OpenAdminOS
-          installed and use an account that can grant admin consent in your
-          tenant. Booking runs on Cal.com. For details, see the{" "}
-          <Link href="/privacy" className="text-link">
-            privacy policy
-          </Link>
-          .
-        </p>
+            Book a build call <span aria-hidden>↗</span>
+          </a>
+        </div>
+        <ol className="divide-y divide-brand-line text-[15px] leading-6 text-brand-muted">
+          <li className="pb-5">
+            <h3 className="mb-1 font-medium text-brand-ink">Before the call</h3>
+            Install OpenAdminOS and use an account that can grant admin consent in your tenant.
+          </li>
+          <li className="py-5">
+            <h3 className="mb-1 font-medium text-brand-ink">During the call</h3>
+            You share your screen and run each step. We never sign in to your tenant,
+            ask for your password or record the call.
+          </li>
+          <li className="pt-5">
+            <h3 className="mb-1 font-medium text-brand-ink">After the call</h3>
+            The agent stays on your device. You can run it on a schedule.
+            Every write plan still waits for your approval.
+          </li>
+        </ol>
       </section>
+      <p className="mt-6 text-sm text-brand-muted">
+        Booking runs on Cal.com. For details, see the{" "}
+        <Link href="/privacy" className="text-link">privacy policy</Link>.
+      </p>
     </MarketingShell>
   );
 }
