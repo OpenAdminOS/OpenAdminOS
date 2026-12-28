@@ -49,7 +49,7 @@ export function Switch({
         <span
           className={`absolute top-0.5 h-4 w-4 rounded-full transition-transform motion-reduce:transition-none ${
             checked
-              ? "translate-x-[18px] bg-[var(--color-on-accent)]"
+              ? "translate-x-4.5 bg-[var(--color-on-accent)]"
               : "translate-x-0.5 bg-[var(--color-text-muted)]"
           }`}
         />
