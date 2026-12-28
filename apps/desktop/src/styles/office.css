@@ -1067,14 +1067,16 @@
 }
 .scene-persona-label.attention {
   border-color: var(--color-warning);
-  background: var(--color-warning-soft);
+}
+.scene-persona-label.attention small {
+  color: var(--color-warning);
 }
 .scene-persona[aria-pressed="true"] .scene-persona-label {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 .scene-persona:hover .scene-persona-label {
-  background: var(--color-surface-hover);
+  background: var(--color-bg-raised);
 }
 .scene-persona-position:focus-within {
   z-index: 4;
@@ -2241,6 +2243,7 @@ html[data-team-presentation] .office-fullscreen .office-room {
   align-items: start;
 }
 .scene-viewport {
+  width: 100%;
   aspect-ratio: 1000 / 560;
   height: auto;
   max-height: clamp(220px, calc(100dvh - 390px), 650px);

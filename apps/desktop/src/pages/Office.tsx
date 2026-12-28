@@ -40,14 +40,9 @@ function status(
   findings?: OfficeFinding[],
 ) {
   const current = runs.find((r) => m?.runIds.includes(r.id) && isActive(r));
-  if (current?.status === "awaiting-confirmation") return "Needs approval";
+  if (current?.status === "awaiting-confirmation" || (!current && m?.status === "awaiting-review")) return "Needs approval";
   if (current?.status === "running") return "Working";
-  if (
-    ["queued", "running", "executing", "awaiting-review"].includes(
-      m?.status ?? "",
-    )
-  )
-    return "Queued";
+  if (current?.status === "queued" || ["queued", "running", "executing"].includes(m?.status ?? "")) return "Queued";
   if (
     p.lastError ||
     findings?.some((f) => f.personaId === p.id && f.state === "open")
@@ -109,9 +104,17 @@ export default function Office() {
     (m) => m.personaId === selected?.id,
   );
   const mission = selectedMissions[0];
-  const running = office.missions.filter((m) =>
-    ["queued", "running", "executing", "awaiting-review"].includes(m.status),
-  ).length;
+  // The child run can reach confirmation before the next mission update.
+  const statuses = Object.fromEntries(
+    office.personas.map((p) => [
+      p.id,
+      status(p, office.missions.find((m) => m.personaId === p.id), state.runs, office.findings),
+    ]),
+  );
+  const labels = Object.values(statuses);
+  const running = labels.filter((label) => label === "Working").length;
+  const queued = labels.filter((label) => label === "Queued").length;
+  const approvals = labels.filter((label) => label === "Needs approval").length;
   const openFindings = (office.findings ?? []).filter((finding) => finding.state === "open");
   const api = window.openAdminOS;
   const act = async (action: () => Promise<unknown>) => {
@@ -194,6 +197,8 @@ export default function Office() {
           <strong>{office.personas.length}</strong>{" "}
           {office.personas.length === 1 ? "teammate" : "teammates"} <span>·</span>{" "}
           <strong>{running}</strong> working <span>·</span>{" "}
+          {queued > 0 && <><strong>{queued}</strong> queued <span>·</span>{" "}</>}
+          {approvals > 0 && <><strong>{approvals}</strong> awaiting approval <span>·</span>{" "}</>}
           <strong>{openFindings.length}</strong>{" "}
           {openFindings.length === 1 ? "finding" : "findings"} to review
         </div>
@@ -357,17 +362,7 @@ export default function Office() {
               }
               selectedId={selected?.id}
               onSelect={setSelectedId}
-              statuses={Object.fromEntries(
-                office.personas.map((p) => [
-                  p.id,
-                  status(
-                    p,
-                    office.missions.find((m) => m.personaId === p.id),
-                    state.runs,
-                    office.findings,
-                  ),
-                ]),
-              )}
+              statuses={statuses}
             />
           )}
           {office.personas.length === 0 ? (
@@ -394,7 +389,7 @@ export default function Office() {
             <div className="office-persona-list">
               {office.personas.map((p) => {
                 const m = office.missions.find((m) => m.personaId === p.id);
-                const label = status(p, m, state.runs, office.findings);
+                const label = statuses[p.id];
                 const current = state.runs.find(
                   (r) => m?.runIds.includes(r.id) && isActive(r),
                 );
@@ -456,7 +451,7 @@ export default function Office() {
               <dl className="office-facts">
                 <div>
                   <dt>Status</dt>
-                  <dd className="office-fact-status"><StatusDot tone={officeStatusTone(status(selected, mission, state.runs, office.findings))} />{status(selected, mission, state.runs, office.findings)}</dd>
+                  <dd className="office-fact-status"><StatusDot tone={officeStatusTone(statuses[selected.id])} />{statuses[selected.id]}</dd>
                 </div>
                 <div>
                   <dt>Tenant</dt>
