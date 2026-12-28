@@ -183,6 +183,25 @@ test("Chat withholds individual MFA flags and restores an uncached name across s
   }
 }));
 
+test("Chat keeps pasted name spellings out of provider calls without blocking dispatch", async () => withStore(async ({ calls, open, reply }) => {
+  const store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: "anthropic" as const, model, acknowledgedAt: new Date().toISOString() };
+  reply(() => "Reviewed.");
+  for (const content of [
+    "Check Priya\u00a0Kapoor's sign-in problem",
+    "Review Contoso\u00a0Falcon. How do I deploy it?",
+    "Explain https://learn.example/?q=for%20Fabrikam%20Falcon",
+  ]) {
+    const before = calls.length;
+    const result = await store.sendIntuneChatMessage({ content, hostedProviderConsent });
+    assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.error);
+    assert.ok(calls.length > before);
+    assert.match(calls.at(-1)!.prompt, /USER_\d+/);
+    for (const call of calls.slice(before)) assert.doesNotMatch(call.prompt + call.system, /Priya|Kapoor|Falcon|Fabrikam/i);
+  }
+}));
+
 test("Chat cannot expose a posture field when truncating a long record in follow-up memory", async () => withStore(async ({ calls, open, reply }) => {
   const store = open();
   await store.setChatInvestigationMode("always-deterministic");

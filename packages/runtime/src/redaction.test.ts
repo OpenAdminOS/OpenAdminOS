@@ -119,6 +119,26 @@ test("notes can contain escaped line breaks, decomposed accents and registration
   assert.equal(sent.system, "Look up USER_2 vs USER_3.");
 });
 
+test("encoded name spellings share one token without changing the surrounding text", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const prompt = "Check Priya\u00a0Kapoor's sign-in problem. Ask Pri\u00adya Kapoor or Priya&nbsp;Kapoor.";
+  const system = JSON.stringify({ notes: ["For Priya&#160;Kapoor.", "Ask Pr\u200biya Kapo&#111;r."] });
+  const sent = session.prepare({ prompt, system });
+  assert.equal(sent.prompt, "Check USER_1's sign-in problem. Ask USER_1 or USER_1.");
+  assert.deepEqual(JSON.parse(sent.system!), { notes: ["For USER_1.", "Ask USER_1."] });
+  assert.equal(session.restore("USER_1"), "Priya Kapoor");
+  assert.equal(session.prepare({ prompt: "Find Nor&#97; Walsh." }).prompt, "Find USER_2.");
+  assert.equal(session.prepare({ prompt: "Find Nor&amp;#97;%2520Walsh." }).prompt, "Find USER_2.");
+  assert.equal(session.prepare({ prompt: "Check priya\tKapoor." }).prompt, "Check USER_1.");
+  assert.equal(session.prepare({ prompt: "Review Contoso\u202fFalcon. How do I deploy it?" }).prompt,
+    "Review USER_3. How do I deploy it?");
+  const url = "Explain https://learn.example/?q=for%20Fabrikam%20Falcon&tag=A%20B";
+  assert.equal(session.prepare({ prompt: url }).prompt, "Explain https://learn.example/?q=for%20USER_4&tag=A%20B");
+  assert.equal(session.prepare({ prompt: "Ask %C3%89lise%20Dubois." }).prompt, "Ask USER_5.");
+  assert.equal(session.restore("USER_5"), "Élise Dubois");
+  assert.deepEqual(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt, system }), { prompt, system });
+});
+
 test("uncached names in prose, tenant notes and system text share locally restorable user tokens", () => {
   const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
   const prompt = "Can Zoë O’Neill and Anne-Marie de la Cruz sign in? Check Zoë O’Neill’s account.";
@@ -240,7 +260,6 @@ test("canonical residue blocks the call when it cannot be replaced safely", asyn
   await assert.rejects(llm.complete({ prompt: "CONTO&#83;O-LT-0042" }), HostedRedactionResidueError);
   await assert.rejects(llm.complete({ prompt: "%7B%22passkeyEnabled%22%3Atrue%7D" }), HostedRedactionResidueError);
   await assert.rejects(llm.complete({ prompt: "%7B%22isMfaCapable%22%3Afalse%7D" }), HostedRedactionResidueError);
-  await assert.rejects(llm.complete({ prompt: "Find Nor&#97; Walsh." }), HostedRedactionResidueError);
   assert.equal(invoked, false);
 });
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { isGenericTokens, normalizeTokens } from "./redaction-stopwords.js";
-import { personNames } from "./redaction-person-names.js";
+import { decodedNameText, personNames } from "./redaction-person-names.js";
 import { canonicalEgressText as canonical } from "./canonical-egress.js";
 import type { LlmOptions, RedactionCategories, RedactionCategory, RedactionDisclosure, RunLlmApi } from "@openadminos/agent-sdk";
 
@@ -235,7 +235,7 @@ function scriptSummary(value: string) {
 }
 
 const bounds = (pattern: string) => `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
-const TOKEN = /\b(?:USER|DEVICE_SERIAL|DEVICE|GROUP|APP|POLICY|SCRIPT|REMEDIATION|CERT|ORG|DOMAIN|SITE|IP|MAC|IMEI|ID)_\d+\b/g;
+const TOKEN = /(?:\b|(?<=%[\da-fA-F]{2}))(?:USER|DEVICE_SERIAL|DEVICE|GROUP|APP|POLICY|SCRIPT|REMEDIATION|CERT|ORG|DOMAIN|SITE|IP|MAC|IMEI|ID)_\d+\b/g;
 
 export function hasRedactionToken(text: string): boolean {
   return new RegExp(TOKEN.source, "i").test(canonical(text));
@@ -477,13 +477,26 @@ export class HostedRedactionSession {
     const { known, matchers } = this.compiledMatchers(cache);
     const replace = (input: string) => {
       const text = secrets(input);
-      const matches = matchers.flatMap(matcher => [...text.matchAll(matcher)]);
-      matches.sort((a, b) => a.index - b.index || b[0].length - a[0].length);
+      const matches = matchers.flatMap(matcher => [...text.matchAll(matcher)].map(match => ({
+        start: match.index, end: match.index + match[0].length, entry: known.get(match[0].toLowerCase()),
+      })));
+      const view = this.config.categories.users && decodedNameText(text);
+      if (view) {
+        for (const matcher of matchers) {
+          for (const match of view.decoded.matchAll(matcher)) {
+            const entry = known.get(match[0].toLowerCase());
+            if (entry?.kind !== "USER" || !match[0].includes(" ")) continue;
+            const start = view.offsets[match.index]!;
+            const end = view.offsets[match.index + match[0].length]!;
+            if (canonical(text.slice(start, end)) === match[0]) matches.push({ start, end, entry });
+          }
+        }
+      }
+      matches.sort((a, b) => a.start - b.start || b.end - a.end);
       let cursor = 0;
       let redacted = "";
-      for (const match of matches) {
-        if (match.index < cursor) continue;
-        const entry = known.get(match[0].toLowerCase());
+      for (const { start, end, entry } of matches) {
+        if (start < cursor) continue;
         if (!entry) throw new HostedRedactionResidueError(this.config.providerName);
         let replacement: string;
         if (entry.kind === "SCRIPT_BODY") {
@@ -493,8 +506,8 @@ export class HostedRedactionSession {
           replacement = this.add(entry.value, entry.kind);
           if (replacement !== "[redacted-secret]") replaced++;
         }
-        redacted += text.slice(cursor, match.index) + replacement;
-        cursor = match.index + match[0].length;
+        redacted += text.slice(cursor, start) + replacement;
+        cursor = end;
       }
       return redacted + text.slice(cursor);
     };

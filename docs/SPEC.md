@@ -4221,8 +4221,10 @@ how to rephrase the request, use a local model, or review the redaction category
 With Users enabled, the device also looks for uncached full names in prompt
 and system text. It uses capitalization, nearby words, punctuation and a list
 of common admin terms. It recognizes some multi-part names, initials, accents,
-apostrophes and hyphens. Matches use the same local USER pseudonyms as cached
-names. This heuristic can mistake labels for people and miss names, especially
+apostrophes and hyphens. It maps matched names back to the original text
+when pasting Unicode spaces, invisible marks, HTML entities or URL escapes.
+Only the matching span is replaced. Matches use the same local USER pseudonyms
+as cached names. This heuristic can mistake labels for people and miss names, especially
 single names, lowercase text and scripts without case. The final check cannot
 catch names that no rule recognizes.
 
