@@ -291,7 +291,7 @@ FAQ content may use native `<details>/<summary>` accordions when the answer
 text is server-rendered in the initial HTML and remains directly accessible to
 users. Keep the primary product definition expanded by default.
 The homepage navigation groups the product tour, trust model, model providers
-and Intune use cases under Product. Registry and Benchmarks have direct links.
+and Intune use cases under Product. Registry, Benchmarks and Enterprise have direct links.
 Resources contains documentation, the blog and the roadmap.
 GitHub, theme and download actions sit together on the right.
 The marketing pages focus on the current release. Omit release-stage badges,
@@ -308,8 +308,8 @@ agents for IT". Sovereign means local models run on the user's machine by
 default, with hosted models optional and labeled. The split hero pairs
 the latest release notes, OS-aware download and documentation link
 with an original exploded illustration of agents, a local model and the
-device. Its three locally served WebP layers can be assembled or separated.
-Reduced motion skips the opening animation and transitions.
+device. Its three locally served WebP layers separate once on load and
+stay labelled. Reduced motion shows the finished illustration immediately.
 
 The provider grid links to the model provider page and lists model providers
 and families, separate from the services that agents connect to. Use Simple
@@ -318,19 +318,27 @@ official monochrome Mistral mark. Microsoft, Apple, OpenAI, Google and Meta
 stay text-only due to their logo restrictions. A cell fills from the bottom
 with a light brand tint on hover.
 
-The product section shows real captures of Chat, Agent Team and Connections. On desktop, vertical tabs sit beside the
-capture. Narrow screens use an accordion with a sidebar-free crop. While
-visible it advances automatically unless the visitor selects a screen or
-prefers reduced motion. Hover, keyboard focus and the Pause/Play button pause
-it. Captures and stage art crossfade at a stable height. The tour preloads
-the active theme when it nears the viewport.
+The product section shows real captures of Chat, Connections and Agent Team.
+Task names sit beside the capture on desktop and below it on narrow screens.
+Phone crops focus on the device list, data destinations and teammate role.
+Screens change only on request, with keyboard support for arrow keys, Home
+and End. Captures and stage art crossfade at a stable height unless reduced
+motion is requested. Without JavaScript the first capture and caption remain.
 
-A service and report delivery summary, three illustrated steps, a local and
-hosted data comparison with four guarantees, and two crops showing the risk
-warning and acknowledgement follow. The confirmation phrase beside them
-matches the shipped Offboarding manifest for two devices.
-The registry filters by read or write access. Native disclosures keep every
-agent description and full Graph permissions available without JavaScript.
+A service and report delivery summary and three illustrated steps follow.
+The enterprise section gives IT leaders and procurement direct links to
+permissions, managed deployment, installer checksums, license terms, supplier
+information and support. A local and hosted data comparison with four
+guarantees and two crops showing the risk warning and acknowledgement
+follow. The confirmation phrase beside them matches the shipped Offboarding
+manifest for two devices.
+The registry combines read and write filters with browser-local search across
+names, descriptions, services and all Graph permissions. All search terms
+must match, in any order. Support full Microsoft service names, comma-separated
+terms, word beginnings, common spellings of sign-in and partial permission
+names. Clearing filters restores the list and returns focus to the search
+field. Native disclosures keep every agent description and full Graph
+permissions available without JavaScript.
 The authoring link opens the guide to building a YAML agent. The build call,
 benchmarks, open source stats, latest stable releases, attributed quote,
 memberships, FAQ and closing download follow. The changelog excludes nightlies

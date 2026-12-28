@@ -26,6 +26,7 @@ import {
   GITHUB_URL,
   HOME_DESCRIPTION,
   HOME_TITLE,
+  SUPPORT_EMAIL,
   JsonLd,
   breadcrumbSchema,
   organizationSchema,
@@ -47,7 +48,7 @@ const benchmarkTiles = rankedModels();
 const benchmarkLead = leadOverHosted();
 
 const wrap = "mx-auto w-full max-w-7xl px-[24px] sm:px-10";
-const heading = "font-display text-balance text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.05]";
+const heading = "font-display text-balance text-[clamp(min(2.25rem,12.5vw),4vw,3.5rem)] leading-[1.05]";
 const spacing = "py-16 sm:py-24 lg:py-28";
 const textLink = "inline-flex items-center gap-2 text-sm font-medium hover:underline underline-offset-4";
 
@@ -103,29 +104,29 @@ const FIGURES = [
 const TOUR: readonly TourItem[] = [
   {
     id: "chat",
-    title: "Chat",
-    text: "Ask about the tenant in plain language. See the answer’s scope, data age, and source summary, with a suggested installed agent when one fits.",
+    title: "Find inactive devices",
+    text: "Ask which Intune devices missed a check-in. See when each device last synced and when OpenAdminOS refreshed the data.",
     screen: "chat-transcript",
-    alt: "Chat answer listing two devices that missed the seven-day sync window, with tenant scope, data age, a source summary, and a suggested agent",
+    alt: "Intune reports two devices outside the seven-day sync window. MAC-02 last synced nine days ago and WIN-01 last synced thirteen days ago.",
+    tone: "sage",
+  },
+  {
+    id: "connections",
+    title: "Check data access",
+    text: "See which services agents can read and where your prompts and tenant data go.",
+    screen: "connections",
+    link: { href: "/trust-model", label: "Read the trust model" },
+    alt: "Connections shows prompts and tenant data staying on this device with a local model. Public references are off.",
     tone: "sage",
   },
   {
     id: "team",
-    title: "Agent Team",
-    text: "Give a teammate a role, an organization, a provider, and up to eight installed agents. Run it once or on a schedule. Each result links back to its run.",
+    title: "Assign a teammate",
+    text: "Give a teammate a role and a set of checks to run. Review findings in your inbox and trace each one back to its source.",
     screen: "agent-team",
-    link: { href: "/registry", label: "How the registry works" },
-    alt: "Agent Team office with three teammates and a link to the review inbox",
+    link: { href: `${DOCS_URL}features/office`, label: "Set up Agent Team" },
+    alt: "The Chief of Staff teammate is ready in the Agent Team office.",
     tone: "slate",
-  },
-  {
-    id: "connections",
-    title: "Connections",
-    text: "See what Chat and agents can read for the active organization, which model is in use, and where queries and reports can go.",
-    screen: "connections",
-    link: { href: "/trust-model", label: "Read the trust model" },
-    alt: "Connections map showing Microsoft 365 services, this device, and where data can go",
-    tone: "sage",
   },
 ];
 
@@ -349,10 +350,10 @@ export default async function HomePage() {
               <br /> and agents for IT.
             </h1>
             <p className="max-w-[29rem] text-pretty text-lg leading-[1.6] tracking-[-0.01em] text-brand-muted max-sm:text-base">
-              Run open-source agents to review Microsoft 365 access and find stale devices. Models run locally
-              by default. Hosted models are optional and clearly labeled. You approve every change.
+              Find inactive Intune devices and investigate failed Entra sign-ins with open-source agents for
+              Microsoft 365. Models run locally by default. You approve every change to your tenant.
             </p>
-            <DownloadCta urls={downloadUrls} className="mt-8 max-lg:[&>div]:justify-center">
+            <DownloadCta urls={downloadUrls} className="mt-8 max-[1024px]:[&>div]:justify-center">
               <a
                 href={DOCS_URL}
                 target="_blank"
@@ -411,7 +412,7 @@ export default async function HomePage() {
         <div className="mt-12">
           <ProductTour items={TOUR} />
         </div>
-        <h3 className="font-display mt-14 border-t border-brand-line pt-8 text-[1.65rem] leading-tight text-balance">
+        <h3 className="font-display mt-14 border-t border-brand-line pt-8 text-[min(1.65rem,11vw)] leading-tight text-balance">
           What OpenAdminOS connects to
         </h3>
         <dl className="mt-6 grid gap-8 md:grid-cols-3">
@@ -441,6 +442,48 @@ export default async function HomePage() {
               </article>
             ))}
           </div>
+        </div>
+      </section>
+
+      <section id="enterprise" className={`${wrap} ${spacing} scroll-mt-16`}>
+        <div className="flex flex-wrap items-center justify-between gap-5">
+          <h2 className={heading}>For IT leaders and procurement</h2>
+          <a href={`mailto:${SUPPORT_EMAIL}`} className={textLink}>
+            {SUPPORT_EMAIL} <ArrowIcon diagonal />
+          </a>
+        </div>
+        <div className="mt-10 grid gap-8 lg:grid-cols-3 lg:gap-12">
+          <article className={styles.evaluation}>
+            <h3 className="font-display">Access and approvals</h3>
+            <p>
+              Microsoft Graph limits access to the signed-in admin’s roles and the permissions your
+              organization grants. Agents show proposed changes and wait for approval.
+            </p>
+            <a href={`${DOCS_URL}trust-model/authentication`} target="_blank" rel="noreferrer" className={textLink}>
+              Authentication and permissions <ArrowIcon diagonal />
+            </a>
+            <a href="#security" className={textLink}>Compare data handling <ArrowIcon /></a>
+          </article>
+          <article className={styles.evaluation}>
+            <h3 className="font-display">Managed deployment</h3>
+            <p>
+              Deploy a device policy through Intune or Jamf Pro. Choose allowed model providers,
+              lock settings and use your own Entra app registration.
+            </p>
+            <a href={`${DOCS_URL}basics/managed-configuration`} target="_blank" rel="noreferrer" className={textLink}>
+              Managed configuration <ArrowIcon diagonal />
+            </a>
+            <Link href="/download" className={textLink}>Installers and checksums <ArrowIcon /></Link>
+          </article>
+          <article className={styles.evaluation}>
+            <h3 className="font-display">Licensing and costs</h3>
+            <p>
+              The desktop app is free under the MIT license. Microsoft services and any model providers
+              you choose have separate terms and pricing.
+            </p>
+            <Link href="/terms" className={textLink}>License and terms <ArrowIcon /></Link>
+            <Link href="/legal-notice" className={textLink}>Supplier information <ArrowIcon /></Link>
+          </article>
         </div>
       </section>
 
@@ -562,8 +605,8 @@ export default async function HomePage() {
           <h2 className={heading}>Explore the agent registry</h2>
           <div>
             <p className="text-pretty leading-7 text-brand-muted">
-              See what an agent does and which Microsoft Graph permissions it needs before you install it. You
-              can also use a private registry or write your own agent in YAML.
+              Search by task, service or Microsoft Graph permission. Open an agent to check its access
+              before you install it. You can also use a private registry or write your own agent in YAML.
             </p>
             <div className="mt-5 flex flex-wrap gap-x-8 gap-y-4">
               <Link href="/registry" className={textLink}>

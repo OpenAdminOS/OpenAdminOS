@@ -1,15 +1,9 @@
-"use client";
-
-import { useState } from "react";
-
 import styles from "./StackDiagram.module.css";
 
 /** Each plate uses the same orthographic projection and transparent canvas. */
 export function StackDiagram() {
-  const [assembled, setAssembled] = useState(false);
-
   return (
-    <div className={styles.diagram} data-assembled={assembled}>
+    <div className={styles.diagram} role="img" aria-label="Agents run with a local model on your device">
       <div aria-hidden className={styles.machine}>
         <div className={styles.shadow} />
         {["bottom", "board", "lid"].map((part) => (
@@ -47,26 +41,6 @@ export function StackDiagram() {
         <span className={styles.model}>Local model</span>
         <span className={styles.device}>Your device</span>
       </div>
-      <button
-        type="button"
-        aria-label={assembled ? "Separate illustration layers" : "Assemble illustration layers"}
-        title={assembled ? "Separate layers" : "Assemble layers"}
-        className={styles.toggle}
-        onClick={() => setAssembled(!assembled)}
-      >
-        <svg
-          aria-hidden
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="m3 8 9-5 9 5-9 5z" />
-          {assembled ? <path d="m3 8v8l9 5 9-5V8m-9 5v8" /> : <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />}
-        </svg>
-      </button>
     </div>
   );
 }

@@ -1,20 +1,46 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { RegistryAgent } from "./agents";
 import styles from "./Landing.module.css";
+import { searchRegistry } from "./registry-search";
 
 const modes = { all: "All agents", read: "Read-only", write: "Write" } as const;
 
 export function RegistryList({ agents }: { agents: readonly RegistryAgent[] }) {
   const [filter, setFilter] = useState<keyof typeof modes>("all");
-  const filtered = agents.filter((agent) => filter === "all" || agent.mode === filter);
-  const limit = 9;
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const filtered = searchRegistry(agents, filter, query);
+  const limit = query.trim() ? filtered.length : 9;
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 [@media(scripting:none)]:hidden">
+      <div className="mb-5 flex flex-wrap items-center gap-4 [@media(scripting:none)]:hidden">
+        <label className="flex min-h-12 min-w-0 flex-[1_1_21rem] items-center gap-3 rounded-xl border border-brand-line px-4 focus-within:border-brand-focus">
+          <svg
+            aria-hidden
+            className="size-5 shrink-0 text-brand-muted"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+          >
+            <circle cx="10" cy="10" r="7" />
+            <path d="m15 15 6 6" />
+          </svg>
+          <input
+            ref={search}
+            type="search"
+            autoComplete="off"
+            aria-label="Search agents by name, task, service or Graph permission"
+            placeholder="Search agents"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            className="w-full min-w-0 py-2 placeholder:text-brand-faint focus:outline-none"
+          />
+        </label>
         <div
           role="group"
           aria-label="Filter by agent access"
@@ -26,13 +52,13 @@ export function RegistryList({ agents }: { agents: readonly RegistryAgent[] }) {
               key={mode}
               aria-pressed={filter === mode}
               onClick={() => setFilter(mode)}
-              className="rounded-lg px-3 py-2 text-sm text-brand-muted hover:bg-brand-hover aria-pressed:bg-brand-ink aria-pressed:text-brand-on-ink sm:px-5"
+              className="rounded-lg px-3 py-2 text-sm font-medium text-brand-muted hover:bg-brand-hover aria-pressed:bg-brand-ink aria-pressed:text-brand-on-ink sm:px-5"
             >
               {modes[mode]}
             </button>
           ))}
         </div>
-        <span className="sr-only text-sm text-brand-muted sm:not-sr-only" aria-live="polite">
+        <span className="min-w-[5rem] font-mono text-xs text-brand-muted sm:text-right" aria-live="polite">
           {filtered.length} {filtered.length === 1 ? "agent" : "agents"}
         </span>
       </div>
@@ -42,6 +68,22 @@ export function RegistryList({ agents }: { agents: readonly RegistryAgent[] }) {
           <span>Access</span>
           <span className="max-lg:hidden">Graph permissions</span>
         </div>
+        {filtered.length === 0 ? (
+          <div className="px-4 py-12 text-center">
+            <p>No agents match these filters.</p>
+            <button
+              type="button"
+              className="mt-3 py-2 text-sm font-medium underline underline-offset-4"
+              onClick={() => {
+                setQuery("");
+                setFilter("all");
+                search.current?.focus();
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
+        ) : null}
         {filtered.slice(0, limit).map((agent) => (
           <AgentRow key={agent.name} agent={agent} />
         ))}

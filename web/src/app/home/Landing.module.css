@@ -61,7 +61,7 @@
   z-index: 1;
 }
 
-@media (max-width: 1023px) {
+@media (width < 1024px) {
   .intro {
     grid-template-columns: 1fr;
     padding-block: 56px 32px;
@@ -102,6 +102,28 @@
   }
 }
 
+.evaluation {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  border-top: 1px solid var(--color-brand-line-strong);
+  padding-top: 24px;
+}
+
+.evaluation h3 {
+  font-size: 1.65rem;
+  line-height: 1.2;
+}
+
+.evaluation p {
+  flex: 1;
+  margin-bottom: 8px;
+  line-height: 1.7;
+  text-wrap: pretty;
+  color: var(--color-brand-muted);
+}
+
 .registryRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 6rem 1rem;
@@ -116,7 +138,7 @@
   }
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 64rem) {
   .registryRow {
     grid-template-columns: 1fr 16% minmax(0, 38%) 1rem;
   }
