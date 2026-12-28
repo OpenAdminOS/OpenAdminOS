@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { PageBody, PageHeader } from "../components/AppShell";
-import { IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarning } from "../components/icons";
+import { IconChevronDown, IconCloud, IconExternal, IconRefresh, IconSearch, IconShield, IconWarning } from "../components/icons";
 import { AgentHubList, matchesAgentQuery } from "../components/marketplace/AgentHubList";
 import { CoverArt, inkFor } from "../components/marketplace/CoverArt";
 import { ServiceMark } from "../components/ServiceMark";
@@ -30,6 +30,7 @@ export default function Marketplace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState("");
   const [spot, setSpot] = useState(0);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const kindParam = searchParams.get("kind");
@@ -42,6 +43,7 @@ export default function Marketplace() {
   const shownServers = servers.filter((server) => matchesServer(server, query));
   const showSophos = matchesListing(["sophos central", "sophos fusion", "endpoint security", "connection"], query);
   const showSplashtopApi = matchesListing(SPLASHTOP_API_LISTING.terms, query);
+  const hasToolListings = shownServers.length > 0 || showSplashtopApi || showSophos;
   const toolUse = state.chatToolUse;
   const { registrySource, registryRefreshError } = state;
 
@@ -113,16 +115,6 @@ export default function Marketplace() {
       />
       <PageBody>
         <div className="calm-page-column-wide pb-14">
-          {!filtering && featured ? (
-            <Spotlight
-              servers={publicServers}
-              featured={featured}
-              onSelect={setSpot}
-              onOpen={(id) => openListing(id)}
-              onInstall={(id) => openListing(id, true)}
-            />
-          ) : null}
-
           <div role="group" aria-label="Listing kind" className="mb-7 flex flex-wrap items-baseline gap-x-7 gap-y-2 border-b border-[var(--color-border-soft)]">
             {kinds.map((entry) => (
               <button
@@ -141,6 +133,34 @@ export default function Marketplace() {
               </button>
             ))}
           </div>
+
+          {!filtering && featured ? (
+            <section aria-label="Spotlight" className="mb-6">
+              <button
+                type="button"
+                aria-expanded={spotlightOpen}
+                aria-controls="marketplace-spotlight"
+                onClick={() => setSpotlightOpen((open) => !open)}
+                className="flex w-full items-center gap-3 rounded-xl bg-[var(--color-surface)] p-2 pr-4 text-left text-sm ring-1 ring-[var(--color-border-soft)] hover:bg-[var(--color-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"
+              >
+                <CoverArt id={featured.id} variant="icon" className="h-8 w-12 shrink-0 rounded-lg" />
+                <span className="font-medium text-[var(--color-text)]">Spotlight</span>
+                <span className="flex-1 truncate text-[var(--color-text-soft)]">{featured.name}</span>
+                <IconChevronDown size={16} className={spotlightOpen ? "rotate-180" : ""} />
+              </button>
+              <div id="marketplace-spotlight" hidden={!spotlightOpen}>
+                {spotlightOpen ? (
+                  <Spotlight
+                    servers={publicServers}
+                    featured={featured}
+                    onSelect={setSpot}
+                    onOpen={(id) => openListing(id)}
+                    onInstall={(id) => openListing(id, true)}
+                  />
+                ) : null}
+              </div>
+            </section>
+          ) : null}
 
           {query.trim() ? (
             <h2 className="mb-4 font-serif text-2xl font-normal text-[var(--color-text)]">Results for "{query.trim()}"</h2>
@@ -178,7 +198,7 @@ export default function Marketplace() {
             <Shelf
               title="MCP tools"
               note="Public references and managed portal tools for Chat."
-              hidden={searching && shownServers.length === 0 && !showSplashtopApi && !showSophos}
+              hidden={searching && !hasToolListings}
             >
               {toolUse?.available === false && toolUse.notice ? (
                 <div role="note" className="mb-4 flex gap-2.5 rounded-xl bg-[var(--color-warning-soft)] px-4 py-3 text-sm text-[var(--color-warning)] ring-1 ring-[var(--color-warning)]/25">
@@ -205,7 +225,7 @@ export default function Marketplace() {
             </Shelf>
           ) : null}
 
-          {searching && (kind === "agents" ? 0 : shownServers.length) + (kind === "mcp" ? 0 : agentMatches) === 0 ? (
+          {searching && (kind === "agents" || !hasToolListings) && (kind === "mcp" || agentMatches === 0) ? (
             <div role="status" className="rounded-2xl border border-dashed border-[var(--color-border)] px-5 py-10 text-center text-sm text-[var(--color-text-muted)]">
               No listings match. Try a publisher name, a Graph scope such as User.Read.All or a host such as learn.microsoft.com.
             </div>
@@ -404,7 +424,7 @@ function Spotlight({
 }) {
   const ink = inkFor(featured.id);
   return (
-    <section aria-label="Spotlight" className="mb-9 grid gap-3.5 lg:grid-cols-[minmax(0,1fr)_236px]">
+    <div className="mt-3.5 grid gap-3.5 lg:grid-cols-[minmax(0,1fr)_236px]">
       <article className="relative isolate min-h-[320px] overflow-hidden rounded-[18px]" style={{ background: ink.ground, color: ink.highlight }}>
         <CoverArt id={featured.id} className="absolute inset-0 -z-20 h-full w-full" />
         <div
@@ -461,6 +481,6 @@ function Spotlight({
         ))}
         <p className="px-2 pt-1 text-xs text-[var(--color-text-muted)]">Spotlight is picked by maintainers. Listings cannot pay for placement.</p>
       </div>
-    </section>
+    </div>
   );
 }

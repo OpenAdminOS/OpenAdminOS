@@ -92,6 +92,12 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:write-clipboard-text", text),
   openMainWindow: (route?: string) =>
     ipcRenderer.invoke("openadminos:open-main-window", route),
+  openCompanionDraft: (scope, content) =>
+    ipcRenderer.invoke("openadminos:open-companion-draft", scope, content),
+  takeCompanionDraft: (id, scope) =>
+    ipcRenderer.invoke("openadminos:take-companion-draft", id, scope),
+  finishCompanionDraft: (id, placed) =>
+    ipcRenderer.invoke("openadminos:finish-companion-draft", id, placed),
   runDueReadSchedules: () =>
     ipcRenderer.invoke("openadminos:run-due-read-schedules"),
   setCompanionLaunchEnabled: (enabled: boolean) =>

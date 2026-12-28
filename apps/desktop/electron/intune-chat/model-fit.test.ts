@@ -557,6 +557,51 @@ async function withStore(run: (store: IntelligenceSqliteStore) => Promise<void>)
 const QUESTION = "How does Windows Autopilot pre-provisioning work?";
 
 describe("Model fit in Chat", () => {
+  for (const mode of ["auto", "always-agentic"] as const) {
+    it(`reports failed public verification alongside a local context limit in ${mode} mode`, async () => {
+      await withStore(async (store) => {
+        store.setChatInvestigationMode(mode, new Date().toISOString());
+        const host = chatHost(store, []);
+        const local = await host.buildLlm("ollama", LOCAL_MODEL);
+        let requested = false;
+        local.complete = async () => {
+          if (requested) throw new Error(ADAPTER_ERROR);
+          requested = true;
+          // The local model asks for a web tool that is unavailable in this session.
+          return { text: JSON.stringify({ kind: "docs", tool: "web_search", params: { query: "Autopilot guidance" } }), model: LOCAL_MODEL };
+        };
+        const service = new IntuneChatService(host);
+        const { assistantMessage, conversation } = await service.streamIntuneChatMessage({ content: QUESTION }, () => {});
+        assert.equal(assistantMessage.modelFit?.reason, "context-too-small");
+        assert.equal(assistantMessage.failureParts?.kind, "web-verification");
+        assert.ok(assistantMessage.toolTrace?.some(step => step.tool === "web_search" && step.error));
+        const saved = store.listMessages(conversation.id).at(-1)!;
+        assert.equal(saved.modelFit?.reason, "context-too-small");
+        assert.equal(saved.failureParts?.kind, "web-verification");
+      });
+    });
+  }
+
+  it("keeps a streamed partial answer separate from a multiline failure after reload", async () => {
+    await withStore(async (store) => {
+      store.setChatInvestigationMode("always-deterministic", new Date().toISOString());
+      const partial = "First paragraph.\n\nSecond paragraph.";
+      const host = chatHost(store, []);
+      const local = await host.buildLlm("ollama", LOCAL_MODEL);
+      local.stream = async function* () {
+        yield { delta: partial, accumulated: partial, done: false, model: LOCAL_MODEL };
+        throw new Error(`${ADAPTER_ERROR}\n\nTry a shorter question.`);
+      };
+      const service = new IntuneChatService(host);
+      const result = await service.streamIntuneChatMessage({ content: QUESTION }, () => {});
+      const saved = store.listMessages(result.conversation.id).at(-1)!;
+      assert.equal(saved.status, "failed");
+      assert.equal(saved.failureParts?.partialLength, partial.length);
+      assert.equal(saved.content.slice(0, saved.failureParts?.partialLength), partial);
+      assert.match(saved.error!, /Try a shorter question/);
+    });
+  });
+
   it("records the issue on a failed answer and sends nothing to a hosted provider", async () => {
     await withStore(async (store) => {
       const built: string[] = [];
@@ -572,6 +617,8 @@ describe("Model fit in Chat", () => {
       assert.ok(built.length > 0 && built.every((id) => id === "ollama"), `built ${built.join(", ")}`);
       // Stored with the answer, so a reload keeps the offer's reason.
       assert.equal(store.listMessages(result.conversation.id).at(-1)?.modelFit?.neededTokens, 40652);
+      assert.deepEqual(result.assistantMessage.failureParts, { kind: "provider", partialLength: 0, notices: [] });
+      assert.deepEqual(store.listMessages(result.conversation.id).at(-1)?.failureParts, result.assistantMessage.failureParts);
       // The offer is in memory only and single use, so it is not stored.
       assert.equal(store.listMessages(result.conversation.id).at(-1)?.modelFit?.offerId, undefined);
       assert.equal(store.listMessages(result.conversation.id).at(-1)?.modelFit?.offerExpiresAt, undefined);
