@@ -4,6 +4,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { Nova } from "./Nova";
+import { AppShell } from "../components/AppShell";
 import { createMockAppState, makeMockBridge, mockProviders, renderRoute, renderWithAppState } from "../test/test-utils";
 import { openNovaPanel, openNovaShortcut } from "../shared/nova-panel";
 
@@ -11,6 +12,83 @@ async function openNovaForTest() {
   act(openNovaPanel);
   await screen.findByText(/Contoso IT/);
 }
+
+it("focuses the panel on launch, exits full screen before closing and returns to the launcher", async () => {
+  const user = userEvent.setup();
+  const bridge = makeMockBridge();
+  renderWithAppState(<><button onClick={openNovaPanel}>Voice</button><Nova /></>, { bridge });
+  const launcher = screen.getByRole("button", { name: "Voice" });
+  await user.click(launcher);
+  const panel = screen.getByRole("region", { name: "Nova voice assistant" });
+  expect(panel).toHaveFocus();
+  await user.tab();
+  const expand = screen.getByRole("button", { name: "Full screen" });
+  expect(expand).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(panel).toHaveAttribute("aria-modal", "true");
+  await user.keyboard("{Escape}");
+  expect(panel).not.toHaveAttribute("aria-modal");
+  expect(expand).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(panel).not.toBeInTheDocument();
+  expect(launcher).toHaveFocus();
+  await user.keyboard("{Alt>}v{/Alt}");
+  expect(screen.getByRole("region", { name: "Nova voice assistant" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Full screen" }));
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(launcher).toHaveFocus();
+  await user.click(launcher);
+  expect(screen.getByRole("region", { name: "Nova voice assistant" })).toHaveFocus();
+  expect(bridge.nova).not.toHaveBeenCalledWith(expect.objectContaining({ action: "start" }));
+});
+
+it("takes focus after palette dismissal and leaves Escape to the topmost dialog", async () => {
+  const user = userEvent.setup();
+  renderWithAppState(<AppShell><button>Start here</button></AppShell>, { route: "/chat" });
+  const launcher = screen.getByRole("button", { name: "Start here" });
+  launcher.focus();
+  await user.keyboard("{Control>}k{/Control}");
+  const search = await screen.findByRole("combobox", { name: "Search commands, agents, or pages" });
+  await waitFor(() => expect(search).toHaveFocus());
+  await user.keyboard("Open Voice{Enter}");
+  const panel = await screen.findByRole("region", { name: "Nova voice assistant" });
+  await waitFor(() => expect(panel).toHaveFocus());
+  await user.keyboard("{Control>}k{/Control}");
+  const nextSearch = await screen.findByRole("combobox", { name: "Search commands, agents, or pages" });
+  await waitFor(() => expect(nextSearch).toHaveFocus());
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(panel).toHaveFocus());
+  await user.keyboard("{Escape}");
+  expect(launcher).toHaveFocus();
+});
+
+it("uses the first Escape to stop a live session without approving its pending action", async () => {
+  const user = userEvent.setup();
+  const bridge = makeMockBridge({
+    nova: vi.fn(async request => {
+      if (request.action === "start") return { sessionId: "typed" };
+      if (request.action === "answer") return {
+        text: "Review before sending.",
+        pendingAction: { id: "request", kind: "send" as const, title: "Send report", target: "Team channel", body: "Device count" },
+      };
+      return {};
+    }),
+  });
+  renderWithAppState(<Nova />, { bridge });
+  await openNovaForTest();
+  await user.click(screen.getByRole("button", { name: "Full screen" }));
+  await user.type(screen.getByRole("textbox", { name: "Type a question" }), "Send the report{Enter}");
+  const confirm = await screen.findByRole("button", { name: "Confirm send" });
+  confirm.focus();
+  vi.mocked(bridge.nova).mockClear();
+  await user.keyboard("{Escape}");
+  expect(bridge.nova).toHaveBeenCalledWith({ action: "stop" });
+  expect(bridge.nova).not.toHaveBeenCalledWith(expect.objectContaining({ action: "decide-action" }), expect.anything());
+  expect(confirm).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Nova voice assistant" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Full screen" })).toHaveFocus();
+});
 
 it.each(["openai", "local"] as const)("discloses paired reasoning in %s voice mode", async mode => {
   const { effective } = await makeMockBridge().novaProfile({ action: "get" });

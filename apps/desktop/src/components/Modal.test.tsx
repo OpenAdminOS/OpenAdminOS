@@ -1,10 +1,23 @@
 import { render, screen } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Modal, ModalHeader } from "./Modal";
 import { Drawer } from "./ui/Drawer";
 
 describe("Modal accessibility", () => {
+  it("accepts Escape as soon as the dialog appears, before its first focus frame", () => {
+    const close = vi.fn();
+    function OpeningDialog() {
+      useLayoutEffect(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      }, []);
+      return <Modal open onClose={close} ariaLabel="Details"><button>Close</button></Modal>;
+    }
+    render(<OpeningDialog />);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("labels the dialog, traps focus, closes on Escape, and restores focus", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

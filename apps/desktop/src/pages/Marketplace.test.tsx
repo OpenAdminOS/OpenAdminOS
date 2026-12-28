@@ -199,6 +199,33 @@ describe("Marketplace", () => {
     expect(within(screen.getByRole("button", { name: /^Conditional Access gaps/ })).getByText("Read-only")).toBeInTheDocument();
   });
 
+  it("puts the listing controls first and opens the featured rail on demand", async () => {
+    const user = userEvent.setup();
+    render();
+    const kinds = await screen.findByRole("group", { name: "Listing kind" });
+    const spotlight = screen.getByRole("region", { name: "Spotlight" });
+    expect(kinds.compareDocumentPosition(spotlight) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const toggle = within(spotlight).getByRole("button", { name: /^Spotlight/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(spotlight).queryByRole("article")).toBeNull();
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(spotlight).getByRole("button", { name: "Details" })).toBeVisible();
+    await user.keyboard(" ");
+    expect(within(spotlight).queryByRole("article")).toBeNull();
+  });
+
+  it("does not report zero matches when a connection is the only result", async () => {
+    const user = userEvent.setup();
+    render();
+    await user.type(await screen.findByRole("searchbox", { name: "Search the Marketplace" }), "sophos");
+    expect(screen.getByRole("button", { name: /Sophos Central/ })).toBeVisible();
+    expect(screen.queryByText(/No listings match/)).toBeNull();
+    await user.click(within(screen.getByRole("group", { name: "Listing kind" })).getByRole("button", { name: /Agents/ }));
+    expect(screen.getByText(/No listings match/)).toBeVisible();
+  });
+
   it("filters listings by search and switches kinds through the URL", async () => {
     const user = userEvent.setup();
     render();
@@ -454,6 +481,7 @@ describe("Marketplace", () => {
     expect(card).toHaveTextContent("Built in: this device calls the public API");
     expect(card).not.toHaveTextContent("Tool calls run at");
     const rail = screen.getByRole("region", { name: "Spotlight" });
+    await userEvent.click(within(rail).getByRole("button", { name: /^Spotlight/ }));
     const hero = () => within(rail).getByRole("heading", { level: 2 }).closest("article")!;
     expect(hero().querySelector("[data-service-logo]")).toBeNull();
     const railButton = within(rail).getByRole("button", { name: /Splashtop Agentic Packr Docs/ });

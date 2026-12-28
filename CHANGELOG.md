@@ -4,9 +4,11 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Browse 15 local models by hardware fit, review downloads and measure speed in Ollama or LM Studio, with signed catalog checks available in builds that pin a publisher key.
+- Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
 
 - Cancel pending hosted Chat sends when the draft changes, open write reviews at the warnings, and improve keyboard navigation, setup, run history, Settings and narrow-window layouts.
+
+- Browse 15 local models by hardware fit, review downloads and measure speed in Ollama or LM Studio, with signed catalog checks available in builds that pin a publisher key.
 
 - Run macOS helper CI on Intel while retaining universal binary checks and Apple Silicon release verification.
 
