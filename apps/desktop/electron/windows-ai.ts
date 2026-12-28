@@ -37,29 +37,50 @@ if ($p -and $p.Architecture -eq $env:OAOS_ARCH -and [version]$p.Version -ge [ver
 
 // Multiple app-state reads can overlap. Share a bounded discovery without
 // caching readiness or extending the lifetime of an expired result.
-export function windowsAiPackageCache(discover: (signal?: AbortSignal) => Promise<string | undefined>, now = Date.now) {
-  let cached: { result: Promise<string | undefined>; until: number } | undefined;
+export function windowsAiPackageCache(discover: (signal: AbortSignal) => Promise<string | undefined>, now = Date.now) {
+  function start() {
+    const controller = new AbortController();
+    const entry = { controller, result: discover(controller.signal), until: Infinity, waiting: 0 };
+    void entry.result.then(
+      () => { entry.until = now() + 60_000; },
+      () => { entry.until = now() + 15_000; },
+    );
+    return entry;
+  }
+  let cached: ReturnType<typeof start> | undefined;
   return {
     clear() { cached = undefined; },
     async read(signal?: AbortSignal) {
       signal?.throwIfAborted();
-      if (!cached || cached.until <= now()) {
-        const entry = { result: discover(signal), until: Infinity };
-        cached = entry;
-        void entry.result.then(
-          () => { entry.until = now() + 60_000; },
-          () => { entry.until = signal?.aborted ? 0 : now() + 15_000; },
-        );
+      if (!cached || cached.until <= now()) cached = start();
+      const entry = cached;
+      // Stop belongs to one chat or scan. Only the last waiting caller can
+      // cancel PowerShell, and a cancelled lookup must not poison Retry.
+      entry.waiting++;
+      let abort: (() => void) | undefined;
+      try {
+        if (!signal) return await entry.result;
+        const stopped = new Promise<never>((_, reject) => {
+          abort = () => reject(signal.reason);
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
+        });
+        const path = await Promise.race([entry.result, stopped]);
+        signal.throwIfAborted();
+        return path;
+      } finally {
+        if (abort) signal?.removeEventListener("abort", abort);
+        if (--entry.waiting === 0 && entry.until === Infinity) {
+          if (cached === entry) cached = undefined;
+          entry.controller.abort();
+        }
       }
-      const path = await cached.result;
-      signal?.throwIfAborted();
-      return path;
     },
   };
 }
 
-const packages = windowsAiPackageCache(discoverPackage);
-export function refreshWindowsAiPackage() { packages.clear(); }
+export const windowsAiPackages = windowsAiPackageCache(discoverPackage);
+export function refreshWindowsAiPackage() { windowsAiPackages.clear(); }
 
 async function discoverPackage(signal?: AbortSignal, installPackage = false): Promise<string | undefined> {
   if (process.platform !== "win32") throw new Error("Windows AI requires Windows 11.");
@@ -115,7 +136,7 @@ async function discoverPackage(signal?: AbortSignal, installPackage = false): Pr
 }
 
 export async function requireWindowsAiHelper(signal?: AbortSignal): Promise<string> {
-  const helper = await packages.read(signal);
+  const helper = await windowsAiPackages.read(signal);
   if (!helper) throw new Error(install);
   return helper;
 }
@@ -126,7 +147,7 @@ export async function checkWindowsAi(provider: ProviderSummary, signal?: AbortSi
     return { ...base, detail: "Windows AI requires Windows 11 version 24H2 or newer and compatible hardware." };
   }
   try {
-    const helper = await packages.read(signal);
+    const helper = await windowsAiPackages.read(signal);
     if (!helper) return { ...base, windowsAiSetup: "install", detail: install };
     const probe = await probeWindowsAi(helper, signal);
     if (!probe.ready) return { ...base, detail: probe.detail, ...(probe.needsDownload ? { windowsAiSetup: "prepare" as const } : {}) };

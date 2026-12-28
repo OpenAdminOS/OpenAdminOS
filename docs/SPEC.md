@@ -789,8 +789,10 @@ a command or approval. Prompts go to the installed helper over standard input.
 Errors expose known recovery guidance and omit native exception text.
 
 The helper matches the PC's native architecture even under x64 translation.
-Concurrent package lookups share one PowerShell process. Cache package results
-for 60 seconds and failures for 15 seconds. Refresh and Retry check again.
+Concurrent package lookups share one PowerShell process. Stop cancels only
+the caller's wait. End a pending lookup when the last caller stops. Cache
+package results for 60 seconds and failures for 15 seconds. Refresh and Retry
+in Chat, Agents, setup and the model scan check again.
 The first-run scan retains its normal deadline. Windows AI Retry allows 45
 seconds for package discovery and a separate readiness check.
 

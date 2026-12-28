@@ -5268,6 +5268,7 @@ export class AppStateStore {
     if (served?.notContacted) {
       throw new Error(served.detail ?? "This provider is set to an endpoint outside this device, so it is not checked here. Check it in Settings, Providers.");
     }
+    if (providerId === "windows-ai") refreshWindowsAiPackage();
     // Without served results every app state read checks all providers in
     // full already, so the read that follows is the check; nothing runs twice.
     if (!this.scanResultsServed) return;

@@ -8,7 +8,7 @@ import { createWindowsAiLlm, WINDOWS_AI_MODEL_ID } from "@openadminos/runtime";
 import { writeNodeCliFixture } from "../../../tests/node-cli-fixture.mjs";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 import { buildModelScanChecks, runModelScan, scanOutcome } from "./model-scan.js";
-import { checkWindowsAi, setupWindowsAi, windowsAiArchitecture, windowsAiPackageCache } from "./windows-ai.js";
+import { checkWindowsAi, setupWindowsAi, windowsAiArchitecture, windowsAiPackageCache, windowsAiPackages } from "./windows-ai.js";
 
 const windows = providerCatalog.find(p => p.id === "windows-ai")!;
 const ready: ProviderSummary = { ...windows, status: "connected", models: [WINDOWS_AI_MODEL_ID], defaultModel: WINDOWS_AI_MODEL_ID };
@@ -42,15 +42,61 @@ test("package discovery shares in-flight reads, defers repeated failures and hon
 
 test("a cancelled first-run scan leaves the next Windows package check available", async () => {
   const controller = new AbortController();
+  let calls = 0;
+  let stopped = false;
   const cache = windowsAiPackageCache(async signal => {
-    if (signal) {
-      controller.abort();
-      signal.throwIfAborted();
-    }
+    if (!calls++) return new Promise<never>((_, reject) => signal.addEventListener("abort", () => {
+      stopped = true;
+      reject(signal.reason);
+    }));
     return "installed";
   });
-  await assert.rejects(cache.read(controller.signal), { name: "AbortError" });
+  const first = cache.read(controller.signal);
+  controller.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  assert.equal(stopped, true);
   assert.equal(await cache.read(), "installed");
+});
+
+for (const index of [0, 1]) {
+  test(`stopping Windows AI caller ${index + 1} leaves the other lookup running`, { timeout: 5000 }, async () => {
+    let finish!: (value: string) => void;
+    let checks = 0;
+    const cache = windowsAiPackageCache(async signal => {
+      checks++;
+      return new Promise<string>((resolve, reject) => {
+        finish = resolve;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    });
+    const callers = [new AbortController(), new AbortController()];
+    const results = callers.map(c => cache.read(c.signal));
+    callers[index]!.abort();
+    await assert.rejects(results[index]!, { name: "AbortError" });
+    finish("installed");
+    assert.equal(await results[1 - index], "installed");
+    assert.equal(checks, 1);
+  });
+}
+
+test("Retry in Chat invalidates Windows discovery with and without served scan results", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "oaos-windows-retry-"));
+  const filePath = join(dir, "state.json");
+  await writeFile(filePath, JSON.stringify({ tenants: [], installedAgents: [], runs: [], automaticNetworkRequestsEnabled: false }));
+  const invalidation = t.mock.method(windowsAiPackages, "clear");
+  const store = createTestAppStateStore({
+    filePath, userDataPath: dir, statsApiUrl: "",
+    tokenStore: { read: async () => "", write: async () => undefined },
+    providerListFactory: () => [windows],
+  });
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  await store.recheckProvider("windows-ai");
+  assert.equal(invalidation.mock.callCount(), 1);
+  await store.scanModels();
+  await store.recheckProvider("windows-ai");
+  assert.equal(invalidation.mock.callCount(), 2);
+  await store.recheckProvider("ollama");
+  assert.equal(invalidation.mock.callCount(), 2);
 });
 
 test("only Windows scans the helper, with no choice until the OS reports ready", async () => {
