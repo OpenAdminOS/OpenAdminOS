@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Windows.AI;
@@ -7,30 +6,43 @@ using Windows.ApplicationModel;
 
 // One request per process. Never put prompts, intermediate tokens or exception
 // text in logs. Windows can still block a response at the end of generation.
-Console.InputEncoding = new UTF8Encoding(false);
-Console.OutputEncoding = new UTF8Encoding(false);
+if (args is ["--pipe", var id])
+{
+    try { await PackageActivation.Serve(id, request => Run(request, true)); }
+    catch (Exception) { /* The broker reports a closed pipe as an activation failure. */ }
+    return;
+}
+
 Reply reply;
 try
 {
     var request = await JsonSerializer.DeserializeAsync(Console.OpenStandardInput(), Wire.Default.Request);
-    reply = request is null ? new("InvalidRequest") : await Run(request);
+    reply = request is null ? new("InvalidRequest") : await Run(request, false);
 }
 catch (JsonException) { reply = new("InvalidRequest"); }
-catch (UnauthorizedAccessException) { reply = new("BlockedByPolicy"); }
 catch (Exception) { reply = new("Failed"); }
-Console.WriteLine(JsonSerializer.Serialize(reply, Wire.Default.Reply));
+await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(), reply, Wire.Default.Reply);
 
-static async Task<Reply> Run(Request request)
+static async Task<Reply> Run(Request request, bool activated)
 {
     if (request.Command is not ("probe" or "prepare" or "complete")) return new("InvalidRequest");
     if (request.Command == "complete" && string.IsNullOrWhiteSpace(request.Prompt)) return new("InvalidRequest");
-    // A loose executable does not have the systemAIModels capability.
     try
     {
-        if (Package.Current.Id.Name != "OpenAdminOS.WindowsAI") return new("CapabilityMissing");
+        if (Package.Current.Id.Name != "OpenAdminOS.WindowsAI") return new("PackageIdentityMissing");
     }
-    catch (InvalidOperationException) { return new("CapabilityMissing"); }
+    catch (InvalidOperationException)
+    {
+        return activated ? new("PackageIdentityMissing") : await PackageActivation.Forward(request);
+    }
 
+    try { return await InvokeModel(request); }
+    catch (UnauthorizedAccessException) { return new("BlockedByPolicy"); }
+    catch (Exception) { return new("Failed"); }
+}
+
+static async Task<Reply> InvokeModel(Request request)
+{
     var state = LanguageModel.GetReadyState();
     if (request.Command == "prepare" && state == AIFeatureReadyState.NotReady)
     {

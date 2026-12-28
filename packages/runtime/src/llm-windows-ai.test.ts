@@ -39,6 +39,10 @@ test("detection never downloads or generates and distinguishes supported, disabl
   }
   const path = await helper(t, 'if (input.command !== "prepare") process.exit(1); reply("Ready");');
   await prepareWindowsAi(path);
+  for (const state of ["PackageIdentityMissing", "ActivationFailed"]) {
+    const unavailable = await helper(t, `reply("${state}");`);
+    await assert.rejects(probeWindowsAi(unavailable), /Reinstall|activation policy/);
+  }
 });
 
 test("Windows AI uses stdin, strips credentials and returns only a completed answer, also for read agents", posix, async t => {

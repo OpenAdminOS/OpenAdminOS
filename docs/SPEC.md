@@ -786,6 +786,11 @@ The Windows App SDK AI package is pinned at 2.7.2, which requires no legacy
 access token. Main checks the registered package for the signed publisher,
 version, status and installation directory. The renderer cannot supply a path,
 a command or approval. Prompts go to the installed helper over standard input.
+When Windows starts the file without package identity, it activates the
+registered app by ID. Only a random pipe identifier goes on its command line.
+The helper checks the activated process's full package name and the client
+process ID before sending a request over the current user's local pipe.
+Stop closes the pipe and ends the activated worker.
 Errors expose known recovery guidance and omit native exception text.
 
 The helper matches the PC's native architecture even under x64 translation.

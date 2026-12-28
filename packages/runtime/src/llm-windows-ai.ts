@@ -12,6 +12,8 @@ const failures: Record<string, string> = {
   OSUpdateNeeded: "Windows AI needs a newer version of Windows. Install Windows updates and check again.",
   DisabledByUser: "The language model is disabled. Check Windows Settings → System → AI components and your AI privacy settings.",
   CapabilityMissing: "The Windows AI helper lacks access to system AI models. Reinstall the signed OpenAdminOS Windows AI package.",
+  PackageIdentityMissing: "Windows could not verify the running Windows AI helper. Reinstall the signed OpenAdminOS Windows AI package.",
+  ActivationFailed: "Windows could not start the installed Windows AI app. Refresh providers and check app activation policy.",
   BlockedByPolicy: "Windows blocked access to AI models. Check Windows AI privacy settings or ask IT to allow access.",
   SetupFailed: "Windows could not prepare the language model. Check Windows Update, available disk space and your organization's AI policy.",
   PromptLargerThanContext: "The Windows AI context window is too small for this prompt. Shorten it or select a larger local model.",
@@ -64,6 +66,7 @@ function reason(state: string): string {
 export async function probeWindowsAi(helper: string, signal?: AbortSignal) {
   const { state } = await request(helper, { command: "probe" }, signal);
   if (state === "Ready") return { ready: true as const };
+  if (state === "PackageIdentityMissing" || state === "ActivationFailed") throw new Error(reason(state));
   if (!Object.hasOwn(failures, state)) throw new Error(failed);
   return { ready: false as const, needsDownload: state === "NotReady", detail: reason(state) };
 }
