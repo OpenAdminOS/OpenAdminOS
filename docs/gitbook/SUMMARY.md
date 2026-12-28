@@ -26,6 +26,7 @@
 ## Features
 
 - [Tenant Chat](features/intune-chat.md)
+- [Local models](features/local-models.md)
 - [Cache and Nova](features/cache-and-nova.md)
 - [Multi-tenant Chat](features/multi-tenant-intune-chat.md)
 - [Workspaces](features/workspaces.md)

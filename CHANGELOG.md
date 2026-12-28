@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Document how to show and hide MFA audit account names and how to find, download, measure and select local models for Chat.
+
 - Schedule installed read-only agents for selected weekdays or a single date, review the next run and usage, and repair schedules affected by time zone changes. Existing Agent Team schedules keep their fixed UTC offsets.
 
 - Redesign the OpenAdminOS homepage with an interactive illustration, current downloads and a filterable agent registry that shows required permissions.

@@ -205,6 +205,7 @@ function agentPage(agent) {
   const descriptor = manifest?.descriptor ?? {};
   const details = collectManifestDetails(manifest);
   const changed = lastChanged(`agents/${agent.slug}`);
+  const guide = join(docsRoot, "agents", "guides", `${agent.slug}.md`);
   const sourceUrl = `https://github.com/OpenAdminOS/OpenAdminOS/tree/main/agents/${agent.slug}`;
   const manifestUrl = `https://github.com/OpenAdminOS/OpenAdminOS/blob/main/agents/${agent.slug}/manifest.yaml`;
 
@@ -214,6 +215,7 @@ function agentPage(agent) {
     "",
     sentence(agent.description),
     "",
+    ...(existsSync(guide) ? [readFileSync(guide, "utf8").trim(), ""] : []),
     "## Classification",
     "",
     "| Field | Value |",
@@ -668,6 +670,7 @@ function summaryPage(agents) {
 ## Features
 
 - [Tenant Chat](features/intune-chat.md)
+- [Local models](features/local-models.md)
 - [Cache and Nova](features/cache-and-nova.md)
 - [Multi-tenant Chat](features/multi-tenant-intune-chat.md)
 - [Workspaces](features/workspaces.md)

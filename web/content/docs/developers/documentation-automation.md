@@ -9,6 +9,8 @@ The documentation at docs.openadminos.com is built from `docs/gitbook` by the we
 
 Hand-authored pages live directly under `docs/gitbook`. Generated pages live under `docs/gitbook/generated` and should not be edited manually.
 
+To add instructions to an agent page, create `docs/gitbook/agents/guides/<agent-slug>.md`. Start with a level-two heading and omit front matter. The generator inserts the guide after the agent description and before the technical reference.
+
 The website build only sees the `web/` folder, so the generator also copies every page listed in `SUMMARY.md` into `web/content/docs`, together with a `manifest.json` of page URLs and redirects for older URLs. Edit `docs/gitbook`, not the copy.
 
 ## Commands

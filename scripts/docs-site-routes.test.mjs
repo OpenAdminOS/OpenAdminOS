@@ -40,8 +40,10 @@ test("pages keep their published GitBook URLs", () => {
     "basics/installation",
   );
   assert.equal(routeFor("trust/local-first.md"), "trust-model/local-first");
+  assert.equal(routeFor("features/local-models.md"), "features/local-models");
   assert.equal(routeFor("connectors/README.md"), "connectors/connectors");
   assert.equal(routeFor("agents/README.md"), "agents/agents");
+  assert.equal(routeFor("generated/agents/mfa-gap-audit.md"), "agents/mfa-gap-audit");
   assert.equal(routeFor("generated/agent-catalog.md"), "agents/agent-catalog");
   assert.equal(
     routeFor("generated/agents/offboarding-agent.md"),
@@ -51,6 +53,15 @@ test("pages keep their published GitBook URLs", () => {
     routeFor("generated/reference/llm-provider-matrix.md"),
     "developers/llm-provider-matrix",
   );
+});
+
+test("the public MFA audit page includes the account name guide before the reference", () => {
+  const docs = join(here, "..", "docs", "gitbook");
+  const guide = readFileSync(join(docs, "agents", "guides", "mfa-gap-audit.md"), "utf8").trim();
+  const page = readFileSync(join(docs, "generated", "agents", "mfa-gap-audit.md"), "utf8");
+  assert.match(guide, /Show account names/);
+  assert.match(guide, /Hide account names/);
+  assert.ok(page.includes(`${guide}\n\n## Classification`));
 });
 
 test("old file-path and folder URLs redirect to the published URL", () => {
