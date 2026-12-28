@@ -144,7 +144,7 @@ export async function verifyGuestDisables(host: RunServiceHost, run: RunRecord, 
     status: different ? "different" : unknown ? "unknown" : "matched",
     detail: [
       `Entra confirmed ${matches} of ${checks.length} guest account${checks.length === 1 ? "" : "s"} disabled.`,
-      different ? `${different} still enabled.` : "",
+      different ? `${different} still enabled at read-back. Entra may still be updating.` : "",
       failed.length ? `${failed.length} change${failed.length === 1 ? "" : "s"} unconfirmed.` : "",
       unknown > failed.length ? `${unknown - failed.length} unverified.` : "",
       matches < checks.length ? "Check these accounts in Entra before retrying." : "",

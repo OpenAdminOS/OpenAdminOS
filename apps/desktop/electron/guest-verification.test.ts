@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { providerCatalog, SERVICE_PARTS, type GraphRequestInput, type RunRecord, type TenantRecord } from "@openadminos/agent-sdk";
 import { createGraphAdapter } from "@openadminos/runtime";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
+import { IntelligenceSqliteStore } from "./intune-chat/sqlite-store.js";
+import { definitionForResource } from "./intune-chat/planner.js";
 import { assertGuestConnection, initialGuestVerification, verifyGuestDisables } from "./guest-verification.js";
 import type { RunGraphExecution, RunPersistedState, RunServiceHost } from "./runs.js";
 
@@ -145,7 +147,7 @@ test("stops and discards an in-flight response on switching organization or canc
   }
 });
 
-test("a typed approval applies the bundled plan once, verifies only successful PATCHes and persists partial evidence", async () => {
+test("a typed approval sends each PATCH once, invalidates the cache before read-back and preserves partial results", async () => {
   const dir = await mkdtemp(join(tmpdir(), "openadminos-guest-verification-"));
   const filePath = join(dir, "state.json");
   const registry = fileURLToPath(new URL("../../../agents/", import.meta.url));
@@ -158,6 +160,13 @@ test("a typed approval applies the bundled plan once, verifies only successful P
     retrievalAutoInstall: false, automaticNetworkRequestsEnabled: false,
   }));
   const requests: string[] = [];
+  const throttled = "40ca3307-95b2-48f6-85be-73680ff33333";
+  const cache = new IntelligenceSqliteStore(join(dir, "openadminos.db"));
+  const refreshedAt = new Date().toISOString();
+  cache.replaceGraphResources({ tenantId: tenant.id, resource: "users", label: "Users", scopeSet: ["User.Read.All"],
+    rows: [{ ...user, accountEnabled: true }], refreshedAt });
+  const lastRefresh = () => cache.getGraphCacheStatus(tenant.id, [definitionForResource("users")])[0]?.refreshedAt;
+  let atReadBack: string | undefined;
   const open = () => createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "", appVersion: "0.8.1",
     tokenStore: { read: async () => "", write: async () => {} },
@@ -169,22 +178,24 @@ test("a typed approval applies the bundled plan once, verifies only successful P
       async *stream() { yield { delta: "Review.", accumulated: "Review.", done: true, model: "fixture" }; },
     }),
     graphFactory: ({ writeAudit, scopes, signal }) => createGraphAdapter({
-      writeAudit, signal, maxRetries: 0, tokenProvider: async () => "fixture",
+      writeAudit, signal, tokenProvider: async () => "fixture",
       fetchImpl: async (url, init) => {
         const { pathname, searchParams } = new URL(String(url));
         const path = pathname.replace(/^\/(v1\.0|beta)/, "");
         const method = init?.method ?? "GET";
         requests.push(method + " " + path);
         if (path === "/users" && method === "GET") return Response.json({
-          value: [id, id2].map((guestId, i) => ({
+          value: [id, id2, throttled].map((guestId, i) => ({
             id: guestId, userType: "Guest", displayName: "Test " + i, userPrincipalName: "guest" + i + "@example.invalid",
             accountEnabled: true, externalUserState: "Accepted", signInActivity: { lastSignInDateTime: "2020-01-0" + (i + 1) + "T00:00:00Z" },
           })),
         });
         if (method === "PATCH") {
           assert.deepEqual(JSON.parse(String(init?.body)), { accountEnabled: false });
+          if (path === "/users/" + throttled) return new Response("Throttled", { status: 429, headers: { "Retry-After": "0" } });
           return path === "/users/" + id ? new Response(null, { status: 204 }) : Response.json({ error: { code: "Denied" } }, { status: 403 });
         }
+        atReadBack = lastRefresh();
         assert.equal(path, "/users/" + id);
         assert.equal(searchParams.get("$select"), "id,userType,accountEnabled");
         assert.deepEqual(scopes, ["User.Read.All"]);
@@ -192,7 +203,8 @@ test("a typed approval applies the bundled plan once, verifies only successful P
       },
     }),
   });
-  const expected = ["GET /users", "GET /users", "PATCH /users/" + id, "PATCH /users/" + id2, "GET /users/" + id];
+  const expected = ["GET /users", "GET /users", "PATCH /users/" + id, "PATCH /users/" + id2,
+    "PATCH /users/" + throttled, "GET /users/" + id];
   let store = open();
   try {
     const boundary = { activeOrganizationOnly: true };
@@ -207,24 +219,27 @@ test("a typed approval applies the bundled plan once, verifies only successful P
       assert.fail("Guest run did not reach expected state.");
     };
     const pending = await until(current => current.status === "awaiting-confirmation");
-    assert.equal(pending.plan?.confirmationPhrase, "DISABLE 2 GUESTS");
+    assert.equal(pending.plan?.confirmationPhrase, "DISABLE 3 GUESTS");
     await assert.rejects(store.confirmRun(queued.id, "DISABLE 1 GUESTS", boundary), /does not match/);
     assert.deepEqual(requests, ["GET /users"]);
-    await store.confirmRun(queued.id, "DISABLE 2 GUESTS", boundary);
+    assert.equal(lastRefresh(), refreshedAt);
+    await store.confirmRun(queued.id, "DISABLE 3 GUESTS", boundary);
     const done = await until(current => !!current.guestVerification?.checks.length);
     assert.equal(done.status, "completed");
     assert.equal(done.guestVerification?.status, "unknown");
-    assert.deepEqual(done.guestVerification?.checks.map(c => c.status), ["matched", "unknown"]);
-    assert.match(done.guestVerification?.detail ?? "", /1 of 2.*1 change unconfirmed/);
+    assert.deepEqual(done.guestVerification?.checks.map(c => c.status), ["matched", "unknown", "unknown"]);
+    assert.match(done.guestVerification?.detail ?? "", /1 of 3.*2 changes unconfirmed/);
     assert.match(done.guestVerification?.checks[1]?.detail ?? "", /not confirmed/);
     assert.deepEqual(requests, expected);
+    assert.equal(atReadBack, "1970-01-01T00:00:00.000Z");
     store.close();
     store = open();
     assert.deepEqual((await store.getRun(queued.id))?.guestVerification, done.guestVerification);
-    await assert.rejects(store.confirmRun(queued.id, "DISABLE 2 GUESTS", boundary), /not awaiting confirmation/);
+    await assert.rejects(store.confirmRun(queued.id, "DISABLE 3 GUESTS", boundary), /not awaiting confirmation/);
     assert.deepEqual(requests, expected);
   } finally {
     store.close();
+    cache.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

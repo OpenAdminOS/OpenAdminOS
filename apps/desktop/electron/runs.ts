@@ -2241,8 +2241,9 @@ export class RunService {
       // actions in the reviewed order; the fresh plan only decides
       // whether apply may start.
       applying = true;
+      let done: RunRecord;
       try {
-        const done = await executeApply({
+        done = await executeApply({
           signal: controller.signal,
           run: withUsageOf(input.run, usage),
           agent: input.agent,
@@ -2264,43 +2265,43 @@ export class RunService {
           onProgress: (next) =>
             this.queueRunSnapshot(this.stampTenant(next, selection.tenantId)),
         });
-        if (done.status === "completed" && done.agentSlug === "stale-guest-cleanup") {
-          // Persisted apply results survive an interrupted verification and are never replayed.
-          try {
-            const current = await this.getRun(done.id);
-            if (current?.tenantId && current.guestVerification && current.status === "completed") {
-              const guestVerification = await verifyGuestDisables(this.host, current, controller.signal);
-              await this.host.serialize(async () => {
-                const state = await this.host.read();
-                const latest = state.runs.find(run => run.id === current.id);
-                if (!latest?.tenantId || latest.status !== "completed" || latest.confirmedAt !== current.confirmedAt ||
-                    latest.tenantId !== current.tenantId || this.host.tenantWritable?.(latest.tenantId) === false) return;
-                assertGuestConnection(state, latest);
-                await this.host.write({ ...state, runs: state.runs.map(run =>
-                  run.id === latest.id ? { ...run, guestVerification } : run) });
-                this.host.emitStateChanged("run-updated", latest.id);
-              });
-            }
-          } catch {
-            await this.appendRunLog(done.id, "warn", "Read-back could not be saved. Check the guest accounts in Entra before retrying.").catch(() => undefined);
-          }
-        }
-        if (done.status === "completed" && isServerRolePilot(done)) {
-          // A failed check must never turn a completed apply into a retryable write.
-          try {
-            const current = await this.getRun(done.id);
-            if (current?.rbacVerification?.expected) await this.checkRbacVerification(done.id, "read");
-          } catch {
-            await this.appendRunLog(done.id, "warn", "The role could not be verified. Open this run and select Check again.").catch(() => undefined);
-          }
-        }
       } finally {
-        // An apply that threw partway may still have committed earlier
-        // actions; marking stale is safe either way, so always invalidate.
+        // Invalidate before any read-back delay. Even a failed apply can
+        // have committed an earlier action in the batch.
         this.invalidateGraphCacheAfterWrite(input.run.id, selection.tenantId, {
           scopes: input.agent.scopes,
           paths: input.plan.actions.flatMap((action) => action.request?.path ? [action.request.path] : []),
         });
+      }
+      if (done.status === "completed" && done.agentSlug === "stale-guest-cleanup") {
+        // Persisted apply results survive an interrupted verification and are never replayed.
+        try {
+          const current = await this.getRun(done.id);
+          if (current?.tenantId && current.guestVerification && current.status === "completed") {
+            const guestVerification = await verifyGuestDisables(this.host, current, controller.signal);
+            await this.host.serialize(async () => {
+              const state = await this.host.read();
+              const latest = state.runs.find(run => run.id === current.id);
+              if (!latest?.tenantId || latest.status !== "completed" || latest.confirmedAt !== current.confirmedAt ||
+                  latest.tenantId !== current.tenantId || this.host.tenantWritable?.(latest.tenantId) === false) return;
+              assertGuestConnection(state, latest);
+              await this.host.write({ ...state, runs: state.runs.map(run =>
+                run.id === latest.id ? { ...run, guestVerification } : run) });
+              this.host.emitStateChanged("run-updated", latest.id);
+            });
+          }
+        } catch {
+          await this.appendRunLog(done.id, "warn", "Read-back could not be saved. Check the guest accounts in Entra before retrying.").catch(() => undefined);
+        }
+      }
+      if (done.status === "completed" && isServerRolePilot(done)) {
+        // A failed check must never turn a completed apply into a retryable write.
+        try {
+          const current = await this.getRun(done.id);
+          if (current?.rbacVerification?.expected) await this.checkRbacVerification(done.id, "read");
+        } catch {
+          await this.appendRunLog(done.id, "warn", "The role could not be verified. Open this run and select Check again.").catch(() => undefined);
+        }
       }
     } catch (error) {
       await this.persistFailedSnapshot(withUsageOf(input.run, usage), input.agent, applying ? error : notAppliedError(error));
