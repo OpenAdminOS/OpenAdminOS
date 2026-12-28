@@ -609,6 +609,8 @@ const api: OpenAdminOSApi = {
   startRun: (agentSlug: string, options?: StartRunOptions) =>
     ipcRenderer.invoke("openadminos:start-run", agentSlug, options),
   getRun: (id: string) => ipcRenderer.invoke("openadminos:get-run", id),
+  resolveMfaAccountNames: runId => ipcRenderer.invoke("openadminos:mfa-account-names", runId),
+  cancelMfaAccountNames: () => ipcRenderer.invoke("openadminos:mfa-account-names", null),
   checkRbacVerification: (runId, action) => ipcRenderer.invoke("openadminos:check-rbac-verification", runId, action),
   confirmRun: (runId: string, phrase: string) =>
     ipcRenderer.invoke("openadminos:confirm-run", runId, phrase),

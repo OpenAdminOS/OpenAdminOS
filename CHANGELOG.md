@@ -12,6 +12,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Ask questions in Chat from a completed report, choose which counts to include and return to the same conversation for another question.
 
+- Show or hide current Entra account names beside MFA gap audit IDs on this device. Saved results, exports, deliveries and model prompts stay free of those names.
+
 - Added a morning brief, monitoring alerts, device compliance investigations, Entra read-back after approved guest cleanup and searchable local resolution notes.
 
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.

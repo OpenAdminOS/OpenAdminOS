@@ -266,6 +266,7 @@ export function OutputDataTable<Row,>({
   initialSort,
   sort,
   onSortChange,
+  pageSize,
   minWidthClassName = "min-w-full",
   tableClassName = "",
   rowClassName,
@@ -279,6 +280,7 @@ export function OutputDataTable<Row,>({
   initialSort?: OutputTableSort;
   sort?: OutputTableSort | null;
   onSortChange?: (sort: OutputTableSort) => void;
+  pageSize?: number;
   minWidthClassName?: string;
   tableClassName?: string;
   rowClassName?: string | ((row: Row) => string);
@@ -294,6 +296,7 @@ export function OutputDataTable<Row,>({
         : null),
   );
   const activeSort = sort === undefined ? internalSort : sort;
+  const [offset, setOffset] = useState(0);
   const sortedRows = useMemo(() => {
     const activeColumn = activeSort
       ? columns.find((column) => column.id === activeSort.columnId)
@@ -315,11 +318,14 @@ export function OutputDataTable<Row,>({
   }, [activeSort, columns, rows]);
 
   const setSort = (nextSort: OutputTableSort) => {
+    if (pageSize) setOffset(0);
     if (onSortChange) onSortChange(nextSort);
     if (sort === undefined) setInternalSort(nextSort);
   };
+  const start = offset < rows.length ? offset : 0;
+  const visibleRows = pageSize ? sortedRows.slice(start, start + pageSize) : sortedRows;
 
-  return (
+  const table = (
     <div className="overflow-x-auto">
       <table className={`${minWidthClassName} w-full text-left text-sm ${tableClassName}`}>
         <thead className="bg-[var(--color-bg)] text-xs text-[var(--color-text-muted)]">
@@ -388,8 +394,8 @@ export function OutputDataTable<Row,>({
               </td>
             </tr>
           ) : (
-            sortedRows.map((row, index) => {
-              const rowId = getRowId(row, index);
+            visibleRows.map((row, index) => {
+              const rowId = getRowId(row, start + index);
               const expanded = isRowExpanded?.(row) ?? false;
               const rowClass =
                 typeof rowClassName === "function" ? rowClassName(row) : rowClassName ?? "";
@@ -424,6 +430,21 @@ export function OutputDataTable<Row,>({
         </tbody>
       </table>
     </div>
+  );
+  if (!pageSize || rows.length <= pageSize) return table;
+  return (
+    <>
+      {table}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-soft)] px-3 py-2">
+        <span role="status" className="text-xs text-[var(--color-text-muted)]">
+          {start + 1}–{start + visibleRows.length} of {rows.length}
+        </span>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={!start} onClick={() => setOffset(start - pageSize)}>Previous</Button>
+          <Button type="button" size="sm" disabled={start + pageSize >= rows.length} onClick={() => setOffset(start + pageSize)}>Next</Button>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -534,9 +555,11 @@ export function OutputJsonBlock({
 export function OutputStructuredContent({
   value: rawValue,
   compact = false,
+  renderTable,
 }: {
   value: unknown;
   compact?: boolean;
+  renderTable?: (key: string, rows: Record<string, unknown>[]) => ReactNode;
 }) {
   const value = rehydrateJsonStrings(rawValue);
 
@@ -586,7 +609,8 @@ export function OutputStructuredContent({
                   No entries.
                 </div>
               ) : (
-                <OutputStructuredContent value={rows} compact />
+                (renderTable && rows.every(isRecord) ? renderTable(name, rows) : null) ??
+                  <OutputStructuredContent value={rows} compact />
               )}
             </OutputPaneSection>
           ))}

@@ -40,9 +40,16 @@ In **Marketplace → Agents**, refresh the agent catalog and search for
   Graph reads. If their gap counts differ, refresh the report and run again.
 - **Users without usable MFA** lists each affected account’s Entra object ID, user type,
   admin flag, registration and capability flags, and report update time.
-  The table previews up to eight accounts and sorts them by the first column.
-  Select **Show raw** or export JSON for the full list in admin-first order.
-  Use the object ID to look up an account in Entra. Treat the export as sensitive.
+  The table lists admins first and shows eight accounts per page.
+  Select **Show account names** to look up current display names or usernames
+  in Entra for this view. This requires the original organization, account
+  and connection with **Sign-in logs** access. If the connection changed,
+  run a new audit. **Unavailable** means the current report has no matching
+  name. For example, an account may now have a usable MFA method.
+  Select **Hide account names**, leave the result or switch organizations
+  to clear the names. The saved result, **Show raw**, exports and deliveries
+  still identify accounts by ID. The model receives only counts.
+  Treat the export as sensitive.
 - **Policy overview** counts enabled, report-only and disabled policies.
   The count of policies with an authentication strength that satisfies MFA
   includes all states. The alternative grants count covers all policies

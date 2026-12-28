@@ -4596,6 +4596,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   askOfficePersona?(input: { id: string; question: string }): Promise<OfficeState>;
   startRun(agentSlug: string, options?: StartRunOptions): Promise<RunRecord>;
   getRun(id: string): Promise<RunRecord | undefined>;
+  /** Display only. The desktop derives the affected IDs from the saved run. */
+  resolveMfaAccountNames?(runId: string): Promise<MfaAccountNames>;
+  cancelMfaAccountNames?(): Promise<void>;
   confirmRun(runId: string, phrase: string): Promise<RunRecord>;
   checkRbacVerification?(runId: string, action: "read" | "close"): Promise<void>;
   rejectRun(runId: string): Promise<RunRecord>;
@@ -5240,6 +5243,10 @@ export interface DirectoryChoice {
 export type DirectoryLookup =
   | { status: "ok"; items: DirectoryChoice[] }
   | { status: "no-tenant" | "consent" | "error"; message: string };
+
+export type MfaAccountNames =
+  | { status: "ok"; accounts: { id: string; name: string }[] }
+  | { status: "unavailable" | "permission" | "sign-in" | "error" };
 
 export type AgentSettingsPrecheck =
   | { ok: true; summary: string; actionsCount: number; skipped: string[]; approvers?: number }
