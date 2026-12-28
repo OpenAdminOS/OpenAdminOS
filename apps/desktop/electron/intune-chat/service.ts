@@ -1,4 +1,6 @@
 import { investigateSignIns, planSignInInvestigation } from "./investigate.js";
+import { morningAnswer, morningIntent } from "./morning.js";
+import { investigateDevice, planDeviceInvestigation } from "./device-investigation.js";
 import { type RunEvidenceSelection } from "@openadminos/agent-sdk";
 import { RunEvidenceOffers, deviceAnswer, previewDevices, RESULT_CHANGED, selectDevices } from "./run-evidence.js";
 import { pairedInferenceCopy, providerDataLocation } from "../../src/copy/trust.js";
@@ -474,6 +476,7 @@ type GraphCacheRefreshProgressEvent =
     };
 
 export interface ChatPersistedState {
+  organizations?: import("@openadminos/agent-sdk").OrganizationRecord[];
   runs?: RunRecord[];
   activeProviderId: ProviderId;
   activeModelByProviderId?: Partial<Record<ProviderId, string>>;
@@ -495,6 +498,7 @@ export function approvalProvider(provider: ProviderSummary): DeviceControlApprov
 /** Said when a cache refresh meets a disconnect; nothing it read is saved. */
 
 export interface ChatServiceHost {
+  localScheduleIds?(snapshot: ChatPersistedState): string[];
   timestampLocale?: ChatDateTimeLocale;
   read(): Promise<ChatPersistedState>;
   /** False once a disconnect of this tenant began (see tenant-lifecycle.ts). */
@@ -3004,6 +3008,8 @@ export class IntuneChatService {
     // Code answers this question exactly from one resource; nothing else is planned or refreshed for it.
     if (structured) planned.resources = [structured.resource];
     const restriction = restrictPlannedResourcesForTenant(planned, tenant, noTenant);
+    const morning = !selection && !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
+      !input.workspaceContext && !input.modelOverride ? morningIntent(content) : undefined;
     const userMessage: IntuneChatMessage = {
       id: `msg_${randomUUID()}`,
       conversationId: conversation.id,
@@ -3012,6 +3018,7 @@ export class IntuneChatService {
       status: "completed",
       createdAt: now,
       ...(selection ? { resultQuestion: true } : {}),
+      ...(morning ? { localBrief: true } : {}),
     };
     if (attempt) {
       attempt.assertCurrent();
@@ -3118,7 +3125,8 @@ export class IntuneChatService {
     const plainTurn = !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
       !planned.hasWriteIntent && !input.workspaceContext && !input.modelOverride && !isExplicitDocsRequest(content);
     const signIns = plainTurn ? planSignInInvestigation(content) : undefined;
-    const oneOff = plainTurn && (!!signIns || /^(?:please\s+)?(?:investigate|diagnose|correlate)\b/i.test(content));
+    const device = plainTurn ? planDeviceInvestigation(content) : undefined;
+    const oneOff = plainTurn && (!!signIns || !!device || /^(?:please\s+)?(?:investigate|diagnose|correlate)\b/i.test(content));
     // The matcher keeps one suggestion. Check coverage first so a lexical
     // hint like Risky user triage cannot hide a sign-in log workflow.
     const candidates = oneOff ? persisted.installedAgents.filter(agent => agent.mode === "read" && (
@@ -3126,14 +3134,15 @@ export class IntuneChatService {
       (signIns && agent.scopes.includes("AuditLog.Read.All") && /\bsign[ -]?ins?\b/i.test(agent.name))
     )) : [];
     const workflows = candidates.length ? matchAgentsToQuestion(content, candidates) : [];
-    if (workflows.length || signIns) {
+    if (morning || workflows.length || signIns || device) {
       const current = async () => {
         const latest = await this.host.read();
         attempt?.assertCurrent();
         const active = latest.tenants.find(t => t.id === latest.activeTenantId);
         const available = active && availableScopeSet(active);
         if (!active || active.id !== tenant.id || !active.homeAccountId || active.homeAccountId !== tenant.homeAccountId ||
-            active.connectionId !== tenant.connectionId || latest.activeProviderId !== providerId ||
+            active.connectionId !== tenant.connectionId || active.appRegistration?.clientId !== tenant.appRegistration?.clientId ||
+            latest.activeProviderId !== providerId ||
             resolveProviderDefaultModel(activeProvider, latest.activeModelByProviderId).model !== selectedModel ||
             this.host.tenantWritable?.(active.id) === false || store.getConversation(conversation.id)?.tenantId !== tenant.id ||
             [...availableScopeSet(tenant)].some(scope => !available?.has(scope))) {
@@ -3144,9 +3153,17 @@ export class IntuneChatService {
       let error: string | undefined;
       try {
         await current();
-        answer = workflows.length || !signIns
-          ? { content: "An installed agent covers this investigation. Review its settings and start it below. No agent has run and no tenant data was read.", agentSuggestions: workflows }
-          : await investigateSignIns(signIns, this.buildChatToolContext(tenant, options.signal), steps, new Date(now), current);
+        if (morning) {
+          answer = await morningAnswer(morning, { ...persisted, localScheduleIds: this.host.localScheduleIds?.(persisted) },
+            this.buildChatToolContext(tenant, options.signal), steps, Date.parse(now), current);
+          await current();
+        } else if (workflows.length) {
+          answer = { content: "An installed agent covers this investigation. Review its settings and start it below. No agent has run and no tenant data was read.", agentSuggestions: workflows };
+        } else if (signIns) {
+          answer = await investigateSignIns(signIns, this.buildChatToolContext(tenant, options.signal), steps, new Date(now), current);
+        } else {
+          answer = await investigateDevice(device!, this.buildChatToolContext(tenant, options.signal), steps, new Date(now), current);
+        }
       } catch {
         steps.settle("failed");
         error = "The investigation stopped. Check the organization, permissions and model before asking again.";
@@ -3157,6 +3174,7 @@ export class IntuneChatService {
         id: assistantId, conversationId: conversation.id, role: "assistant", createdAt: new Date().toISOString(),
         status: cancelled ? "cancelled" : error ? "failed" : "completed", steps: steps.steps,
         tenantContext: true, privatePrompt: true, questionKind: "tenant",
+        ...(morning ? { localBrief: true } : {}),
         ...(cancelled ? { content: "Investigation stopped." } : answer),
         ...(error && !cancelled ? { error } : {}),
       });

@@ -2286,6 +2286,7 @@ export class AppStateStore {
     });
     const host = this;
     this.chatService = new IntuneChatService({
+      localScheduleIds: snapshot => this.localScheduleIds(snapshot),
       timestampLocale: typeof options === "string" ? undefined : options.chatDateTimeLocale,
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, work),

@@ -79,7 +79,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion">;
+type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "localBrief">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -787,7 +787,7 @@ export class IntelligenceSqliteStore {
     // before voice, follow-up planning or model history can reuse either half.
     // Earlier profiles marked only the question. Receipts were removed above.
     const messages = forPrompt ? transcript.filter((message, index) =>
-      !message.resultQuestion && !(message.role === "assistant" && transcript[index - 1]?.resultQuestion)
+      !message.localBrief && !message.resultQuestion && !(message.role === "assistant" && transcript[index - 1]?.resultQuestion)
     ) : transcript;
     const traceByMessage = this.listInvestigationToolTraces(conversationId);
     return messages.map((message) => {
@@ -4673,6 +4673,7 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
     ...(message.resultQuestion ? { resultQuestion: true } : {}),
+    ...(message.localBrief ? { localBrief: true } : {}),
     ...(message.redaction ? { redaction: message.redaction } : {}),
     ...(message.dataTables?.length ? { dataTables: message.dataTables } : {}),
     ...(message.questionKind ? { questionKind: message.questionKind } : {}),

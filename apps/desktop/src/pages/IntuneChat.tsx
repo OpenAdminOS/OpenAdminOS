@@ -1,6 +1,8 @@
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { ChatRunCard } from "../components/ChatRunCard";
+import { DailyBrief } from "../components/DailyBrief";
+import { IncidentNotes } from "../components/IncidentNotes";
 import { chatRunStatus } from "../shared/chat-runs";
 import { useChatAttention } from "../state/useChatAttention";
 import { novaHint } from "../shared/nova-keyboard";
@@ -2346,6 +2348,16 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
               {modelReady && modelReadyAnnouncement && modelReadyAnnouncement.providerId === provider?.id ? modelReadyAnnouncement.text : ""}
             </p>
             {renderComposer("home")}
+            {activeTenant && scopeMode === "active" && !attachedWorkspaceId && <>
+              <DailyBrief state={state} onAsk={question => {
+                if (input.trim()) {
+                  setNotice("Send or clear your draft before starting the morning briefing.");
+                  return;
+                }
+                void handleSend(question, null);
+              }} />
+              <IncidentNotes />
+            </>}
             {needsYouCount > 0 ? (
               <section className="mt-[30px]" aria-labelledby="needs-you-heading">
                 <div className="flex items-baseline justify-between px-0.5 pb-2 text-sm text-[var(--color-text-muted)]">
@@ -2581,6 +2593,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                       {message.role === "assistant" && suggestedAgents.length > 0 && !dismissedSuggestionMessageIds.includes(message.id) ? (
                         <SuggestedAgentsBlock
                           suggestions={suggestedAgents}
+                          showNotes={!!activeTenant && messageConversation?.tenantId === activeTenant.id &&
+                            messageConversation.scopeKind !== "multi-tenant"}
                           onRun={(slug, dryRun) => void handleRunAgent(slug, message, dryRun)}
                           onDismiss={() => {
                             setDismissedSuggestionMessageIds((current) => [...new Set([...current, message.id])]);
@@ -5504,10 +5518,12 @@ function mergeSuggestedAgents(
 
 function SuggestedAgentsBlock({
   suggestions,
+  showNotes,
   onRun,
   onDismiss,
 }: {
   suggestions: UnifiedAgentSuggestion[];
+  showNotes: boolean;
   onRun: (slug: string, dryRun?: boolean) => void;
   onDismiss: () => void;
 }) {
@@ -5546,6 +5562,7 @@ function SuggestedAgentsBlock({
               >
                 Details
               </Button>
+              {showNotes && <IncidentNotes subject={suggestion.slug} />}
               <Button
                 size="sm"
                 variant={suggestion.mode === "write" ? "primary" : "secondary"}
