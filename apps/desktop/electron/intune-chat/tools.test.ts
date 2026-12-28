@@ -34,21 +34,26 @@ describe("resolve_intune_access", () => {
           async request(request) {
             calls.push(request.path);
             if (request.path === "/deviceManagement/managedDevices") return { value: [
-              { id: "contoso-server", deviceName: "SRV-SQL01", operatingSystem: "Windows Server", roleScopeTagIds: [] },
+              { id: "contoso-server", deviceName: "SRV-SQL01", operatingSystem: "Windows Server", managementAgent: "mdm", roleScopeTagIds: [] },
             ] };
             if (request.path === "/deviceManagement/roleAssignments") return { value: [
               { id: "contoso-assignment", roleDefinition: null, scopeType: "allDevices", members: ["contoso-group"] },
             ] };
             if (request.path === "/deviceManagement/roleAssignments/contoso-assignment") {
               assert.equal(request.query?.$expand, "roleDefinition");
-              return { id: "contoso-assignment", roleDefinition: { id: "contoso-role", displayName: "Contoso Help Desk",
-                rolePermissions: [{ resourceActions: [{ allowedResourceActions: [ACTIONS.wipe] }] }] } };
+              return { id: "contoso-assignment", scopeType: "allDevices", members: ["contoso-group"], roleScopeTagIds: [],
+                roleDefinition: { id: "contoso-role", displayName: "Contoso Help Desk",
+                  rolePermissions: [{ resourceActions: [{ allowedResourceActions: [ACTIONS.wipe], notAllowedResourceActions: [] }] }] } };
             }
             if (request.path === "/deviceManagement/managedDevices/contoso-server") {
               return { id: "contoso-server", roleScopeTagIds: ["0"] };
             }
             if (request.path === "/groups/contoso-group") return { id: "contoso-group", displayName: "Contoso operators", isAssignableToRole: true };
-            if (request.path.endsWith("/transitiveMembers")) return { value: [{ id: "contoso-operator", displayName: "Contoso operator" }] };
+            if (request.path === "/users") return { value: [{ id: "contoso-operator", accountEnabled: true }] };
+            if (request.path.endsWith("/transitiveMembers")) return { value: [
+              { id: "contoso-operator", displayName: "Contoso operator", "@odata.type": "#microsoft.graph.user" },
+              { id: "unknown-member", displayName: "Unknown type" },
+            ] };
             return { value: [] };
           },
         }),
@@ -61,6 +66,8 @@ describe("resolve_intune_access", () => {
       };
       assert.equal(result.paths[0]?.principal.id, "contoso-operator");
       assert.equal(result.paths[0]?.bucket, "direct-intune");
+      assert.equal(result.paths.length, 1);
+      assert(result.coverageGaps.some(gap => gap.source === "Group membership contoso-group"));
       assert(result.coverageGaps.some(gap => gap.source === "PIM eligibility"));
       assert(!calls.includes("/deviceManagement/roleDefinitions"));
       assert(!calls.includes("/roleManagement/directory/roleEligibilitySchedules"));

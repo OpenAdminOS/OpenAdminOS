@@ -17,10 +17,11 @@ import type {
 import { CHAT_COPY } from "../copy";
 import { MODEL_FIT_COPY } from "../copy/model-fit";
 import { modelFitModelName } from "../components/ModelFitNotice";
-import { readChatDraft } from "../shared/chat-drafts";
+import { chatDraftSlot, readChatDraft } from "../shared/chat-drafts";
 
 const QUESTION = "List every device with its compliance policies, profiles and last sign-in, grouped by owner.";
 const tenantId = createMockAppState().activeTenantId!;
+const draftSlot = chatDraftSlot("conversation-fit", createMockAppState().tenants.find(tenant => tenant.id === tenantId));
 const conversation: IntuneChatConversation = {
   id: "conversation-fit",
   title: QUESTION,
@@ -202,7 +203,7 @@ describe("IntuneChat model fit (mockup 36)", () => {
     const answeredBy = (await screen.findByText("Answered by")).parentElement!;
     // The question that was retried leaves the composer and the stored draft.
     expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveValue("");
-    expect(readChatDraft(conversation.id)).toBe("");
+    expect(readChatDraft(draftSlot)).toBe("");
     expect(answeredBy).toHaveTextContent("Answered by Codex · location set by your account for this request only. Chat is back on llama3.1.");
   });
 
@@ -366,7 +367,7 @@ describe("IntuneChat model fit (mockup 36)", () => {
     fireEvent.change(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel }), { target: { value: "List devices by owner." } });
     await user.click(await within(await screen.findByRole("region", { name: "llama3.1:8b cannot fit this request" })).findByRole("button", { name: "Use gpt-oss:20b" }));
     await waitFor(() => expect(bridge.streamIntuneChatMessage).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(readChatDraft(conversation.id)).toBe("List devices by owner."));
+    await waitFor(() => expect(readChatDraft(draftSlot)).toBe("List devices by owner."));
     expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveValue("List devices by owner.");
   });
 
@@ -388,7 +389,7 @@ describe("IntuneChat model fit (mockup 36)", () => {
     await waitFor(() => expect(bridge.streamIntuneChatMessage).toHaveBeenCalledTimes(2));
     await screen.findByRole("region", { name: "llama3.1:8b cannot fit this request" });
     expect(screen.getByRole("combobox", { name: CHAT_COPY.composerLabel })).toHaveValue("");
-    expect(readChatDraft(conversation.id)).toBe("");
+    expect(readChatDraft(draftSlot)).toBe("");
   });
 
   it("asks for the accept even when hosted sends to Codex were remembered for this tenant", async () => {

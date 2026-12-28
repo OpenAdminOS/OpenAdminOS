@@ -45,6 +45,23 @@ test("scoped workstations, default tag, all-licensed scope and action-specific r
   assert(!coversDevice({ scopeType: "resourceScope", resourceScopes: ["missing"] }, {}, groups, users));
 });
 
+test("direct audit evidence joins mixed-case group GUIDs while preserving names and opaque IDs", () => {
+  const uid = "afde22a1-2626-450d-9423-e2f91d741606";
+  const evaluate = (groupId: string, memberGroupId: string) => buildAudit({
+    groups: [{ id: groupId, displayName: "Support", members: [{ id: "Operator-A", displayName: uid.toUpperCase(), "@odata.type": "#microsoft.graph.user" }] }],
+    devices: [{ id: "srv", operatingSystem: "Windows Server" }],
+    roleAssignments: [{ id: "assignment", scopeType: "allDevices", members: [memberGroupId],
+      roleDefinition: { id: "role", permissions: [ACTIONS.wipe] } }],
+  }, {}, observedAt, { target: "any-server" }).access["any-server"]!;
+  for (const id of [uid, uid.toUpperCase()]) {
+    const grants = evaluate(uid.toUpperCase(), id);
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0]?.principal.id, "Operator-A");
+    assert.equal(grants[0]?.principal.displayName, uid.toUpperCase());
+  }
+  assert.deepEqual(evaluate("Group-A", "group-a"), []);
+});
+
 test("expired, scoped and untrusted Entra assignments do not bypass Intune", () => {
   const evidence = contosoRbacEvidence();
   const report = buildAudit({
@@ -74,7 +91,7 @@ test("a filtered deployment inclusion preserves a possible SYSTEM path", () => {
   const evidence = contosoRbacEvidence();
   const report = buildAudit({
     ...evidence,
-    scripts: [{ runAsAccount: "system", assignments: [{ target: { ...allDevicesTarget, ...deploymentFilter } }] }],
+    scripts: [{ roleScopeTagIds: [], runAsAccount: "system", assignments: [{ target: { ...allDevicesTarget, ...deploymentFilter } }] }],
   }, settings, observedAt);
   assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.path.includes("System-level deployment")));
 });
@@ -91,7 +108,7 @@ test("only an unfiltered deployment exclusion removes the SYSTEM path", () => {
     const report = buildAudit({
       ...evidence,
       groups,
-      scripts: [{ runAsAccount: "system", assignments: [{ target: allDevicesTarget }, { target }] }],
+      scripts: [{ roleScopeTagIds: [], runAsAccount: "system", assignments: [{ target: allDevicesTarget }, { target }] }],
     }, settings, observedAt);
     assert.equal(report.access.srv?.some(row => row.principal.id === "helpdesk" &&
       row.path.includes("System-level deployment")), expected);
@@ -278,9 +295,146 @@ test("Contoso Graph responses resolve role definitions and report unread scope t
   const evidence = await contosoRbacEvidenceWithoutPim();
   const report = buildAudit(evidence, settings, observedAt);
   assert(report.access.srv?.some(row => row.principal.id === "helpdesk" && row.bucket === "direct-intune"));
+  assert(report.access.srv?.some(row => row.principal.id === "app-sp" && row.bucket === "non-human"));
   assert.match(report.coverageGaps.find(gap => gap.source === "Device scope tags")?.reason ?? "", /1 device has unread/);
   assert(!report.coverageGaps.some(gap => gap.source.startsWith("Intune role assignment")));
   assert((evidence.groups as { id: string }[]).some(group => group.id === "contoso-tag-targets"));
   assert.equal(report.coverageGaps.find(gap => gap.source === "Intune scope tag assignments workstations")?.reason,
     "Microsoft Graph returned HTTP 403");
+});
+
+test("the full auditor keeps known group paths and a coverage gap when a member has no ID", async () => {
+  const role = { id: "role", rolePermissions: [{ resourceActions: [{ allowedResourceActions: [ACTIONS.wipe], notAllowedResourceActions: [] }] }] };
+  const evidence = await collectEvidence(async ({ path }) => {
+    if (path === "/deviceManagement/managedDevices") return { value: [
+      { id: "server", deviceName: "Example server", operatingSystem: "Windows Server", managementAgent: "mdm" },
+    ] };
+    if (path === "/deviceManagement/managedDevices/server") return { id: "server", roleScopeTagIds: ["0"] };
+    if (path === "/deviceManagement/roleAssignments") return { value: [{ id: "assignment" }] };
+    if (path === "/deviceManagement/roleAssignments/assignment") return {
+      id: "assignment", members: ["operators"], scopeType: "allDevices", roleScopeTagIds: [], roleDefinition: role,
+    };
+    if (path === "/groups/operators") return { id: "operators", isAssignableToRole: false };
+    if (path === "/groups/operators/transitiveMembers") return { value: [
+      { "@odata.type": "#microsoft.graph.user", id: "known-member" }, { "@odata.type": "#microsoft.graph.user" },
+    ] };
+    return { value: [] };
+  });
+  const result = buildAudit(evidence);
+  assert(result.coverageGaps.some(gap => gap.source === "Group membership operators"));
+  assert.deepEqual(result.access["any-server"]?.map(row => row.principal.id), ["known-member"]);
+});
+
+test("incomplete app roles, owners and PIM schedules keep known server paths and expose the missing evidence", async () => {
+  const permission = { id: "wipe", value: "DeviceManagementManagedDevices.PrivilegedOperations.All" };
+  const schedule = {
+    id: "assignment_1", principalId: "admin", directoryScopeId: "/", roleDefinitionId: "3a2c62db-5318-420d-8d74-23affee5d9d5",
+    principal: { id: "admin", "@odata.type": "#microsoft.graph.user" },
+    scheduleInfo: { startDateTime: "2020-01-01T00:00:00Z", expiration: { type: "noExpiration" } },
+  };
+  async function audit(appRoles: unknown[], owners: unknown[], schedules: unknown[], granted = true) {
+    const evidence = await collectEvidence(async ({ path }) => {
+      if (path === SOURCES.devices![0]) return { value: [{ id: "srv", operatingSystem: "Windows Server", managementAgent: "mdm" }] };
+      if (path === "/deviceManagement/managedDevices/srv") return { id: "srv", roleScopeTagIds: ["0"] };
+      if (path === SOURCES.entraActive![0]) return { value: schedules };
+      if (path === "/users") return { value: ["admin", "owner"].map(id => ({ id, accountEnabled: true })) };
+      if (path === SOURCES.graphApp![0]) return { value: [{ id: "graph", appRoles }] };
+      if (path === "/servicePrincipals/graph/appRoleAssignedTo") return { value: !granted ? [] : [
+        { principalId: "app", principalType: "ServicePrincipal", appRoleId: permission.id },
+      ] };
+      if (path === "/servicePrincipals/app") return { id: "app", appId: "application", accountEnabled: true };
+      if (path === "/servicePrincipals/app/owners") return { value: owners };
+      return { value: [] };
+    });
+    const result = buildAudit(evidence, {}, observedAt, { target: "any-server", action: "wipe" });
+    return {
+      principals: result.access["any-server"]?.map(row => row.principal.id).sort(),
+      gaps: result.coverageGaps.map(gap => gap.source),
+    };
+  }
+  const owner = { id: "owner", "@odata.type": "#microsoft.graph.user" };
+  const active = { ...schedule, assignmentType: "Activated" };
+  const complete = await audit([permission], [owner], [active]);
+  assert.deepEqual(complete, { principals: ["admin", "app", "owner"], gaps: [] });
+  for (const partial of [{ ...active, id: null }, { ...active, principal: { id: "admin" } }]) {
+    assert.deepEqual((await audit([permission], [owner], [partial])).gaps, ["PIM activations"]);
+  }
+  assert.deepEqual(await audit([], [], []), { principals: [], gaps: ["Graph application permissions"] });
+  assert.deepEqual(await audit([], [], [], false), { principals: [], gaps: [] });
+  assert.deepEqual(await audit([{ ...permission, value: "Mail.Read" }], [], []), { principals: [], gaps: [] });
+  assert.deepEqual(await audit([permission], [], [{ ...schedule, assignmentType: "Assigned" }]), { principals: ["app"], gaps: [] });
+  for (const invalid of [undefined, null, " ", 42]) {
+    for (const key of ["id", "value"]) {
+      const partial = await audit([{ ...permission, [key]: invalid }], [owner], [active]);
+      assert.deepEqual(partial, { principals: ["admin"], gaps: ["Graph application permissions"] });
+    }
+    const partial = await audit([permission], [owner, { id: invalid }], [active]);
+    assert.deepEqual(partial, { principals: complete.principals, gaps: ["Service principal owners app"] });
+    const missing = await audit([permission], [owner], [{ ...schedule, assignmentType: invalid }]);
+    assert.deepEqual(missing, { principals: ["app", "owner"], gaps: ["PIM activations"] });
+  }
+  const malformed = await audit([permission, null], [owner, null], [active, null, { ...schedule, assignmentType: "unknown" }]);
+  assert.deepEqual(malformed.principals, complete.principals);
+  for (const source of ["Graph application permissions", "Service principal owners app", "PIM activations"]) {
+    assert(malformed.gaps.includes(source));
+  }
+});
+
+test("PIM evidence requires valid time bounds and retains independent server access", async () => {
+  const start = "2024-01-01T00:00:00.0000000Z";
+  const end = "2028-01-01T00:00:00+00:00";
+  const role = { directoryScopeId: "/", roleDefinitionId: "3a2c62db-5318-420d-8d74-23affee5d9d5" };
+  const user = (id: string) => ({ id, "@odata.type": "#microsoft.graph.user", accountEnabled: true, assignedLicenses: [] });
+  const member = { id: "membership", principalId: "eligible", groupId: "operators", accessId: "member", startDateTime: start, endDateTime: end };
+  const directory = { ...role, id: "schedule", principalId: "eligible", principal: user("eligible") };
+  async function audit(source: "groupEligibility" | "entraEligible" | "entraActive", schedule: unknown) {
+    const evidence = await collectEvidence(async ({ path, method }) => {
+      assert.equal(method, "GET");
+      if (path === SOURCES.devices![0]) return { value: [{ id: "srv", operatingSystem: "Windows Server", managementAgent: "mdm" }] };
+      if (path === "/deviceManagement/managedDevices/srv") return { id: "srv", roleScopeTagIds: ["0"] };
+      if (path === SOURCES.graphApp![0]) return { value: [{ id: "graph", appRoles: [] }] };
+      if (path === SOURCES.users![0]) return { value: [user("known"), user("eligible")] };
+      if (path === SOURCES.entraAssignments![0]) return { value: [{
+        ...role, id: "assignment", principalId: "operators", principal: { id: "operators", "@odata.type": "#microsoft.graph.group" },
+      }] };
+      if (path === "/groups/operators") return { id: "operators", isAssignableToRole: true };
+      if (path === "/groups/operators/transitiveMembers") return { value: [user("known")] };
+      if (path === SOURCES[source]![0]) return { value: [schedule] };
+      return { value: [] };
+    }, {}, { now: observedAt });
+    const report = buildAudit(evidence, {}, observedAt, { target: "any-server", action: "wipe" });
+    return {
+      paths: report.access["any-server"]?.map(row => row.principal.id).sort(),
+      gaps: report.coverageGaps.map(gap => gap.source),
+    };
+  }
+  const present = { paths: ["eligible", "known"], gaps: [] };
+  const absent = { paths: ["known"], gaps: [] };
+  assert.deepEqual(await audit("groupEligibility", member), present);
+  assert.deepEqual(await audit("groupEligibility", { ...member, endDateTime: null }), present);
+  assert.deepEqual(await audit("groupEligibility", { ...member, accessId: "owner" }), absent);
+  for (const change of [
+    { accessId: "unknownFutureValue" }, { accessId: null }, { startDateTime: "invalid" }, { startDateTime: null },
+    { endDateTime: undefined }, { endDateTime: "2026-02-30T12:00:00Z" }, { endDateTime: start },
+  ]) {
+    assert.deepEqual(await audit("groupEligibility", { ...member, ...change }), { ...absent, gaps: ["PIM group eligibility"] });
+  }
+  for (const source of ["entraEligible", "entraActive"] as const) {
+    const check = (scheduleInfo: unknown) => audit(source, {
+      ...directory, ...(source === "entraActive" ? { assignmentType: "Activated" } : {}), scheduleInfo,
+    });
+    assert.deepEqual(await check({ startDateTime: start, expiration: { type: "noExpiration" } }), present);
+    assert.deepEqual(await check({ startDateTime: start, expiration: { type: "afterDateTime", endDateTime: end } }), present);
+    assert.deepEqual(await check({ startDateTime: start, expiration: { endDateTime: "2025-01-01T00:00:00Z" } }), absent);
+    for (const info of [
+      undefined, { startDateTime: start }, { expiration: { type: "noExpiration" } },
+      { startDateTime: "invalid", expiration: { endDateTime: end } },
+      { startDateTime: end, expiration: { endDateTime: start } },
+      ...[{}, { type: "afterDateTime", endDateTime: null }, { type: "unknown", endDateTime: end },
+        { endDateTime: "2024" }, { endDateTime: "invalid" }].map(expiration => ({ startDateTime: start, expiration })),
+    ]) {
+      assert.deepEqual(await check(info), { ...absent, gaps: [source === "entraActive" ? "PIM activations" : "PIM eligibility"] });
+    }
+  }
+  assert.deepEqual(await audit("entraActive", { ...directory, assignmentType: "Assigned" }), absent);
 });

@@ -290,6 +290,8 @@ export class AuditLogStore {
           sha256 TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS audit_log_sha256 ON audit_log (sha256);
+        CREATE INDEX IF NOT EXISTS audit_log_write_attempts ON audit_log (run_id, tenant_id)
+          WHERE type = 'graph.write.attempted';
         DROP TRIGGER IF EXISTS audit_log_refuse_update;
         CREATE TRIGGER audit_log_refuse_update BEFORE UPDATE ON audit_log
         BEGIN
@@ -347,6 +349,24 @@ export class AuditLogStore {
 
   has(eventId: string): boolean {
     return this.db.prepare("SELECT 1 FROM audit_log WHERE event_id = ?").get(eventId) !== undefined;
+  }
+
+  /** Count every possible dispatch, including one interrupted before its result.
+   * Older versions wrote the attempt before sign-in. Its matching zero-request
+   * result can establish that nothing was sent, even after a restart. */
+  hasGraphWriteAttempt(runId: string, tenantId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM audit_log a
+      WHERE a.type = 'graph.write.attempted' AND a.source = 'graph-write'
+        AND a.run_id = ? AND a.tenant_id = ?
+        AND a.event_json ->> '$.details.notSent' IS NOT 1
+        AND NOT EXISTS (
+          SELECT 1 FROM audit_log r
+          WHERE r.event_id = 'graph-write:' || (a.event_json ->> '$.details.attemptId') || ':result'
+            AND r.type = 'graph.write.result' AND r.source = a.source
+            AND r.run_id = a.run_id AND r.tenant_id = a.tenant_id
+            AND (r.event_json ->> '$.details.attempts') = 0
+            AND (r.event_json ->> '$.details.outcome') = 'failed'
+        ) LIMIT 1`).get(runId, tenantId) !== undefined;
   }
 
   /**

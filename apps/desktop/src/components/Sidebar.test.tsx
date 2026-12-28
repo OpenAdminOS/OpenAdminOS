@@ -114,6 +114,41 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
   });
 
+  it("keeps an older Team review ahead of later work and scopes findings to the current organization", async () => {
+    const approval = createAwaitingConfirmationRun({
+      id: "team", office: { missionId: "mission", personaId: "owner", step: 1 }, queuedAt: "2026-10-10T09:00:00Z",
+    });
+    const recent = createAwaitingConfirmationRun({ id: "new", status: "running", queuedAt: "2026-10-10T10:00:00Z" });
+    const other = createAwaitingConfirmationRun({ tenantId: "other", id: "other", agentSlug: "not-visible" });
+    const finding = { id: "open", tenantId: "tenant-1", personaId: "owner", assessmentKey: "test", agentSlug: "test",
+      title: "Check devices", summary: "Review", severity: "warning" as const, state: "open" as const,
+      runIds: [], entityIds: [], firstSeen: "2026-01-01", lastSeen: "2026-01-01", changedAt: "2026-01-01",
+      revision: 1, fingerprint: "key", coverage: "full" };
+    const state = createMockAppState({
+      runs: [recent, approval, other],
+      chatRunLinks: [approval, recent].map(run => ({ runId: run.id, conversationId: sidebarConversation.id,
+        tenantId: sidebarConversation.tenantId, receiptId: "receipt-" + run.id, agentSlug: run.agentSlug })),
+      office: { missions: [], personas: [], findings: [
+        finding,
+        { ...finding, id: "dup", title: "Same approval", runIds: [approval.id] },
+        { ...finding, id: "other", title: "Other organization", tenantId: "other" },
+        { ...finding, id: "later", title: "Still snoozed", state: "snoozed", snoozedUntil: "2099-01-01" },
+        { ...finding, id: "expired", title: "Snooze expired", state: "snoozed", snoozedUntil: "2000-01-01" },
+        { ...finding, id: "closed", title: "Already closed", state: "resolved" },
+      ] },
+    });
+    const bridge = makeMockBridge({ listIntuneChatConversations: vi.fn(async () => [sidebarConversation]) }, state);
+    renderRoute(<AppShell><div /></AppShell>, { path: "*", route: "/agents", bridge });
+    expect(await screen.findByRole("button", { name: "Sidebar investigation, Needs review" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Needs you.*3/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "Runs, 2 waiting for review across all organizations" })).toBeInTheDocument();
+    expect(screen.getByText("Check devices")).toBeVisible();
+    expect(screen.getByText("Snooze expired")).toBeVisible();
+    expect(screen.queryByText(/Other organization|not-visible|Same approval|Still snoozed|Already closed/)).toBeNull();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+    expect(bridge.rejectRun).not.toHaveBeenCalled();
+  });
+
   it("opens Nova from the Voice footer without a floating launcher", async () => {
     const user = userEvent.setup();
     renderRoute(

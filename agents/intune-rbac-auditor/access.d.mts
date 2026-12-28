@@ -47,7 +47,14 @@ export interface RbacAudit {
 }
 export function buildAudit(
   evidence: Record<string, unknown>, settings?: Record<string, unknown>, now?: number,
-  selection?: { target?: string; action?: Action },
+  selection?: {
+    target?: string;
+    action?: Action;
+    onServers?: (servers: Array<{ id: string; mdeOnly: boolean; scopeTagIds: string[] }>) => void;
+    onGrant?: (grant: {
+      principalId: string; targetId: string; sourceIds: string[]; kind: string; assignmentMode: string; approval: string;
+    }) => void;
+  },
 ): RbacAudit;
 export const PERMISSIONS: Record<string, string | string[]> & { serverOperations: string[]; maaApproval: string };
 export function coversDevice(assignment: Record<string, unknown>, device: Record<string, unknown>,

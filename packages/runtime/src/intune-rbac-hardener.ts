@@ -2,12 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentSettingError, settingValues } from "@openadminos/agent-sdk";
+import { requestWithReceipt, type GraphWriteReceipt } from "./graph-adapter.js";
+import { isRbacObjectId, sameRbacObjectId } from "./rbac-verification.js";
 import { directoryChoice, directoryPages, directoryResources, lookupDirectory, type DirectoryRow } from "./directory-settings.js";
 import type { AgentRunResult, RunContext, WriteAgentModule, WritePlan } from "@openadminos/agent-sdk";
 
 const scopeTagPath = "/deviceManagement/roleScopeTags";
 const rolePath = "/deviceManagement/roleDefinitions";
-const resourceId = /^[a-z0-9-]+$/i;
 
 export type HardenerObjectKind = "role" | "assignment" | "scopeTag" | "scopeTagAssignment" | "approvalPolicy";
 
@@ -18,6 +19,8 @@ export interface HardenerCompletedChange {
   kind?: HardenerObjectKind;
   displayName?: string;
   properties?: Record<string, unknown>;
+  attemptId?: string;
+  requestId?: string;
 }
 
 const createdKinds = new Map<string, HardenerObjectKind>([
@@ -135,12 +138,12 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
     const displayName = metadata?.displayName as string;
     const completion = { id, name: label, objectId, kind, displayName };
     const assignment = kind === "assignment" ? originalObjects?.find(entry =>
-      entry.kind === "assignment" && entry.objectId === objectId) : undefined;
+      entry.kind === "assignment" && sameRbacObjectId(entry.objectId, objectId)) : undefined;
     try {
       const outcome = await ctx.step(label, description, async () => {
         if (!ctx.realWrites) return;
         if (request?.method !== "DELETE") throw new Error("The reviewed undo deletion is missing. Start the undo again.");
-        if (kind === "role" && remainingAssignments.some(assignment => assignment.properties?.roleDefinitionId === objectId)) {
+        if (kind === "role" && remainingAssignments.some(assignment => sameRbacObjectId(assignment.properties?.roleDefinitionId, objectId))) {
           throw new Error("A related role assignment could not be removed. Review its error before starting the undo again.");
         }
         try {
@@ -190,18 +193,54 @@ async function applyIntuneRbacUndo(ctx: RunContext, plan: WritePlan): Promise<Ag
   };
 }
 
+// Requiring approval (including a 403 asking for a justification) does not
+// establish that Microsoft actually created a request for another admin.
+const approvalRecorded = /\b(?:operation)?approvalRequest(?:Pending|Created|Submitted)\b|\b(?:pending|awaiting)[ _-]?approval\b|\bapproval request (?:has been |was )?(?:created|submitted)\b/i;
+const pendingCreate = "Check Intune under Tenant administration before starting another run. Do not resubmit the request.";
+type UnresolvedCreate = Pick<HardenerCompletedChange, "id" | "name" | "attemptId" | "requestId"> & { detail: string };
+
+function isApprovalResponse(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const body = value as Record<string, unknown>;
+  return [body, body.error].some(entry => {
+    if (!entry || typeof entry !== "object") return false;
+    const data = entry as Record<string, unknown>;
+    return data["@odata.type"] === "#microsoft.graph.operationApprovalRequest" ||
+      (typeof data.approvalStatus === "string" && /^pending$/i.test(data.approvalStatus)) ||
+      ["approvalStatus", "status", "code", "errorCode", "message", "graphMessage"].some(key =>
+        typeof data[key] === "string" && approvalRecorded.test(data[key])) ||
+      [data.approvalRequestId, data.operationApprovalRequestId, (data.operationApprovalRequest as { id?: unknown })?.id]
+        .some(id => typeof id === "string" && id.trim().length > 0);
+  });
+}
+
 async function applyIntuneRbacPlan(ctx: RunContext, plan: WritePlan): Promise<AgentRunResult> {
   const created = new Map<string, string>();
   const failed: Array<{ id: string; name: string; error: string }> = [];
   const completed: HardenerCompletedChange[] = [];
+  const pendingApproval: UnresolvedCreate[] = [];
+  const pending: UnresolvedCreate[] = [];
+  const unknown: UnresolvedCreate[] = [];
 
   for (const { id, label, description, request } of plan.actions) {
     ctx.signal?.throwIfAborted();
+    const receipt: GraphWriteReceipt = { actionId: id };
+    const refs = () => ({
+      id, name: label,
+      ...(receipt.attemptId ? { attemptId: receipt.attemptId } : {}),
+      ...(receipt.requestId ? { requestId: receipt.requestId } : {}),
+    });
+    const unconfirmed = (items: UnresolvedCreate[], reason: string) => {
+      const detail = `${reason} ${pendingCreate}`;
+      items.push({ ...refs(), detail });
+      ctx.log("warn", `${label}: ${detail}`);
+      return false;
+    };
     try {
       const completion: HardenerCompletedChange = { id, name: label };
-      await ctx.step(label, description, async () => {
-        if (!ctx.realWrites) return;
-        if (!request) throw new Error("The reviewed request is missing.");
+      const applied = await ctx.step(label, description, async () => {
+        if (!ctx.realWrites) return true;
+        if (request?.method !== "POST") throw new Error("The reviewed create request is missing.");
         let { path, body } = request;
         if (path === scopeTagPath + "/{createdScopeTagId}/assign") {
           const tagId = created.get("servers-scope-tag");
@@ -214,18 +253,31 @@ async function applyIntuneRbacPlan(ctx: RunContext, plan: WritePlan): Promise<Ag
           const assignment = body as Record<string, unknown>;
           body = { ...assignment, "roleDefinition@odata.bind": `https://graph.microsoft.com/beta${rolePath}/${roleId}` };
         }
-        const result = await ctx.graph.request({ method: "POST", path, body }) as
-          { id?: unknown; value?: Array<{ id?: unknown }> } | undefined;
         const autoAssignment = path.startsWith(scopeTagPath + "/") && path.endsWith("/assign");
         const kind = autoAssignment ? "scopeTagAssignment" : createdKinds.get(path);
-        const objectId = autoAssignment ? result?.value?.[0]?.id ?? result?.id : result?.id;
-        if (!kind || typeof objectId !== "string" ||
-            !(autoAssignment ? /^[a-z0-9_-]+$/i : resourceId).test(objectId)) return;
+        if (!kind) throw new Error("Unsupported Intune create request.");
+        const result = await requestWithReceipt(ctx.graph, { method: "POST", path, body }, receipt) as
+          { id?: unknown; value?: Array<{ id?: unknown }>; status?: unknown; approvalStatus?: unknown } | undefined;
+        if (receipt.auditFailed) return unconfirmed(unknown, "The write result could not be recorded.");
+        if (isApprovalResponse(result)) return unconfirmed(pendingApproval, "Review the approval request in Intune.");
+        if (receipt.status === 202 || /^(accepted|pending|inProgress)$/i.test(String(result?.status ?? result?.approvalStatus))) {
+          return unconfirmed(pending, "Intune accepted the request. Completion is pending.");
+        }
+        // A scope-tag assign action returns a collection. Only the single
+        // reviewed assignment can establish identity, never an arbitrary first row.
+        const objectId = autoAssignment
+          ? Array.isArray(result?.value) && result.value.length === 1 ? result.value[0]?.id : undefined
+          : result?.id;
+        // The reserved Default scope tag cannot be the new Servers tag.
+        if ((receipt.status !== 201 && receipt.status !== 200) || !isRbacObjectId(objectId, autoAssignment) ||
+            (kind === "scopeTag" && objectId === "0")) {
+          return unconfirmed(unknown, "Intune did not return a confirmed object ID.");
+        }
         if (!autoAssignment) created.set(id, objectId);
 
         const reviewed = body as CreateBody | undefined;
         const displayName = !autoAssignment && typeof reviewed?.displayName === "string" ? reviewed.displayName : label;
-        Object.assign(completion, { objectId, kind, displayName });
+        Object.assign(completion, refs(), { objectId, kind, displayName });
         if (kind === "role") completion.properties = {
           allowedResourceActions: reviewed?.rolePermissions?.[0]?.resourceActions?.[0]?.allowedResourceActions ?? [],
           ...(Array.isArray(reviewed?.roleScopeTagIds) ? { roleScopeTagIds: reviewed.roleScopeTagIds } : {}),
@@ -242,19 +294,38 @@ async function applyIntuneRbacPlan(ctx: RunContext, plan: WritePlan): Promise<Ag
           policyType: reviewed?.policyType, policyPlatform: reviewed?.policyPlatform,
           approverGroupIds: reviewed?.approverGroupIds ?? [],
         };
+        return true;
       });
-      completed.push(completion);
+      if (applied) completed.push(completion);
     } catch (error) {
+      if (receipt.auditFailed || ["cancelled", "timeout", "network-error"].includes(receipt.errorClass ?? "") ||
+          (receipt.status !== undefined && (receipt.status < 400 || receipt.status >= 500 || receipt.status === 408))) {
+        unconfirmed(unknown, "Intune may have received this change. Its result is unknown.");
+        continue;
+      }
+      if (isApprovalResponse(error)) {
+        unconfirmed(pendingApproval, "Review the approval request in Intune.");
+        continue;
+      }
       ctx.signal?.throwIfAborted();
       const reason = error instanceof Error ? error.message : String(error);
       const recovery = "Check Intune for this object and review permissions or pending approvals before starting a new run.";
-      failed.push({ id, name: label, error: `${reason} ${recovery}` });
+      failed.push({ ...refs(), error: `${reason} ${recovery}` });
       ctx.log("error", `${label}: ${reason} ${recovery}`);
     }
   }
 
   return {
-    summary: `${ctx.realWrites ? "Applied" : "Simulated"} ${completed.length} of ${plan.actions.length} Intune RBAC changes.${failed.length ? ` ${failed.length} failed. Review each failed change before retrying.` : ""}`,
-    result: { completed, failed, total: plan.actions.length, successCount: completed.length, failureCount: failed.length },
+    summary: `${ctx.realWrites ? "Applied" : "Simulated"} ${completed.length} of ${plan.actions.length} Intune RBAC changes.` +
+      (pendingApproval.length ? ` ${pendingApproval.length} pending approval in Intune.` : "") +
+      (pending.length ? ` ${pending.length} pending completion.` : "") +
+      (unknown.length ? ` ${unknown.length} with unknown effect.` : "") +
+      (pendingApproval.length || pending.length || unknown.length ? ` ${pendingCreate}` : "") +
+      (failed.length ? ` ${failed.length} failed. Review each failed change before retrying.` : ""),
+    result: {
+      completed, failed, pending, pendingApproval, unknown, total: plan.actions.length,
+      successCount: completed.length, failureCount: failed.length, unknownCount: unknown.length,
+      pendingCount: pending.length + pendingApproval.length, pendingApprovalCount: pendingApproval.length,
+    },
   };
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { GraphAccessDeniedError } from "@openadminos/agent-sdk";
+import { chatRunStatus, runNeedsDecision } from "../src/shared/chat-runs.js";
 import type {
   GraphRequestInput,
   RunGraphApi,
@@ -192,6 +193,16 @@ describe("rollback apply", () => {
     assert.equal(run?.status, "failed");
     assert.equal(requests.length, 2, "third request must never fire");
     assert.match(run?.summary ?? "", /applying 1 of 3 actions/);
+    assert.deepEqual(run?.result, { appliedActions: 1, totalActions: 3, failureCount: 1, unattemptedActions: 1, manualItems: 0 });
+    assert.equal(chatRunStatus(run!), "Partially applied");
+    assert.equal(runNeedsDecision(run!), true);
+    assert.equal(runNeedsDecision({ ...run!, result: undefined }), true, "older failed runs retain their step outcomes");
+    await service.markRunReviewed(queued.id);
+    const reviewed = await service.getRun(queued.id);
+    assert.equal(runNeedsDecision(reviewed!), false);
+    assert.equal(chatRunStatus(reviewed!), "Partially applied");
+    assert.deepEqual(reviewed?.result, run?.result);
+    assert.equal(requests.length, 2);
     assert.deepEqual(
       run?.steps.map((step) => step.status),
       ["completed", "failed"],
@@ -251,6 +262,7 @@ describe("rollback apply", () => {
     const run = await waitForTerminal(persisted, queued.id);
 
     assert.equal(run?.status, "failed");
+    assert.equal(chatRunStatus(run!), "Failed");
     assert.equal(invalidations.length, 1);
     assert.ok(invalidations[0]?.resources.includes("deviceCompliancePolicies"));
   });
@@ -271,6 +283,23 @@ describe("rollback apply", () => {
 });
 
 describe("external gateway proposal apply", () => {
+  it("keeps a failed partial proposal visible for local review without counting unattempted requests as failures", async () => {
+    const { service, persisted, requests } = makeHarness({ failOnRequestIndex: 1 });
+    const plan = { ...planWithActions(3), confirmationPhrase: "APPLY 3 CHANGES" };
+    const { run } = await service.startExternalProposalRun({
+      tenantId: "tenant-1", clientId: "client-1", clientName: "Example", requiredScopes: [], plan,
+    });
+    await service.confirmRun(run.id, plan.confirmationPhrase);
+    const stopped = await waitForTerminal(persisted, run.id);
+    assert.equal(stopped?.status, "failed");
+    assert.deepEqual(stopped?.result, { appliedActions: 1, totalActions: 3, failureCount: 1, unattemptedActions: 1, manualItems: 0 });
+    assert.equal(chatRunStatus(stopped!), "Partially applied");
+    assert.equal(runNeedsDecision(stopped!), true);
+    await service.markRunReviewed(run.id);
+    assert.equal(runNeedsDecision((await service.getRun(run.id))!), false);
+    assert.equal(requests.length, 2);
+  });
+
   it("queues, gates, and applies an external proposal through the same path", async () => {
     const { service, persisted, requests, executions } = makeHarness();
     const { run: queued } = await service.startExternalProposalRun({

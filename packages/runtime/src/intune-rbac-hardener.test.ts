@@ -21,6 +21,7 @@ const auditorDir = fileURLToPath(new URL("../../../agents/intune-rbac-auditor", 
 const manifest = parseAgentTemplate(readFileSync(new URL("../../../agents/intune-rbac-hardener/manifest.yaml", import.meta.url), "utf8"));
 const agent = agentTemplateToRegistrySummary(manifest);
 const evidence = contosoHardenerEvidence();
+const emptyGuid = "00000000-0000-0000-0000-000000000000";
 
 test("the bundled hardener requires the nightly that ships undo", () => {
   const minimum = manifest.descriptor.minAppVersion!;
@@ -84,24 +85,24 @@ function context(writes: GraphRequestInput[], users = evidence.users, createPoli
   const graph = {
     async request(input: GraphRequestInput) {
       if (input.method !== "GET") {
-        writes.push(input);
-        if (input.path.endsWith("operationApprovalPolicies") && !createPolicy) throw new Error("Intune refused the policy.");
-        if (input.path.endsWith("operationApprovalPolicies")) return { id: "contoso-policy-id" };
-        if (input.path === "/deviceManagement/roleScopeTags") return { id: "contoso-tag-id" };
-        if (input.path === "/deviceManagement/roleScopeTags/contoso-tag-id/assign") {
-          return {
-            value: [{
-              id: `${serverDeviceGroup}_0`,
-              target: {
-                "@odata.type": "#microsoft.graph.groupAssignmentTarget",
-                deviceAndAppManagementAssignmentFilterId: null,
-                deviceAndAppManagementAssignmentFilterType: "none",
-                groupId: serverDeviceGroup,
-              },
-            }],
-          };
-        }
-        return { id: "contoso-role-id" };
+        writes.push(structuredClone(input));
+        return createGraphAdapter({
+          tokenProvider: async () => "fixture", unauditedWrites: true,
+          fetchImpl: async () => {
+            if (input.path.endsWith("operationApprovalPolicies")) {
+              return createPolicy ? Response.json({ id: "contoso-policy-id" }, { status: 201 })
+                : new Response("Intune refused the policy.", { status: 400 });
+            }
+            if (input.path === "/deviceManagement/roleScopeTags") return Response.json({ id: "contoso-tag-id" }, { status: 201 });
+            if (input.path === "/deviceManagement/roleScopeTags/contoso-tag-id/assign") {
+              return Response.json({ value: [{
+                id: `${serverDeviceGroup}_0`,
+                target: { "@odata.type": "#microsoft.graph.groupAssignmentTarget", groupId: serverDeviceGroup },
+              }] });
+            }
+            return Response.json({ id: "contoso-role-id" }, { status: 201 });
+          },
+        }).request(input);
       }
       if (input.path === "/deviceManagement/roleAssignments/contoso-approver-assignment") {
         assert.equal(input.query?.$expand, "roleDefinition");
@@ -299,6 +300,35 @@ test("undo verifies current tenant evidence before sending a delete", async () =
   assert.deepEqual(writes, []);
 });
 
+test("pending assignment removal blocks undo of its role across GUID casing differences", async () => {
+  const module = await loadAgentModule(agent);
+  assert.equal(module.mode, "write");
+  const roleId = "aaaaaaab-1234-5678-abcd-000000000001";
+  const role = { id: roleId, displayName: "Operators" };
+  const assignment = { id: "assignment", displayName: "Assignment", roleDefinitionId: roleId };
+  const settings = { __undoRunId: "original", __undoObjects: [
+    { ...role, kind: "role", objectId: roleId },
+    { ...assignment, kind: "assignment", objectId: assignment.id, properties: { roleDefinitionId: roleId.toUpperCase() } },
+  ] };
+  const writes: GraphRequestInput[] = [];
+  const ctx = { ...context(writes), settings };
+  ctx.graph.request = async ({ method, path }) => {
+    if (method === "GET") {
+      if (path === "/deviceManagement/roleDefinitions") return { value: [role] };
+      if (path === "/deviceManagement/roleAssignments") return { value: [assignment] };
+      assert.equal(path, "/deviceManagement/roleAssignments/assignment");
+      return assignment;
+    }
+    writes.push({ method, path });
+    return { status: 202 };
+  };
+  const plan = await planFromTenant(input => ctx.graph.request(input), settings);
+  assert.equal(plan.actions.length, 2);
+  const outcome = await module.apply(ctx, plan);
+  assert.deepEqual(writes, [{ method: "DELETE", path: "/deviceManagement/roleAssignments/assignment" }]);
+  assert.equal((outcome.result as { pendingApprovalCount: number }).pendingApprovalCount, 1);
+});
+
 for (const label of ["completed", "accepted", "approval error"] as const) {
   test(`undo sends deletes in dependency order with a policy response of ${label}`, async () => {
     const adapter = createGraphAdapter({ tokenProvider: async () => "contoso-token", unauditedWrites: true,
@@ -352,4 +382,109 @@ test("undo records a Graph 404 as already removed", async () => {
   assert.deepEqual(alreadyRemoved.map(change => change.objectId), ["contoso-role"]);
   assert.deepEqual(failed, []);
   assert.match(outcome.summary, /1 already removed/);
+});
+
+for (const [label, status, body, expected] of [
+  ["created", 201, { id: "role-1", status: 202 }, "completed"],
+  ["empty accepted", 202, null, "pending"],
+  ["accepted with ID", 202, { id: "approval-1", httpStatus: 201 }, "pending"],
+  ["approval with ID", 202, { id: "approval-1", "@odata.type": "#microsoft.graph.operationApprovalRequest" }, "pendingApproval"],
+  ["approval error", 400, { error: { code: "OperationApprovalRequestCreated" } }, "pendingApproval"],
+  ["pending approval with ID", 201, { id: "request-1", approvalStatus: "pending" }, "pendingApproval"],
+  ["approval created on denial", 403, { error: { code: "Forbidden", message: "An approval request has been submitted." } }, "pendingApproval"],
+  ["approval prerequisite", 403, { error: { code: "Forbidden", message: "This operation requires approval. Supply a justification to create a request." } }, "failed"],
+  ["approval request not created", 403, { error: { code: "OperationApprovalRequestRequired", message: "Approval request was not created." } }, "failed"],
+  ["missing ID", 201, {}, "unknown"],
+  ["malformed ID", 201, { id: "../object" }, "unknown"],
+  ["empty GUID", 201, { id: emptyGuid }, "unknown"],
+  ["ambiguous server error", 503, {}, "unknown"],
+  ["lost response", 0, null, "unknown"],
+  ["audit result unavailable", 201, { id: "role-1" }, "unknown"],
+] as const) {
+  test(`the real Graph create and hardener report ${label} as ${expected}`, async () => {
+    const attempts: string[] = [];
+    let posts = 0;
+    const graph = createGraphAdapter({
+      tokenProvider: async () => "fixture",
+      writeAudit: {
+        attempted: event => { attempts.push(event.attemptId); assert.equal(event.actionId, DEFAULT_STEPS); },
+        result: event => {
+          assert.equal(event.attemptId, attempts[0]);
+          if (label === "audit result unavailable") throw new Error("storage is full");
+        },
+      },
+      log() {},
+      fetchImpl: async (_url, init) => {
+        posts++;
+        assert.equal(init?.method, "POST");
+        if (!status) throw new Error("connection lost after dispatch");
+        return new Response(body && JSON.stringify(body), { status });
+      },
+    });
+    const output = await intuneRbacWritePolicy(agentDir, auditorDir).apply(
+      { ...context([]), graph, settings: {} }, buildPlan(evidence, {}));
+    const result = output.result as Record<string, Array<{ objectId?: string; attemptId?: string }>>;
+    assert.equal(posts, 1);
+    assert.equal(attempts.length, 1);
+    assert.equal(result[expected]?.length, 1);
+    assert.equal(result[expected]?.[0]?.attemptId, attempts[0]);
+    assert.equal(result[expected]?.[0]?.objectId, expected === "completed" ? "role-1" : undefined);
+    assert.equal(result.completed?.length, expected === "completed" ? 1 : 0);
+    assert.match(output.summary, expected === "completed" ? /^Applied 1 of 1/ : /^Applied 0 of 1/);
+    if (expected !== "pendingApproval") assert.doesNotMatch(output.summary, /pending approval/i);
+  });
+}
+
+const helpdeskSettings = {
+  steps: "workstation-helpdesk-role", memberGroupIds: approverGroup,
+  workstationGroupId: serverDeviceGroup, workstationScopeTagId: "7",
+};
+for (const [label, settings, status, id, expected] of [
+  ["pending scope tag", contosoScopeTagSettings, 202, "approval-42", "pending"],
+  ["scope tag with an empty GUID", contosoScopeTagSettings, 201, emptyGuid, "unknown"],
+  ["reserved Default scope tag", contosoScopeTagSettings, 201, "0", "unknown"],
+  ["role with an empty GUID", helpdeskSettings, 201, emptyGuid, "unknown"],
+] as const) {
+  test(`a ${label} cannot be used for assignment or undo`, async () => {
+    const calls: string[] = [];
+    const graph = createGraphAdapter({
+      tokenProvider: async () => "fixture", unauditedWrites: true,
+      fetchImpl: async url => {
+        calls.push(String(url));
+        return Response.json({ id }, { status });
+      },
+    });
+    const plan = buildPlan({ ...evidence, scopeTags: [{ id: "7" }] }, settings);
+    assert.equal(plan.actions.length, 2);
+    const result = (await intuneRbacWritePolicy(agentDir, auditorDir).apply(
+      { ...context([]), graph, settings }, plan)).result as Record<string, HardenerCompletedChange[]>;
+    assert.equal(calls.length, 1);
+    assert.equal(result[expected]?.length, 1);
+    assert.equal(result[expected]?.[0]?.objectId, undefined);
+    assert.equal(JSON.stringify(result).includes(JSON.stringify(id)), false);
+    assert.deepEqual(result.completed, []);
+    assert.equal(result.failed?.[0]?.id, plan.actions[1]?.id);
+  });
+}
+
+test("an empty GUID in the scope-tag assignment collection cannot confirm the assignment", async () => {
+  const calls: string[] = [];
+  const graph = createGraphAdapter({
+    tokenProvider: async () => "fixture", unauditedWrites: true,
+    fetchImpl: async url => {
+      calls.push(String(url));
+      return calls.length === 1 ? Response.json({ id: "3" }, { status: 201 })
+        : Response.json({ value: [{ id: emptyGuid }] });
+    },
+  });
+  const plan = buildPlan(evidence, contosoScopeTagSettings);
+  const outcome = await intuneRbacWritePolicy(agentDir, auditorDir).apply(
+    { ...context([]), graph, settings: contosoScopeTagSettings }, plan);
+  const result = outcome.result as { completed: HardenerCompletedChange[]; unknown: HardenerCompletedChange[] };
+  assert.equal(calls.length, 2);
+  assert.match(calls[1]!, /roleScopeTags\/3\/assign$/);
+  assert.deepEqual(result.completed.map(change => change.objectId), ["3"]);
+  assert.deepEqual(result.unknown.map(change => change.id), [plan.actions[1]?.id]);
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(emptyGuid));
+  assert.match(outcome.summary, /Applied 1 of 2.*1 with unknown effect/);
 });

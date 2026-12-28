@@ -1,4 +1,4 @@
-import { hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
+import { canonicalId, hardeningPlan, hasEmergencyAccountName, normalizeSettings, permissionsFor, PERMISSIONS, ROLE_IDS } from "../intune-rbac-auditor/access.mjs";
 import { collectEvidence, SOURCES } from "../intune-rbac-auditor/collect.mjs";
 
 export const DEFAULT_STEPS = "server-operations-role";
@@ -77,7 +77,9 @@ async function undoBatch(rows, read) {
   return result;
 }
 
-const assignmentRoleId = assignment => assignment.roleDefinition?.id ?? assignment.roleDefinitionId;
+// Graph can change GUID casing between inventory, assignment details and
+// revalidation. Keep opaque IDs and the recorded DELETE targets verbatim.
+const assignmentRoleId = assignment => canonicalId(assignment.roleDefinition?.id ?? assignment.roleDefinitionId);
 
 export async function undoEvidenceFromTenant(request, undoObjects) {
   const entries = undoEntries(undoObjects);
@@ -102,7 +104,7 @@ export async function undoEvidenceFromTenant(request, undoObjects) {
         const path = `${PATHS.assignment}/${assignment.id}`;
         const detail = await request({ method: "GET", path, query: { $expand: "roleDefinition" } });
         const roleId = detail && assignmentRoleId(detail);
-        if (detail?.id !== assignment.id || !undoId(roleId)) throw readIncomplete("role assignments");
+        if (canonicalId(detail?.id) !== canonicalId(assignment.id) || !undoId(roleId)) throw readIncomplete("role assignments");
         return { ...assignment, ...detail, roleDefinition: { ...detail.roleDefinition, id: roleId } };
       });
     } catch {
@@ -113,16 +115,16 @@ export async function undoEvidenceFromTenant(request, undoObjects) {
 }
 
 const stringList = value => Array.isArray(value) ? value : [];
-const sameList = (live, recorded, normalize = value => value) => {
+const sameList = (live, recorded, normalize = canonicalId) => {
   const actual = stringList(live).map(normalize).sort();
   const expected = stringList(recorded).map(normalize).sort();
   return actual.length === expected.length && actual.every((value, index) => value === expected[index]);
 };
 const lower = value => typeof value === "string" ? value.toLowerCase() : value;
-const displayList = values => stringList(values).toSorted().join(", ") || "None";
+const displayList = values => stringList(values).map(canonicalId).sort().join(", ") || "None";
 const policyType = policy => policy.policySet?.policyType ?? policy.policyType;
 const policyPlatform = policy => policy.policySet?.policyPlatform ?? policy.policyPlatform;
-function undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssignmentIds) {
+function undoSkipReason(entry, live, evidence, plannedAssignmentIds, runCreatedAssignmentIds) {
   if (entry.kind === "scopeTag") {
     return "Scope tags can be used by profiles, apps and scripts that undo cannot check. Review its use, then delete it in Intune under Tenant administration, Scope tags.";
   }
@@ -140,14 +142,14 @@ function undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssig
         return "Recorded settings are incomplete, so changes could not be verified.";
       }
       if (policyType(live) !== properties.policyType || policyPlatform(live) !== properties.policyPlatform ||
-          !Array.isArray(live.approverGroupIds) || !sameList(live.approverGroupIds, properties.approverGroupIds, lower)) {
+          !Array.isArray(live.approverGroupIds) || !sameList(live.approverGroupIds, properties.approverGroupIds)) {
         return "Policy settings changed since this run.";
       }
       break;
     case "assignment":
-      if (assignmentRoleId(live) !== properties.roleDefinitionId ||
-          !sameList(live.members, properties.members, lower) ||
-          !sameList(live.resourceScopes, properties.resourceScopes, lower) ||
+      if (assignmentRoleId(live) !== canonicalId(properties.roleDefinitionId) ||
+          !sameList(live.members, properties.members) ||
+          !sameList(live.resourceScopes, properties.resourceScopes) ||
           !sameList(live.roleScopeTagIds, properties.roleScopeTagIds)) {
         return "Role assignment settings changed since this run.";
       }
@@ -160,11 +162,12 @@ function undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssig
       if (!sameList(permissionsFor(live), properties.allowedResourceActions, lower) || !tagsMatch) {
         return "Role permissions or scope tags changed since this run.";
       }
-      const assignments = evidence.roleAssignments.filter(assignment => assignmentRoleId(assignment) === entry.objectId);
-      if (assignments.some(assignment => !runCreatedAssignmentIds.has(assignment.id))) {
+      const id = canonicalId(entry.objectId);
+      const assignments = evidence.roleAssignments.filter(assignment => assignmentRoleId(assignment) === id);
+      if (assignments.some(assignment => !runCreatedAssignmentIds.has(canonicalId(assignment.id)))) {
         return "Role has assignments other than the one this run created.";
       }
-      if (assignments.some(assignment => !plannedDeleteIds.has(assignment.id))) {
+      if (assignments.some(assignment => !plannedAssignmentIds.has(canonicalId(assignment.id)))) {
         return "Role still has an assignment that was skipped by this undo.";
       }
       break;
@@ -190,19 +193,20 @@ export function buildUndoPlan(evidence, undoObjects, details) {
   if (!ordered.length) {
     refuse("This run was applied before undo was available. Remove its objects in Intune under Tenant administration.");
   }
-  const plannedDeleteIds = new Set();
-  const runCreatedAssignmentIds = new Set(entries.filter(entry => entry.kind === "assignment").map(entry => entry.objectId));
+  const plannedAssignmentIds = new Set();
+  const runCreatedAssignmentIds = new Set(entries.filter(entry => entry.kind === "assignment").map(entry => canonicalId(entry.objectId)));
   const actions = [];
   const skipped = [];
   for (const entry of ordered) {
     const key = undoCollections[entry.kind];
-    const live = key ? evidence[key].find(row => row.id === entry.objectId) : undefined;
-    const reason = undoSkipReason(entry, live, evidence, plannedDeleteIds, runCreatedAssignmentIds);
+    const id = canonicalId(entry.objectId);
+    const live = key ? evidence[key].find(row => canonicalId(row.id) === id) : undefined;
+    const reason = undoSkipReason(entry, live, evidence, plannedAssignmentIds, runCreatedAssignmentIds);
     if (reason) {
       skipped.push({ id: entry.id, label: entry.displayName ?? entry.name, reason });
       continue;
     }
-    plannedDeleteIds.add(entry.objectId);
+    if (entry.kind === "assignment") plannedAssignmentIds.add(id);
     const description = entry.kind === "approvalPolicy"
       ? "Deleting an approval policy may require Multi Admin Approval in Intune. Requests expire after 3 days."
       : undefined;

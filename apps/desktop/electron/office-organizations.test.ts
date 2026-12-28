@@ -76,7 +76,7 @@ async function fixture(activeTenantId: string) {
       providerConfigKey: "original",
     }),
     startRun: (slug, options) => runs.startRun(slug, options),
-    cancelRun: (id) => runs.cancelRun(id),
+    cancelRun: (id, missionId) => runs.cancelRun(id, missionId),
     changed() {},
   };
   const service = new OfficeService(join(dir, "office.db"), host, () => now);

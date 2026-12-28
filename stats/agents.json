@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-24T10:00:43.302Z",
+  "updatedAt": "2026-12-28T00:00:43.250Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 44,
@@ -71,6 +71,10 @@
     },
     "intune-rbac-hardener": {
       "installs": 1,
+      "installs7d": 0
+    },
+    "mfa-gap-audit": {
+      "installs": 0,
       "installs7d": 0
     }
   }

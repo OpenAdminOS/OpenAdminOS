@@ -50,7 +50,7 @@ export interface OfficeHost {
   tenantLease?<T>(tenantId: string, work: () => Promise<T>): Promise<T>;
   context(): Promise<Context>;
   startRun(slug: string, options: StartRunOptions): Promise<RunRecord>;
-  cancelRun(id: string): Promise<RunRecord>;
+  cancelRun(id: string, missionId: string): Promise<RunRecord>;
   changed(): void;
   complete?(
     p: OfficePersona,
@@ -765,7 +765,7 @@ export class OfficeService {
               60000,
         ).toISOString();
         if (now >= Date.parse(m.approvalExpiresAt)) {
-          await this.host.cancelRun(current.id);
+          await this.host.cancelRun(current.id, m.id);
           this.finish(
             m,
             "failed",
@@ -783,7 +783,7 @@ export class OfficeService {
       m.accountedAt = new Date(now).toISOString();
       const expired = m.executionMs >= m.executionBudgetMs;
       if (expired || failed) {
-        if (current) await this.host.cancelRun(current.id);
+        if (current) await this.host.cancelRun(current.id, m.id);
         this.finish(
           m,
           "failed",
@@ -1233,7 +1233,7 @@ export class OfficeService {
         for (const r of c.runs.filter(
           (r) => r.office?.missionId === m.id && active(r),
         ))
-          await this.host.cancelRun(r.id);
+          await this.host.cancelRun(r.id, m.id);
         this.finish(m, "cancelled");
       }
       this.host.changed();

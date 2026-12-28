@@ -25,6 +25,12 @@ export function runReportPlaintext(
     lines.push("", "Summary:", run.summary);
   }
 
+  if (run.rbacVerification) {
+    const check = run.rbacVerification;
+    lines.push("", "Role verification", check.checkedAt, check.closedAt ? "Closed as unverified" : check.status,
+      check.detail, check.access?.detail ?? "Server wipe access remains unassessed.");
+  }
+
   if (run.steps.length > 0) {
     lines.push("", "Steps:");
     for (const step of run.steps) {
@@ -85,6 +91,11 @@ export function runReportMarkdown(
 
   if (run.result !== undefined) {
     parts.push("", "## Result", "", "```json", JSON.stringify(run.result, null, 2), "```");
+  }
+  if (run.rbacVerification) {
+    parts.push("", "## Role verification", "", "Confirmed " + run.confirmedAt, run.rbacVerification.detail,
+      run.rbacVerification.access?.detail ?? "Server wipe access remains unassessed.",
+      "", "```json", JSON.stringify(run.rbacVerification, null, 2), "```");
   }
 
   const note = aiGeneratedNote(run);

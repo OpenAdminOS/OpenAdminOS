@@ -190,13 +190,17 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
   const setState = useCallback((next: SetStateAction<AppState>) => {
     setStateSnapshot(current => {
       const updated = typeof next === "function" ? next(current) : next;
+      // Provider scans can settle out of order across a switch or a run update.
+      if (updated.snapshotRevision !== undefined && current.snapshotRevision !== undefined &&
+          updated.snapshotRevision < current.snapshotRevision) return current;
       // Mutation replies may omit runtime metadata attached by Electron main.
+      const keepShortcut = updated.novaRegisteredShortcut === undefined && current.novaRegisteredShortcut !== undefined;
+      const keepCallAssist = updated.novaCallAssistAvailable === undefined && current.novaCallAssistAvailable !== undefined;
+      if (!keepShortcut && !keepCallAssist) return updated;
       return {
         ...updated,
-        ...(updated.novaRegisteredShortcut === undefined && current.novaRegisteredShortcut !== undefined
-          ? { novaRegisteredShortcut: current.novaRegisteredShortcut } : {}),
-        ...(updated.novaCallAssistAvailable === undefined && current.novaCallAssistAvailable !== undefined
-          ? { novaCallAssistAvailable: current.novaCallAssistAvailable } : {}),
+        ...(keepShortcut ? { novaRegisteredShortcut: current.novaRegisteredShortcut } : {}),
+        ...(keepCallAssist ? { novaCallAssistAvailable: current.novaCallAssistAvailable } : {}),
       };
     });
   }, []);

@@ -23,7 +23,7 @@ import type {
 } from "@openadminos/agent-sdk";
 
 const platform: HostPlatform = detectPlatform();
-const activeIntuneChatStreamIds = new Set<string>();
+const directChatStreams = new Set<string>();
 const activeMultiTenantChatStreamIds = new Set<string>();
 
 function detectPlatform(): HostPlatform {
@@ -159,6 +159,10 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:get-intune-chat-messages", conversationId),
   sendIntuneChatMessage: (input) =>
     ipcRenderer.invoke("openadminos:send-intune-chat-message", input),
+  previewRunEvidence: (conversationId: string, runId: string) =>
+    ipcRenderer.invoke("openadminos:preview-run-evidence", conversationId, runId),
+  prepareRunEvidenceConsent: (conversationId, content, selection) =>
+    ipcRenderer.invoke("openadminos:prepare-run-evidence-consent", conversationId, content, selection),
   previewIntuneChatSend: (input: { content: string }) =>
     ipcRenderer.invoke("openadminos:preview-intune-chat-send", input),
   getProviderDestination: (providerId: ProviderId) =>
@@ -176,53 +180,39 @@ const api: OpenAdminOSApi = {
   },
   getModelFitContextWindow: (providerId: ProviderId, model: string) =>
     ipcRenderer.invoke("openadminos:get-model-fit-context-window", providerId, model),
-  streamIntuneChatMessage: (input, onEvent, options) => {
-    const streamId = options?.streamId ?? crypto.randomUUID();
-    let cleanedUp = false;
-    let terminalEventSeen = false;
-    activeIntuneChatStreamIds.add(streamId);
-    const cleanup = () => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      activeIntuneChatStreamIds.delete(streamId);
-      ipcRenderer.removeListener("openadminos:intune-chat-stream-event", handler);
+  getChatAttempts: () => ipcRenderer.invoke("openadminos:get-chat-attempts"),
+  onChatAttemptsChanged: (listener) => {
+    // This frame already receives ordered deltas for its own sends. A new
+    // frame starts with an empty set and asks main for the latest snapshot.
+    const handler = (_event: unknown, change: { streamId: string; revision: number }) => {
+      if (!directChatStreams.has(change.streamId)) listener(change.revision);
     };
-    const handler = (
-      _event: unknown,
-      payload: { streamId: string; event: IntuneChatStreamEvent },
-    ) => {
-      if (payload.streamId === streamId) {
-        onEvent(payload.event);
-        if (
-          payload.event.type === "completed" ||
-          payload.event.type === "failed" ||
-          payload.event.type === "cancelled"
-        ) {
-          terminalEventSeen = true;
-          window.setTimeout(cleanup, 0);
-        }
-      }
+    ipcRenderer.on("openadminos:chat-attempts-changed", handler);
+    return () => { ipcRenderer.off("openadminos:chat-attempts-changed", handler); };
+  },
+  streamIntuneChatMessage: async (input, onEvent, options) => {
+    const streamId = options?.streamId ?? crypto.randomUUID();
+    if (directChatStreams.has(streamId)) throw new Error("This answer is already running. Check its conversation.");
+    directChatStreams.add(streamId);
+    let finish!: () => void;
+    const terminal = new Promise<void>((resolve) => { finish = resolve; });
+    const handler = (_event: unknown, payload: { streamId: string; event: IntuneChatStreamEvent }) => {
+      if (payload.streamId !== streamId) return;
+      if ("result" in payload.event) finish();
+      onEvent(payload.event);
     };
     ipcRenderer.on("openadminos:intune-chat-stream-event", handler);
-    return ipcRenderer
-      .invoke("openadminos:stream-intune-chat-message", streamId, input)
-      .finally(() => {
-        if (!terminalEventSeen) {
-          window.setTimeout(cleanup, 1000);
-        }
-      });
+    try {
+      const result = await ipcRenderer.invoke("openadminos:stream-intune-chat-message", streamId, input);
+      // Electron can deliver the invoke reply before the last progress message.
+      await terminal;
+      return result;
+    } finally {
+      directChatStreams.delete(streamId);
+      ipcRenderer.removeListener("openadminos:intune-chat-stream-event", handler);
+    }
   },
-  cancelIntuneChatStream: async (streamId?: string) => {
-    // Scope cancellation to the caller's own stream when it names one.
-    // Cancelling every active stream let one surface's Stop kill an
-    // unrelated in-flight answer in the same renderer.
-    const streamIds = streamId ? [streamId] : [...activeIntuneChatStreamIds];
-    await Promise.all(
-      streamIds.map((id) =>
-        ipcRenderer.invoke("openadminos:cancel-intune-chat-stream", id),
-      ),
-    );
-  },
+  cancelIntuneChatStream: (streamId) => ipcRenderer.invoke("openadminos:cancel-intune-chat-stream", streamId),
   listTenantGroups: () => ipcRenderer.invoke("openadminos:list-tenant-groups"),
   saveTenantGroup: (input) =>
     ipcRenderer.invoke("openadminos:save-tenant-group", input),
@@ -612,9 +602,11 @@ const api: OpenAdminOSApi = {
   startRun: (agentSlug: string, options?: StartRunOptions) =>
     ipcRenderer.invoke("openadminos:start-run", agentSlug, options),
   getRun: (id: string) => ipcRenderer.invoke("openadminos:get-run", id),
+  checkRbacVerification: (runId, action) => ipcRenderer.invoke("openadminos:check-rbac-verification", runId, action),
   confirmRun: (runId: string, phrase: string) =>
     ipcRenderer.invoke("openadminos:confirm-run", runId, phrase),
   rejectRun: (runId: string) => ipcRenderer.invoke("openadminos:reject-run", runId),
+  markRunReviewed: (runId: string) => ipcRenderer.invoke("openadminos:mark-run-reviewed", runId),
   cancelRun: (runId: string) => ipcRenderer.invoke("openadminos:cancel-run", runId),
   listTenants: () => ipcRenderer.invoke("openadminos:list-tenants"),
   getRequestedScopes: () =>

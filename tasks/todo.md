@@ -1,5 +1,7 @@
 # Current active plan
 
+The [administrative threads delivery record](admin-threads.md) tracks desktop Chat, run review, sign-in investigations and Intune role verification, including the remaining platform and release checks.
+
 - [ ] **Agent Network · IT teams stage** ([#349](https://github.com/OpenAdminOS/OpenAdminOS/issues/349)). Two admins in one organization can exchange questions, read-only task requests and feedback through their own agents. No release date assigned.
   - [ ] Resolve the sharing rules in SPEC §8b, identity checks and host extension contract (#153). Use synthetic data until approved.
   - [ ] Connect two verified agent owners and test encrypted offline delivery and revocation.
