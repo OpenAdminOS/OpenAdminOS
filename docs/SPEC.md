@@ -136,6 +136,8 @@ The public roadmap is the `/roadmap` page of the Next.js app in `web/`, served a
 
 ### Public documentation model
 
+Public documentation omits OpenAdminOS version numbers. Feature guides describe the controls and prerequisites without tying availability to a release channel. Keep channel selection instructions in the installation guide. Agent pages identify the agent version. The registry manifest retains the minimum app version for compatibility checks.
+
 Public documentation lives in `docs/gitbook` and is published at `docs.openadminos.com` by the Next.js app in `web/`, the same Vercel project as the marketing site. GitBook (a paid plan, synced through a repository root `.gitbook.yaml`) served the docs until the self-hosted site replaced it. The `docs` DNS record now points to Vercel, and `.gitbook.yaml` was removed after the cutover was verified; the folder keeps its `docs/gitbook` name so paths, scripts, and edit links stay stable. `docs/gitbook/SUMMARY.md` remains the source of the sidebar groups and page order. Internal product artifacts such as this spec and HTML mockups stay under `docs/` but outside the public docs root.
 
 The Vercel project's Root Directory is `web/`, so the build cannot read `docs/`. `npm run docs:generate` therefore mirrors every page listed in `SUMMARY.md` into `web/content/docs` and writes `web/content/docs/manifest.json` (navigation, page URLs, and redirects). `docs/gitbook` is the single source of truth; the mirror is generated, checked in, and verified by `npm run docs:check` and the Documentation workflow. A build-time fetch from GitHub (the `stats/` approach) was rejected for docs because it needs a token and network at build time and can drift from the deployed commit's own files.

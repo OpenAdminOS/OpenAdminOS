@@ -64,6 +64,18 @@ test("the public MFA audit page includes the account name guide before the refer
   assert.ok(page.includes(`${guide}\n\n## Classification`));
 });
 
+test("public guides omit app release numbers and channel-specific feature notices", () => {
+  for (const { source } of site.pages) {
+    const path = join(here, "..", "docs", "gitbook", source);
+    const markdown = stripHtmlComments(readFileSync(path, "utf8"));
+    assert.doesNotMatch(markdown, /\bOpenAdminOS[\s-]+(?:version\s+)?v?\d+\.\d+|\d+\.\d+\.\d+-nightly/i, source);
+    assert.doesNotMatch(markdown, /^\|\s*Minimum app version\s*\|/im, source);
+    if (source !== "getting-started/installation.md") {
+      assert.doesNotMatch(markdown, /\bnightly\s+(?:builds?|releases?)\b|#nightly-builds/i, source);
+    }
+  }
+});
+
 test("old file-path and folder URLs redirect to the published URL", () => {
   assert.equal(
     redirectFor("getting-started/installation"),
