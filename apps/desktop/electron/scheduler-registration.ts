@@ -152,3 +152,11 @@ export function windowsTaskState(
 export function windowsTaskBinary(xml: string): string | undefined {
   return windowsTaskCommand(xml)[0] || undefined;
 }
+
+/** Only the packaged app's single wake action qualifies for custom-install cleanup. */
+export function windowsTaskRunsScheduler(xml: string, schedulerArg: string): boolean {
+  const actions = xml.match(/<(?:Exec|ComHandler|SendEmail|ShowMessage)\b/g);
+  if (actions?.length !== 1 || actions[0] !== "<Exec") return false;
+  const [binary, ...args] = windowsTaskCommand(xml);
+  return !!binary && args.length === 1 && args[0] === schedulerArg;
+}

@@ -5,6 +5,7 @@ import {
   launchAgentState,
   macosSchedulerPlist,
   windowsTaskBinary,
+  windowsTaskRunsScheduler,
   windowsTaskState,
 } from "./scheduler-registration.js";
 
@@ -132,6 +133,18 @@ function taskXml(command: string, args: string): string {
 </Task>
 `;
 }
+
+test("custom install cleanup requires the packaged Windows scheduler action alone", () => {
+  const command = '"D:\\Apps\\OpenAdminOS\\OpenAdminOS.exe"';
+  const arg = "--background-scheduler";
+  const xml = taskXml(command, '"--background-scheduler"');
+  assert.equal(windowsTaskRunsScheduler(xml, arg), true);
+  assert.equal(windowsTaskRunsScheduler(taskXml(command, arg), arg), true);
+  assert.equal(windowsTaskRunsScheduler(taskXml(command, "--other"), arg), false);
+  assert.equal(windowsTaskRunsScheduler(taskXml(command, "dev --background-scheduler"), arg), false);
+  assert.equal(windowsTaskRunsScheduler(xml.replace("</Actions>", "<Exec><Command>other.exe</Command></Exec></Actions>"), arg), false);
+  assert.equal(windowsTaskRunsScheduler(xml.replace("</Actions>", "<ComHandler/></Actions>"), arg), false);
+});
 
 test("a Windows task that runs a development checkout or a missing binary is stale", () => {
   const dev = taskXml(

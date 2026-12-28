@@ -145,6 +145,7 @@ import {
   macosSchedulerPlist,
   ONE_TIME_SCHEDULE_CONSUMED,
   windowsTaskBinary,
+  windowsTaskRunsScheduler,
   windowsTaskState,
 } from "./scheduler-registration.js";
 import {
@@ -5313,7 +5314,7 @@ const schedulerCleanup = idleSchedulerCleanup({
   remove: () => {
     try {
       if (process.platform === "darwin" && macosLaunchAgentState() !== "registered") return;
-      removeSchedulerRegistration();
+      removeSchedulerRegistration(undefined, "idle");
     } catch (error) {
       console.warn("[scheduler] OS unregistration after schedule removal failed:", error);
     }
@@ -7930,7 +7931,7 @@ function finishLocalResetAfterReady(report: LocalResetReport): void {
  * the removal helpers treat any failure as "already removed", and a reset
  * must not report a scheduler as off while it still launches the app.
  */
-function removeSchedulerRegistration(guard: () => void = () => undefined): void {
+function removeSchedulerRegistration(guard: () => void = () => undefined, reason: "reset" | "idle" = "reset"): void {
   if (process.platform === "darwin") {
     removeMacosLaunchAgent(guard);
     const loaded = macosLaunchAgentLoaded();
@@ -7955,6 +7956,9 @@ function removeSchedulerRegistration(guard: () => void = () => undefined): void 
     if (!windowsTaskBelongsToThisAccount(xml === undefined ? undefined : windowsTaskBinary(xml), app.getPath("home"), {
       taskUserId: windowsTaskUserId(xml),
       account,
+      idleSchedulerProgram: reason === "idle" && xml && windowsTaskRunsScheduler(xml, BACKGROUND_SCHEDULER_ARG)
+        ? process.execPath
+        : undefined,
     })) {
       throw new Error(
         `the scheduled task ${WINDOWS_SCHEDULER_TASK} could not be confirmed as this account's (its program or the account it runs as is another), so it was left in place. Check Run As User in Task Scheduler and remove it there if it is yours`,
