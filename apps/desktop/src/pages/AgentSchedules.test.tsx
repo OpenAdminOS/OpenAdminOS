@@ -104,6 +104,32 @@ describe("Agents schedule actions", () => {
     expect(vi.mocked(bridge.startRun).mock.calls[0]?.[1]).toEqual({ trigger: "schedule" });
   });
 
+  it("continues after refused calendar starts and reports each refusal with the queued count", async () => {
+    const user = userEvent.setup();
+    const due = { enabled: true, organizationId: "org-tenant-1" };
+    const calendar = {
+      ...due, calendar: { date: "2020-01-01", time: "07:15", timeZone: "UTC" }, nextRunAt: "2020-01-01T07:15:00.000Z",
+    };
+    const interval = { ...due, intervalSeconds: 900, lastScheduledRunAt: calendar.nextRunAt };
+    const installedAgents = ["Busy", "Taken", "Ready", "Interval"].map((name, i) =>
+      createMockAgent({ id: name, slug: name, name, mode: "read", scopes: [], schedule: i < 3 ? calendar : interval }));
+    const startRun = vi.fn()
+      .mockRejectedValueOnce(new Error("Error invoking remote method 'openadminos:start-run': ScheduleUnavailableError: This agent already has an active run. Review it in Runs."))
+      .mockRejectedValueOnce(new Error("This schedule is not due. Check its next run in Agents."))
+      .mockResolvedValue({ status: "queued" });
+    const bridge = makeMockBridge({ startRun }, createMockAppState({ installedAgents }));
+    renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled", bridge });
+    await user.click(await screen.findByRole("button", { name: "Schedule actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Run due now (4)" }));
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("2 scheduled runs queued. 2 skipped.");
+    expect(notice).toHaveTextContent("Busy · This agent already has an active run. Review it in Runs.");
+    expect(notice).toHaveTextContent("Taken · This schedule is not due. Check its next run in Agents.");
+    expect(startRun.mock.calls.map(([slug]) => slug)).toEqual(["Busy", "Taken", "Ready", "Interval"]);
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(notice).not.toBeInTheDocument();
+  });
+
   it("shows the host refusal when the organization changes during a batch", async () => {
     const user = userEvent.setup();
     const due = { enabled: true, intervalSeconds: 900, lastScheduledRunAt: "2026-01-01T00:00:00.000Z", organizationId: "org-tenant-1" };

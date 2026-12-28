@@ -14,7 +14,7 @@ import { PortableSkillModal } from "../components/PortableSkill";
 import { SchedulesPausedNotice } from "../components/SchedulesPausedNotice";
 import { useToast } from "../components/Toast";
 import { AgentNeedChips } from "../components/AgentNeedChips";
-import { AGENT_COPY, SCHEDULE_ORGANIZATION_COPY, SERVICE_COPY } from "../copy";
+import { AGENT_COPY, SCHEDULE_ORGANIZATION_COPY, SERVICE_COPY, userFacingErrorReason } from "../copy";
 import { reportDestinations, resultDestinations, targetlessDestinations } from "../shared/delivery-destinations";
 import { isReasoningWithoutAnswerRun } from "../shared/ollama-failure";
 import {
@@ -60,6 +60,12 @@ import { agentNeeds, type AgentNeeds } from "../shared/agent-needs";
 
 type ModeFilter = "all" | "read" | "write";
 
+interface BatchNotice {
+  organizationId: string;
+  summary: string;
+  skipped: { slug: string; name: string; reason: string }[];
+}
+
 /** Installed agents only. The registry catalog lives in the Marketplace. */
 interface LibraryRow {
   id: string;
@@ -80,6 +86,7 @@ export default function AgentsHome() {
   const { requireTenantAndProvider } = useSetupFlow();
   const [query, setQuery] = useState("");
   const [bulkRunning, setBulkRunning] = useState<"due" | "all" | null>(null);
+  const [batchNotice, setBatchNotice] = useState<BatchNotice>();
   const [scheduler, setScheduler] = useState<{ enabled: boolean; canTurnOn: boolean } | null>(null);
   // Where schedule results go needs each connector's saved configuration:
   // undefined while loading, "failed" when the list could not be read.
@@ -204,30 +211,40 @@ export default function AgentsHome() {
         return;
       }
       setBulkRunning(mode);
+      setBatchNotice(undefined);
       let started = 0;
+      const skipped: BatchNotice["skipped"] = [];
       try {
-        // Each start is a scheduled start, so the host refuses it if the
-        // schedule's organization is no longer the active one.
+        // The host checks ownership and availability again for every start.
+        // A busy agent or a slot just consumed by the timer affects only that agent.
         for (const agent of agents) {
-          if (agent.schedule?.lastSkipReason) {
-            toast.error(agent.schedule.lastSkipReason);
-            continue;
+          let reason = agent.schedule?.lastSkipReason;
+          if (!reason) {
+            try {
+              const run = await startRun(agent.slug, { trigger: "schedule" });
+              if (run.status !== "failed") {
+                started += 1;
+                continue;
+              }
+              reason = run.summary ?? run.error;
+            } catch (caught) {
+              reason = caught instanceof Error ? caught.message : String(caught);
+            }
           }
-          const run = await startRun(agent.slug, { trigger: "schedule" });
-          if (run?.status === "failed") {
-            toast.error(run.summary ?? run.error ?? "Review the schedule before running it again.");
-          } else {
-            started += 1;
-          }
+          skipped.push({
+            slug: agent.slug,
+            name: formatAgentDisplayName(agent),
+            reason: userFacingErrorReason(reason) ?? "Check Runs and review the schedule before trying again.",
+          });
         }
-        if (started > 0) toast.success(`${started} scheduled ${started === 1 ? "run" : "runs"} queued.`);
-      } catch (caught) {
-        toast.error(caught instanceof Error ? caught.message : String(caught));
+        const summary = `${started} scheduled ${started === 1 ? "run" : "runs"} queued.`;
+        if (skipped.length) setBatchNotice({ organizationId: activeOrganization.id, summary, skipped });
+        else toast.success(summary);
       } finally {
         setBulkRunning(null);
       }
     },
-    [requireTenantAndProvider, schedulesPaused, startRun, toast],
+    [activeOrganization, requireTenantAndProvider, schedulesPaused, startRun, toast],
   );
 
   useEffect(() => {
@@ -595,6 +612,19 @@ export default function AgentsHome() {
           <p role="alert" className="mb-2 text-sm text-[var(--color-danger)]">{SCHEDULE_ORGANIZATION_COPY.backgroundFailed(schedulerError)}</p>
         ) : null}
         {scheduledOnly ? <SchedulesPausedNotice className="mb-3" /> : null}
+        {scheduledOnly && batchNotice && batchNotice.organizationId === activeOrganization?.id && (
+          <div role="alert" className="mb-3 rounded-lg bg-[var(--color-warning-soft)] px-3 py-2 text-sm text-[var(--color-warning)]">
+            <div className="flex items-center justify-between gap-3">
+              <span>{batchNotice.summary} {batchNotice.skipped.length} skipped.</span>
+              <Button size="sm" variant="ghost" onClick={() => setBatchNotice(undefined)}>Dismiss</Button>
+            </div>
+            <ul className="space-y-1 text-[var(--color-text-soft)]">
+              {batchNotice.skipped.map(item => (
+                <li key={item.slug} className="break-words"><span className="font-medium">{item.name}</span> · {item.reason}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {scheduledOnly ? state.installedAgents.map((agent) => {
           const reason = agent.schedule?.lastSkipReason;
           if (!agent.schedule?.enabled || !reason) return null;
