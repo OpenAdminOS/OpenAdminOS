@@ -1312,7 +1312,8 @@ as such. The helper also watches for the parent process to exit independently
 of its audio queue, so a crash or a blocked queue cannot leave capture running.
 
 Call assist is off by default and requires local voice to be allowed by IT.
-On supported Macs, only Settings > Nova can enable it.
+On supported Macs, only Settings > Nova can enable it. Settings search
+offers the switch only when the Mac supports capture and IT allows local voice.
 The floating bubble asks for confirmation before every start and
 explains that Nova can hear playback from other apps and tabs. Start requires
 confirmation that the user may capture the call and has informed participants.

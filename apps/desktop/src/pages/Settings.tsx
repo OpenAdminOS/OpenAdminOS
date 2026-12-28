@@ -108,7 +108,7 @@ import {
 } from "../copy";
 import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
-import { NovaSettingsSection } from "./NovaSettingsSection";
+import { NovaSettingsSection, showCallAssistSetting } from "./NovaSettingsSection";
 import { MachinesSettings } from "./MachinesSettings";
 import { SettingRow, SettingsFilterContext } from "./SettingRow";
 import {
@@ -183,11 +183,6 @@ export default function Settings() {
   /** Set when the admin picks a section or result, so its heading takes focus. */
   const deliberateSelectionRef = useRef(false);
   const scrollRootRef = useRef<HTMLDivElement | null>(null);
-  // Settings results first, then topics that moved to Connections.
-  const settingsResults = useMemo<Array<SettingsSearchResult | SettingsLinkResult>>(
-    () => [...searchSettings(settingsQuery), ...searchSettingsLinks(settingsQuery)],
-    [settingsQuery],
-  );
   const {
     state,
     loading,
@@ -198,6 +193,15 @@ export default function Settings() {
     setRegistryInstallCountsEnabled,
     refresh,
   } = useAppState();
+  const showCallAssist = showCallAssistSetting(state.novaCallAssistAvailable, state.novaProfile);
+  // Settings results first, then topics that moved to Connections.
+  const settingsResults = useMemo<Array<SettingsSearchResult | SettingsLinkResult>>(
+    () => [
+      ...searchSettings(settingsQuery).filter(result => result.id !== "nova-call-assist" || showCallAssist),
+      ...searchSettingsLinks(settingsQuery),
+    ],
+    [settingsQuery, showCallAssist],
+  );
   // An explicit refresh checks every provider in full, also right after the first-run scan.
   const refreshProviders = useCallback(async () => {
     await window.openAdminOS?.refreshProviders?.();

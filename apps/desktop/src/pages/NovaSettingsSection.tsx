@@ -23,6 +23,10 @@ import { NOVA_SEND_CONNECTOR_IDS } from "../shared/nova-session";
 import { SettingRow } from "./SettingRow";
 const INSTRUCTIONS_MAX = 4000;
 
+export function showCallAssistSetting(available: boolean | undefined, profile: NovaProfileView["effective"] | undefined) {
+  return available === true && profile?.allowedVoiceModes.includes("local") === true;
+}
+
 /** How much of the profile each model receives, and what is shortened first when it does not fit. */
 export const NOVA_PROFILE_LIMITS_TEXT =
   "Nova gives most models all of the instructions, the organization instructions and recent notes. A small on-device model, such as Apple Intelligence, gets a shortened version: the oldest notes are left out first, then the organization instructions and these instructions are cut at the end. Nova says so when a conversation starts.";
@@ -408,7 +412,7 @@ export function NovaSettingsSection() {
           }
         />
         {effective.allowedVoiceModes.includes("local") && !blocked && <LocalSpeechSetup showModel />}
-        {state.novaCallAssistAvailable && effective.allowedVoiceModes.includes("local") && <SettingRow
+        {showCallAssistSetting(state.novaCallAssistAvailable, effective) && <SettingRow
           id="nova-call-assist"
           control={<Switch label="Show in bubble" aria-label="Call assist" checked={effective.callAssist === true} disabled={blocked}
             onCheckedChange={checked => void save({ callAssist: checked })} />}
