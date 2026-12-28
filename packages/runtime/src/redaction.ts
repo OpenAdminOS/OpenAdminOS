@@ -243,7 +243,8 @@ export function hasRedactionToken(text: string): boolean {
 
 
 /** Process complete JSON values embedded in prose without changing surrounding text. */
-function mapJson(text: string, transform: (data: unknown, offset: number, original: string) => string, prose = (part: string) => part): string {
+function mapJson(text: string, transform: (data: unknown, offset: number, original: string) => string,
+  prose = (part: string) => part, mode: "preserve" | "learn" = "preserve"): string {
   let output = "";
   let copied = 0;
   for (let start = 0; start < text.length; start++) {
@@ -267,7 +268,8 @@ function mapJson(text: string, transform: (data: unknown, offset: number, origin
       } catch { continue; }
       if (!data || typeof data !== "object") continue;
       const updated = transform(data, start, inner);
-      const quoted = updated === inner ? encoded : JSON.stringify(nested ? JSON.stringify(updated) : updated);
+      const quoted = mode === "learn" ? updated
+        : updated === inner ? encoded : JSON.stringify(nested ? JSON.stringify(updated) : updated);
       output += prose(text.slice(copied, start)) + quoted;
       copied = start + encoded.length;
       start = copied - 1;
@@ -309,16 +311,27 @@ const JSON_STRING_FIELD = new RegExp(`(?:(${JSON_STRING})(\\s*:\\s*))?(${JSON_ST
 // Learn from the same field boundaries that replacement sees after JSON.parse.
 // In particular the t in a JSON tab must not become part of the next email.
 // Keep escaped backslashes intact, including those in Windows paths.
-function withJsonWhitespace(text: string): string {
-  if (!/\\[rnt]/.test(text)) return text;
-  return mapJson(text, (_data, _offset, original) =>
-    original.replace(/\\[\\rnt]/g, escape => escape === "\\t" ? "\t" : escape === "\\\\" ? escape : "\n"));
+function jsonLearningText(text: string): string {
+  if (!/\\[rnt"]/.test(text)) return text;
+  return mapJson(text, (_data, _offset, original) => mapJsonStrings(original, value => value, "learn"), undefined, "learn");
 }
 
-function mapJsonStrings(json: string, transform: (value: string, key?: string) => string): string {
+function mapJsonStrings(json: string, transform: (value: string, key?: string) => string,
+  mode: "preserve" | "learn" = "preserve", levelsLeft = 2): string {
   const update = (encoded: string, key?: string) => {
+    if (mode === "learn" && !/\\[rnt"]/.test(encoded)) return encoded;
     const value = JSON.parse(encoded) as string;
-    const updated = transform(value, key);
+    // Nova can wrap a pasted JSON report in another JSON field. Read and
+    // replace its cells at the same depth, keeping the outer string intact.
+    const embedded = levelsLeft > 0 && /[{[]/.test(value) && (mode === "learn" || /\\[rnt]/.test(value));
+    const updated = embedded
+      ? mapJson(value, (_data, _offset, nested) => mapJsonStrings(nested, transform, mode, levelsLeft - 1),
+        part => transform(part, key), mode)
+      : transform(value, key);
+    if (mode === "learn") {
+      if (embedded) return '"' + updated + '"';
+      return encoded.replace(/\\[\\rnt]/g, escape => escape === "\\t" ? "\t" : escape === "\\\\" ? escape : "\n");
+    }
     return value === updated ? encoded : JSON.stringify(updated).replace(/[<>]/g, character => character === "<" ? "\\u003c" : "\\u003e");
   };
   return json.replace(JSON_STRING_FIELD, (_match, field: string | undefined, separator: string | undefined, value: string) =>
@@ -476,7 +489,7 @@ export class HostedRedactionSession {
     const names = new Map<string, string>();
     for (const text of normalized) {
       if (text === undefined) continue;
-      const clean = withJsonWhitespace(this.config.redactSecrets(text));
+      const clean = jsonLearningText(this.config.redactSecrets(text));
       const decoded = canonical(clean);
       const payloads = decodedPayloads(decoded);
       for (const candidate of [decoded, ...payloads]) {
@@ -590,7 +603,7 @@ export class HostedRedactionSession {
       const length = disclosure.calls.reduce((sum, call) => sum + call.prompt.length + (call.system?.length ?? 0), 0);
       if (length + prompt.length + (system?.length ?? 0) <= 256_000 && disclosure.calls.length < 50) {
         disclosure.calls.push({ prompt, ...(system !== undefined ? { system } : {}) });
-        const sentTokens = new Set(withJsonWhitespace(prompt + "\n" + (system ?? "")).match(TOKEN));
+        const sentTokens = new Set(jsonLearningText(prompt + "\n" + (system ?? "")).match(TOKEN));
         const retainedTokens = new Set(disclosure.replacements.map(entry => entry.token));
         for (const entry of this.entries.values()) {
           if (sentTokens.has(entry.token) && !retainedTokens.has(entry.token)) disclosure.replacements.push({ token: entry.token, value: entry.value });
@@ -623,7 +636,7 @@ export class HostedRedactionSession {
           });
         }
         return restore(value);
-      });
+      }, "preserve", graphCall ? 0 : 2);
     }, restore);
   }
 }

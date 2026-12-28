@@ -11,39 +11,58 @@ export function nameQueryText(text: string): string {
   return text.includes("+") ? text.replace(/[?&][\w.%-]+=[^&#\s"'<>]*/g, value => value.replaceAll("+", " ")) : text;
 }
 
-/** Learn from both interpretations of an ambiguous cell. "Anna Maria" can
- * be one person or the first part of "Anna Maria<TAB>Kapoor". Two adjacent
- * full names stay separate in both views. Replacement uses the original text. */
+/** Learn from individual cells, adjacent pairs and longer names. The same
+ * cell can hold a full name or just a compound given name or surname.
+ * Only the learning pass sees these alternatives. */
 export function nameRows(text: string): string {
   const rows = text.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
   if (!rows.includes("\t")) return rows;
   return rows.replace(/[^|]+/g, row => {
     if (!row.includes("\t")) return row;
     const cells = row.split(/\t+/);
-    const parts = cells.map(cell => {
+    const parts = cells.map((cell, i) => {
       const decoded = canonicalEgressText(cell).trim();
       const words = decoded.split(/[ "]+/);
-      return { full: [...personNames(decoded)].length > 0, first: words[0], last: words.at(-1) };
+      // The first and last cells may include surrounding JSON.
+      const field = i === 0 ? decoded.split('"').at(-1)! : decoded.split('"')[0]!;
+      return { full: [...personNames(decoded)].length > 0, field: field.trim().toLowerCase(), first: words[0], last: words.at(-1) };
     });
-    const separate = cells.map((cell, i) => parts[i]!.full ? "|" + cell + "|" : cell).join("\t");
-    // Read pairs left to right. IDs, email addresses and departments bound
-    // the pair even when the row contains several unrelated text columns.
-    const pairs: string[] = [];
+    // User exports often have Display Name beside First and Last (in
+    // either order). Don't consume the first half of a repeated name.
+    const boundary = new Set<number>();
+    for (let i = 0; i + 2 < parts.length; i++) {
+      const a = parts[i]!, b = parts[i + 1]!, c = parts[i + 2]!;
+      if (a.full && (a.field === b.field + " " + c.field || a.field === c.field + " " + b.field)) boundary.add(i + 1);
+      if (c.full && (c.field === a.field + " " + b.field || c.field === b.field + " " + a.field)) boundary.add(i + 2);
+    }
+    const views = new Set<string>();
+    // Keep unambiguous pairs in order, including two full names side by side.
     for (let i = 0; i < cells.length; i++) {
-      const left = parts[i]!;
-      const right = parts[i + 1];
-      if (left.full && right?.full) {
-        pairs.push(cells[i]!, cells[i + 1]!);
-        i++;
-      } else if (right && nameEdge(left.last) && nameEdge(right.first)) {
-        pairs.push(cells[i] + "\t" + cells[i + 1]);
+      const left = parts[i]!, right = parts[i + 1];
+      if (right && !boundary.has(i + 1) && left.full && right.full) {
+        views.add(cells[i]!);
+        views.add(cells[++i]!);
+      } else if (right && !boundary.has(i + 1) && nameEdge(left.last) && nameEdge(right.first)) {
+        views.add(cells[i] + "\t" + cells[i + 1]);
         i++;
       } else {
-        pairs.push(cells[i]!);
+        views.add(cells[i]!);
       }
     }
-    const joined = pairs.join("|");
-    return joined === separate ? joined : joined + "|" + separate;
+    let start = 0;
+    for (let i = 1; i <= cells.length; i++) {
+      const left = parts[i - 1]!, right = parts[i];
+      if (right && !boundary.has(i) && !(left.full && right.full) && nameEdge(left.last) && nameEdge(right.first)) continue;
+      // An ID, email or department ends a run. Keep both long names and
+      // pairs within it so an extra column cannot hide the last surname.
+      if (i - start > 2) {
+        views.add(cells.slice(start, i).join("\t"));
+        for (let j = start; j + 1 < i; j++) views.add(cells[j] + "\t" + cells[j + 1]);
+      }
+      start = i;
+    }
+    for (const cell of cells) views.add(cell);
+    return [...views].join("|");
   });
 }
 

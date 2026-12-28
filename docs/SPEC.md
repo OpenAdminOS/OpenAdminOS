@@ -4231,15 +4231,18 @@ when pasting Unicode spaces, invisible marks, tabs, HTML entities or URL
 query values. Learning a name respects line boundaries. Tab-separated cells
 that each contain a full name get separate pseudonyms. A given name and
 surname in adjacent cells can still match as a pair, including compound
-names and tab-separated rows in typed Nova requests. The detector considers
-adjacent pairs from left to right and checks the words at each boundary, so
-an ID, department or email column can sit beside a name. Ambiguous columns
-can be grouped into one name or leave parts unmatched. Known full names and
-group names can span a line break or contain extra whitespace.
+names and tab-separated rows in typed Nova requests. The detector checks
+individual cells, adjacent pairs and longer sequences, including a display
+name beside its given name and surname. It reads complete quoted JSON
+exports and follows up to two nested JSON fields when learning names.
+Ambiguous columns can be grouped into one name or leave parts unmatched.
+Known full names and group names can span a line break or contain extra
+whitespace.
 Only the matching span is replaced. Matches use the same local USER pseudonyms
-as cached names. This heuristic can mistake labels for people and miss names, especially
-single names, lowercase text and scripts without case. The final check cannot
-catch names that no rule recognizes.
+as cached names. This heuristic can mistake labels for people and miss names,
+especially in incomplete JSON pasted by the user, single names, lowercase text
+and scripts without case. The final check cannot catch names that no rule
+recognizes.
 
 Posture is visible by default. Enabling posture redaction withholds covered
 structured values, including individual `isMfaRegistered` and `isMfaCapable`

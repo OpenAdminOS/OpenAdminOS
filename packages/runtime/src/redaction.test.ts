@@ -207,6 +207,48 @@ test("other export columns do not expose part of a name in Chat or typed Nova", 
   }
 });
 
+test("repeated display names and longer runs of name cells leave no part visible", () => {
+  for (const row of [
+    "Priya Kapoor\tPriya\tKapoor",
+    "Priya Kapoor\tKapoor\tPriya",
+    "Priya\tKapoor\tPriya Kapoor",
+    "user1@example.test\tPriya Kapoor\tPriya\tKapoor",
+    "1001\tAnna Maria Kapoor\tAnna Maria\tKapoor\tHuman Resources",
+    "Ana García López\tGarcía López\tAna",
+    "Jean\tPierre\tDubois\tSales",
+    "Berlin\tAnna Maria\tKapoor",
+    "New York\tPriya\tKapoor",
+  ]) {
+    for (const encode of [(s: string) => s, (s: string) => JSON.stringify({ currentRequest: s })]) {
+      const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+      const prompt = encode(row);
+      const sent = session.prepare({ prompt }).prompt;
+      assert.doesNotMatch(sent, /Priya|Kapoor|Anna|Maria|Ana|García|López|Jean|Pierre|Dubois|user1@example\.test/, row);
+      if (row === "Priya Kapoor\tPriya\tKapoor") assert.equal(sent, encode("USER_1\tUSER_1"));
+      assert.equal(session.restore(sent).replace(/\\t|\t/g, " "), encode(row.replaceAll("\t", " ")), row);
+    }
+  }
+});
+
+test("tab-separated names in a quoted JSON export or Nova field keep the original quoting", () => {
+  const record = (text: string) => JSON.stringify({ note: text, path: "C:\\temp\\new" });
+  for (const wrap of [
+    (s: string) => JSON.stringify(s),
+    (s: string) => JSON.stringify(JSON.stringify(s)),
+    (s: string) => JSON.stringify({ currentRequest: s }),
+    (s: string) => JSON.stringify({ currentRequest: "Check " + s }),
+  ]) {
+    const prompt = wrap(record("Anna Maria\tKapoor\tuser1@example.test"));
+    const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+    const sent = session.prepare({ prompt }).prompt;
+    assert.equal(sent, wrap(record("USER_2\tUSER_1")));
+    assert.equal(session.restore(sent), wrap(record("Anna Maria Kapoor\tuser1@example.test")));
+    const plain = new HostedRedactionSession({ categories: flags(), redactSecrets });
+    assert.equal(plain.prepare({ prompt: wrap(record("Priya Kapoor")) }).prompt, wrap(record("USER_1")));
+    assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt }).prompt, prompt);
+  }
+});
+
 test("literal backslashes in a JSON path are not spreadsheet boundaries", () => {
   const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
   const prompt = JSON.stringify({ currentRequest: "C:\\temp\\new for Priya Kapoor" });
