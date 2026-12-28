@@ -746,7 +746,7 @@ const NOVA_SMALL_MODEL_PROFILE_BYTE_LIMIT = 750;
 
 /** The profile room for a reasoning provider; see NOVA_PROFILE_BYTE_LIMIT. */
 export function novaReasoningProfileByteLimit(providerId: string | undefined): number {
-  return providerId === "apple-foundation" ? NOVA_SMALL_MODEL_PROFILE_BYTE_LIMIT : NOVA_PROFILE_BYTE_LIMIT;
+  return providerId === "apple-foundation" || providerId === "windows-ai" ? NOVA_SMALL_MODEL_PROFILE_BYTE_LIMIT : NOVA_PROFILE_BYTE_LIMIT;
 }
 
 /** Shown once per voice session when a prompt got a shortened profile. */

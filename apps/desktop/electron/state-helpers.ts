@@ -1377,12 +1377,12 @@ export interface IntuneChatProviderBudget {
 
 
 export function intuneChatProviderBudget(providerId: ProviderId): IntuneChatProviderBudget {
-  if (providerId === "apple-foundation") {
+  if (providerId === "apple-foundation" || providerId === "windows-ai") {
     return {
       limitPerResource: 12,
       maxTokens: 512,
       answerPackLimits: {
-        profile: "apple-foundation-small-context",
+        profile: `${providerId}-small-context`,
         maxRowsReadPerResource: 12,
         maxSampleRowsPerResource: 6,
         maxFindingSampleRows: 6,

@@ -10,6 +10,7 @@ description: "Provider trust and data-flow reference for OpenAdminOS."
 | --- | --- | --- | --- |
 | Ollama | Local | Available | Tenant prompts and responses stay on this device. |
 | Apple Foundation | Local | Available on compatible Macs | Tenant prompts and responses stay on this device through Apple's on-device Foundation Models framework. |
+| Windows AI | Local | Available on compatible Copilot+ PCs with the signed helper | The Windows language model processes text on this device. Windows Update may download the model after approval. |
 | LM Studio | Local | Available | Tenant prompts and responses stay on this device through the local LM Studio server. |
 | Lemonade | Local | Available with Lemonade Server installed and a chat model downloaded | Tenant prompts and responses stay on this device through the local Lemonade server. Models Lemonade routes to a cloud API are not offered. |
 | OpenAI Codex | Hosted | Available through the local Codex CLI | Tenant prompts are sent to OpenAI through the user's Codex account. OpenAdminOS does not store an OpenAI API key. |

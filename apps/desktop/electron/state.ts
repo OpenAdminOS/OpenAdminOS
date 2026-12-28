@@ -4,6 +4,7 @@ import { gatewayAudit, originFields, originKey, otherDeviceControlSession } from
 import type { GatewayDeviceTool } from "./gateway/device-control.js";
 import type { GatewayRedactionContext } from "./gateway/redaction.js";
 import type { GatewayClientIdentity } from "./gateway/server.js";
+import { checkWindowsAi, refreshWindowsAiPackage, requireWindowsAiHelper, setupWindowsAi, WINDOWS_AI_RETRY_MS, type ConfirmWindowsAi } from "./windows-ai.js";
 import { directFetch } from "./retrieval/direct-fetch.js";
 import { DesktopControlSession } from "./device-control/desktop/session.js";
 import { desktopHelperPath, DesktopMcpHelperClient, type HelperOptions } from "./device-control/desktop/helper-client.js";
@@ -83,6 +84,7 @@ import {
   createCopilotLlm,
   createGeminiLlm,
   createAppleFoundationLlm,
+  createWindowsAiLlm,
   createLmStudioLlm,
   createLemonadeLlm,
   createMachinesLlm,
@@ -2003,7 +2005,7 @@ async function verifyOnDeviceModel(providerId: ProviderId, model: string | undef
   if (providerId === "ollama") return model ? ollamaModelIsOnDevice(model, resolveOllamaEndpoint(), direct) : false;
   if (providerId === "lm-studio") return classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal;
   if (providerId === "lemonade") return classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal;
-  return providerId === "apple-foundation";
+  return providerId === "apple-foundation" || providerId === "windows-ai";
 }
 
 export class AppStateStore {
@@ -5270,6 +5272,7 @@ export class AppStateStore {
     if (served?.notContacted) {
       throw new Error(served.detail ?? "This provider is set to an endpoint outside this device, so it is not checked here. Check it in Settings, Providers.");
     }
+    if (providerId === "windows-ai") refreshWindowsAiPackage();
     // Without served results every app state read checks all providers in
     // full already, so the read that follows is the check; nothing runs twice.
     if (!this.scanResultsServed) return;
@@ -5320,7 +5323,24 @@ export class AppStateStore {
    * changes nothing.
    */
   async refreshProviders(): Promise<void> {
+    refreshWindowsAiPackage();
     this.scanResultsServed = false;
+  }
+
+  private settingUpWindowsAi = false;
+  async setupWindowsAi(confirm: ConfirmWindowsAi): Promise<void> {
+    this.requireProviderAllowed("windows-ai");
+    if (process.platform !== "win32") throw new Error("Windows AI requires Windows 11.");
+    if ((await this.read()).firstRunScan === "pending") throw new Error("Finish the model scan before setting up Windows AI.");
+    if (this.settingUpWindowsAi) throw new Error("Windows AI setup is already running. Check Windows Update, then refresh providers.");
+    this.settingUpWindowsAi = true;
+    try {
+      const provider = providerCatalog.find(entry => entry.id === "windows-ai")!;
+      const checked = await setupWindowsAi(provider, confirm);
+      if (this.scanResultsServed) this.modelScanProviders.set(provider.id, checked);
+    } finally {
+      this.settingUpWindowsAi = false;
+    }
   }
 
   /** One provider's existing check, the same one `listProviders` runs. */
@@ -5334,6 +5354,7 @@ export class AppStateStore {
     const local = options.localOnly ? { localOnly: true } : {};
     try {
       if (provider.id === "ollama") return await checkOllama(provider, local);
+      if (provider.id === "windows-ai" && managedProviderAllowed(this.managedPolicy, provider.id)) return await checkWindowsAi(provider);
       if (provider.id === "apple-foundation") return await checkAppleFoundation(provider);
       if (provider.id === "lm-studio") return await checkLmStudio(provider, local);
       if (provider.id === "lemonade") return await checkLemonade(provider, local);
@@ -5493,8 +5514,10 @@ export class AppStateStore {
     const found = new Map<ProviderId, ProviderSummary>();
     const checks = await this.modelScanChecks(found);
     if (!checks.some((entry) => entry.providerId === providerId)) throw new Error(`${providerId} is not checked on this device.`);
+    if (providerId === "windows-ai") refreshWindowsAiPackage();
+    const retryMs = providerId === "windows-ai" ? WINDOWS_AI_RETRY_MS : MODEL_SCAN_RETRY_TIMEOUT_MS;
     const probes = await Promise.all(
-      checks.map((check) => runScanCheck(check, check.providerId === providerId ? MODEL_SCAN_RETRY_TIMEOUT_MS : MODEL_SCAN_TIMEOUT_MS)),
+      checks.map((check) => runScanCheck(check, check.providerId === providerId ? retryMs : MODEL_SCAN_TIMEOUT_MS)),
     );
     this.modelScanProviders = scanResultsFor(found, probes);
     this.scanResultsServed = true;
@@ -6939,7 +6962,7 @@ export class AppStateStore {
     };
     await check();
     const { novaCommandInstructions } = await import("../src/shared/nova-command.js");
-    const budget = options.scope.providerId === "apple-foundation" ? 3000 : 12000;
+    const budget = options.scope.providerId === "apple-foundation" || options.scope.providerId === "windows-ai" ? 3000 : 12000;
     const agents = context.agents.slice();
     const encode = () => JSON.stringify({ currentRequest: text, ...(context.previousRequest ? { previousRequest: context.previousRequest } : {}), agents });
     let prompt = encode();
@@ -9419,7 +9442,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     if (typeof model !== "string" || !model.trim()) throw new Error("A model name is required.");
     const provider = (await this.listProviders()).find((entry) => entry.id === id);
     if (!provider) throw new Error(`Provider not found: ${id}`);
-    if ((provider.id === "machines" || provider.models.length > 0) && !provider.models.includes(model)) {
+    if ((provider.id === "machines" || provider.id === "windows-ai" || provider.models.length > 0) && !provider.models.includes(model)) {
       throw new Error(`${provider.name} does not list ${model}. Scan again, then choose a model it lists.`);
     }
     await this.serialize(async () => {
@@ -9450,8 +9473,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
   }
 
   /**
-   * Selects the first ready local provider (Ollama with a text model, LM
-   * Studio, Apple Foundation) when the user never chose a provider and the
+   * Selects the first ready local provider when the user never chose one and the
    * active one is not ready. Runs whenever provider readiness is listed for
    * app state, so a local runtime started later is picked up too. Hosted
    * providers are never selected here: that would send tenant data off the
@@ -9509,7 +9531,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         throw new Error(`Provider not found: ${providerId}`);
       }
       const known = provider.models ?? [];
-      if (known.length > 0 && !known.includes(model)) {
+      if ((providerId === "windows-ai" || known.length > 0) && !known.includes(model)) {
         throw new Error(
           `Model "${model}" is not installed for ${provider.name}. Available: ${known.join(", ")}.`,
         );
@@ -11047,7 +11069,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       // below, so only the check above applies to it. Production adapters
       // must be built in the branches below, not through a factory like this.
       const base = await this.llmFactory(providerId, model);
-      const local = providerId === "apple-foundation" || providerId === "machines" ||
+      const local = providerId === "windows-ai" || providerId === "apple-foundation" || providerId === "machines" ||
         (providerId === "ollama" && classifyOllamaEndpoint(resolveOllamaEndpoint()).isLocal && !isOllamaCloudModel(model ?? base.defaultModel ?? "")) ||
         (providerId === "lm-studio" && classifyLmStudioEndpoint(resolveLmStudioEndpoint()).isLocal) ||
         (providerId === "lemonade" && classifyLemonadeEndpoint(resolveLemonadeEndpoint()).isLocal);
@@ -11085,6 +11107,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       }), false, isLocal ? endpoint : undefined,
         isRemoteBackedModel(provider, defaultModel) ? defaultModel : undefined);
     }
+    if (providerId === "windows-ai") return protect(createWindowsAiLlm(requireWindowsAiHelper, defaultModel), true);
     if (providerId === "apple-foundation") {
       return protect(createAppleFoundationLlm({ defaultModel }), true);
     }

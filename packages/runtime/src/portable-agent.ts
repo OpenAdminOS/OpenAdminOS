@@ -59,7 +59,7 @@ export function portableAgentModule(agent: AgentSummary | RegistryAgentSummary):
     ...approved,
     mode: "read",
     async run(ctx) {
-      if (!["ollama", "lm-studio", "lemonade", "apple-foundation"].includes(ctx.providerId) || ctx.officeTask) {
+      if (!["ollama", "lm-studio", "lemonade", "apple-foundation", "windows-ai"].includes(ctx.providerId) || ctx.officeTask) {
         throw new Error("Run the PowerShell skill manually with a model on this device.");
       }
       await ctx.step("Check PowerShell isolation", "Test the isolated runner before reading any devices.", async () => {

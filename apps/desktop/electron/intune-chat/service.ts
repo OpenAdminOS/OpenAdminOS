@@ -3005,7 +3005,7 @@ export class IntuneChatService {
     }
 
     const voiceContext = options.voice
-      ? voiceConversationContext(content, input.conversationId ? store.listMessages(conversation.id, true) : [], providerId === "apple-foundation", options.voiceHistory)
+      ? voiceConversationContext(content, input.conversationId ? store.listMessages(conversation.id, true) : [], providerId === "apple-foundation" || providerId === "windows-ai", options.voiceHistory)
       : undefined;
     const history = options.voice ? [] : store.listMessages(conversation.id, true);
     const conversationMemory = options.voice
@@ -3014,7 +3014,7 @@ export class IntuneChatService {
     // The profile has its own room: on a full-size model it is added to the
     // room for the question and its evidence; a small on-device model keeps
     // its total and gives the profile a part of it.
-    const smallVoiceModel = providerId === "apple-foundation";
+    const smallVoiceModel = providerId === "apple-foundation" || providerId === "windows-ai";
     const voiceProfile = options.voice && options.voiceProfile ? novaProfilePromptBlock({ ...options.voiceProfile, byteLimit: novaReasoningProfileByteLimit(providerId) }) : "";
     const voiceByteLimit = smallVoiceModel ? 3000 : VOICE_PROMPT_BYTE_LIMIT + Buffer.byteLength(voiceProfile) + (voiceProfile ? Buffer.byteLength(NOVA_PROFILE_BLOCK_END) + 2 : 0);
     const followUp = options.voice || noTenant ? undefined : this.followUpContext(store, conversation.id, tenant.id, history);
@@ -4998,12 +4998,14 @@ function resolveAgenticCapability(input: {
     return { enabled: true, reason: "capable" };
   }
   const model = observedModel;
-  if (modelSuggestsSmallLocalModel(model)) {
+  if (input.providerId === "windows-ai" || modelSuggestsSmallLocalModel(model)) {
     return {
       enabled: false,
       reason: "capability-fallback",
       tooSmall: true,
-      notice: smallModelNotice(model ?? input.provider?.name ?? input.providerId),
+      notice: input.providerId === "windows-ai"
+        ? "Windows AI uses compact answers in Auto mode. Marketplace tools are off for this answer."
+        : smallModelNotice(model ?? input.provider?.name ?? input.providerId),
     };
   }
   return { enabled: true, reason: "capable" };

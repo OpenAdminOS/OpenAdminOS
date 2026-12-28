@@ -11,6 +11,7 @@ import ollamaBlack from "../assets/provider-logos/ollama-black.svg";
 import ollamaWhite from "../assets/provider-logos/ollama-white.svg";
 import openAIBlack from "../assets/provider-logos/openai-blossom-black.svg";
 import openAIWhite from "../assets/provider-logos/openai-blossom-white.svg";
+import microsoft from "../assets/service-logos/microsoft-logo.png";
 import { IconHardDrive } from "./icons";
 
 /**
@@ -30,6 +31,7 @@ const LOGOS: Readonly<Partial<Record<string, Logo>>> = {
   ollama: { light: ollamaBlack, dark: ollamaWhite },
   "lm-studio": { light: lmStudioColor, dark: lmStudioOutlineWhite },
   lemonade: { light: lemonade, dark: lemonade },
+  "windows-ai": { light: microsoft, dark: microsoft },
   "apple-foundation": { light: appleIntelligence, dark: appleIntelligence, scale: 1.12 },
   anthropic: { light: claudeSpark, dark: claudeSpark, scale: 0.92 },
   // The Blossom fills about half of its canvas.

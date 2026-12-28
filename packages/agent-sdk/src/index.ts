@@ -18,6 +18,7 @@ export * from "./sophos.js";
 export type ProviderId =
   | "ollama"
   | "apple-foundation"
+  | "windows-ai"
   | "lm-studio"
   | "lemonade"
   | "machines"
@@ -36,6 +37,8 @@ export interface ProviderSummary {
   description: string;
   isLocal: boolean;
   status: ProviderStatus;
+  /** Separate explicit approvals for the signed helper and the optional OS model. */
+  windowsAiSetup?: "install" | "prepare";
   detail?: string;
   /** Ollama can answer, but a capability check for another model was refused. */
   capabilityWarning?: string;
@@ -4165,6 +4168,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * as it resolves. Local only: loopback ports, local files and processes.
    */
   startModelScan?(scanId?: string): Promise<ModelScanResult>;
+  /** Recheck readiness and confirm a single setup step in the main process. */
+  setupWindowsAi?(): Promise<void>;
   /**
    * Starts Ollama or LM Studio found installed but not running, waits for
    * its loopback endpoint and scans again. `message` explains a failure.
@@ -5722,6 +5727,16 @@ export const providerCatalog: readonly ProviderSummary[] = [
     isLocal: true,
     status: "available",
     detail: "Waiting for connection check",
+    models: [],
+  },
+  {
+    id: "windows-ai",
+    name: "Windows AI",
+    description:
+      "Use the Windows language model (Phi Silica on supported Copilot+ PCs). Prompts and answers stay on this device. Text only.",
+    isLocal: true,
+    status: "not-checked",
+    detail: "Waiting for Windows AI availability check",
     models: [],
   },
   {

@@ -27,6 +27,19 @@ it("offers routed and pooled models as local candidates and names the selected m
 });
 
 describe("the choice of what answers in Chat (design round, B)", () => {
+  it("offers Windows AI as a local text model only after preparation", () => {
+    const windows = providerCatalog.find(entry => entry.id === "windows-ai")!;
+    const model = "windows-language-model";
+    const ready = { ...windows, status: "connected" as const, models: [model] };
+    const setup = optionsFromProviders([{ ...windows, status: "error", windowsAiSetup: "prepare", detail: "Prepare in Settings" }]);
+    expect(setup[0]).toMatchObject({ unavailable: true, noRetry: true, where: "local", whereLine: "Prepare in Settings" });
+    expect(preselect(setup)).toBeNull();
+    const chat = optionsFromProviders([ready]);
+    expect(chat).toEqual(optionsFromProbes([probe("windows-ai", "local", { models: [model] })], undefined));
+    expect(chat[0]).toMatchObject({ action: "open", where: "local", whereLine: expect.stringContaining("Windows language model") });
+    expect(deriveTrustState({ provider: ready, model })).toMatchObject({ isLocal: true, detail: expect.stringContaining("locally") });
+  });
+
   it("shows a signed-out hosted provider in the scan and Chat without a Use action", () => {
     const provider: ProviderSummary = {
       id: "openai", name: "Codex", description: "", isLocal: false,

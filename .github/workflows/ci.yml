@@ -128,6 +128,36 @@ jobs:
       - name: Support issue smoke test
         run: xvfb-run -a node scripts/smoke-report-issue.mjs
 
+  windows-ai:
+    name: Windows AI package and readiness (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/desktop/native/windows-ai/global.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w @openadminos/runtime
+      - name: Publish and pack x64 and Arm64 helpers
+        run: npm run build:windows-ai -w @openadminos/desktop -- --check
+      - name: Verify consent, install and probe the signed test package
+        shell: powershell
+        run: ./scripts/smoke-windows-ai.ps1
+
   windows-mcp-helper:
     name: Windows MCP helper
     runs-on: windows-latest

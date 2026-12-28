@@ -15,6 +15,7 @@ One screen checks, all at once:
 - **LM Studio**: installed, server running, loaded models.
 - **Lemonade**: installed, server running, downloaded chat models. Models Lemonade sends to a cloud API are not offered. OpenAdminOS does not start Lemonade; when it is installed but stopped, the scan names the command for your system.
 - **Apple Intelligence** on a compatible Mac.
+- **Windows AI** on Windows checks whether its helper is installed and the on-device language model is ready.
 - **Claude Code** and **Codex**: installed and signed in.
 - **GitHub Copilot CLI** (installed; its sign-in is checked when you select it), **Gemini CLI** (sign-in not confirmed until you test it), and a saved **Azure OpenAI** deployment.
 
@@ -28,6 +29,16 @@ The result is one choice of what answers in Chat:
 - With nothing found, the screen shows the command for OpenAdmin 8B (`ollama run openadminos/openadmin-8b`) and all providers.
 
 **Continue without a model** is below the choice. Chat shows the same choice when no model is selected. You can run the scan again from **Settings, Providers**, which shows the same answer for each runtime as the scan, for example "Installed, not running".
+
+## Use Windows AI on a Copilot+ PC
+
+Use the signed Windows release on a compatible Copilot+ PC with [Windows 11 version 25H2, build 26200.7309 or later](https://learn.microsoft.com/en-us/windows/ai/apis/troubleshooting). Windows manages the language model (Phi Silica or its successor). You can use it for text Chat and agent runs without a hosted model account.
+
+1. Open **Settings → Providers → Windows AI**. Select **Install helper** and confirm to install the bundled **OpenAdminOS Windows AI** package for your Windows account. The helper asks Windows whether the model is supported.
+2. If **Prepare model** appears, confirm separately to let Windows download or prepare the model. The download can use several GB. Check progress in **Windows Update**. You can manage the model under **System → AI components** in Windows Settings.
+3. When the status is **Ready**, select **Active** and choose **Test**. If Windows reports a hardware, policy or update requirement, follow the message and refresh providers or choose a different local model.
+
+The model scan never starts either installation. You can remove the helper separately in Windows Settings under **Apps → Installed apps**. Windows AI accepts text only. If a request exceeds the context window, shorten it or choose a model with more room.
 
 ## Connect Microsoft 365
 
@@ -65,6 +76,6 @@ After sign-in, OpenAdminOS shows which enterprise application was added to your 
 
 ## Provider Choice
 
-Local providers (Ollama, LM Studio, Lemonade, Apple Intelligence) keep prompts and tenant data on the device. Hosted providers (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, Azure OpenAI) send prompts off the device because the selected model is hosted. The CLI-backed providers reuse the vendor CLI's existing authentication instead of storing an API key.
+Local providers (Ollama, LM Studio, Lemonade, Apple Intelligence, Windows AI) keep prompts and tenant data on the device. Hosted providers (Claude Code, Codex, GitHub Copilot CLI, Gemini CLI, Azure OpenAI) send prompts off the device because the selected model is hosted. The CLI-backed providers reuse the vendor CLI's existing authentication instead of storing an API key.
 
 If you have not picked a provider, OpenAdminOS selects a ready local provider automatically. A detected hosted provider is suggested with a note about where data goes, and you choose it explicitly. The UI changes its data-residency messaging based on the active provider.

@@ -13,9 +13,10 @@ const ERROR_CATEGORIES = [
   "ollama", "openai-codex", "apple-foundation", "auth", "permission", "rate-limit",
   "timeout", "network", "validation", "scheduler", "registry", "other",
 ];
+// Keep this allowlist and the diagnostics list limit aligned with providerCatalog.
 const PROVIDERS = [
-  "ollama", "apple-foundation", "lm-studio", "lemonade", "anthropic",
-  "openai", "azure-openai", "copilot", "gemini",
+  "ollama", "windows-ai", "apple-foundation", "lm-studio", "lemonade", "machines",
+  "anthropic", "openai", "copilot", "gemini", "azure-openai",
 ];
 const RUN_STATUSES = [
   "queued", "running", "awaiting-confirmation", "completed", "planned",

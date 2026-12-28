@@ -45,6 +45,14 @@ function publicDiagnostics(diagnostics: unknown, publicSlugs?: ReadonlySet<strin
   return JSON.parse(json);
 }
 
+test("Windows AI and paired machines are recognized provider IDs in support reports", () => {
+  const state = {
+    activeProvider: { id: "windows-ai" },
+    recentFailures: [{ providerId: "machines" }, { providerId: "windows-ai" }],
+  };
+  assert.deepEqual(publicDiagnostics({ schemaVersion: 2, state }).state, state);
+});
+
 test("schema 1 reports keep recognized categories and bucket counts, dropping precise times and hashes", () => {
   const timestamp = "2026-11-24T14:38:17.453Z";
   assert.deepEqual(publicDiagnostics({

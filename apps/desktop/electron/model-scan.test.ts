@@ -616,7 +616,7 @@ describe("startup while the first-run scan is pending (review round 2, items 2 a
       const checked = new Set(result.probes.map((probe) => probe.providerId));
       assert.deepEqual(
         [...checked].sort(),
-        providerCatalog.map((provider) => provider.id).filter((id) => id !== "apple-foundation" || process.platform === "darwin").sort(),
+        providerCatalog.map((provider) => provider.id).filter((id) => id !== "windows-ai" || process.platform === "win32").filter((id) => id !== "apple-foundation" || process.platform === "darwin").sort(),
       );
       for (const provider of await store.listProviders()) {
         assert.equal(provider.status, checked.has(provider.id) ? "connected" : "not-checked", provider.id);

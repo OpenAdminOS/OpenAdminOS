@@ -27,7 +27,7 @@
 
 ## Why OpenAdminOS
 
-- **Local-first by default.** Pick a local model (Ollama, LM Studio, Lemonade, or Apple Foundation Models) to process tenant data and prompts on your computer. The trust banner names where a hosted model processes prompts. Public agent install counts are on by default and can be turned off in Settings > Privacy.
+- **Local-first by default.** Pick a local model (Ollama, LM Studio, Lemonade, Apple Foundation Models, or Windows AI) to process tenant data and prompts on your computer. The trust banner names where a hosted model processes prompts. Public agent install counts are on by default and can be turned off in Settings > Privacy.
 - **Every agent is auditable.** The runtime interprets standard YAML manifests directly. Three built-in Intune agents also require the [experimental MXC sandbox](docs/gitbook/trust/sandboxed-code.md) for scripts. It is off by default. Read the full pipeline (every Graph endpoint, every transform, every prompt) before you install.
 - **Write agents always pause for typed diff confirmation.** No "trust this agent" toggle. Destructive changes require typing the phrase shown against the live diff (`type RETIRE 47 DEVICES to proceed`), every time.
 - **Sign in as yourself, read-only by default.** Sign in with your own admin identity via MSAL (Authorization Code + PKCE, delegated permissions only). Connect with the published OpenAdminOS app after tenant admin consent, or use your own app registration. No client secrets, and every Graph call runs with your own roles.
