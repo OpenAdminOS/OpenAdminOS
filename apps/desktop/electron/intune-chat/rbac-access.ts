@@ -14,7 +14,7 @@ const cacheResources = {
   entraActive: "rbacPimActive",
 } satisfies Record<string, GraphCacheResourceKind>;
 
-function auditorUrl(module: string): string {
+export function auditorUrl(module: string): string {
   const relative = `agents/intune-rbac-auditor/${module}.mjs`;
   // The packaged app ships the same audited sources under extraResources.
   const paths = [

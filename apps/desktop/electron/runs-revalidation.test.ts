@@ -175,6 +175,7 @@ async function confirmAfter(
     });
     assert.equal(planned.status, "awaiting-confirmation", planned.error);
     let state: RunPersistedState = {
+      activeTenantId: planned.tenantId,
       activeProviderId: "ollama",
       installedAgents: [agent],
       tenants: [],

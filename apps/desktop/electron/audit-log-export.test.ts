@@ -15,7 +15,7 @@ import type {
 } from "@openadminos/agent-sdk";
 import { findConnectorFactory, noSecrets, type TokenCacheStorage } from "@openadminos/runtime";
 
-import { AuditLogBehindError, AuditLogIntegrityError } from "./audit-log.js";
+import { AuditLogBehindError, AuditLogIntegrityError, graphWriteAuditSink, type AuditLogEvent, type AuditLogStore } from "./audit-log.js";
 import { IntelligenceSqliteStore } from "./intune-chat/sqlite-store.js";
 import type { AppStateStore } from "./state.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
@@ -28,6 +28,94 @@ const tokenStore: TokenCacheStorage = {
 const ZERO_HASH = "0".repeat(64);
 
 describe("audit log export", () => {
+  it("records one local review of an older partial run and preserves its outcome across restart", async (t) => {
+    const partial = { ...writeRun(), id: "partial", result: { completed: [{ id: "one" }], failed: [{ id: "two" }] } };
+    const fixture = await makeStoreFixture({ extraRuns: [partial] });
+    t.after(fixture.cleanup);
+    // Prime the fingerprint for the pre-review record.
+    await fixture.store.exportAuditLog({ format: "json" });
+    await assert.rejects(fixture.store.markRunReviewed("run-write"), /no outcome/);
+    await Promise.all([fixture.store.markRunReviewed(partial.id), fixture.store.markRunReviewed(partial.id)]);
+    const saved = await fixture.store.getRun(partial.id);
+    assert.ok(saved?.writeReview);
+    assert.equal(saved.writeReview.homeAccountId, tenant.homeAccountId);
+    assert.deepEqual(saved.result, partial.result);
+    assert.equal(saved.status, "completed");
+    const events = JSON.parse((await fixture.store.exportAuditLog({ format: "json" })).content).events as AuditLogEvent[];
+    const reviews = events.filter(event => event.type === "run.write.reviewed");
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0]?.runId, partial.id);
+    assert.equal(reviews[0]?.timestamp, saved.writeReview.reviewedAt);
+    assert.equal(reviews[0]?.actor?.homeAccountId, tenant.homeAccountId);
+    assert.equal(reviews[0]?.details.localOnly, true);
+    assert.equal(events.some(event => event.type === "graph.write.attempted"), false);
+    const reopened = new AppStateStore({ filePath: join(fixture.dir, "state.json"), tokenStore, userDataPath: fixture.dir, statsApiUrl: "" });
+    try {
+      assert.deepEqual((await reopened.getRun(partial.id))?.writeReview, saved.writeReview);
+      assert.equal((await reopened.exportAuditLog({ format: "json" })).eventCount, events.length);
+    } finally { reopened.close(); }
+  });
+
+  it("checks recorded Graph attempts by run and tenant on cancellation and restart", async (t) => {
+    const ids = ["cancel-during-replan", "cancel-after-dispatch", "restart-during-replan", "restart-after-dispatch"];
+    const fixture = await makeStoreFixture({ extraRuns: ids.map(id => ({
+      ...writeRun(), id, status: "running", finishedAt: undefined, result: undefined, logs: [],
+    })) });
+    t.after(fixture.cleanup);
+    const { auditLog } = fixture.store as unknown as { auditLog: AuditLogStore };
+    auditLog.append(ids.slice(1).map(id => ({
+      id: "attempt-" + id, runId: id, timestamp: new Date().toISOString(),
+      tenantId: id.endsWith("dispatch") ? tenant.id : "different-tenant",
+      source: "graph-write", type: "graph.write.attempted", details: {},
+    })));
+    await fixture.store.cancelRun(ids[0]!);
+    await fixture.store.cancelRun(ids[1]!);
+    await fixture.store.recoverInterruptedRuns();
+    for (const id of ids) {
+      const run = await fixture.store.getRun(id);
+      assert.equal(run?.status, id.startsWith("cancel") ? "cancelled" : "failed");
+      assert.equal(Boolean(run?.uncertainWrite), id.endsWith("dispatch"));
+      if (id.endsWith("dispatch")) await fixture.store.markRunReviewed(id);
+      else await assert.rejects(fixture.store.markRunReviewed(id), /no outcome/);
+    }
+  });
+
+  it("excludes known unsent attempts on restart without masking a different dispatched write", async (t) => {
+    const ids = ["unsent", "legacy-unsent", "mixed", "unknown", "staged"];
+    const fixture = await makeStoreFixture({ extraRuns: ids.map(id => ({
+      ...writeRun(), id, status: "running", finishedAt: undefined, result: undefined, logs: [],
+      rbacVerification: {
+        status: "unknown", attemptId: id, actionId: "server-operations-role",
+        detail: "Attempt recorded", checkedAt: new Date().toISOString(),
+      },
+    })) });
+    t.after(fixture.cleanup);
+    const { auditLog } = fixture.store as unknown as { auditLog: AuditLogStore };
+    for (const id of ids) {
+      if (id === "staged") continue;
+      const sink = graphWriteAuditSink(auditLog, { tenantId: tenant.id, runId: id });
+      const attempt = { attemptId: id, path: "/deviceManagement/roleDefinitions", method: "POST" as const };
+      if (id === "mixed") await sink.attempted({ ...attempt, attemptId: "another" });
+      if (id === "unsent") {
+        // Even a lost result cannot turn a refused sign-in into a dispatch.
+        await sink.attempted({ ...attempt, notSent: true });
+        continue;
+      }
+      await sink.attempted(attempt);
+      if (id !== "unknown") await sink.result({
+        ...attempt, errorClass: "not-sent", attempts: 0, outcome: "failed", durationMs: 1,
+      });
+    }
+    await fixture.store.recoverInterruptedRuns();
+    for (const id of ids) {
+      const run = await fixture.store.getRun(id);
+      const possibleWrite = id === "mixed" || id === "unknown";
+      assert.equal(run?.status, "failed");
+      assert.equal(Boolean(run?.uncertainWrite), possibleWrite, id);
+      assert.equal(Boolean(run?.rbacVerification), possibleWrite, id);
+    }
+  });
+
   it("exports chronological JSON and CSV events with a verifiable hash chain", async () => {
     const fixture = await makeStoreFixture();
     try {

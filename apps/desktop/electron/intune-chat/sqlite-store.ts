@@ -1,3 +1,4 @@
+import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -13,6 +14,9 @@ const TENANT_IDENTITY_RESOURCES = [
   "domains", "administrativeUnits", "namedLocations",
 ] as const;
 import type {
+  ChatRunLink,
+  RunRecord,
+  TenantRecord,
   ChatInvestigationMode,
   ChatInvestigationSettings,
   GraphAccessDenial,
@@ -73,7 +77,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction">;
+type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -657,6 +661,84 @@ export class IntelligenceSqliteStore {
       .run(now, id);
   }
 
+  /** Admit the complete user turn or nothing. No draft or model output is journaled here. */
+  beginChatAttempt(
+    id: string, conversation: IntuneChatConversation, user: IntuneChatMessage, binding: string, isNew: boolean,
+  ): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (isNew) {
+        this.createConversation({ id: conversation.id, title: conversation.title, tenantId: conversation.tenantId ?? null, now: user.createdAt });
+      }
+      let saved = this.getConversation(conversation.id);
+      if (saved && !saved.tenantId && conversation.tenantId && saved.scopeKind !== "multi-tenant") {
+        this.bindConversationTenant(saved.id, conversation.tenantId);
+        saved = this.getConversation(saved.id);
+      }
+      if (!saved || saved.scopeKind === "multi-tenant" || saved.tenantId !== conversation.tenantId ||
+          user.conversationId !== saved.id || user.role !== "user") {
+        throw new Error("This conversation changed. Open the conversation again before sending.");
+      }
+      if (this.db.prepare("SELECT 1 FROM chat_attempts WHERE conversation_id = ? AND state = 'running'").get(saved.id)) {
+        throw new Error("An answer is already running in this conversation. Stop it or wait for the answer.");
+      }
+      this.insertMessage(user);
+      this.db.prepare(`INSERT INTO chat_attempts
+        (id, conversation_id, tenant_id, user_message_id, binding, state, revision, created_at)
+        VALUES (?, ?, ?, ?, ?, 'running', 1, ?)`).run(id, saved.id, saved.tenantId ?? null, user.id, binding, user.createdAt);
+      this.touchConversation(saved.id, undefined, user.createdAt);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  finishChatAttempt(
+    id: string, answer: IntuneChatMessage,
+    options: { interrupted?: boolean; title?: string; resultContext?: unknown } = {},
+  ): void {
+    if (answer.role !== "assistant" || answer.status === "streaming") throw new Error("A final Chat answer is required.");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.insertMessage(answer);
+      const state = options.interrupted ? "interrupted" : answer.status;
+      const result = this.db.prepare(`UPDATE chat_attempts SET state = ?, revision = revision + 1,
+        terminal_message_id = ?, reason = ?, finished_at = ?
+        WHERE id = ? AND conversation_id = ? AND state = 'running'`)
+        .run(state, answer.id, state === "completed" ? null : state, answer.createdAt, id, answer.conversationId);
+      if (!result.changes) throw new Error("This Chat attempt has ended. Reopen the conversation to see its answer.");
+      this.touchConversation(answer.conversationId, options.title, answer.createdAt);
+      // The next question must never narrow a result from before a stopped,
+      // interrupted or evidence-only answer, including after a crash.
+      this.setChatResultContext(answer.conversationId, options.resultContext, answer.createdAt);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Restart is a terminal outcome, never permission to replay a request. */
+  interruptChatAttempts(id?: string, writable?: (tenantId: string) => boolean): number {
+    const rows = this.db.prepare(`SELECT id, conversation_id, tenant_id FROM chat_attempts
+      WHERE state = 'running' AND (? IS NULL OR id = ?)`).all(id ?? null, id ?? null) as
+        { id: string; conversation_id: string; tenant_id: string | null }[];
+    let interrupted = 0;
+    for (const row of rows) {
+      if (row.tenant_id && writable && !writable(row.tenant_id)) continue;
+      const conversation = this.getConversation(row.conversation_id);
+      if (!conversation || (conversation.tenantId ?? null) !== row.tenant_id) continue;
+      const reason = "This answer was interrupted. Review the question and send it again.";
+      this.finishChatAttempt(row.id, {
+        id: `msg_${randomUUID()}`, conversationId: row.conversation_id,
+        role: "assistant", status: "failed", content: reason, error: reason, createdAt: new Date().toISOString(),
+      }, { interrupted: true });
+      interrupted++;
+    }
+    return interrupted;
+  }
+
   insertMessage(message: IntuneChatMessage): void {
     this.assertConversationWritable(message.conversationId, "chat message");
     this.db
@@ -684,17 +766,27 @@ export class IntelligenceSqliteStore {
       );
   }
 
-  listMessages(conversationId: string): IntuneChatMessage[] {
+  listMessages(conversationId: string, forPrompt = false): IntuneChatMessage[] {
     const rows = this.db
       .prepare(
         `SELECT id, conversation_id, role, content, status, provider_id, model,
                 engine_notice, sources_json, agent_suggestions_json, answer_meta_json, error, created_at
          FROM chat_messages
          WHERE conversation_id = ?
-         ORDER BY created_at ASC`,
+         ${forPrompt ? `AND NOT EXISTS (
+            SELECT 1 FROM chat_tool_calls t
+            WHERE t.type = 'agent-run' AND t.conversation_id = chat_messages.conversation_id AND t.message_id = chat_messages.id
+         )` : ""}
+         ORDER BY created_at ASC, rowid ASC`,
       )
       .all(conversationId) as unknown as MessageRow[];
-    const messages = rows.map(readMessage);
+    const transcript = rows.map(readMessage);
+    // Keep an explicit result question and its answer on screen only. Apply this
+    // before voice, follow-up planning or model history can reuse either half.
+    // Earlier profiles marked only the question. Receipts were removed above.
+    const messages = forPrompt ? transcript.filter((message, index) =>
+      !message.resultQuestion && !(message.role === "assistant" && transcript[index - 1]?.resultQuestion)
+    ) : transcript;
     const traceByMessage = this.listInvestigationToolTraces(conversationId);
     return messages.map((message) => {
       const toolTrace = traceByMessage.get(message.id);
@@ -713,6 +805,76 @@ export class IntelligenceSqliteStore {
       )
       .all(conversationId) as unknown as ToolCallRow[];
     return rows.map(readToolCall);
+  }
+
+  /** The source message, when supplied, must belong to this exact conversation. */
+  validRunSource(tenantId: string, conversationId: string, messageId?: string): boolean {
+    const conversation = this.getConversation(conversationId);
+    return Boolean(tenantId && conversation?.tenantId === tenantId &&
+      conversation.scopeKind === "single-tenant" && !conversation.multiTenantJobId &&
+      (!conversation.tenantScope || conversation.tenantScope.kind === "active") &&
+      (messageId === undefined || this.db.prepare(
+        "SELECT 1 FROM chat_messages WHERE conversation_id = ? AND id = ?",
+      ).get(conversationId, messageId)));
+  }
+
+  /** Refuse reuse after pruning, even when the receipt write never succeeded. */
+  reserveChatRunRequest(tenantId: string, requestId: string, expiresAt: number): void {
+    this.assertTenantWritable(tenantId, "Chat launch");
+    this.db.prepare("DELETE FROM chat_run_requests WHERE expires_at < ?").run(Date.now());
+    const claimed = this.db.prepare(
+      "INSERT OR IGNORE INTO chat_run_requests (id, tenant_id, expires_at) VALUES (?, ?, ?)",
+    ).run(requestId, tenantId, expiresAt);
+    if (!claimed.changes) throw new Error("This review was already submitted. Check Runs before opening a new review.");
+  }
+
+  ensureRunReceipt(run: RunRecord): void {
+    const source = run.chatSource;
+    const tenantId = run.tenantId;
+    if (!source || !tenantId || !this.validRunSource(tenantId, source.conversationId, source.messageId)) return;
+    this.assertTenantWritable(tenantId, "Chat receipt");
+    const id = receiptId(run.id);
+    if (this.db.prepare("SELECT 1 FROM chat_messages WHERE id = ?").get(id)) return;
+    const { conversationId } = source;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.insertMessage({
+        id, conversationId, role: "assistant", status: "completed", createdAt: run.queuedAt,
+        content: `Agent run recorded · ${run.agentSlug} · ${run.id}. Open Runs for the current status.`,
+      });
+      this.insertToolCall({
+        id: `tool_agent_${run.id}`, conversationId, messageId: id, type: "agent-run", status: "completed",
+        input: { agentSlug: run.agentSlug, originatingMessageId: source.messageId },
+        output: { runId: run.id }, createdAt: run.queuedAt, completedAt: run.queuedAt,
+      });
+      this.db.prepare("UPDATE chat_conversations SET updated_at = max(updated_at, ?) WHERE id = ?")
+        .run(run.queuedAt, conversationId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getChatRunLink(run: RunRecord, conversationId?: string): ChatRunLink | undefined {
+    if (!run.tenantId) return undefined;
+    return readChatRunLinks(this.db, run.tenantId, [run]).find(link =>
+      link.runId === run.id && (!conversationId || link.conversationId === conversationId));
+  }
+
+  listChatRunLinks(tenant: TenantRecord, runs: readonly RunRecord[]): ChatRunLink[] {
+    const links = readChatRunLinks(this.db, tenant.id, runs, tenant);
+    const linked = new Set(links.map(link => link.runId));
+    for (const run of runs) {
+      const source = run.chatSource;
+      if (!source || linked.has(run.id) || run.tenantId !== tenant.id || !ownsChatHistory(source, tenant)) continue;
+      if (!this.validRunSource(tenant.id, source.conversationId, source.messageId)) continue;
+      links.push({
+        conversationId: source.conversationId, receiptId: receiptId(run.id), messageId: source.messageId,
+        tenantId: tenant.id, runId: run.id, agentSlug: run.agentSlug, missingReceipt: true,
+      });
+    }
+    return links;
   }
 
   insertToolCall(toolCall: IntuneChatToolCall): void {
@@ -2189,6 +2351,7 @@ export class IntelligenceSqliteStore {
         "drift_object_versions",
         "drift_snapshots",
         "drift_baseline_pins",
+        "chat_run_requests",
         "drift_baselines",
         "learning_events",
         "audit_events",
@@ -4096,6 +4259,36 @@ export class IntelligenceSqliteStore {
     ensureColumn(this.db, "chat_conversations", "multi_tenant_job_id", "TEXT");
     ensureColumn(this.db, "chat_messages", "engine_notice", "TEXT");
     ensureColumn(this.db, "chat_messages", "answer_meta_json", "TEXT");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_attempts (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+        tenant_id TEXT,
+        user_message_id TEXT NOT NULL UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+        binding TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('running','completed','failed','cancelled','interrupted')),
+        revision INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        terminal_message_id TEXT UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+        reason TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS chat_attempt_active ON chat_attempts(conversation_id) WHERE state = 'running';
+      CREATE INDEX IF NOT EXISTS chat_attempt_scope ON chat_attempts(tenant_id, state, created_at);
+    `);
+    this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (4, 'chat-attempts', ?)")
+      .run(new Date().toISOString());
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_run_requests (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_run_receipts
+        ON chat_tool_calls(conversation_id, message_id) WHERE type = 'agent-run';
+    `);
+    this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (5, 'chat-run-receipts', ?)")
+      .run(new Date().toISOString());
     this.dropLegacyLogSnapshots();
     this.ensureDefaultSavedQueries(new Date().toISOString());
   }
@@ -4419,6 +4612,7 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
+    ...(message.resultQuestion ? { resultQuestion: true } : {}),
     ...(message.redaction ? { redaction: message.redaction } : {}),
     ...(message.dataTables?.length ? { dataTables: message.dataTables } : {}),
     ...(message.questionKind ? { questionKind: message.questionKind } : {}),

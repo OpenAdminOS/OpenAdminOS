@@ -790,9 +790,19 @@ describe("applying a reviewed plan holds to the active organization (review roun
     return runHarness(state);
   }
   for (const [label, run] of cases) {
+    it(`keeps ${label} pending until the active organization explicitly rejects it`, async () => {
+      const { service, state, graphBuilds } = harness(run, run.tenantId);
+      await assert.rejects(service.cancelRun(run.id), /Review or reject the plan/);
+      assert.deepEqual(state().runs, [run]);
+      const rejected = await service.rejectRun(run.id, { activeOrganizationOnly: true });
+      assert.equal(rejected.status, "rejected");
+      assert.ok(rejected.rejectedAt);
+      assert.deepEqual(graphBuilds, []);
+    });
     for (const [stateLabel, active] of [["No organization", undefined], ["another organization", fabrikam.id]] as const) {
       it(`refuses ${label} with ${stateLabel} active and keeps the plan untouched`, async () => {
         const h = harness(run, active);
+        await assert.rejects(h.service.cancelRun(run.id), /Switch to the original organization/);
         await assert.rejects(
           h.service.confirmRun(run.id, plan.confirmationPhrase, { activeOrganizationOnly: true }),
           (error: Error) => {
@@ -837,6 +847,29 @@ describe("applying a reviewed plan holds to the active organization (review roun
       assert.deepEqual(h.graphBuilds, []);
     });
   }
+
+  for (const status of ["queued", "running"] as const) {
+    it(`cancels ${status} work only in the owning organization and allows local-only work`, async () => {
+      const run = pending("live", { status, plan: undefined });
+      for (const active of [undefined, fabrikam.id]) {
+        const h = harness(run, active);
+        await assert.rejects(h.service.cancelRun(run.id), /Switch to the original organization/);
+        assert.deepEqual(h.state().runs, [run]);
+      }
+      assert.equal((await harness(run, run.tenantId).service.cancelRun(run.id)).status, "cancelled");
+      const local = { ...run, tenantId: undefined, agentSlug: "team-evidence-review" };
+      assert.equal((await harness(local, undefined).service.cancelRun(run.id)).status, "cancelled");
+    });
+  }
+
+  it("only lets the owning Agent Team mission expire its own pending decision", async () => {
+    const run = pending("run-team", { office: { missionId: "m1", personaId: "p1", step: 0 } });
+    const h = harness(run, fabrikam.id);
+    await assert.rejects(h.service.cancelRun(run.id, "m2"), /another assignment/);
+    assert.deepEqual(h.state().runs, [run]);
+    assert.equal((await h.service.cancelRun(run.id, "m1")).status, "cancelled");
+    assert.deepEqual(h.graphBuilds, []);
+  });
 
   it("applies the plan when its organization is active", async () => {
     const run = pending("run-agent");

@@ -37,11 +37,11 @@ import {
   unmappedScopesCopy,
   resolveProviderDefaultModel,
   resolveRunModel,
+  settingValues,
   runInitiator,
   type AgentSummary,
   type GraphAccessDenial,
   type RunFailureReason,
-  type IntuneChatMessage,
   type ProviderId,
   type ProviderSummary,
   type RunGraphApi,
@@ -65,6 +65,9 @@ import {
 } from "./agent-draft-helpers.js";
 import { requestConnectorConfirmation } from "./connector-confirm-bridge.js";
 import { graphCacheResourcesForWrite } from "./intune-chat/planner.js";
+import { assertRoleUndo, checkedTenant, freshServerAccess, hardenerPlanningGraph, isServerRolePilot, rolePreflight, verifyRole, withRoleReceipt } from "./rbac-verification.js";
+import { ownsChatHistory, sameChatAccount } from "./intune-chat/run-links.js";
+import { hasReviewableWriteOutcome } from "../src/shared/chat-runs.js";
 import { IntelligenceSqliteStore } from "./intune-chat/sqlite-store.js";
 import { fingerprintRunOutput, stableStringify } from "./run-delivery-format.js";
 import {
@@ -378,6 +381,7 @@ export function gatewayRejectedCooldownCopy(clientName: string, minutesLeft: num
 /** What a Splashtop change run needs at apply: the team and a request bound to the organization's host and token. */
 /** How a run uses its Graph client: cancellation, sign-in, and what its writes are audited under. */
 export interface RunGraphExecution {
+  beforeWrite?: (attempt: import("@openadminos/runtime").GraphWriteAuditAttempt) => Promise<void>;
   signal: AbortSignal;
   allowInteractive: boolean;
   onAuthRequired(): Promise<void>;
@@ -396,6 +400,7 @@ export interface RunServiceHost {
    * older generation of it (see tenant-lifecycle.ts).
    */
   tenantWritable?(tenantId: string): boolean;
+  hasGraphWriteAttempt?(runId: string, tenantId: string): boolean;
   /**
    * Run a tenant's work under its lease: refused when the tenant is not
    * open, drained by Disconnect, and `signal` fires when it starts closing.
@@ -415,6 +420,7 @@ export interface RunServiceHost {
     provider: ProviderSummary | undefined,
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
+  checkChatRunSession?(tenant: TenantRecord): Promise<void>;
   buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope, localOnly?: boolean): Promise<RunLlmApi>;
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
@@ -552,34 +558,82 @@ export class RunService {
 
   constructor(private readonly host: RunServiceHost) {}
 
-  async cancelRun(runId: string): Promise<RunRecord> {
+  private writeAttempted(run: RunRecord): boolean {
+    if (!run.confirmedAt || !run.tenantId) return false;
+    // Vendor plans have no Graph transport. Their action steps are persisted
+    // immediately before dispatch, after connection and plan checks.
+    if (run.origin === "sophos-change" || run.origin === "splashtop-change") {
+      return run.steps.some(step => /^step_(sophos|splashtop)_\d+$/.test(step.id) && step.startedAt);
+    }
+    return this.host.hasGraphWriteAttempt?.(run.id, run.tenantId) === true;
+  }
+
+  /** A pilot stages its inventory before the fail-closed Graph audit append.
+   * Without a dispatch, this local staging record must not block a future run. */
+  private interruptedWrite(run: RunRecord, attempted: boolean): Partial<RunRecord> {
+    if (attempted) return { uncertainWrite: true };
+    if (this.host.hasGraphWriteAttempt && run.rbacVerification?.status === "unknown" &&
+        !run.rbacVerification.expected && !run.rbacVerification.requestId) {
+      return { rbacVerification: undefined };
+    }
+    return {};
+  }
+
+  async markRunReviewed(runId: string): Promise<void> {
+    await this.host.serialize(async () => {
+      const state = await this.host.read();
+      const run = state.runs.find(item => item.id === runId);
+      if (!run || !hasReviewableWriteOutcome(run)) {
+        throw new Error("This run has no outcome to mark reviewed. Reopen Runs and check its status.");
+      }
+      const tenant = state.tenants.find(item => item.id === run.tenantId);
+      if (!tenant || state.activeTenantId !== tenant.id) {
+        throw new OrganizationBoundaryError("Switch to the original organization to mark this run reviewed.");
+      }
+      this.assertTenantOpen(tenant.id);
+      if (run.writeReview) return;
+      if (this.activeApplies.has(runId)) throw new Error("The write is still settling. Wait for it to finish and review the run again.");
+      const writeReview = { reviewedAt: new Date().toISOString(), homeAccountId: tenant.homeAccountId, username: tenant.username };
+      await this.host.write({ ...state, runs: state.runs.map(item => item.id === runId ? { ...item, writeReview } : item) });
+      this.host.emitStateChanged("run-updated", runId);
+    });
+  }
+
+  // Only the internal Agent Team host can supply a mission ID. Its stop and
+  // expiry paths must be able to withdraw their own pending child plans.
+  async cancelRun(runId: string, officeMissionId?: string): Promise<RunRecord> {
     const result = await this.host.serialize(async () => {
       const persisted = await this.host.read();
       const run = persisted.runs.find((existing) => existing.id === runId);
       if (!run) {
         throw new Error(`Run not found: ${runId}`);
       }
-      if (
-        run.status === "planned" ||
-        run.status === "completed" ||
-        run.status === "failed" ||
-        run.status === "rejected" ||
-        run.status === "cancelled"
-      ) {
-        // Already terminal, nothing to cancel.
-        return run;
+      if (officeMissionId !== undefined) {
+        if (!officeMissionId || run.office?.missionId !== officeMissionId) {
+          throw new OrganizationBoundaryError("This run belongs to another assignment. Review the assignment in Agent Team.");
+        }
+      } else {
+        if (run.tenantId && run.tenantId !== persisted.activeTenantId) {
+          throw new OrganizationBoundaryError("Switch to the original organization before cancelling this run.");
+        }
+        if (run.status === "awaiting-confirmation") {
+          throw new Error("This run needs a decision. Review or reject the plan in Runs.");
+        }
       }
+      if (isTerminalRunStatus(run.status)) return run;
 
       this.controllers.get(runId)?.abort(new Error("Run cancelled by user."));
+      const attempted = this.writeAttempted(run);
       const finishedAt = new Date().toISOString();
       const cancelled: RunRecord = {
         ...run,
         status: "cancelled",
+        ...this.interruptedWrite(run, attempted),
         finishedAt,
         // Overwrite any stale in-progress summary (e.g. "X is running.")
         // with an explicit cancellation message. The original summary
         // would otherwise leak into Activity rows long after the cancel.
-        summary: run.confirmedAt
+        summary: attempted
           ? "Cancelled by user. Requests already sent may have completed; review the action steps before retrying."
           : "Cancelled by user.",
         liveSummary: undefined,
@@ -630,6 +684,19 @@ export class RunService {
   ): Promise<RunRecord> {
     const queued = await this.host.serialize(async () => {
       const persisted = await this.host.read();
+      const undoFromRuns = options.undoReviewId !== undefined;
+      if (undoFromRuns && (!options.undoRunId || options.chatRequestId !== undefined ||
+          options.chatParentRunId !== undefined || options.source !== undefined)) {
+        throw new Error("Open the original run in Runs and review Undo changes separately.");
+      }
+      if (options.source || options.chatRequestId || options.chatParentRunId || undoFromRuns) {
+        if (options.trigger === "schedule" || options.office || options.officeContext) {
+          throw new Error("Chat launches require a manual review. Open the agent from Chat.");
+        }
+        if (!options.tenantId || options.tenantId !== persisted.activeTenantId) {
+          throw new OrganizationBoundaryError("Reopen the conversation in its original organization and review this run.");
+        }
+      }
       let agent = persisted.installedAgents.find(
         (installedAgent) => installedAgent.slug === agentSlug,
       );
@@ -670,7 +737,17 @@ export class RunService {
             original.dryRun || original.undoOfRunId || !original.tenantId) {
           throw new Error("The completed Intune RBAC Hardener run is unavailable for undo. Open the run record and try again.");
         }
+        if (undoFromRuns && !original.chatSource) throw new Error("Open the original run and review Undo changes again.");
+        if (undoFromRuns || original.rbacVerification) checkedTenant(persisted, original);
         const completed = (original.result as { completed?: unknown } | undefined)?.completed;
+        if (original.rbacVerification) {
+          const check = original.rbacVerification;
+          if (!isServerRolePilot(original) || check.status !== "matched" || !check.expected || check.closedAt ||
+              !Array.isArray(completed) || completed.length !== 1 || completed[0]?.kind !== "role" ||
+              completed[0]?.attemptId !== check.attemptId || completed[0]?.objectId !== check.expected.objectId) {
+            throw new Error("The unassigned role could not be verified. Check the original change and assignments in Intune before undo.");
+          }
+        }
         const deletable = new Set(["role", "assignment", "scopeTag", "approvalPolicy"]);
         const createdObjects = (Array.isArray(completed) ? completed : []).filter(entry =>
           entry && typeof entry.objectId === "string" && /^[a-z0-9_-]+$/i.test(entry.objectId) &&
@@ -757,6 +834,7 @@ export class RunService {
         agent = { ...agent, settings: structuredClone(original.inputSettings) };
         options = {
           ...options,
+          rbacAuditRunId: original.rbacAuditRunId,
           tenantId: original.tenantId,
           providerId: original.providerId,
           model: original.model,
@@ -1048,6 +1126,27 @@ export class RunService {
           } : {}),
         };
       }
+      if (["intune-rbac-hardener", "intune-rbac-auditor"].includes(agentSlug) && runTenant) {
+        queuedRun.rbacConnection = {
+          homeAccountId: runTenant.homeAccountId, connectionId: runTenant.connectionId,
+          clientId: runTenant.appRegistration?.clientId,
+        };
+      }
+      if (options.rbacAuditRunId) {
+        const source = persisted.runs.find(run => run.id === options.rbacAuditRunId);
+        const recommendation = source?.result as { kind?: string; hardeningPlan?: Array<{ id: string; automatable: boolean }> } | undefined;
+        const steps = settingValues(agent.settings?.steps);
+        if (agentSlug !== "intune-rbac-hardener" || options.undoRunId || options.office || options.trigger === "schedule" ||
+            (steps.length && (steps.length !== 1 || steps[0] !== "server-operations-role")) ||
+            source?.agentSlug !== "intune-rbac-auditor" || source.status !== "completed" ||
+            !runTenant || source.tenantId !== runTenant.id || recommendation?.kind !== "intune-rbac-audit" ||
+            !Array.isArray(recommendation.hardeningPlan) ||
+            !recommendation.hardeningPlan.some(step => step.id === "server-operations-role" && step.automatable)) {
+          throw new Error("Open the latest Intune RBAC audit and review only the unassigned server role, or start a separate hardener run.");
+        }
+        checkedTenant(persisted, source);
+        queuedRun.rbacAuditRunId = source.id;
+      }
       if (activeProvider?.id === "ollama") {
         if (activeProvider.isLocal || ollamaCloud) queuedRun.ollamaCloud = ollamaCloud;
         else queuedRun.ollamaOffDevice = true;
@@ -1099,6 +1198,86 @@ export class RunService {
         queuedRun.officeContext = options.officeContext;
       }
 
+      // The profile is authoritative. History and model output cannot select a
+      // source, confer access, or substitute a new account during a retry.
+      const parentId = options.chatParentRunId ?? options.runForRealOfRunId ?? options.retryOfRunId ?? undoOfRunId;
+      const parent = parentId ? persisted.runs.find(run => run.id === parentId) : undefined;
+      const store = this.host.intelligenceStore;
+      if (options.chatParentRunId && (!parent || parent.agentSlug !== agentSlug || parent.tenantId !== pinnedTenantId ||
+          options.source || options.runForRealOfRunId || options.retryOfRunId || undoOfRunId)) {
+        throw new Error("The original Chat run is unavailable. Open the agent and review a new run.");
+      }
+      // The profile can identify a missing receipt for repair. Never trust a
+      // renderer-supplied link or silently downgrade a stale linked request.
+      const inherited = parent && runTenant && parent.tenantId === runTenant.id &&
+        (!parent.chatSource || sameChatAccount(parent.chatSource, runTenant)) && (options.chatRequestId || parent.chatSource)
+        ? parent.chatSource ?? store?.getChatRunLink(parent) : undefined;
+      if ((options.chatParentRunId || (parentId && options.chatRequestId) || parent?.chatSource) && !inherited) {
+        throw new Error("The original conversation is unavailable. Open the agent and review a new run.");
+      }
+      const source = inherited ?? options.source;
+      if (!source && options.chatRequestId) {
+        throw new Error("This Chat launch is missing its source. Open the original conversation for a fresh review.");
+      }
+      if (source) {
+        if (!store || !runTenant?.homeAccountId || persisted.activeTenantId !== runTenant.id ||
+            agentSchedule || options.office || (parentId && options.source)) {
+          throw new OrganizationBoundaryError("This conversation is unavailable in the active organization. Open it again before starting a run.");
+        }
+        const requestId = options.undoReviewId ?? options.chatRequestId;
+        const issuedAt = Number(requestId?.split(".")[0]);
+        const expiresAt = issuedAt + 30 * 60_000;
+        if (!requestId || !/^\d{13}\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId) || issuedAt > Date.now() + 60_000 || expiresAt <= Date.now()) {
+          if (undoOfRunId) throw new Error("Undo needs a new review. Open the original run in Runs and choose Undo changes again.");
+          if (options.runForRealOfRunId) throw new Error("This dry run needs a new review. Open the agent and prepare a new plan.");
+          throw new Error("This Chat launch needs a new review. Open the conversation and review the agent again.");
+        }
+        const destination = await this.host.providerTarget?.(providerId);
+        const fingerprint = createHash("sha256").update(stableStringify({
+          tenant: runTenant.id, account: runTenant.homeAccountId, connection: runTenant.connectionId,
+          conversation: source.conversationId, message: source.messageId, parentId, agentSlug, rbacAuditRunId: queuedRun.rbacAuditRunId,
+          ...(undoFromRuns ? { undoFromRuns: true } : {}),
+          version: agent.version, manifest: agent.provenance?.manifestSha256, mode: agent.mode,
+          settings: agent.settings, dryRun: Boolean(options.dryRun), providerId, model,
+          providerDestination: destination?.destination, cloud: queuedRun.ollamaCloud,
+          requireOnDevice: options.requireOnDeviceModel, endpointBound: options.bindProviderEndpoint,
+        })).digest("hex");
+        const original = persisted.runs.find(run => run.chatSource?.requestId === requestId || run.undoReview?.requestId === requestId);
+        if (!original && !agentCallsNoServiceApi(agent)) await this.host.checkChatRunSession?.(runTenant);
+        this.assertTenantOpen(runTenant.id);
+        // Never reinterpret a stale Chat review as permission to start from Runs.
+        // A missing receipt or message in an existing conversation is not a deletion.
+        if (undoFromRuns) {
+          if (store.getConversation(source.conversationId)) {
+            throw new Error("The original conversation still exists. Reopen the run to refresh its link or review removal in Intune.");
+          }
+        } else if (!store.validRunSource(runTenant.id, source.conversationId, source.messageId)) {
+          throw new Error(undoOfRunId
+            ? "The original conversation or message is unavailable. Reopen the original run in Runs and review Undo changes again."
+            : "The original conversation or message is unavailable in the active organization. Open the agent and review a new run.");
+        }
+        if (original) {
+          const review = undoFromRuns ? original.undoReview : original.chatSource;
+          if (review?.fingerprint !== fingerprint || original.tenantId !== runTenant.id) {
+            throw new Error("The inputs to this run changed. Check Runs and open a fresh review.");
+          }
+          return { agent, providerId, model, queuedRun: original, repeated: true };
+        }
+        if (!undoFromRuns && parent?.chatSource) {
+          this.recordChatReceipt(parent);
+          if (!store.getChatRunLink(parent, source.conversationId)) {
+            throw new Error("The original conversation receipt could not be restored. Check storage and reload OpenAdminOS before trying again.");
+          }
+        }
+        store.reserveChatRunRequest(runTenant.id, requestId, expiresAt);
+        if (undoFromRuns) queuedRun.undoReview = { requestId, fingerprint };
+        else queuedRun.chatSource = {
+          conversationId: source.conversationId, messageId: source.messageId,
+          accountId: runTenant.homeAccountId, connectionId: runTenant.connectionId,
+          requestId, fingerprint, parentRunId: parentId,
+        };
+      }
+
       await this.host.write({
         ...persisted,
         ...(agentSchedule ? {
@@ -1112,46 +1291,10 @@ export class RunService {
       return { agent, providerId, model, queuedRun };
     });
 
-    if (queued.queuedRun.status === "failed") {
+    this.recordChatReceipt(queued.queuedRun);
+    if ("repeated" in queued || queued.queuedRun.status === "failed") {
       this.host.emitStateChanged("run-updated", queued.queuedRun.id);
       return queued.queuedRun;
-    }
-    if (options.source?.type === "intune-chat" && this.host.intelligenceStore) {
-      const now = new Date().toISOString();
-      const statusNote = queued.queuedRun.dryRun
-        ? "Dry run only. Nothing will be applied."
-        : queued.agent.mode === "write"
-          ? "Write actions still require the normal confirmation flow."
-          : "Read-only agent run queued.";
-      const message: IntuneChatMessage = {
-        id: `msg_${randomUUID()}`,
-        conversationId: options.source.conversationId,
-        role: "assistant",
-        content: `${queued.agent.name} started from chat. Run ${queued.queuedRun.id} is ${queued.queuedRun.status}. ${statusNote}`,
-        status: "completed",
-        providerId: queued.providerId,
-        model: queued.model,
-        createdAt: now,
-      };
-      this.host.intelligenceStore.insertMessage(message);
-      this.host.intelligenceStore.insertToolCall({
-        id: `tool_${randomUUID()}`,
-        conversationId: options.source.conversationId,
-        messageId: message.id,
-        type: "agent-run",
-        status: "completed",
-        createdAt: now,
-        completedAt: now,
-        input: {
-          agentSlug,
-          originatingMessageId: options.source.messageId,
-        },
-        output: {
-          runId: queued.queuedRun.id,
-          runStatus: queued.queuedRun.status,
-        },
-      });
-      this.host.intelligenceStore.touchConversation(options.source.conversationId, undefined, now);
     }
 
     this.track(queued.queuedRun.id, queued.queuedRun.tenantId, () => this.driveRun({
@@ -1160,6 +1303,7 @@ export class RunService {
       providerId: queued.providerId,
       model: queued.model,
     }));
+    this.host.emitStateChanged("run-updated", queued.queuedRun.id);
     this.host.recordLearningEventSafely({
       tenantId: queued.queuedRun.tenantId,
       agentSlug: queued.agent.slug,
@@ -1567,6 +1711,25 @@ export class RunService {
       if (agent.mode !== "write") {
         throw new Error(`Agent ${run.agentSlug} is not a write agent.`);
       }
+      if (run.chatSource || run.undoReview) {
+        const tenant = run.undoReview ? checkedTenant(persisted, run) : persisted.tenants.find(record => record.id === run.tenantId);
+        if (!tenant || (run.chatSource && !sameChatAccount(run.chatSource, tenant)) || missingServicesForAgent(tenant, agentServiceIds(agent)).length) {
+          throw new OrganizationBoundaryError("The account or connected services changed since this plan was prepared. Review a new plan before applying changes.");
+        }
+        await this.host.checkChatRunSession?.(tenant);
+        this.assertTenantOpen(tenant.id);
+      }
+      if (isServerRolePilot(run)) {
+        checkedTenant(persisted, run);
+        assertAgentCompatible(withAgentCompatibility(agent, this.host.appVersion), "run");
+        if (this.host.agentManifestError?.(agent)) throw new Error("The hardener changed. Update the agent and review a new plan.");
+      }
+      if (run.agentSlug === "intune-rbac-hardener" && persisted.runs.some(other =>
+        other.id !== runId && other.agentSlug === run.agentSlug && other.tenantId === run.tenantId &&
+        ((other.status === "running" && other.confirmedAt) || this.activeApplies.has(other.id) ||
+          (isServerRolePilot(run) && other.rbacVerification && other.rbacVerification.status !== "matched" && !other.rbacVerification.closedAt)))) {
+        throw new Error("An Intune RBAC change is still running or unverified. Review the earlier change in Runs first.");
+      }
 
       const providers = await this.host.listProviders();
       const activeProvider =
@@ -1647,7 +1810,7 @@ export class RunService {
     return transition.updated;
   }
 
-  async rejectRun(runId: string): Promise<RunRecord> {
+  async rejectRun(runId: string, boundary: { activeOrganizationOnly?: boolean } = {}): Promise<RunRecord> {
     return this.host.serialize(async () => {
       const persisted = await this.host.read();
       const run = persisted.runs.find((existing) => existing.id === runId);
@@ -1658,6 +1821,9 @@ export class RunService {
         throw new Error(
           `Run ${runId} cannot be rejected (status: ${run.status}).`,
         );
+      }
+      if (boundary.activeOrganizationOnly && run.tenantId && run.tenantId !== persisted.activeTenantId) {
+        throw new OrganizationBoundaryError("Switch to the organization where this plan was prepared before rejecting it.");
       }
 
       const rejectedAt = new Date().toISOString();
@@ -1678,6 +1844,7 @@ export class RunService {
         this.portalReviews.get(runId)?.decide("reject");
         return updated;
       }
+      this.host.emitStateChanged("run-updated", runId);
       this.host.recordLearningEventSafely({
         tenantId: updated.tenantId,
         agentSlug: updated.agentSlug,
@@ -1709,13 +1876,40 @@ export class RunService {
           const state = await this.host.read();
           await this.host.write({ ...state, runs: state.runs.map((current) =>
             current.id === run.id && !isTerminalRunStatus(current.status)
-              ? { ...current, summary: message, steps: current.steps.map((step) =>
+              ? { ...current, waitingForSignIn: true, summary: message, steps: current.steps.map((step) =>
                 step.status === "running" ? { ...step, detail: message } : step) }
               : current) });
         });
         await this.appendRunLog(run.id, "info", message);
       },
     };
+  }
+
+  private receiptRepairNeeded = false;
+
+  private recordChatReceipt(run: RunRecord): void {
+    if (!run.chatSource) return;
+    try {
+      this.host.intelligenceStore?.ensureRunReceipt(run);
+    } catch {
+      this.receiptRepairNeeded = true;
+      // The run was already admitted. Never strand or replay it for a
+      // secondary-store failure. Its source projects a recoverable card.
+      console.warn("[chat] Could not store the run receipt. Open Runs to follow the run.", run.id);
+    }
+  }
+
+  /** Never start work here. A renderer reload must leave live drives alone. */
+  repairChatReceipts(state: RunPersistedState, onRestart = false): void {
+    if (!onRestart && !this.receiptRepairNeeded) return;
+    this.receiptRepairNeeded = false;
+    for (const run of state.runs) {
+      if (!run.chatSource) continue;
+      const tenant = state.tenants.find(record => record.id === run.tenantId);
+      if (tenant && this.host.tenantWritable?.(tenant.id) !== false && ownsChatHistory(run.chatSource, tenant)) {
+        this.recordChatReceipt(run);
+      }
+    }
   }
 
   async recoverInterruptedRuns(): Promise<void> {
@@ -1736,10 +1930,12 @@ export class RunService {
           };
         }
         if (!["running", "queued"].includes(run.status) || this.controllers.has(run.id)) return run;
-        const message = run.confirmedAt
+        const attempted = this.writeAttempted(run);
+        const message = attempted
           ? "OpenAdminOS closed during this run. Requests already sent may have completed. Review the tenant before running it again."
           : "OpenAdminOS closed before this run finished. Run the agent again to retry.";
         return { ...run, status: "failed", finishedAt, summary: message, error: message, graphDenialChecked: true,
+          ...this.interruptedWrite(run, attempted),
           liveSummary: undefined,
           steps: run.steps.map((step) => ({ ...step,
             ...(step.status === "running" ? { status: "failed" as const, finishedAt, detail: message } : {}),
@@ -1748,6 +1944,7 @@ export class RunService {
         };
       });
       if (runs.some((run, index) => run !== state.runs[index])) await this.host.write({ ...state, runs });
+      this.repairChatReceipts({ ...state, runs }, true);
     });
   }
 
@@ -1840,6 +2037,8 @@ export class RunService {
       }
       const selection = !input.run.tenantId || input.agent.slug === "device-health-sample"
         ? { createGraph: () => noServiceGraph(), tenantId: undefined, tenantSession: undefined }
+        : input.agent.slug === "intune-rbac-hardener"
+        ? await hardenerPlanningGraph(this.host, input.run, input.agent, controller.signal)
         : await this.host.buildGraph(input.run.tenantId, input.agent.scopes, this.executionOptions(input.run, controller.signal));
       const llm = selection.tenantId && !isPortableSkill(input.agent.slug)
         ? this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug)
@@ -1898,6 +2097,63 @@ export class RunService {
     }
   }
 
+  private readonly roleChecks = new Set<string>();
+
+  async checkRbacVerification(runId: string, action: "read" | "close"): Promise<void> {
+    const state = await this.host.read();
+    const run = state.runs.find(item => item.id === runId);
+    if (!run?.tenantId || !run.rbacVerification || run.rbacVerification.closedAt ||
+        !isServerRolePilot(run) || !isTerminalRunStatus(run.status) || !run.confirmedAt) {
+      throw new Error("This run has no open role check. Refresh Runs.");
+    }
+    if (action === "close" && run.rbacVerification.status === "matched") throw new Error("This role was already verified.");
+    const tenant = state.tenants.find(record => record.id === run.tenantId && record.id === state.activeTenantId);
+    if (!tenant || this.host.tenantWritable?.(tenant.id) === false) {
+      throw new Error("Switch to the original organization in Connections before updating this role check.");
+    }
+    // A close is a local review decision even when consent was removed. For a read,
+    // allow a new connection only with the original account, client and required grants.
+    // Never persist the temporary binding as authority to apply or undo.
+    const readRun = action === "read" && run.rbacConnection && tenant.connectionId
+      ? { ...run, rbacConnection: { ...run.rbacConnection, connectionId: tenant.connectionId } }
+      : run;
+    if (action === "read") checkedTenant(state, readRun);
+    this.assertTenantOpen(tenant.id);
+    if (this.roleChecks.has(runId)) throw new Error("A check is in progress. Wait for its result.");
+    this.roleChecks.add(runId);
+    const work = async (signal: AbortSignal) => {
+      const verification = action === "close"
+        ? { ...run.rbacVerification!, closedAt: new Date().toISOString(), closedByAccountId: tenant.homeAccountId }
+        : await verifyRole(this.host, readRun, signal);
+      if (action === "read" && tenant.connectionId &&
+          tenant.connectionId !== (verification.readRebind?.connectionId ?? run.rbacConnection?.connectionId)) {
+        verification.readRebind = { at: new Date().toISOString(), connectionId: tenant.connectionId };
+      }
+      await this.host.serialize(async () => {
+        signal.throwIfAborted();
+        const fresh = await this.host.read();
+        if (action === "read") checkedTenant(fresh, readRun);
+        const active = fresh.tenants.find(record => record.id === fresh.activeTenantId);
+        const current = fresh.runs.find(item => item.id === runId);
+        if (active?.id !== tenant.id || active.connectionId !== tenant.connectionId ||
+            active.homeAccountId !== tenant.homeAccountId ||
+            !current?.rbacVerification || current.rbacVerification.attemptId !== verification.attemptId ||
+            current.rbacVerification.closedAt || current.tenantId !== tenant.id || this.host.tenantWritable?.(tenant.id) === false) {
+          throw new Error("The original change is no longer available. Review it in Intune.");
+        }
+        await this.host.write({ ...fresh, runs: fresh.runs.map(item =>
+          item.id === runId ? { ...item, rbacVerification: verification } : item) });
+      });
+      this.host.emitStateChanged("run-updated", runId);
+    };
+    try {
+      if (this.host.tenantLease) await this.host.tenantLease(tenant.id, work);
+      else await work(new AbortController().signal);
+    } finally {
+      this.roleChecks.delete(runId);
+    }
+  }
+
   private async driveApply(input: {
     run: RunRecord;
     agent: AgentSummary;
@@ -1918,7 +2174,15 @@ export class RunService {
       if ((await this.getRun(input.run.id))?.status === "cancelled") return;
       if (!input.run.tenantId) throw new Error(noOrganizationRunCopy(input.agent));
       const baseLlm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
-      const selection = await this.host.buildGraph(input.run.tenantId, input.agent.scopes, this.executionOptions(input.run, controller.signal));
+      const execution = this.executionOptions(input.run, controller.signal);
+      if (input.run.undoOfRunId) await assertRoleUndo(this.host, input.run, controller.signal);
+      const preflight = isServerRolePilot(input.run)
+        ? rolePreflight(this.host, input.run, await freshServerAccess(this.host, input.run, controller.signal))
+        : undefined;
+      if (preflight) execution.beforeWrite = preflight.beforeWrite;
+      const selection = await this.host.buildGraph(input.run.tenantId, input.agent.scopes, execution);
+      const planning = input.agent.slug === "intune-rbac-hardener"
+        ? await hardenerPlanningGraph(this.host, input.run, input.agent, controller.signal) : selection;
       const llm = this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug);
       controller.signal.throwIfAborted();
       // Re-plan read-only against the live tenant immediately before apply,
@@ -1929,7 +2193,10 @@ export class RunService {
       const fresh = await executePlan({
         signal: controller.signal, run: { ...input.run, steps: [], logs: [] }, agent: input.agent,
         providerId: input.providerId, model: input.model, llm, tenant: selection.tenantSession,
-        createGraph: (log) => readOnlyRevalidationGraph(selection.createGraph(log)),
+        createGraph: (log) => {
+          const reads = readOnlyRevalidationGraph(planning.createGraph(log));
+          return preflight ? preflight.observe(reads) : reads;
+        },
         realWrites: false, connectorConfigs: await this.host.readConnectorConfigs(),
         connectorSecretsFor: (id) => this.host.connectorSecretsFor(id),
         connectorTransport: readOnlyRevalidationTransport(this.host.connectorTransport?.(input.run.tenantId, runContext)),
@@ -1957,7 +2224,7 @@ export class RunService {
       // whether apply may start.
       applying = true;
       try {
-        await executeApply({
+        const done = await executeApply({
           signal: controller.signal,
           run: withUsageOf(input.run, usage),
           agent: input.agent,
@@ -1965,7 +2232,11 @@ export class RunService {
           model: input.model,
           plan: input.plan,
           llm,
-          createGraph: selection.createGraph,
+          createGraph: planning === selection ? selection.createGraph : log => {
+            const reads = planning.createGraph(log);
+            return { ...reads, request: request => request.method === "GET"
+              ? reads.request(request) : selection.createGraph(log).request(request) };
+          },
           tenant: selection.tenantSession,
           connectorConfigs: await this.host.readConnectorConfigs(),
           connectorSecretsFor: (connectorId) => this.host.connectorSecretsFor(connectorId),
@@ -1975,6 +2246,15 @@ export class RunService {
           onProgress: (next) =>
             this.queueRunSnapshot(this.stampTenant(next, selection.tenantId)),
         });
+        if (done.status === "completed" && isServerRolePilot(done)) {
+          // A failed check must never turn a completed apply into a retryable write.
+          try {
+            const current = await this.getRun(done.id);
+            if (current?.rbacVerification?.expected) await this.checkRbacVerification(done.id, "read");
+          } catch {
+            await this.appendRunLog(done.id, "warn", "The role could not be verified. Open this run and select Check again.").catch(() => undefined);
+          }
+        }
       } finally {
         // An apply that threw partway may still have committed earlier
         // actions; marking stale is safe either way, so always invalidate.
@@ -2011,6 +2291,8 @@ export class RunService {
     const plan = input.run.plan;
     const isRollback = input.run.origin === "baseline-rollback";
     const noun = isRollback ? "Rollback" : "Proposal";
+    const manualCount = input.run.rollback?.manualCount ?? 0;
+    let run = input.run;
     const controller = new AbortController();
     this.controllers.set(input.run.id, controller);
     let applied = 0;
@@ -2034,7 +2316,7 @@ export class RunService {
       const graph = selection.createGraph((level, message, metadata) => {
         void this.appendRunLog(input.run.id, level, message, metadata);
       });
-      let run = this.stampTenant(input.run, selection.tenantId);
+      run = this.stampTenant(input.run, selection.tenantId);
       for (const [index, action] of plan.actions.entries()) {
         controller.signal.throwIfAborted();
         const startedAt = new Date().toISOString();
@@ -2076,6 +2358,10 @@ export class RunService {
             finishedAt,
             error: message,
             ...classifiedFailureFields(error),
+            result: {
+              appliedActions: applied, totalActions: plan.actions.length, failureCount: 1,
+              unattemptedActions: plan.actions.length - index - 1, manualItems: manualCount,
+            },
             summary: `${noun} stopped at "${action.label}" after applying ${applied} of ${plan.actions.length} actions. Nothing after the failed action was attempted.`,
           };
           await this.persistRunSnapshot(run);
@@ -2092,7 +2378,6 @@ export class RunService {
         };
         await this.persistRunSnapshot(run);
       }
-      const manualCount = input.run.rollback?.manualCount ?? 0;
       run = {
         ...run,
         status: "completed",
@@ -2108,15 +2393,18 @@ export class RunService {
           (manualCount > 0
             ? ` ${manualCount} ${manualCount === 1 ? "change" : "changes"} still need manual review.`
             : ""),
-        result: { appliedActions: applied, manualItems: manualCount },
+        result: { appliedActions: applied, totalActions: plan.actions.length, manualItems: manualCount },
       };
       await this.persistRunSnapshot(run);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.persistRunSnapshot({
-        ...input.run,
+        ...run,
         status: "failed",
         finishedAt: new Date().toISOString(),
+        ...(applied && plan ? {
+          result: { appliedActions: applied, totalActions: plan.actions.length, manualItems: manualCount },
+        } : {}),
         summary:
           applied > 0
             ? `${noun} stopped after applying ${applied} of ${plan?.actions.length ?? applied} actions: ${message}`
@@ -2297,6 +2585,10 @@ export class RunService {
     await this.host.serialize(async () => {
       const persisted = await this.host.read();
       const previous = persisted.runs.find((existing) => existing.id === run.id);
+      if (previous?.chatSource) run = { ...run, chatSource: previous.chatSource };
+      if (previous?.undoReview) run = { ...run, undoReview: previous.undoReview };
+      if (previous?.writeReview) run = { ...run, writeReview: previous.writeReview };
+      if (previous?.rbacVerification) run = withRoleReceipt(run, previous.rbacVerification);
       // A later snapshot of the same failure keeps the fit issue confirmed when it failed.
       if (run.status === "failed" && !run.modelFit && previous?.modelFit && previous.error === run.error) run = { ...run, modelFit: previous.modelFit };
       // A run deleted with its disconnected tenant never comes back from a
@@ -2345,6 +2637,7 @@ export class RunService {
       // Grants are recorded from the scopes tokens return during the run
       // (see the host's buildGraph), never from the agent's declaration.
       await this.host.write({ ...persisted, runs: nextRuns });
+      if (previous?.status !== nextRun.status) this.host.emitStateChanged("run-updated", nextRun.id);
       if (!wasTerminal && isNowTerminal) {
         this.host.notifyRunFinished(nextRun);
       }

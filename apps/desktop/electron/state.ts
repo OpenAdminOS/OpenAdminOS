@@ -239,6 +239,7 @@ import {
   agentServiceIds,
   missingServicesForAgent,
   agentSettingError,
+  hardenerReadScopes,
   DIRECTORY_PICKER_SCOPES,
   type AgentSettingsPrecheck,
   type AgentSettingsSuggestions,
@@ -376,6 +377,8 @@ import {
   type AuditLogEventSeed,
   type AuditLogEventSource,
 } from "./audit-log.js";
+import { ChatAttempts, chatAuthority } from "./intune-chat/attempts.js";
+import { sameChatAccount } from "./intune-chat/run-links.js";
 import { IntuneChatService, chatToolUseStatus, type IntuneChatStreamOptions } from "./intune-chat/service.js";
 import { mcpChatServerOf, mcpChatToolName, mcpPrivateTermsForTenant, type McpChatContext, type McpChatServer, type McpChatTool } from "./intune-chat/tools.js";
 import { TenantValueIndex } from "./intune-chat/tenant-values.js";
@@ -996,6 +999,18 @@ function runAuditEvents(run: RunRecord, context: AuditLogContext): AuditLogEvent
       details: writeConfirmationDetails(run, "rejected"),
     });
   }
+  if (run.writeReview) {
+    const { reviewedAt, username, homeAccountId } = run.writeReview;
+    events.push({
+      ...base,
+      id: `run:${run.id}:write-reviewed`,
+      timestamp: reviewedAt,
+      type: "run.write.reviewed",
+      source: "run-history",
+      actor: { kind: "connected-admin", tenantId: run.tenantId, username, homeAccountId },
+      details: { status: run.status, uncertainWrite: Boolean(run.uncertainWrite), localOnly: true },
+    });
+  }
   if (run.finishedAt) {
     events.push({
       ...base,
@@ -1013,6 +1028,25 @@ function runAuditEvents(run: RunRecord, context: AuditLogContext): AuditLogEvent
           ? { resultDigest: digestUnknown(run.result) }
           : {}),
       },
+    });
+  }
+  const check = run.rbacVerification;
+  if (check?.readRebind) {
+    events.push({
+      ...base, id: `run:${run.id}:role-read:${check.readRebind.at}`,
+      timestamp: check.readRebind.at, type: "role.verification.rebound", source: "run-history",
+      actor: { kind: "connected-admin", tenantId: run.tenantId, homeAccountId: run.rbacConnection?.homeAccountId },
+      details: { actionId: check.actionId, attemptId: check.attemptId, readOnly: true, connectionId: check.readRebind.connectionId },
+    });
+  }
+  if (check?.closedAt) {
+    events.push({
+      ...base, id: `run:${run.id}:role-closed:${check.attemptId}`,
+      timestamp: check.closedAt, type: "role.verification.closed", source: "run-history",
+      actor: check.closedByAccountId
+        ? { kind: "connected-admin", tenantId: run.tenantId, homeAccountId: check.closedByAccountId }
+        : { kind: "local-admin", tenantId: run.tenantId },
+      details: { actionId: check.actionId, attemptId: check.attemptId, status: check.status, decision: "closed-unverified" },
     });
   }
   for (const log of run.logs) {
@@ -1057,7 +1091,10 @@ function runAuditFingerprint(run: RunRecord): string {
     run.startedAt ?? "",
     run.confirmedAt ?? "",
     run.rejectedAt ?? "",
+    run.writeReview?.reviewedAt ?? "",
     run.finishedAt ?? "",
+    run.rbacVerification?.readRebind?.at ?? "",
+    run.rbacVerification?.closedAt ?? "",
     run.plan?.actions.length ?? "",
     connectorLogs,
     lastConnectorLogId,
@@ -1756,6 +1793,7 @@ export interface AppStateStoreOptions {
   graphFactory?(input: {
     tenantId: string;
     scopes: string[];
+    signal?: AbortSignal;
     log: (
       level: RunLogLevel,
       message: string,
@@ -2341,6 +2379,7 @@ export class AppStateStore {
     });
     this.runService = new RunService({
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
+      hasGraphWriteAttempt: (runId, tenantId) => this.auditLog.hasGraphWriteAttempt(runId, tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, work),
       // A run passes itself, so its connector Graph writes carry it in the audit log.
       connectorTransport: (tenantId, audit?: GraphWriteAuditRunContext) => this.connectorTransport(tenantId, audit),
@@ -2353,6 +2392,13 @@ export class AppStateStore {
       providerTarget: (providerId) => host.providerTarget(providerId),
       providerCanRun: (provider) => host.providerCanRun(provider),
       validateOfficeApproval: run => host.officeService.validateApproval(run),
+      checkChatRunSession: async tenant => {
+        if (host.graphFactory) return;
+        const account = await host.msalClientForTenant(tenant).getTokenCache().getAccountByHomeId(tenant.homeAccountId);
+        if (!account || account.homeAccountId !== tenant.homeAccountId) {
+          throw new Error("The Microsoft session is unavailable. Sign in again in Connections before starting this agent.");
+        }
+      },
       buildLlm: (providerId, model, binding, redaction, localOnly) => host.buildLlm(providerId, model, binding, redaction, localOnly),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
@@ -2486,7 +2532,7 @@ export class AppStateStore {
 
       },
       startRun: (slug, options) => this.startRun(slug, options),
-      cancelRun: id => this.cancelRun(id),
+      cancelRun: (id, missionId) => this.runService.cancelRun(id, missionId),
       complete: async (p, question, context, { model, isLocal, planning }) => {
         // Egress of tenant evidence to the model: refused for a closing
         // tenant, and stopped by its signal when Disconnect begins.
@@ -2683,6 +2729,7 @@ export class AppStateStore {
    */
   markLocalResetCommitted(): void {
     this.localResetCommitted = true;
+    this.chatAttempts.invalidate(undefined, true);
     this.embeddingDownload?.abort(new Error("OpenAdminOS is resetting."));
     this.auditLog.freezeSideFiles();
     // The work that writes on its own stops first, so a guard that failed
@@ -4804,7 +4851,8 @@ export class AppStateStore {
     for (const run of runs) {
       // Exclusion: queued/running runs are live runtime state and may still
       // receive progress snapshots, logs, connector audit entries, or results.
-      if (run.status === "queued" || run.status === "running" || (run.office && officeMissionIds.has(run.office.missionId))) {
+      if (run.status === "queued" || run.status === "running" || (run.office && officeMissionIds.has(run.office.missionId)) ||
+        (run.rbacVerification && run.rbacVerification.status !== "matched" && !run.rbacVerification.closedAt)) {
         active.add(run.id);
         if (run.retryOfRunId && knownRunIds.has(run.retryOfRunId)) active.add(run.retryOfRunId);
         for (const source of run.officeContext?.evidence ?? []) if (knownRunIds.has(source.runId)) active.add(source.runId);
@@ -4813,6 +4861,12 @@ export class AppStateStore {
       // safety gate. Pruning must never erase a pending approval decision.
       if (run.status === "awaiting-confirmation") {
         awaitingConfirmation.add(run.id);
+      }
+      if (run.rbacAuditRunId && (active.has(run.id) || awaitingConfirmation.has(run.id)) && knownRunIds.has(run.rbacAuditRunId)) {
+        active.add(run.rbacAuditRunId);
+      }
+      if (run.undoOfRunId && (active.has(run.id) || awaitingConfirmation.has(run.id)) && knownRunIds.has(run.undoOfRunId)) {
+        active.add(run.undoOfRunId);
       }
     }
 
@@ -4828,7 +4882,10 @@ export class AppStateStore {
     return { all, workspace, active, awaitingConfirmation };
   }
 
+  private snapshotRevision = 0;
+
   async getAppState(): Promise<AppState> {
+    const snapshotRevision = ++this.snapshotRevision;
     // While the first-launch scan is pending, app state loads without
     // provider detection: the scan does that, bounded and local only, and
     // the first screen does not wait for every provider check.
@@ -4873,6 +4930,10 @@ export class AppStateStore {
       "automaticNetworkRequests", persisted.automaticNetworkRequestsEnabled,
     );
     const state: AppState = {
+      snapshotRevision,
+      chatRunLinks: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
+        ? this.intelligenceStore?.listChatRunLinks(activeTenant, persisted.runs) ?? []
+        : [],
       activeProviderId: activeProvider?.id ?? "ollama",
       redaction: this.redactionSettings(persisted, [persisted.activeTenantId]),
       appVersion: this.appVersion,
@@ -4880,7 +4941,13 @@ export class AppStateStore {
       registryAgents,
       invalidAgents,
       installedAgents,
-      runs: persisted.runs,
+      runs: persisted.runs.map(run => {
+        // History links survive a reconnect. Only expose the evidence action
+        // for the original connection, which the host checks again on use.
+        if (!run.chatSource || (activeTenant && run.tenantId === activeTenant.id && sameChatAccount(run.chatSource, activeTenant))) return run;
+        const { chatSource: _source, ...publicRun } = run;
+        return publicRun;
+      }),
       trust: deriveTrustState({
         provider: activeProvider,
         activeTenant,
@@ -5737,7 +5804,9 @@ export class AppStateStore {
   }
 
   async deleteIntuneChatConversation(conversationId: string): Promise<void> {
-    return this.chatService.deleteIntuneChatConversation(conversationId);
+    await this.chatService.deleteIntuneChatConversation(conversationId);
+    this.chatAttempts.invalidate(conversationId);
+    this.emitStateChanged("chat-history-changed");
   }
 
   async getIntuneChatMessages(conversationId: string): Promise<IntuneChatMessage[]> {
@@ -5954,6 +6023,8 @@ export class AppStateStore {
 
   async clearIntuneChatHistory(): Promise<LocalDataSummary> {
     const summary = await this.chatService.clearIntuneChatHistory();
+    this.chatAttempts.invalidate(undefined, true);
+    this.emitStateChanged("chat-history-changed");
     const persisted = await this.read();
     return this.withRunHistorySummary(summary, persisted);
   }
@@ -6249,6 +6320,14 @@ export class AppStateStore {
     return this.chatService.refreshGraphCache(options);
   }
 
+  async prepareRunEvidenceConsent(conversationId: string, content: string, selection: NonNullable<SendIntuneChatMessageInput["runEvidence"]>) {
+    return this.chatService.prepareRunEvidenceConsent(conversationId, content, selection);
+  }
+
+  async previewRunEvidence(conversationId: string, runId: string) {
+    return this.chatService.previewRunEvidence(conversationId, runId);
+  }
+
   async previewIntuneChatSend(input: { content: string }): Promise<{ reachesModel: boolean }> {
     return this.chatService.previewIntuneChatSend(input);
   }
@@ -6257,6 +6336,35 @@ export class AppStateStore {
     input: SendIntuneChatMessageInput,
   ): Promise<SendIntuneChatMessageResult> {
     return this.chatService.sendIntuneChatMessage(input);
+  }
+
+  readonly chatAttempts = new ChatAttempts();
+
+  /** Reserve the stream synchronously, before provider discovery can yield to Stop. */
+  startWindowChat(
+    owner: number, streamId: string, input: SendIntuneChatMessageInput,
+    emit: (event: IntuneChatStreamEvent) => void, changed: (revision: number) => void,
+  ): Promise<SendIntuneChatMessageResult> {
+    const initial = this.lastReadSnapshot;
+    if (!initial || this.localResetStarted) throw new Error("Chat is not ready. Reopen the app before sending.");
+    const provider = input.modelOverride?.providerId ?? initial.activeProviderId;
+    const authority = chatAuthority(initial, provider, modelFitProviderEndpoint(provider, initial));
+    const organizationId = this.activeOrganizationIdOf(initial);
+    const current = () => {
+      const state = this.lastReadSnapshot;
+      return Boolean(state && !this.localResetCommitted &&
+        (!state.activeTenantId || this.tenantLifecycle.isWritable(state.activeTenantId)) &&
+        this.activeOrganizationIdOf(state) === organizationId &&
+        authority.current(state, modelFitProviderEndpoint(provider, state)));
+    };
+    return this.chatAttempts.start(owner, streamId, input, {
+      authority, provider, current, emit, changed,
+      run: (onEvent, options) => this.streamIntuneChatMessage(input, onEvent, options),
+    });
+  }
+
+  recoverInterruptedChat(): void {
+    this.intelligenceStore?.interruptChatAttempts(undefined, (id) => this.tenantLifecycle.isWritable(id));
   }
 
   async streamIntuneChatMessage(
@@ -7168,7 +7276,9 @@ export class AppStateStore {
   }
 
   private settingsReadScopes(agent: AgentSummary) {
-    const skills = loadAgentManifestPreview(agent)?.manifest.skills ?? [];
+    const manifest = loadAgentManifestPreview(agent)?.manifest;
+    if (agent.slug === "intune-rbac-hardener") return hardenerReadScopes(manifest);
+    const skills = manifest?.skills ?? [];
     return [...new Set(skills.flatMap(skill => skill.format === "graph" && skill.settings.method === "GET"
       ? (skill.settings.scopes ?? []).filter(scope => !/write|privilegedoperations/i.test(scope)) : []))];
   }
@@ -8168,6 +8278,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
 
   async recoverInterruptedRuns(): Promise<void> {
     await this.runService.recoverInterruptedRuns();
+  }
+
+  repairChatReceiptsOnReload(): void {
+    if (!this.localResetStarted && this.lastReadSnapshot) this.runService.repairChatReceipts(this.lastReadSnapshot);
   }
 
   async cancelRun(runId: string): Promise<RunRecord> {
@@ -10498,8 +10612,23 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     }
   }
 
-  async rejectRun(runId: string): Promise<RunRecord> {
-    return this.runService.rejectRun(runId);
+  async rejectRun(runId: string, boundary: { activeOrganizationOnly?: boolean } = {}): Promise<RunRecord> {
+    return this.runService.rejectRun(runId, boundary);
+  }
+
+  async markRunReviewed(runId: string): Promise<void> {
+    if (this.localResetStarted) throw new LocalResetInProgressError();
+    return this.runService.markRunReviewed(runId);
+  }
+
+  async checkRbacVerification(runId: string, action: "read" | "close"): Promise<void> {
+    if (this.localResetStarted) throw new LocalResetInProgressError();
+    this.localResetWorkInFlight += 1;
+    try {
+      await this.runService.checkRbacVerification(runId, action);
+    } finally {
+      this.localResetWorkInFlight -= 1;
+    }
   }
 
   async getRun(id: string): Promise<RunRecord | undefined> {
@@ -11056,11 +11185,22 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           };
     return {
       createGraph: (log) => {
+        const audit = this.graphWriteAudit(tenant.id, tenant, execution?.audit);
+        const writeAudit: GraphWriteAuditSink = execution?.beforeWrite ? {
+          ...audit,
+          attempted: async attempt => {
+            if (attempt.notSent) return audit.attempted(attempt);
+            execution.signal.throwIfAborted();
+            await execution.beforeWrite!(attempt);
+            execution.signal.throwIfAborted();
+            await audit.attempted(attempt);
+          },
+        } : audit;
         const adapter = (requestedScopes: string[], provideToken: typeof tokenProvider) => this.graphFactory
-          ? this.graphFactory({ tenantId: tenant.id, scopes: requestedScopes, log, writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit) })
+          ? this.graphFactory({ tenantId: tenant.id, scopes: requestedScopes, log, writeAudit, signal: execution?.signal })
           : createGraphAdapter({ tokenProvider: provideToken, log, signal: execution?.signal,
               fetchImpl: this.tenantLifecycle.guardedFetch(tenant.id),
-              writeAudit: this.graphWriteAudit(tenant.id, tenant, execution?.audit),
+              writeAudit,
               accessContext: (method, path) => ({
                 requiredScopes: lookupEndpoint(method, path)?.scopesDelegated,
                 entraTier: tenant.entraTier,
@@ -11733,7 +11873,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
           };
         }
       }
-      if (generation === this.writeGeneration) this.lastReadSnapshot = state;
+      if (generation === this.writeGeneration) {
+        this.lastReadSnapshot = state;
+        this.chatAttempts.invalidate();
+      }
       return state;
     }
   }
@@ -12030,6 +12173,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       });
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
+      this.chatAttempts.invalidate();
       const controller = this.portalController;
       if (controller && !controller.eligible(state)) {
         void controller.stop("organization-changed").catch((error: unknown) => console.error("[device-control] Portal stop failed", error));
