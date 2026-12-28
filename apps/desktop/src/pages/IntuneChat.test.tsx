@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Route, Routes, useLocation } from "react-router";
+import { HostedRedactionResidueError } from "@openadminos/runtime";
 
 import IntuneChat, { ChatAnswerTable, createHostedBatchProviderConsent } from "./IntuneChat";
 import Agents from "./Agents";
@@ -81,8 +82,41 @@ describe("IntuneChat with nothing connected (SPEC.md 4a, 2026-11-08)", () => {
       state,
     );
 
+  it.each([
+    ["", ""],
+    ["Partial response.\n\n", ""],
+    ["Partial response.\n\n", "\n\nOpen the cached results below or export them as CSV."],
+  ])("separates provider failures from streamed text and notices (%s, %s)", async (partial, notice) => {
+    const error = "The model stopped. Check the provider and try again.";
+    const content = partial + "The selected LLM provider failed while answering this chat message. " + error + notice;
+    const bridge = cardBridge({ getIntuneChatMessages: async () => [
+      cardMessages[0]!, { ...cardMessages[1]!, status: "failed", error, content, notConnected: undefined },
+    ] });
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: `/chat/${guestConversation.id}`, bridge });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(error);
+    expect(alert).not.toHaveTextContent("Partial response.");
+    if (partial) expect(screen.getByText("Partial response.")).toBeVisible();
+    if (notice) expect(screen.getByText(notice.trim())).toBeVisible();
+  });
+
+  it("drops a late preview when the question has been cleared", async () => {
+    const user = userEvent.setup();
+    let finish!: (value: { reachesModel: boolean }) => void;
+    const preview = new Promise<{ reachesModel: boolean }>((resolve) => { finish = resolve; });
+    const bridge = makeMockBridge({ previewIntuneChatSend: vi.fn(() => preview) }, guestState({ activeProviderId: "openai" }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    const composer = await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel });
+    await user.type(composer, "Explain Autopatch rings{Enter}");
+    expect(bridge.previewIntuneChatSend).toHaveBeenCalledOnce();
+    await user.clear(composer);
+    await act(async () => finish({ reachesModel: true }));
+    expect(screen.queryByRole("button", { name: "Send through Codex" })).toBeNull();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+  });
+
   it("announces a blocked hosted request as an error in the transcript", async () => {
-    const error = "OpenAdminOS stopped this request. Nothing from this request was sent to Claude Code. Review Settings > Privacy > Redaction.";
+    const error = new HostedRedactionResidueError("Claude Code").message;
     const getIntuneChatMessages = vi.fn(async (): Promise<IntuneChatMessage[]> => [
       cardMessages[0]!,
       { ...cardMessages[1]!, status: "failed", content: error, error, notConnected: undefined },
@@ -1316,6 +1350,48 @@ describe("IntuneChat hosted-provider consent", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("withdraws a pending send when the provider changes without losing the draft", async () => {
+    let state = createMockAppState({ activeProviderId: "openai" });
+    let changed!: () => void;
+    const bridge = makeMockBridge({
+      getAppState: async () => state,
+      onAppStateChanged: (listener) => {
+        changed = () => listener({ reason: "provider-changed" });
+        return () => undefined;
+      },
+    }, state);
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    const composer = await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel });
+    await userEvent.type(composer, "Keep this draft{Enter}");
+    const confirm = await screen.findByRole("button", { name: "Send through Codex" });
+    state = { ...state, activeProviderId: "ollama" };
+    await act(async () => changed());
+    await waitFor(() => expect(confirm).not.toBeInTheDocument());
+    expect(composer).toHaveValue("Keep this draft");
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "Another question"])("withdraws consent on draft change to %j and requires a fresh review", async (edit) => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({}, createMockAppState({ activeProviderId: "openai" }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    const composer = await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel });
+    await user.type(composer, "Discard this{Enter}");
+    const confirm = await screen.findByRole("button", { name: "Send through Codex" });
+    await user.click(screen.getByRole("checkbox", { name: /Do not ask again for Contoso/ }));
+    await user.clear(composer);
+    if (edit) await user.type(composer, edit);
+    expect(confirm).not.toBeInTheDocument();
+    expect(composer).toHaveValue(edit);
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+    if (!edit) await user.type(composer, "Revised");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("checkbox", { name: /Do not ask again for Contoso/ })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Send through Codex" }));
+    expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce();
+    expect(vi.mocked(bridge.streamIntuneChatMessage).mock.calls[0]?.[0].content).toBe(edit || "Revised");
+  });
+
   it("groups models from the same Ollama server by location and confirms a Cloud send", async () => {
     const user = userEvent.setup();
     const providers = mockProviders.map((provider) => provider.id === "ollama"
@@ -1486,6 +1562,49 @@ describe("IntuneChat hosted-provider consent", () => {
 
   it("uses the mocked hosted provider state", () => {
     expect(mockProviders.find((provider) => provider.id === "openai")?.isLocal).toBe(false);
+  });
+
+  it.each(["in flight", "visible", "edited"])("withdraws a multi-tenant review when the draft changes while it is %s", async (phase) => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const preflight = vi.fn<OpenAdminOSApi["preflightMultiTenantIntuneChat"]>(async ({ prompt, tenantScope }) => {
+      await pending;
+      return {
+        id: "batch", prompt, tenantScope, resolvedTenantIds: ["tenant-1", "tenant-2"],
+        resolvedGroups: [], resources: [], tenants: [], providerId: "openai", providerName: "Codex",
+        providerIsLocal: false, canRun: true, generatedAt: "2026-08-06T13:59:00.000Z",
+      };
+    });
+    const bridge = makeMockBridge({ preflightMultiTenantIntuneChat: preflight }, createMockAppState({ activeProviderId: "openai" }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    const composer = () => screen.getByRole("combobox", { name: CHAT_COPY.composerLabel });
+    await user.type(composer(), "Discard across all tenants{Enter}");
+    expect(preflight).toHaveBeenCalledOnce();
+    const run = { name: "Run read-only query" };
+    if (phase !== "in flight") {
+      await act(async () => finish());
+      expect(await screen.findByRole("button", run)).toBeVisible();
+    }
+    if (phase === "edited") {
+      await user.keyboard("{End} updated");
+      expect(composer()).toHaveValue("Discard across all tenants updated");
+      expect(screen.queryByRole("button", run)).toBeNull();
+    }
+    await user.clear(composer());
+    if (phase === "in flight") await act(async () => finish());
+    expect(composer()).toHaveValue("");
+    expect(composer()).toHaveFocus();
+    expect(screen.queryByRole("button", run)).toBeNull();
+    const revised = "Compare all tenants";
+    await user.keyboard(revised + "{Enter}");
+    await user.click(await screen.findByRole("button", run));
+    const dialog = await screen.findByRole("dialog", { name: "Send multi-tenant context to hosted provider" });
+    expect(dialog).toHaveTextContent(revised);
+    expect(bridge.streamMultiTenantIntuneChat).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Confirm batch" }));
+    expect(bridge.streamMultiTenantIntuneChat).toHaveBeenCalledOnce();
+    expect(vi.mocked(bridge.streamMultiTenantIntuneChat).mock.calls[0]?.[0].prompt).toBe(revised);
   });
 
   it("records batch consent as one response only without inventing remembered consent", () => {
