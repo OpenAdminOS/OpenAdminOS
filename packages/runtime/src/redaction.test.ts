@@ -163,6 +163,35 @@ test("tab-separated full names stay distinct, even with other columns in the row
   assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt: second }).prompt, second);
 });
 
+test("compound given names and surnames stay masked across cells in Chat and typed Nova", () => {
+  for (const [row, fullName, suffix] of [
+    ["Anna Maria\tKapoor", "Anna Maria Kapoor", ""],
+    ["Ana\tGarcía López", "Ana García López", ""],
+    ["María José\tGarcía", "María José García", ""],
+    ["Priya\tKapoor Singh", "Priya Kapoor Singh", "\t42"],
+    ["Jean Pierre\tDubois", "Jean Pierre Dubois", "\tSales"],
+    ["Priya\tKapoor", "Priya Kapoor", ""],
+  ] as const) {
+    for (const encode of [(s: string) => s, (s: string) => JSON.stringify({ currentRequest: s })]) {
+      const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+      const header = "First\tLast\r\n";
+      const prompt = encode(header + row + suffix);
+      const sent = session.prepare({ prompt }).prompt;
+      assert.equal(sent, encode(header + "USER_1" + suffix));
+      assert.equal(session.restore(sent), encode(header + fullName + suffix));
+      assert.equal(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt }).prompt, prompt);
+    }
+  }
+});
+
+test("typed Nova keeps separate pseudonyms for two people in adjacent cells", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const prompt = JSON.stringify({ currentRequest: "for Priya Kapoor\tErik Holm\tBerlin" });
+  const sent = session.prepare({ prompt }).prompt;
+  assert.equal(sent, JSON.stringify({ currentRequest: "for USER_1\tUSER_2\tBerlin" }));
+  assert.equal(session.restore(sent), prompt);
+});
+
 test("a known group can wrap across lines or tabs independently of the Users switch", () => {
   const values: RedactionValue[] = [{ kind: "GROUP", value: "Sales Berlin" }];
   const prompt = "Sales\nBerlin and Sales\t\tBerlin";

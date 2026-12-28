@@ -11,14 +11,25 @@ export function nameQueryText(text: string): string {
   return text.includes("+") ? text.replace(/[?&][\w.%-]+=[^&#\s"'<>]*/g, value => value.replaceAll("+", " ")) : text;
 }
 
-/** Separate cells that already contain full names. Keep a given name and
- * surname in neighbouring cells eligible to match one another. */
+/** Learn from both interpretations of an ambiguous cell. "Anna Maria" can
+ * be one person or the first part of "Anna Maria<TAB>Kapoor". Two adjacent
+ * full names stay separate in both views. Replacement uses the original text. */
 export function nameRows(text: string): string {
-  const rows = text.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
+  // Typed Nova wraps the request in JSON, including its tab and row separators.
+  const rows = text.replace(/\\t/g, "\t").replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]|\t+(?=\d)/g, "|");
   if (!rows.includes("\t")) return rows;
-  return rows.replace(/[^\t|]+/g, (cell: string, start: number) => {
-    if (rows[start - 1] !== "\t" && rows[start + cell.length] !== "\t") return cell;
-    return [...personNames(canonicalEgressText(cell))].length ? "|" + cell + "|" : cell;
+  return rows.replace(/[^|]+/g, row => {
+    if (!row.includes("\t")) return row;
+    const cells = row.split(/\t+/);
+    const full = cells.map(cell => [...personNames(canonicalEgressText(cell))].length > 0);
+    const separate = cells.map((cell, i) => full[i] ? "|" + cell + "|" : cell).join("\t");
+    const joined = cells.map((cell, i) => {
+      if (full[i] && (full[i - 1] || full[i + 1])) return "|" + cell + "|";
+      // An admin label in the next column, such as Sales, ends a name.
+      const label = /^\s*(\p{L}+)\s*(?:"|$)/u.exec(cell)?.[1]?.toLowerCase();
+      return label && isCommonWord(label) && !COMMON_NAMES.has(label) ? "|" + cell + "|" : cell;
+    }).join("\t");
+    return joined === separate ? joined : joined + "|" + separate;
   });
 }
 
