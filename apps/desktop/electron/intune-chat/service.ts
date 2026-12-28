@@ -373,21 +373,6 @@ function notConnectedFor(
   return accessBlockedMessage && restriction.notConnected && !answeredOtherwise ? { notConnected: restriction.notConnected } : {};
 }
 
-/**
- * A conversation continued while no tenant is connected must hold no
- * tenant data: its memory goes into the prompt, also to a hosted provider
- * under a no-tenant confirmation. A conversation that belongs to a tenant,
- * or whose earlier answers used tenant data, is refused.
- */
-function assertNoTenantConversation(conversation: IntuneChatConversation, history: readonly IntuneChatMessage[]): void {
-  if (conversation.scopeKind === "multi-tenant" || conversation.tenantId) {
-    throw new Error("This conversation belongs to a tenant. Switch to that tenant, or start a new conversation.");
-  }
-  if (history.some((message) => message.role === "assistant" && usedTenantEvidence(message))) {
-    throw new Error("Earlier answers in this conversation used tenant data. Connect that tenant, or start a new conversation.");
-  }
-}
-
 /** A deferred access block: the kind settled to tenant or mixed, so the access line is the answer. */
 class TenantAccessBlockedError extends Error {}
 
@@ -981,13 +966,14 @@ export class IntuneChatService {
     return provider;
   }
 
-  private async requireConversationAccess(conversationId: string): Promise<void> {
+  private async requireConversationAccess(conversationId: string, deleting = false): Promise<void> {
     const store = this.host.requireIntelligenceStore();
     const conversation = store.getConversation(conversationId);
     if (!conversation) {
       throw new Error(`Chat conversation not found: ${conversationId}`);
     }
     assertConversationAccess(conversation, await this.activeTenantId());
+    if (!deleting && !conversation.tenantId && conversation.scopeKind !== "multi-tenant") store.assertUnassignedHistory(conversation);
   }
 
   async listIntuneChatConversations(): Promise<IntuneChatConversation[]> {
@@ -1035,7 +1021,7 @@ export class IntuneChatService {
     if (!conversationId.trim()) {
       throw new Error("Conversation id is required.");
     }
-    await this.requireConversationAccess(conversationId);
+    await this.requireConversationAccess(conversationId, true);
     this.host.requireIntelligenceStore().deleteConversation(conversationId);
   }
 
@@ -1044,9 +1030,11 @@ export class IntuneChatService {
       throw new Error("Conversation id is required.");
     }
     const store = this.host.requireIntelligenceStore();
+    const activeTenantId = await this.activeTenantId();
     const conversation = store.getConversation(conversationId);
     if (!conversation) return [];
-    assertConversationAccess(conversation, await this.activeTenantId());
+    assertConversationAccess(conversation, activeTenantId);
+    if (!conversation.tenantId && conversation.scopeKind !== "multi-tenant") store.assertUnassignedHistory(conversation);
     return store.listMessages(conversationId);
   }
 
@@ -2332,7 +2320,7 @@ export class IntuneChatService {
       ? store.getConversation(input.conversationId)
       : undefined;
     if (conversation) {
-      if (noTenant) assertNoTenantConversation(conversation, store.listMessages(conversation.id));
+      if (noTenant) store.assertUnassignedHistory(conversation);
       else {
         assertConversationTenant(conversation, tenant.id);
         // A conversation started without a tenant belongs to the first tenant it is continued in.
@@ -2953,12 +2941,14 @@ export class IntuneChatService {
       throw new Error("This conversation has been removed. Start a new conversation.");
     }
     if (conversation) {
-      if (noTenant) assertNoTenantConversation(conversation, store.listMessages(conversation.id));
+      if (noTenant) store.assertUnassignedHistory(conversation);
       else {
         assertConversationTenant(conversation, tenant.id);
         // A conversation started without a tenant belongs to the first tenant it is continued in.
         if (!conversation.tenantId) {
-          if (!attempt) store.bindConversationTenant(conversation.id, tenant.id);
+          // The journal repeats this check when it binds the chat in its admission transaction.
+          if (attempt) store.assertUnassignedHistory(conversation);
+          else store.bindConversationTenant(conversation.id, tenant.id);
           conversation = { ...conversation, tenantId: tenant.id };
         }
       }

@@ -1707,6 +1707,8 @@ export type IntuneChatMessageStatus =
 export interface IntuneChatConversation {
   id: string;
   title: string;
+  /** List-only marker for a chat whose tenant evidence has no verified owner. */
+  unverifiedOwner?: boolean;
   createdAt: string;
   updatedAt: string;
   tenantId?: string;
@@ -4229,7 +4231,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
   getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
-  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  refreshLocalModelCatalog?(): Promise<void>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime, version?: number): Promise<void>;
   cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
   onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   /** Reads metadata for a local model without loading it or sending a prompt. */
@@ -4601,6 +4604,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   askOfficePersona?(input: { id: string; question: string }): Promise<OfficeState>;
   startRun(agentSlug: string, options?: StartRunOptions): Promise<RunRecord>;
   getRun(id: string): Promise<RunRecord | undefined>;
+  /** Display only. The desktop derives the affected IDs from the saved run. */
+  resolveMfaAccountNames?(runId: string): Promise<MfaAccountNames>;
+  cancelMfaAccountNames?(): Promise<void>;
   confirmRun(runId: string, phrase: string): Promise<RunRecord>;
   checkRbacVerification?(runId: string, action: "read" | "close"): Promise<void>;
   rejectRun(runId: string): Promise<RunRecord>;
@@ -5245,6 +5251,10 @@ export interface DirectoryChoice {
 export type DirectoryLookup =
   | { status: "ok"; items: DirectoryChoice[] }
   | { status: "no-tenant" | "consent" | "error"; message: string };
+
+export type MfaAccountNames =
+  | { status: "ok"; accounts: { id: string; name: string }[] }
+  | { status: "unavailable" | "permission" | "sign-in" | "error" };
 
 export type AgentSettingsPrecheck =
   | { ok: true; summary: string; actionsCount: number; skipped: string[]; approvers?: number }

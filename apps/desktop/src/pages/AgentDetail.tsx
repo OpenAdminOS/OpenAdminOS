@@ -1119,7 +1119,7 @@ export default function AgentDetail({
             title="Recent runs"
             action={
               <Link
-                to={`/runs?agent=${encodeURIComponent(agent.slug)}`}
+                to={`/runs?agent=${encodeURIComponent(agent.slug)}&tenant=all`}
                 className="rounded-md text-sm text-[var(--color-text-soft)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
               >
                 View all

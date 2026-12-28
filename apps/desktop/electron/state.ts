@@ -25,6 +25,8 @@ import { activeModelProvider, isOnDeviceModel, providerForModel } from "@openadm
 import { OfficeService } from "./office.js";
 import { ranOnThisDesktop, sandboxRunBinding, storedSandboxRun, storedSandboxRunDigest } from "./sandbox-runs.js";
 import { incidentScope } from "../src/shared/incidents.js";
+import { mfaNameAccess, mfaReportScope } from "../src/shared/mfa-gap.js";
+import { mfaGapIds, readMfaAccountNames } from "./mfa-gap.js";
 import type { SchedulePlacement } from "./schedule-placements.js";
 import type { SandboxRunAttestation, SandboxRunWrite, SandboxRunAttestResult } from "./sandboxes/service.js";
 import { describeNetworkFailure, timeoutWhenAborted, type ProxyResolver } from "./network-failure.js";
@@ -247,6 +249,7 @@ import {
   type AgentSettingsPrecheck,
   type AgentSettingsSuggestions,
   type DirectoryLookup,
+  type MfaAccountNames,
   DEFAULT_AZURE_OPENAI_API_VERSION,
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
@@ -2631,6 +2634,7 @@ export class AppStateStore {
   }
 
   close(): void {
+    this.cancelMfaAccountNames();
     this.stopEmbeddingModelDownload();
     this.whatsappWebClientInstance?.dispose();
     this.machinePool.stop();
@@ -6567,20 +6571,11 @@ export class AppStateStore {
     const store = this.requireIntelligenceStore();
     const workspace = store.getWorkspace(workspaceId, tenantNamesById(persisted.tenants));
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`);
-    const conversation = store.getConversation(conversationId);
-    if (!conversation) throw new Error(`Conversation not found: ${conversationId}`);
-    if (conversation.scopeKind === "multi-tenant") {
-      throw new Error("Multi-tenant conversations cannot be linked directly to one workspace. Split the result into tenant-specific evidence instead.");
-    }
-    if (conversation.tenantId && conversation.tenantId !== workspace.tenantId) {
-      throw new Error("Conversation tenant does not match the workspace tenant.");
-    }
     return store.linkWorkspaceConversation({
       id: `wlink_${randomUUID()}`,
       workspaceId,
       tenantId: workspace.tenantId,
       conversationId,
-      title: conversation.title,
       now: new Date().toISOString(),
     });
   }
@@ -10702,6 +10697,66 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     return this.runService.getRun(id);
   }
 
+  // Only the main window's current result can have an outstanding lookup.
+  // Never attach the response to state, a run, a Graph cache or a log.
+  private mfaLookup?: { runId: string; controller: AbortController };
+
+  cancelMfaAccountNames(): void {
+    this.mfaLookup?.controller.abort();
+    this.mfaLookup = undefined;
+  }
+
+  private invalidateMfaLookup(state: PersistedState): void {
+    if (this.mfaLookup && this.mfaContext(state, this.mfaLookup.runId).status !== "ready") {
+      this.cancelMfaAccountNames();
+    }
+  }
+
+  private mfaContext(state: PersistedState, runId: string) {
+    const tenant = state.tenants.find(t => t.id === state.activeTenantId);
+    const run = state.runs.find(r => r.id === runId);
+    if (this.localResetStarted || !run || !tenant || isLegacySampleTenant(tenant) || !this.tenantLifecycle.isWritable(tenant.id)) {
+      return { status: "unavailable" } as const;
+    }
+    const status = mfaNameAccess(run, tenant);
+    if (status !== "ready") return { status } as const;
+    return { status, tenant, run } as const;
+  }
+
+  async resolveMfaAccountNames(runId: string): Promise<MfaAccountNames> {
+    this.cancelMfaAccountNames();
+    const controller = new AbortController();
+    this.mfaLookup = { runId, controller };
+    try {
+      const context = this.mfaContext(await this.read(), runId);
+      if (context.status !== "ready") return context;
+      const { tenant, run } = context;
+      const ids = mfaGapIds(run);
+      if (!ids.size || controller.signal.aborted) return { status: "unavailable" };
+      return await this.withTenantLease<MfaAccountNames>(tenant.id, async lease => {
+        const signal = AbortSignal.any([controller.signal, lease, AbortSignal.timeout(90_000)]);
+        const selection = await this.buildGraph(tenant.id, [mfaReportScope], {
+          signal, allowInteractive: false, onAuthRequired: async () => {},
+        });
+        const accounts = await readMfaAccountNames(selection.createGraph(() => {}), ids, signal);
+        const latest = this.mfaContext(await this.read(), runId);
+        if (signal.aborted || latest.status !== "ready" || incidentScope(latest.tenant) !== incidentScope(tenant) ||
+            latest.run.finishedAt !== run.finishedAt) return { status: "unavailable" };
+        const allowed = mfaGapIds(latest.run);
+        return { status: "ok", accounts: accounts.filter(account => allowed.has(account.id)) };
+      });
+    } catch (error) {
+      // Graph and MSAL errors can quote account data. Only return fixed statuses.
+      if (controller.signal.aborted) return { status: "unavailable" };
+      if (graphAccessDenialFromError(error)) return { status: "permission" };
+      if (isInteractionRequired(error) || error instanceof TenantAccountMismatchError ||
+          (error instanceof Error && error.message.includes("HTTP 401"))) return { status: "sign-in" };
+      return { status: "error" };
+    } finally {
+      if (this.mfaLookup?.controller === controller) this.mfaLookup = undefined;
+    }
+  }
+
   /** Organizations whose Microsoft 365 tenant is connected and open: id, name and tenant id only. */
   async listConnectedOrganizations(): Promise<Array<{ id: string; name: string; tenantId: string }>> {
     const persisted = await this.read();
@@ -11943,6 +11998,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       }
       if (generation === this.writeGeneration) {
         this.lastReadSnapshot = state;
+        this.invalidateMfaLookup(state);
         this.chatAttempts.invalidate();
       }
       return state;
@@ -12241,6 +12297,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       });
       this.writeGeneration += 1;
       this.lastReadSnapshot = state;
+      this.invalidateMfaLookup(state);
       this.chatAttempts.invalidate();
       const controller = this.portalController;
       if (controller && !controller.eligible(state)) {

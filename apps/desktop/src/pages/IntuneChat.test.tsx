@@ -2069,6 +2069,27 @@ describe("IntuneChat conversation routes", () => {
     expect(screen.getByText("MCP tool · Microsoft Learn at learn.microsoft.com · third-party content, not tenant evidence")).toBeInTheDocument();
   });
 
+  it("starts a clean conversation when the host cannot establish ownership of an old chat", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({
+      listIntuneChatConversations: vi.fn(async () => [
+        { id: "legacy", title: "Organization unverified", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
+      ]),
+      getIntuneChatMessages: vi.fn(async () => {
+        throw new Error("Error invoking remote method 'openadminos:get-intune-chat-messages': Error: Earlier answers used tenant data, but the original organization cannot be verified. Start a new conversation.");
+      }),
+    });
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat/legacy", bridge });
+    expect(await screen.findByRole("heading", { name: "Organization unverified" })).toBeVisible();
+    expect(screen.getByText(/original chat stays on this device/i)).toBeVisible();
+    expect(screen.queryByText(/invoking remote method|Reload chat/)).toBeNull();
+    expect(screen.getByPlaceholderText("Ask a follow-up, or type / to run an agent")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Start a new conversation" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Organization unverified" })).toBeNull());
+    expect(screen.getByRole("combobox", { name: "Ask about your Microsoft 365 tenant" })).toBeEnabled();
+    expect(bridge.deleteIntuneChatConversation).not.toHaveBeenCalled();
+  });
+
   it("shows a recovery state for a deleted or unknown conversation URL", async () => {
     const bridge = makeMockBridge();
     bridge.listIntuneChatConversations = vi.fn(async () => []);

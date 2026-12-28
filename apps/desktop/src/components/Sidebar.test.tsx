@@ -52,6 +52,7 @@ describe("Sidebar", () => {
 
     const runs = [
       createAwaitingConfirmationRun({ id: "run-standard" }),
+      createAwaitingConfirmationRun({ id: "other-active", tenantId: "tenant-2", status: "running" }),
       createAwaitingConfirmationRun({
         id: "run-team",
         office: { missionId: "mission-1", personaId: "persona-1", step: 1 },
@@ -77,6 +78,7 @@ describe("Sidebar", () => {
     });
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Runs/ })).toHaveTextContent("3");
+    expect(screen.queryByText(/run in progress/)).toBeNull();
   });
 
   it("persists the fully collapsed sidebar and defaults to it below 1000px", async () => {
@@ -208,6 +210,19 @@ describe("Sidebar", () => {
     expect(within(dialog).getByText("Toggle sidebar")).toBeInTheDocument();
     expect(within(dialog).getByText("Ctrl+Shift+S")).toBeInTheDocument();
     expect(within(dialog).getByText("Open Voice")).toBeInTheDocument();
+  });
+
+  it("keeps deletion available but prevents moving an unverified conversation", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({
+      listIntuneChatConversations: vi.fn(async () => [
+        { ...sidebarConversation, tenantId: undefined, title: "Organization unverified", unverifiedOwner: true },
+      ]),
+    });
+    renderRoute(<AppShell><div /></AppShell>, { path: "*", route: "/runs", bridge });
+    await user.click(await screen.findByRole("button", { name: "More actions for Organization unverified" }));
+    expect(screen.getByRole("menuitem", { name: "Move to workspace" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeEnabled();
   });
 
   it.each([

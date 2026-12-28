@@ -107,7 +107,7 @@ import {
   userFacingErrorReason,
   type SettingsSectionId,
 } from "../copy";
-import { isLocalModelProvider, LocalModelRecommendations } from "./LocalModelRecommendations";
+import { isLocalModelProvider, LocalModelBrowser, LocalModelRecommendations } from "./LocalModelRecommendations";
 import { DataSettingsSection } from "./Cache";
 import { NovaSettingsSection } from "./NovaSettingsSection";
 import { MachinesSettings } from "./MachinesSettings";
@@ -205,6 +205,9 @@ export default function Settings() {
     await refresh();
   }, [refresh]);
   const settingsSections = SETTINGS_SECTIONS;
+  const [browseRuntime, setBrowseRuntime] = useState<ProviderId>();
+  const localRuntimes = state.providers.filter(isLocalModelProvider);
+  const browsing = localRuntimes.find(provider => provider.id === browseRuntime);
 
   useEffect(() => {
     if (SETTINGS_SECTIONS.some((entry) => entry.id === sectionParam)) {
@@ -479,6 +482,9 @@ export default function Settings() {
               No settings match this search. Try provider, cache, or privacy.
             </div>
           ) : null}
+          {browsing ? <LocalModelBrowser provider={browsing} providers={localRuntimes} policy={state.managedPolicy}
+            activeProviderId={state.activeProviderId} onBrowse={setBrowseRuntime} onClose={() => setBrowseRuntime(undefined)}
+            onSetProvider={setActiveProvider} onSetModel={setActiveModel} onRefresh={refresh} /> : null}
           <div className="settings-content mx-auto max-w-[680px] space-y-10 pb-16">
             <SettingsPageSection
               id="providers"
@@ -502,12 +508,26 @@ export default function Settings() {
                 activeProviderId={state.activeProviderId}
                 activeModelByProviderId={state.activeModelByProviderId}
                 showLocalModels={!loading}
+                onBrowse={setBrowseRuntime}
                 onSetActiveProvider={setActiveProvider}
                 onSetActiveModel={setActiveModel}
                 onProviderConfigSaved={refresh}
               />
             </SettingsPageSection>
             <SettingsPageSection id="local-models" visible={visibleSectionIds.has("local-models")} query={settingsQuery}>
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
+                <div className="min-w-[220px] flex-1">
+                  <h3 className="text-base font-semibold">On this device</h3>
+                  <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+                    {localRuntimes.length ? "Check hardware fit, download a model and measure its speed with local sample text."
+                      : "Set up Ollama or LM Studio on this device in Providers to browse models."}
+                  </p>
+                </div>
+                {localRuntimes.length && window.openAdminOS?.getLocalModelRecommendations ? (
+                  <UiButton size="sm" onClick={() => setBrowseRuntime((localRuntimes.find(item => item.id === state.activeProviderId)
+                    ?? localRuntimes.find(item => item.status === "connected") ?? localRuntimes[0]).id)}>Browse local models</UiButton>
+                ) : null}
+              </div>
               <MachinesSettings policy={state.managedPolicy} />
             </SettingsPageSection>
             <SettingsPageSection id="data" visible={visibleSectionIds.has("data")} query={settingsQuery}>
@@ -626,6 +646,7 @@ function ProvidersSection({
   activeProviderId,
   activeModelByProviderId,
   showLocalModels,
+  onBrowse,
   onSetActiveProvider,
   onSetActiveModel,
   onProviderConfigSaved,
@@ -635,6 +656,7 @@ function ProvidersSection({
   activeProviderId: ProviderId;
   activeModelByProviderId: Partial<Record<ProviderId, string>> | undefined;
   showLocalModels: boolean;
+  onBrowse?: (runtime: ProviderId) => void;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onProviderConfigSaved: () => Promise<void>;
@@ -666,6 +688,7 @@ function ProvidersSection({
             activeModel={activeModelByProviderId?.[provider.id]}
             localModelProviders={localModelProviders}
             showLocalModels={showLocalModels}
+            onBrowse={onBrowse}
             onSetActiveProvider={onSetActiveProvider}
             onSetActiveModel={onSetActiveModel}
             onRefresh={onProviderConfigSaved}
@@ -699,6 +722,7 @@ function ProviderRow({
   activeModel,
   localModelProviders,
   showLocalModels,
+  onBrowse,
   onSetActiveProvider,
   onSetActiveModel,
   onRefresh,
@@ -709,6 +733,7 @@ function ProviderRow({
   activeModel: string | undefined;
   localModelProviders: ProviderSummary[];
   showLocalModels: boolean;
+  onBrowse?: (runtime: ProviderId) => void;
   onSetActiveProvider: (id: ProviderId) => Promise<void>;
   onSetActiveModel: (id: ProviderId, model: string | null) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -906,7 +931,7 @@ function ProviderRow({
         </div>
       ) : null}
       {showLocalModels && isLocalModelProvider(provider) ? (
-        <LocalModelRecommendations provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
+        <LocalModelRecommendations onBrowse={onBrowse} provider={provider} providers={localModelProviders} policy={policy} activeProviderId={activeProviderId}
           onSetProvider={onSetActiveProvider} onSetModel={onSetActiveModel} onRefresh={onRefresh} />
       ) : null}
     </div>

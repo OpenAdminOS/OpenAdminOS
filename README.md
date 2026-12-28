@@ -28,7 +28,7 @@
 ## Why OpenAdminOS
 
 - **Local-first by default.** Pick a local model (Ollama, LM Studio, Lemonade, Apple Foundation Models, or Windows AI) to process tenant data and prompts on your computer. The trust banner names where a hosted model processes prompts. Public agent install counts are on by default and can be turned off in Settings > Privacy.
-- **Every agent is auditable.** Agents are YAML manifests, with no hidden Graph calls; three Intune agents also ship script files that run in the experimental MXC sandbox. Read the full pipeline (every Graph endpoint, every transform, every prompt) before you install.
+- **Every agent is auditable.** The runtime interprets standard YAML manifests directly. Three built-in Intune agents also require the [experimental MXC sandbox](docs/gitbook/trust/sandboxed-code.md) for scripts. It is off by default. Read the full pipeline (every Graph endpoint, every transform, every prompt) before you install.
 - **Write agents always pause for typed diff confirmation.** No "trust this agent" toggle. Destructive changes require typing the phrase shown against the live diff (`type RETIRE 47 DEVICES to proceed`), every time.
 - **Sign in as yourself, read-only by default.** Sign in with your own admin identity via MSAL (Authorization Code + PKCE, delegated permissions only). Connect with the published OpenAdminOS app after tenant admin consent, or use your own app registration. No client secrets, and every Graph call runs with your own roles.
 - **Author agents in plain English.** Describe what you want; the local LLM drafts a manifest grounded in the JSON Schema; one click installs it.
@@ -69,7 +69,6 @@ Delivery connectors (Teams, Slack, Discord, Outlook, WhatsApp Web, Signal) send 
 | OpenAdmin 8B, our fine-tuned model for Microsoft 365 administration (`ollama run openadminos/openadmin-8b`, see [benchmarks](https://openadminos.com/benchmarks)) | On the device, through Ollama |
 | Open models such as Mistral, through Ollama, LM Studio or Lemonade | On the device |
 | Apple Foundation Models on compatible macOS | On the device |
-| Windows AI on compatible Copilot+ PCs | On the device |
 | Azure OpenAI with your own deployment (OpenAdminOS stores one encrypted key locally) | Your Azure resource |
 | OpenAI (Codex CLI), Anthropic (Claude Code CLI), GitHub Copilot CLI and Google Gemini CLI, using your existing vendor account and no stored API key | The vendor's service |
 
@@ -196,7 +195,7 @@ See [Network calls](docs/gitbook/trust/network-calls.md) for requests that depen
 | Connectors | Outbound-only Teams, WhatsApp Web, Outlook, Slack, Discord, and Signal delivery are implemented. They send terminal run reports and do not read messages or inboxes. | ServiceNow, Jira, Salesforce, and a generic webhook. See [What agents connect to](#what-agents-connect-to). |
 | Schedules | Per-agent schedules use the OS scheduler on macOS (launchd) and Windows (Task Scheduler) after tenant sign-in. Scheduled runs still use the signed app and local state. On Linux, schedules run while the app is open. | More schedule health and audit polish. |
 | macOS menu bar | The signed app includes a menu-bar companion for active tenant/provider state, schedules, recent activity, and a compact read-only chat prompt. | Not available on Windows or Linux. |
-| LLM providers | Ollama, LM Studio, Lemonade, Apple Foundation Models on compatible macOS, and Windows AI on compatible Copilot+ PCs run on the device. Azure OpenAI uses your own deployment. OpenAI (Codex CLI), Anthropic (Claude Code CLI), GitHub Copilot CLI, and Google Gemini CLI use your existing vendor sign-in. | An integrated local model explorer ([#102](https://github.com/OpenAdminOS/OpenAdminOS/issues/102)). |
+| LLM providers | Ollama, LM Studio, Lemonade, and Apple Foundation Models on compatible macOS run on the device. Azure OpenAI uses your own deployment. OpenAI (Codex CLI), Anthropic (Claude Code CLI), GitHub Copilot CLI, and Google Gemini CLI use your existing vendor sign-in. | An integrated local model explorer ([#102](https://github.com/OpenAdminOS/OpenAdminOS/issues/102)). |
 | MXC sandbox | The Intune Device Posture Auditor, Intune RBAC Auditor and Intune RBAC Hardener use `execution.kind: script` behind the experimental MXC setting. Normal community agents remain YAML templates. | Hardened sandbox policy before arbitrary community script agents. |
 | Installers | macOS DMG/PKG builds are signed and notarized. Windows x64 ships a code-signed NSIS installer. Linux x64 AppImage, `.deb`, and `.rpm` are published with a signed apt repository for stable releases. | Microsoft Store (AppX) distribution. |
 | Local storage | SQLite stores chat, cache, schedules, Workspaces, runs, and local learning state. Secrets stay local through Electron secure storage and platform secret-store requirements. | Keychain hardening continues where platform support needs it. |
@@ -248,7 +247,7 @@ npm run qa          # JSON Schema + Graph QA
 npm run build       # production bundle
 ```
 
-On first launch, the app scans your device for models (Ollama, LM Studio, Lemonade, Apple Intelligence, Windows AI and the vendor CLIs), then offers to connect Microsoft 365. Both steps can be skipped, and Chat works with just a model. Questions about your own devices or users, and agents that read a service, need that service connected in the active organization. The app never sends a question or starts an agent on its own after sign-in: you resume explicitly. The Marketplace refreshes the registry in the background. Node 26 or newer is required to build from source.
+On first launch, the app scans your device for models (Ollama, LM Studio, Lemonade, Apple Intelligence and the vendor CLIs), then offers to connect Microsoft 365. Both steps can be skipped, and Chat works with just a model. Questions about your own devices or users, and agents that read a service, need that service connected in the active organization. The app never sends a question or starts an agent on its own after sign-in: you resume explicitly. The Marketplace refreshes the registry in the background. Node 26 or newer is required to build from source.
 
 ## Architecture
 

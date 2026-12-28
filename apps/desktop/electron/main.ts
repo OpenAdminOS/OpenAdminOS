@@ -4,6 +4,7 @@ import { companionDraftScope } from "../src/shared/companion-draft.js";
 import { parseRunSelection } from "./intune-chat/run-evidence.js";
 import { ModelOverrideError } from "./intune-chat/model-fit.js";
 import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
+import { ModelCatalogUpdates } from "./model-catalog-updates.js";
 import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
@@ -705,7 +706,7 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
           result: {
             overview: [{ reported: 35, capable: 7, notCapable: 28 }],
             gapBreakdown: [{ admins: 3, guests: 3 }],
-            usersWithoutUsableMfa: [{ id: "private-account-marker" }],
+            usersWithoutUsableMfa: [{ id: "private-account-marker", isMfaCapable: false }],
           },
         }, ...[1, 4].map((n, i) => ({
           id: "smoke-check-" + i, agentSlug: "compliance-overview", tenantId: "smoke-tenant",
@@ -1227,6 +1228,9 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
       }
       if (isAdminThreadsSmoke) {
         if (isDailySmoke) {
+          if (input.path === "/reports/authenticationMethods/userRegistrationDetails") return { value: [
+            { id: "private-account-marker", userDisplayName: "Local Name Fixture" },
+          ] };
           if (input.path === "/auditLogs/directoryAudits") return { value: [
             { id: "audit", activityDateTime: syncDaysAgo(0), result: "failure" },
           ] };
@@ -1348,6 +1352,7 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
       if (isDailySmoke && options.prompt.includes("run:counts")) {
+        if (options.prompt.includes("Local Name Fixture")) throw new Error("A displayed name entered the model prompt.");
         hostedResultSmokeCalls++;
         if (hostedResultSmokeCalls === 2) {
           if (!options.prompt.includes("Guests without usable MFA") || (options.prompt.match(/"label":/g)?.length !== 1) ||
@@ -1521,7 +1526,7 @@ function failScreenshotCapture(error: unknown): void {
   app.exit(1);
 }
 
-type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record" | "report";
+type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record" | "names" | "report";
 
 async function runIntuneChatSmoke(): Promise<void> {
   if (!isIntuneChatSmokeLaunch) return;
@@ -1570,6 +1575,9 @@ async function runIntuneChatSmoke(): Promise<void> {
       throw new Error("The device investigation recorded a hosted consent.");
     }
     if (!smokeDisabled || smokeGraphCounts.writes !== 1) throw new Error("Expected one reviewed synthetic guest change.");
+    const beforeNames = smokeGraphCounts.reads;
+    await step("names");
+    if (smokeGraphCounts.reads !== beforeNames + 2) throw new Error("Expected one fresh read per explicit reveal.");
     const beforeReport = smokeGraphCounts.reads;
     const report = await step("report");
     if (hostedResultSmokeCalls !== 2 || smokeGraphCounts.reads !== beforeReport || smokeGraphCounts.writes !== 1) {
@@ -3618,6 +3626,24 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       return { readReceipt: true };
     }
     const panel = () => document.querySelector('section[aria-label="Run evidence"]');
+    if (phase === "names") {
+      location.hash = "/runs/smoke-mfa";
+      const name = "Local Name Fixture";
+      await waitFor(() => Boolean(findNamedButton("Show account names")), "ID-only MFA result");
+      if (bodyText().includes(name)) throw new Error("Account name visible by default.");
+      await clickNamedButton("Show account names");
+      await waitFor(() => bodyText().includes(name), "account name beside ID");
+      await clickNamedButton("Show raw");
+      await waitFor(() => Boolean(findNamedButton("Hide raw")), "raw MFA result");
+      if (textOccurrenceCount(name) !== 1 || JSON.stringify(await api.getAppState()).includes(name)) {
+        throw new Error("A displayed name escaped the account table.");
+      }
+      await clickNamedButton("Hide account names");
+      await waitFor(() => !bodyText().includes(name), "hidden account names");
+      await clickNamedButton("Show account names");
+      await waitFor(() => bodyText().includes(name), "fresh names before asking about counts");
+      return {};
+    }
     if (phase === "report") {
       location.hash = "/runs/smoke-mfa";
       await waitFor(() => Boolean(findNamedButton("Run again") && findNamedButton("Ask about this result")), "MFA report actions");
@@ -7454,6 +7480,7 @@ async function createWindow({
   const createdWindow = mainWindow;
   createdWindow.once("closed", () => {
     if (mainWindow === createdWindow) {
+      store.cancelMfaAccountNames();
       companionDraft.cancel();
       mainWindow = null;
       mainWindowLoad = undefined;
@@ -7463,8 +7490,10 @@ async function createWindow({
   const releaseNovaOwner = () => novaWindowSession.release(novaOwnerId, () => { void novaService?.handle({ action: "stop" }); });
   mainWindow.webContents.once("destroyed", releaseNovaOwner);
   mainWindow.webContents.on("render-process-gone", releaseNovaOwner);
+  mainWindow.webContents.on("render-process-gone", () => store.cancelMfaAccountNames());
   mainWindow.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
     if (!isSameDocument && isMainFrame) {
+      store.cancelMfaAccountNames();
       novaMainReadyId = undefined;
       releaseNovaOwner();
     }
@@ -8637,9 +8666,11 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const modelCatalog = new ModelCatalogUpdates(join(app.getPath("userData"), "local-model-catalog-v1.json"));
   const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
     // The smoke provider list is synthetic. Avoid hardware discovery and model
     // downloads when the renderer asks for local recommendations on startup.
+    catalog: () => modelCatalog.current(),
     endpoint: async () => isSmokeLaunch ? undefined : store.localModelManagementEndpoint(runtime),
     readSpeeds: () => store.getLocalModelSpeeds(runtime),
     saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
@@ -8659,10 +8690,17 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   }
   ipcMain.handle("openadminos:get-local-model-recommendations",
     handleTrusted((_event, refresh: unknown, runtime: unknown) => localModelService(runtime).get(refresh === true)));
+  ipcMain.handle("openadminos:refresh-local-model-catalog", handleTrusted(() => {
+    if (isSmokeLaunch || Object.values(localModels).some(service => service.busy)) {
+      throw new Error("Finish any local model downloads and measurements before checking the catalog.");
+    }
+    return modelCatalog.refresh();
+  }));
   ipcMain.handle("openadminos:start-local-model-action",
-    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown) => {
+    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown, version: unknown) => {
+      if (modelCatalog.busy) throw new Error("Wait for the catalog check to finish, then try again.");
       if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
-      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action);
+      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action, version);
     }));
   ipcMain.handle("openadminos:cancel-local-model-action",
     handleTrusted((_event, ref: unknown, runtime: unknown) => localModelService(runtime).cancel(requireBoundedString(ref, "catalog model", 256))));
@@ -9989,6 +10027,13 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   ipcMain.handle("openadminos:get-run", handleTrusted((_event, id: unknown) =>
     store.getRun(requireBoundedString(id, "runId", 128)),
   ));
+  ipcMain.handle("openadminos:mfa-account-names", handleTrusted((event, runId: unknown) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Open the MFA gap audit in the main window.");
+    }
+    if (runId === null) return store.cancelMfaAccountNames();
+    return store.resolveMfaAccountNames(requireBoundedString(runId, "runId", 128));
+  }));
   ipcMain.handle(
     "openadminos:confirm-run",
     handleTrusted((_event, runId: unknown, phrase: unknown) =>
