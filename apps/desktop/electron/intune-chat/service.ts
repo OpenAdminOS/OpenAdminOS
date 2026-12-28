@@ -264,6 +264,14 @@ function planForFollowUp(content: string, previousQuestion: string | undefined):
   return planned;
 }
 
+// Preview and admission must agree. Keep the actual plan for dispatch so a
+// turn admitted without hosted consent cannot fall through to a model.
+function tenantChatChecks(content: string) {
+  const morning = morningIntent(content);
+  const device = !morning && !isExplicitDocsRequest(content) ? planDeviceInvestigation(content) : undefined;
+  return { morning, device, modelFree: !!(morning || device?.name || device?.id) };
+}
+
 /** Whether a model wrote a completed answer earlier in this conversation; its memory may hold a standing instruction. */
 function modelAnsweredBefore(history: readonly IntuneChatMessage[]): boolean {
   return history.some((message) => message.role === "assistant" && message.status === "completed" && Boolean(message.model));
@@ -2809,11 +2817,12 @@ export class IntuneChatService {
     let admitted = false;
     return this.leasedScope(noTenant ? undefined : tenant.id, options.signal, async (leaseSignal) => {
     if (leaseSignal) options = { ...options, signal: leaseSignal };
-    const morning = !input.runEvidence && !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
-      !input.workspaceContext && !input.modelOverride ? morningIntent(content) : undefined;
-    // The fixed briefing has no inference path. Keep the active profile binding
+    const checks = !input.runEvidence && !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
+      !input.workspaceContext && !input.modelOverride ? tenantChatChecks(content) : undefined;
+    const { morning, device, modelFree } = checks ?? {};
+    // These fixed checks have no inference path. Keep the active profile binding
     // without probing model installations or asking for a hosted destination.
-    const providers = morning ? [...providerCatalog] : await this.host.listProviders();
+    const providers = modelFree ? [...providerCatalog] : await this.host.listProviders();
     const activeProvider = this.resolveActiveProvider(providers, persisted.activeProviderId);
     // One request may run on a provider the admin chose after the local model could not do it (model-fit.ts),
     // once, for the offer the host made with that failed answer.
@@ -2863,7 +2872,7 @@ export class IntuneChatService {
     if (options.scope && (options.scope.tenantId !== tenant.id || options.scope.providerId !== providerId))
       throw new Error("Nova's tenant or provider changed. Start a new conversation.");
     const selectedModel = turn.model;
-    if (!morning && (attempt || input.runEvidence) && this.host.providerTarget && !options.providerBinding) {
+    if (!modelFree && (attempt || input.runEvidence) && this.host.providerTarget && !options.providerBinding) {
       const { endpoint } = await this.host.providerTarget(providerId);
       options = { ...options, providerBinding: { endpoint, scope: "model-fit" } };
     }
@@ -2888,7 +2897,7 @@ export class IntuneChatService {
       this.requireHostedChatConsent(input, noTenant ? undefined : tenant, provider, providerId, workspaceContext?.summary, selectedModel, options.scheduledConsent);
       consentVerified = true;
     };
-    if (!morning && reachesModel) verifyConsent();
+    if (!modelFree && reachesModel) verifyConsent();
     const selection = input.runEvidence;
     const evidenceConsent = input.hostedProviderConsent?.noTenant ? undefined : input.hostedProviderConsent;
     if ((evidenceConsent?.runEvidence || evidenceConsent?.runEvidenceOfferId) && (!selection || provider.isLocal)) {
@@ -2964,7 +2973,7 @@ export class IntuneChatService {
     // Audited once the send is cleared: a refused send records no consent.
     // The consent audit is per tenant; a no-tenant send has none to record against.
     // A follow-up's consent was recorded when it was set; the fire time adds none.
-    if (!morning && provider?.isLocal === false && input.hostedProviderConsent && !noTenant && !options.scheduledConsent) {
+    if (!modelFree && provider?.isLocal === false && input.hostedProviderConsent && !noTenant && !options.scheduledConsent) {
       this.recordHostedProviderConsentSafely({
         tenantIds: [tenant.id],
         providerId,
@@ -3022,7 +3031,7 @@ export class IntuneChatService {
       status: "completed",
       createdAt: now,
       ...(selection ? { resultQuestion: true } : {}),
-      ...(morning ? { localBrief: true } : {}),
+      ...(modelFree ? { localBrief: true } : {}),
     };
     if (attempt) {
       attempt.assertCurrent();
@@ -3055,8 +3064,8 @@ export class IntuneChatService {
       content: "",
       status: "streaming",
       createdAt: new Date().toISOString(),
-      ...(morning ? { localBrief: true } : { providerId }),
-      ...(selectedModel && !morning ? { model: selectedModel } : {}),
+      ...(modelFree ? { localBrief: true } : { providerId }),
+      ...(selectedModel && !modelFree ? { model: selectedModel } : {}),
       ...(turn.switchedFrom ? { switchedFrom: turn.switchedFrom } : {}),
     };
     const initialCacheStatus: GraphCacheStatus = {
@@ -3129,7 +3138,6 @@ export class IntuneChatService {
     const plainTurn = !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
       !planned.hasWriteIntent && !input.workspaceContext && !input.modelOverride && !isExplicitDocsRequest(content);
     const signIns = plainTurn ? planSignInInvestigation(content) : undefined;
-    const device = plainTurn ? planDeviceInvestigation(content) : undefined;
     const oneOff = plainTurn && (!!signIns || !!device || /^(?:please\s+)?(?:investigate|diagnose|correlate)\b/i.test(content));
     // The matcher keeps one suggestion. Check coverage first so a lexical
     // hint like Risky user triage cannot hide a sign-in log workflow.
@@ -3178,7 +3186,7 @@ export class IntuneChatService {
         id: assistantId, conversationId: conversation.id, role: "assistant", createdAt: new Date().toISOString(),
         status: cancelled ? "cancelled" : error ? "failed" : "completed", steps: steps.steps,
         tenantContext: true, privatePrompt: true, questionKind: "tenant",
-        ...(morning ? { localBrief: true } : {}),
+        ...(modelFree ? { localBrief: true } : {}),
         ...(cancelled ? { content: "Investigation stopped." } : answer),
         ...(error && !cancelled ? { error } : {}),
       });
@@ -4495,10 +4503,10 @@ export class IntuneChatService {
     return { reachesModel: kind === "docs" };
   }
 
-  /** For the renderer: whether a send with no tenant would reach the model and so needs a hosted confirmation. */
+  /** Preview a plain desktop Chat question. The host checks attachments and routing again at admission. */
   async previewIntuneChatSend(input: { content: string }): Promise<{ reachesModel: boolean }> {
     const persisted = await this.host.read();
-    if (persisted.activeTenantId) return { reachesModel: true };
+    if (persisted.activeTenantId) return { reachesModel: !tenantChatChecks(input.content.trim()).modelFree };
     const providers = await this.host.listProviders();
     const provider = this.resolveActiveProvider(providers, persisted.activeProviderId);
     const model = resolveProviderDefaultModel(provider, persisted.activeModelByProviderId).model;

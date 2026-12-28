@@ -8,6 +8,7 @@ import { SERVICE_PARTS, providerCatalog, type GraphRequestInput, type RunGraphAp
 import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 import { ChatStepRecorder } from "./chat-steps.js";
 import { investigateDevice, planDeviceInvestigation } from "./device-investigation.js";
+import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 
 const now = new Date("2026-12-19T13:15:00Z");
@@ -222,7 +223,8 @@ it("stops when the account changes during token lookup or the user cancels", asy
   assert.equal(transient.requests.length, 2);
 });
 
-it("round-trips the live diagnosis through the desktop Chat host and SQLite without a model", async () => {
+for (const providerId of ["openai", "ollama"] as const) {
+it(`checks an exact device without model setup, consent or later prompt reuse on ${providerId}`, async () => {
   const dir = await mkdtemp(join(tmpdir(), "oa-device-"));
   const filePath = join(dir, "state.json");
   const overrides: Record<string, unknown> = {};
@@ -230,22 +232,34 @@ it("round-trips the live diagnosis through the desktop Chat host and SQLite with
   const grants = SERVICE_PARTS.filter(part => ["intune.devices", "defender.incidents"].includes(part.id))
     .flatMap(part => part.scopes.map(s => "graph:" + s.name));
   await writeFile(filePath, JSON.stringify({
-    activeProviderId: "ollama", activeModelByProviderId: { ollama: "fixture" }, installedAgents: [], runs: [],
+    activeProviderId: providerId, activeModelByProviderId: providerId === "openai" ? { openai: "fixture" } : {},
+    providerChosenByUser: true, installedAgents: [], runs: [], retrievalAutoInstall: false, automaticNetworkRequestsEnabled: false,
     tenants: [{ id: tenant, displayName: "Lab", username: "test@example.invalid", homeAccountId: "home", connectionId: "connection",
       grantedScopes: grants, addedAt: now.toISOString() }], activeTenantId: tenant,
   }));
   const store = createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined },
-    providerListFactory: () => providerCatalog.map(p => p.id === "ollama"
-      ? { ...p, status: "connected", models: ["fixture"], defaultModel: "fixture" } : p),
+    providerListFactory: () => providerCatalog.map(p => p.id === "openai"
+      ? { ...p, status: "connected", models: ["fixture"], defaultModel: "fixture" }
+      : { ...p, status: "not-installed", models: [] }),
     graphFactory: () => f.graph,
     llmFactory: () => assert.fail("No model needed for a fixed device investigation."),
   });
   try {
-    await store.getAppState();
+    assert.equal((await store.getAppState()).activeProviderId, providerId);
     const ask = (id: string, content: string) => store.startWindowChat(1, id, { content }, () => {}, () => {});
-    const ambiguous = await ask("ambiguous", "Why is device FIN-05 noncompliant for Alex?");
-    assert.match(ambiguous.assistantMessage.content, /Which device/);
+    for (const content of [question, "Investigate compliance for Intune device ID " + managed]) {
+      assert.deepEqual(await store.previewIntuneChatSend({ content }), { reachesModel: false });
+    }
+    if (providerId === "openai") {
+      for (const content of ["Investigate compliance issues for Windows 11 devices", "How do I investigate compliance for FIN-05?"]) {
+        assert.deepEqual(await store.previewIntuneChatSend({ content }), { reachesModel: true });
+        await assert.rejects(ask("other", content), /Hosted provider confirmation is required/);
+      }
+    } else {
+      const ambiguous = await ask("ambiguous", "Why is device FIN-05 noncompliant for Alex?");
+      assert.match(ambiguous.assistantMessage.content, /Which device/);
+    }
     assert.equal(f.requests.length, 0);
     const result = await ask("check", question);
     assert.equal(result.assistantMessage.status, "completed");
@@ -255,6 +269,18 @@ it("round-trips the live diagnosis through the desktop Chat host and SQLite with
     assert.match(saved.content, /1 failed compliance setting/);
     assert.match(JSON.stringify(saved.dataTables), /Secure boot/);
     assert.equal(saved.sources?.length, 7);
+    assert.ok(saved.providerId == null && saved.model == null);
+    const db = new IntelligenceSqliteStore(join(dir, "openadminos.db"));
+    try {
+      assert.equal(db.listMessages(result.conversation.id).length, 2);
+      assert.deepEqual(db.listMessages(result.conversation.id, true), []);
+      if (providerId === "openai") {
+        await store.startWindowChat(1, "remembered", { content: question, hostedProviderConsent: {
+          tenantId: tenant, providerId, acknowledgedAt: new Date().toISOString(), remember: true,
+        } }, () => {}, () => {});
+        assert.deepEqual(db.listHostedProviderConsentAuditEvents(), []);
+      }
+    } finally { db.close(); }
     overrides.deviceCompliancePolicyStates = { value: [{ ...policy, state: "conflict" }] };
     overrides.settingStates = { value: [{ settingName: "Password", state: "error" }] };
     const conflict = await ask("conflict", question);
@@ -268,3 +294,4 @@ it("round-trips the live diagnosis through the desktop Chat host and SQLite with
     await rm(dir, { recursive: true, force: true });
   }
 });
+}

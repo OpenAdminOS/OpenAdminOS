@@ -458,7 +458,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const providerReady = Boolean(
     provider && ["connected", "available"].includes(provider.status),
   );
-  // The model is the one thing Chat cannot answer without (SPEC.md 4a, 2026-11-08).
+  // General questions need a model. Fixed tenant checks can run independently.
   const modelReady = isProviderReady(provider);
   const dataBoundary = dataBoundaryContext?.boundary ?? (
     !providerReady
@@ -866,8 +866,17 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     // connected, a question needs only a model unless it spans organizations.
     const workspaceContext = buildWorkspaceContextInput();
     const multiTenant = shouldUseMultiTenantFlow(content, scopeMode);
-    const morning = activeTenant && !multiTenant && !workspaceContext && !runEvidence ? morningIntent(content) : undefined;
-    const requireSetup = morning ? requireTenant : requireTenantAndProvider;
+    const plainTenant = activeTenant && !multiTenant && !workspaceContext && !runEvidence;
+    let localBrief = !!plainTenant && !!morningIntent(content);
+    // Let the host distinguish exact devices from fleet questions. A failed
+    // preview keeps the usual setup and consent requirements.
+    if (plainTenant && !localBrief && /complian(?:ce|t)\b/i.test(content)) {
+      const version = draftVersion.current;
+      const preview = await api.previewIntuneChatSend?.({ content }).catch(() => undefined);
+      if (!mountedRef.current || !inScope() || version !== draftVersion.current) return;
+      localBrief = preview?.reachesModel === false;
+    }
+    const requireSetup = localBrief ? requireTenant : requireTenantAndProvider;
     const needsTenantSetup = Boolean(activeTenant) || multiTenant;
     if (
       needsTenantSetup &&
@@ -898,8 +907,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       await prepareMultiTenantReview(content);
       return;
     }
-    if (morning) {
-      await executeSend(content, undefined, conversationIdOverride);
+    if (localBrief) {
+      await executeSend(content, { conversationIdOverride, localBrief });
       return;
     }
     const contextSummary = workspaceContext ? workspaceContextSummary : undefined;
@@ -946,13 +955,12 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       setRememberHostedConsent(false);
       return;
     }
-    await executeSend(
-      content,
-      rememberedHostedProviderConsent(provider, activeTenant, activeModel),
+    await executeSend(content, {
+      hostedProviderConsent: rememberedHostedProviderConsent(provider, activeTenant, activeModel),
       conversationIdOverride,
       workspaceContext,
-      undefined, undefined, runEvidence,
-    );
+      resultSelection: runEvidence,
+    });
   };
 
   const buildTenantScope = (content: string): TenantScope => {
@@ -1063,17 +1071,19 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   };
 
 
-  const executeSend = async (
-    content: string,
-    hostedProviderConsent?: HostedProviderConsentInput,
-    conversationIdOverride?: string | null,
-    workspaceContext?: WorkspacePromptContextInput,
+  const executeSend = async (content: string, {
+    hostedProviderConsent, conversationIdOverride, workspaceContext, modelOverride, workspaceSummary, resultSelection, localBrief,
+  }: {
+    localBrief?: boolean;
+    hostedProviderConsent?: HostedProviderConsentInput;
+    conversationIdOverride?: string | null;
+    workspaceContext?: WorkspacePromptContextInput;
     /** This request only, on the provider the admin chose after the local model could not do it. */
-    modelOverride?: ChatModelOverride,
+    modelOverride?: ChatModelOverride;
     /** The summary of `workspaceContext` as the admin saw it; defaults to the composer's. */
-    workspaceSummary?: WorkspacePromptContextSummary,
-    resultSelection?: RunEvidenceSelection,
-  ) => {
+    workspaceSummary?: WorkspacePromptContextSummary;
+    resultSelection?: RunEvidenceSelection;
+  }) => {
     const api = window.openAdminOS;
     // The ref also stops a second click in the same tick, before `sending` updates.
     if (!api || !content || runInProgress || sendInFlightRef.current || !mountedRef.current || !inScope()) return;
@@ -1121,7 +1131,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                 } }
               : {}),
           }
-        : activeTenant && !workspaceContext && !resultSelection && morningIntent(content)
+        : localBrief
           ? { localBrief: true }
           : { providerId: provider?.id ?? state.activeProviderId, ...(activeModel ? { model: activeModel } : {}) }),
     };
@@ -1456,9 +1466,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       rememberHostedChatConsent(pending.tenantId, pending.providerId, pending.model, pending.ollamaDestination);
     }
     setHostedConsentPrompt(null);
-    await executeSend(
-      pending.content,
-      { ...createHostedProviderConsent(
+    await executeSend(pending.content, {
+      hostedProviderConsent: { ...createHostedProviderConsent(
         pending.tenantId,
         pending.providerId,
         rememberHostedConsent,
@@ -1467,10 +1476,10 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         undefined,
         pending.ollamaDestination,
       ), ...(pending.runEvidence ? { runEvidence: pending.runEvidence, runEvidenceOfferId: pending.runEvidenceOfferId } : {}) },
-      pending.conversationId,
-      pending.workspaceContext,
-      undefined, undefined, pending.runEvidence,
-    );
+      conversationIdOverride: pending.conversationId,
+      workspaceContext: pending.workspaceContext,
+      resultSelection: pending.runEvidence,
+    });
   };
 
   const expireModelFitOffer = useCallback((offer: ModelFitOffer) => {
@@ -1502,7 +1511,8 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     const workspaceContext = offer.workspaceContext;
     if (choice.isLocal) {
       modelFitChoiceRef.current += 1;
-      void executeSend(offer.content, undefined, offer.conversationId, workspaceContext, override, offer.workspaceContextSummary);
+      void executeSend(offer.content, { conversationIdOverride: offer.conversationId, workspaceContext,
+        modelOverride: override, workspaceSummary: offer.workspaceContextSummary });
       return;
     }
     const contextSummary = offer.workspaceContextSummary;
@@ -1540,14 +1550,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     if (!pending || checkModelFitExpiry(pending.offer)) return;
     setModelFitAccept(null);
     // Never a remembered acknowledgement: the host refuses one for an override.
-    await executeSend(
-      pending.prompt.content,
-      createHostedProviderConsent(pending.prompt.tenantId, pending.prompt.providerId, false, pending.prompt.workspaceContextSummary, pending.prompt.model, pending.override.offerId),
-      pending.prompt.conversationId,
-      pending.prompt.workspaceContext,
-      pending.override,
-      pending.prompt.workspaceContextSummary,
-    );
+    await executeSend(pending.prompt.content, {
+      hostedProviderConsent: createHostedProviderConsent(pending.prompt.tenantId, pending.prompt.providerId, false, pending.prompt.workspaceContextSummary, pending.prompt.model, pending.override.offerId),
+      conversationIdOverride: pending.prompt.conversationId,
+      workspaceContext: pending.prompt.workspaceContext,
+      modelOverride: pending.override,
+      workspaceSummary: pending.prompt.workspaceContextSummary,
+    });
   };
 
   const closeModelFit = (next: "split" | "keep") => {

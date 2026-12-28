@@ -1776,7 +1776,7 @@ export interface ChatDataTable {
 export interface IntuneChatMessage {
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
-  /** Local activity summaries stay out of subsequent model prompts. */
+  /** Model-free briefings and exact-device checks stay out of subsequent model prompts. */
   localBrief?: boolean;
   redaction?: RedactionDisclosure;
   dataTables?: ChatDataTable[];
@@ -4197,12 +4197,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   sendIntuneChatMessage(
     input: SendIntuneChatMessageInput,
   ): Promise<SendIntuneChatMessageResult>;
-  /**
-   * With no tenant, whether a question would reach the model. A question
-   * blocked on the device needs no hosted confirmation.
-   */
   previewRunEvidence?(conversationId: string, runId: string): Promise<RunEvidencePreview>;
   prepareRunEvidenceConsent?(conversationId: string, content: string, selection: RunEvidenceSelection): Promise<string>;
+  /** Whether a plain desktop Chat question needs the model. Excludes attachments and provider overrides. */
   previewIntuneChatSend?(input: { content: string }): Promise<{ reachesModel: boolean }>;
   /**
    * An opaque fingerprint of where a provider is reached now (its address,

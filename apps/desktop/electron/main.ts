@@ -1534,8 +1534,13 @@ async function runIntuneChatSmoke(): Promise<void> {
     await store.setActiveProviderAndModel("ollama", smokeModelName);
     await reload();
     await step("daily");
+    await store.setActiveProviderAndModel("anthropic", "contoso-hosted-fixture");
     await reload();
     const saved = await step("record");
+    const afterDevice = JSON.parse((await store.exportAuditLog({ format: "json" })).content);
+    if (afterDevice.events.some((row: { type: string }) => row.type === "hosted-provider.consent")) {
+      throw new Error("The device investigation recorded a hosted consent.");
+    }
     if (!smokeDisabled || smokeGraphCounts.writes !== 1) throw new Error("Expected one reviewed synthetic guest change.");
     console.log("[intune-chat-smoke] passed", JSON.stringify({ ...saved, ...smokeGraphCounts }));
     app.exit(0);
@@ -3526,6 +3531,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       return {};
     }
     if (phase === "record") {
+      if ((await api.getAppState()).activeProviderId !== "anthropic") throw Error("Expected the hosted fixture.");
       await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Guests verified")), "durable guest receipt");
       await openNewChat("saved notes");
       await clickButton("Resolution notes");

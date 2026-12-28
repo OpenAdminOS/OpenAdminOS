@@ -1120,6 +1120,33 @@ describe("IntuneChat hosted-provider disclosure", () => {
 });
 
 describe("IntuneChat hosted-provider consent", () => {
+  it.each(["hosted", "unconfigured"])("uses the host's exact-device check with a %s provider", async mode => {
+    const user = userEvent.setup();
+    const content = 'Why is device "FIN-05" noncompliant?';
+    const bridge = makeMockBridge({ previewIntuneChatSend: vi.fn(async () => ({ reachesModel: false })) },
+      createMockAppState(mode === "hosted"
+        ? { activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }
+        : { providers: mockProviders.map(provider => ({ ...provider, status: "not-installed" as const, models: [] })) }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.type(await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel }), content);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(bridge.streamIntuneChatMessage).toHaveBeenCalledOnce());
+    expect(bridge.previewIntuneChatSend).toHaveBeenCalledWith({ content });
+    expect(vi.mocked(bridge.streamIntuneChatMessage).mock.calls[0]?.[0].hostedProviderConsent).toBeUndefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the hosted gate for fleet questions when preview fails", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({ previewIntuneChatSend: vi.fn(async () => { throw Error("Unavailable"); }) },
+      createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.type(await screen.findByRole("combobox", { name: CHAT_COPY.composerLabel }), "Investigate compliance for co-managed devices");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("dialog", { name: /Codex/ })).toBeVisible();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+  });
+
   it.each(["Brief me in Chat", "Investigate now"])("runs %s without hosted consent or a remembered grant", async label => {
     const user = userEvent.setup();
     const bridge = makeMockBridge({}, createMockAppState({

@@ -33,6 +33,8 @@ Notes stay on this device for your organization, account and app registration. T
 
 Try “Why is device \"FIN-05\" noncompliant?” If the name is shared, use “Investigate compliance for Intune device ID &lt;GUID&gt;” with the managed-device ID from Intune.
 
+Ask about one exact device without attaching workspace or run evidence to use the live check without a model. The question and answer stay out of later model prompts. Questions about groups such as Windows 11 devices use ordinary Chat and its provider settings.
+
 Chat checks the settings for up to four affected policies. The table shows each policy and setting state, including errors and conflicts. It also looks for related configuration deployments, Autopilot events, Entra registration and matching device evidence in a sample of recent Defender alerts. Read the coverage notes. A deployment near a compliance failure does not prove it caused the failure. The alert sample can miss threats.
 
 ## Work in two conversations
