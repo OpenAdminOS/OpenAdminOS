@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-28T00:00:43.250Z",
+  "updatedAt": "2026-12-28T14:00:43.256Z",
   "agents": {
     "find-inactive-devices": {
       "installs": 44,
@@ -74,8 +74,8 @@
       "installs7d": 0
     },
     "mfa-gap-audit": {
-      "installs": 0,
-      "installs7d": 0
+      "installs": 1,
+      "installs7d": 1
     }
   }
 }
