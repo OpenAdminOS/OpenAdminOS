@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
+
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.
 
 - Start a fresh, reviewed Intune role removal from Runs after deleting the original Chat conversation.

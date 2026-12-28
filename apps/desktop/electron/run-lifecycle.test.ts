@@ -797,7 +797,7 @@ describe("Chat run receipts", () => {
   it("projects navigation and status after reconnect without exposing the old evidence action", async t => {
     const h = await setup();
     t.after(h.cleanup);
-    const { AppStateStore } = await import("./state.js");
+    const { createTestAppStateStore } = await import("../tests/app-state-store-fixture.js");
     const { writeFile } = await import("node:fs/promises");
     const { dirname, join } = await import("node:path");
     const run = await h.service.startRun("devices", h.options);
@@ -806,7 +806,7 @@ describe("Chat run receipts", () => {
     await writeFile(filePath, JSON.stringify({
       ...h.state(), tenants: [{ ...h.tenant, connectionId: "reconnected" }], runs: [{ ...run, status: "completed" }],
     }));
-    const profile = new AppStateStore({
+    const profile = createTestAppStateStore({
       userDataPath, filePath, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => undefined },
       providerListFactory: () => [{ id: "ollama", name: "Test", description: "", models: ["test"], status: "connected", isLocal: true }],
     });

@@ -9,7 +9,8 @@ import { createGraphAdapter, GRAPH_CLI_CLIENT_ID } from "@openadminos/runtime";
 import { withIsolatedRbacBlueprint } from "../../../scripts/rbac-lab-fixture.mjs";
 import { compareServerAccess, freshServerAccess, withRoleReceipt } from "./rbac-verification.js";
 import type { RunServiceHost } from "./runs.js";
-import { AppStateStore } from "./state.js";
+import type { AppStateStore } from "./state.js";
+import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 const tenant = {
   id: "c172ec9d-a47c-466f-895b-7756f2eaa5e2", displayName: "Contoso",
@@ -47,7 +48,7 @@ test("MXC hardener plans, reviews and verifies one unassigned role against isola
     activeTenantId: tenant.id, tenants: [readOnlyTenant], installedAgents, runs: [],
     activeProviderId: "ollama", providerChosenByUser: true, automaticNetworkRequestsEnabled: false,
   }));
-  const open = () => new AppStateStore({
+  const open = () => createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "", appVersion: "0.8.2", sandboxedCodeDefault: true,
     tokenStore: { read: async () => "", write: async () => {} },
     providerListFactory: () => providerCatalog.filter(p => p.id === "ollama")
@@ -520,7 +521,7 @@ test("unresolved role checks and their source audits survive retention until clo
     activeTenantId: tenant.id, tenants: [tenant], installedAgents: [], runs: [recent, pending, source],
     activeProviderId: "ollama", automaticNetworkRequestsEnabled: false,
   }));
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => {} },
     providerListFactory: () => [],
   });
@@ -567,7 +568,7 @@ test("reconnect allows audited local closure or GET-only rechecks without rebind
       activeTenantId: tenant.id, tenants: [{ ...tenant, grantedScopes, connectionId: "replacement" }],
       installedAgents: [], runs, activeProviderId: "ollama", automaticNetworkRequestsEnabled: false,
     }));
-    return new AppStateStore({
+    return createTestAppStateStore({
       filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => {} },
       providerListFactory: () => [],
       graphFactory: ({ scopes }) => {

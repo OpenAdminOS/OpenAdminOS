@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
 import { DEFAULT_GRAPH_READ_SCOPE_NAMES, providerCatalog, type IntuneChatMessage, type RunLlmApi, type TenantRecord } from "@openadminos/agent-sdk";
-import { AppStateStore } from "../state.js";
+import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
 import { chatAuthority } from "./attempts.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 
@@ -137,7 +137,7 @@ it("finishes an active answer when adding people access discovers the Intune lic
   }));
   const ready = gate();
   const finish = gate();
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "",
     tokenStore: { read: async () => "", write: async () => undefined },
     interactiveSignIn: async ({ scopes }) => ({
@@ -199,7 +199,7 @@ it("keeps the first reservation's grants through async discovery, then uses new 
   const expanded = [...original, ...DEFAULT_GRAPH_READ_SCOPE_NAMES];
   await save(original);
   const reads: string[] = [];
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "",
     tokenStore: { read: async () => "", write: async () => undefined },
     providerListFactory: () => providerCatalog.map(provider => provider.id === "ollama"
@@ -260,7 +260,7 @@ it("runs independent main-owned answers, restores live state and stops only the 
       yield { accumulated: "Only in " + index + " complete", delta: " complete", done: true, model: "fixture" };
     },
   };
-  const store = new AppStateStore({
+  const store = createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "",
     tokenStore: { read: async () => "", write: async () => undefined },
     providerListFactory: () => providerCatalog.map(provider => provider.id === "ollama"
