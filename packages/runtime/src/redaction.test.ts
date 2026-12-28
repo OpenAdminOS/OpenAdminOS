@@ -335,6 +335,18 @@ test("prepares a 20 KB prompt against 20,000 cached values within the cold and w
   }
 });
 
+test("learning a new prose name does not rebuild the tenant matchers", () => {
+  let reads = 0;
+  const cached: RedactionValue[] = [{ kind: "DEVICE", get value() { reads++; return "CONTOSO-LT-042"; } }];
+  const session = new HostedRedactionSession({ categories: flags(), values: cached, redactSecrets });
+  assert.equal(session.prepare({ prompt: "Check Priya Kapoor." }).prompt, "Check USER_1.");
+  assert.ok(reads > 0);
+  reads = 0;
+  assert.equal(session.prepare({ prompt: "Check Nora Walsh and Priya Kapoor." }).prompt, "Check USER_2 and USER_1.");
+  assert.equal(reads, 0);
+  assert.equal(session.prepare({ prompt: "CONTOSO-LT-042 and Nora Walsh." }).prompt, "DEVICE_1 and USER_2.");
+});
+
 test("rebuilds matchers when the tenant cache or the saved map changes", () => {
   let cached = [{ kind: "DEVICE" as const, value: "CONTOSO-LT-0001" }];
   let loaded = [{ kind: "GROUP" as const, value: "Contoso Pilot North", token: "GROUP_1" }];

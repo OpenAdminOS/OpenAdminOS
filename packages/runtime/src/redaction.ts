@@ -310,6 +310,7 @@ export interface RedactionSessionOptions {
 }
 
 const EMPTY_VALUES: readonly RedactionValue[] = [];
+type MatcherIndex = { known: Map<string, RedactionValue>; matchers: RegExp[] };
 
 export class HostedRedactionSession {
   private entries = new Map<string, RedactionEntry>();
@@ -318,13 +319,8 @@ export class HostedRedactionSession {
   private loaded = false;
   private scripts = new Set<string>();
   private withheld = 0;
-  private matcherCache?: {
-    values: readonly RedactionValue[];
-    entryCount: number;
-    scriptCount: number;
-    known: Map<string, RedactionValue>;
-    matchers: RegExp[];
-  };
+  private tenantIndex?: MatcherIndex & { values: readonly RedactionValue[]; labels: Set<string> };
+  private threadIndex?: MatcherIndex & { entryCount: number; scriptCount: number };
 
   constructor(private readonly config: RedactionSessionOptions) {}
 
@@ -350,29 +346,13 @@ export class HostedRedactionSession {
     this.counts.set(kind, number);
     const token = `${kind}_${this.config.tokenNamespace ?? ""}${number}`;
     this.entries.set(key, { kind, value, token });
-    const cached = this.matcherCache;
-    if (cached?.entryCount === this.entries.size - 1 &&
-        [...variants(value), decoded].every(form => {
-          const known = cached.known.get(form.toLowerCase());
-          return known?.kind === kind && known.value === value;
-        })) {
-      cached.entryCount = this.entries.size;
-    }
     this.changed = true;
     return token;
   }
 
-  private compiledMatchers(values: readonly RedactionValue[]) {
-    const cached = this.matcherCache;
-    if (cached?.values === values && cached.entryCount === this.entries.size && cached.scriptCount === this.scripts.size) {
-      return cached;
-    }
-    const active = [...this.entries.values()].filter(entry => this.config.categories[CATEGORY[entry.kind]]);
+  private compiledMatchers(values: readonly RedactionValue[]): MatcherIndex {
     const known = new Map<string, RedactionValue>();
-    const scriptValues = this.config.categories.scripts
-      ? [...this.scripts].map(value => ({ kind: "SCRIPT_BODY" as const, value }))
-      : [];
-    for (const entry of [...values, ...scriptValues, ...active]) {
+    for (const entry of values) {
       if (!this.config.categories[CATEGORY[entry.kind]] || entry.value.trim().length < 3) continue;
       for (const form of [...variants(entry.value), canonical(entry.value)]) {
         const key = form.toLowerCase();
@@ -386,7 +366,23 @@ export class HostedRedactionSession {
     for (let offset = 0; offset < forms.length; offset += 750) {
       matchers.push(new RegExp(bounds(matcherSource(forms.slice(offset, offset + 750))), "giu"));
     }
-    return this.matcherCache = { values, entryCount: this.entries.size, scriptCount: this.scripts.size, known, matchers };
+    return { known, matchers };
+  }
+
+  // A new name learned in a turn changes the thread's map, not the tenant
+  // inventory. Only a new inventory snapshot needs its full set recompiled.
+  private tenantMatchers(values: readonly RedactionValue[]) {
+    if (this.tenantIndex?.values === values) return this.tenantIndex;
+    const labels = new Set(values.map(entry => entry.value.toLowerCase()));
+    return this.tenantIndex = { values, labels, ...this.compiledMatchers(values) };
+  }
+
+  private threadMatchers() {
+    const entryCount = this.entries.size;
+    const scriptCount = this.scripts.size;
+    if (this.threadIndex?.entryCount === entryCount && this.threadIndex.scriptCount === scriptCount) return this.threadIndex;
+    const scripts = [...this.scripts].map(value => ({ kind: "SCRIPT_BODY" as const, value }));
+    return this.threadIndex = { entryCount, scriptCount, ...this.compiledMatchers([...scripts, ...this.entries.values()]) };
   }
 
   private loadEntries(): void {
@@ -394,7 +390,7 @@ export class HostedRedactionSession {
     for (const entry of this.config.load?.() ?? []) {
       const key = this.key(entry.kind, entry.value);
       const existing = this.entries.get(key);
-      if (existing && existing.value !== entry.value) this.matcherCache = undefined;
+      if (existing && existing.value !== entry.value) this.threadIndex = undefined;
       this.entries.set(key, entry);
       const number = Number(entry.token.split("_").at(-1)?.slice(this.config.tokenNamespace?.length ?? 0));
       this.counts.set(entry.kind, Math.max(this.counts.get(entry.kind) ?? 0, number));
@@ -466,25 +462,28 @@ export class HostedRedactionSession {
     const cache = Object.values(this.config.categories).some(Boolean)
       ? typeof this.config.values === "function" ? this.config.values() : this.config.values ?? EMPTY_VALUES
       : EMPTY_VALUES;
+    const tenant = this.tenantMatchers(cache);
     if (names.size) {
       // Structured and indexed identities have a stronger classification than a guess,
       // even when the admin switched their category off.
       for (const key of unmaskedFields) names.delete(key);
-      for (const { value } of cache) names.delete(value.toLowerCase());
+      for (const key of names.keys()) if (tenant.labels.has(key)) names.delete(key);
       for (const { value } of this.entries.values()) names.delete(value.toLowerCase());
       for (const value of names.values()) this.add(value, "USER");
     }
-    const { known, matchers } = this.compiledMatchers(cache);
+    const thread = this.threadMatchers();
+    const matchers = [...tenant.matchers, ...thread.matchers];
+    const lookup = (key: string) => thread.known.get(key) ?? tenant.known.get(key);
     const replace = (input: string) => {
       const text = secrets(input);
       const matches = matchers.flatMap(matcher => [...text.matchAll(matcher)].map(match => ({
-        start: match.index, end: match.index + match[0].length, entry: known.get(match[0].toLowerCase()),
+        start: match.index, end: match.index + match[0].length, entry: lookup(match[0].toLowerCase()),
       })));
       const view = this.config.categories.users && decodedNameText(text);
       if (view) {
         for (const matcher of matchers) {
           for (const match of view.decoded.matchAll(matcher)) {
-            const entry = known.get(match[0].toLowerCase());
+            const entry = lookup(match[0].toLowerCase());
             if (entry?.kind !== "USER" || !match[0].includes(" ")) continue;
             const start = view.offsets[match.index]!;
             const end = view.offsets[match.index + match[0].length]!;
