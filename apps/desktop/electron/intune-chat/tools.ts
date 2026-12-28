@@ -2129,11 +2129,14 @@ function enforcePayloadCap(value: Record<string, unknown>): Record<string, unkno
       if (JSON.stringify(next).length <= GRAPH_GET_PAYLOAD_BYTE_CAP) return next;
     }
   }
-  const serialized = JSON.stringify(next);
+  // Even a single record is too large. A partial JSON preview can bypass
+  // field-level redaction, so retain only the source and coverage details.
+  const { rows, value: _value, ...metadata } = next;
   return {
-    ...next,
-    rows: undefined,
-    valuePreview: serialized.slice(0, GRAPH_GET_PAYLOAD_BYTE_CAP),
+    ...metadata,
+    ...(Array.isArray(rows) ? { rows: [] } : {}),
+    returnedRows: 0,
+    notice: "A Graph record was too large to include. Request fewer fields with $select.",
     truncated: true,
     payloadTruncated: true,
   };
@@ -2199,6 +2202,7 @@ function summarizeToolResult(
     return `${candidates.length} candidate endpoints · ${usable} within consent`;
   }
   if (tool === "graph_get") {
+    if (record.payloadTruncated && record.returnedRows === 0) return String(record.notice);
     if (typeof record.rowCountInPage === "number") {
       return `${Number(record.returnedRows ?? 0).toLocaleString()} of ${record.rowCountInPage.toLocaleString()} live rows returned${record.truncated ? " · truncated" : ""}`;
     }

@@ -58,6 +58,7 @@ import {
   staleManagedDeviceSyncThresholdDays,
   thresholdIsoDaysBefore,
 } from "./intune-chat/planner.js";
+import { promptPrefix } from "./intune-chat/prompt-prefix.js";
 import { DEVICE_FIELD_WORDS, deviceRowFilters, QUESTION_WORDS } from "./intune-chat/structured-question.js";
 import { withAgentCompatibility } from "./agent-draft-helpers.js";
 import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
@@ -482,7 +483,7 @@ export function isTerminalRunStatus(status: RunRecord["status"]): boolean {
 export function trimForPrompt(value: string, maxLength: number): string {
   const normalized = value.replace(/\r\n/g, "\n").trim();
   if (normalized.length <= maxLength) return normalized;
-  return `${normalized.slice(0, Math.max(0, maxLength - 32)).trimEnd()}\n[truncated locally]`;
+  return `${promptPrefix(normalized, Math.max(0, maxLength - 32)).trimEnd()}\n[truncated locally]`;
 }
 
 
@@ -1502,7 +1503,7 @@ export function boundedConversationMemory(
   const format = (message: IntuneChatMessage): string => {
     const text = message.content.trim();
     const bounded = text.length > CHAT_MEMORY_MAX_MESSAGE_CHARS
-      ? `${text.slice(0, CHAT_MEMORY_MAX_MESSAGE_CHARS)} [truncated]`
+      ? `${promptPrefix(text, CHAT_MEMORY_MAX_MESSAGE_CHARS)} [truncated]`
       : text;
     return `${message.role === "user" ? "User" : "Assistant"}: ${bounded}`;
   };

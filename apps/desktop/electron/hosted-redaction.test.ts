@@ -101,19 +101,29 @@ test("production build applies defaults, organization opt-out, local preferences
   const app = await store.getAppState();
   assert.ok(app.activeOrganizationId);
   const organizationId = app.activeOrganizationId;
-  const prompt = fenceTenantData({ userPrincipalName: email, deviceName, passkeyEnabled: true }, "cache:fixture");
+  const prompt = fenceTenantData({
+    userPrincipalName: email, deviceName, passkeyEnabled: true, isMfaRegistered: false, isMfaCapable: null,
+    note: "Check Priya Kapoor.",
+  }, "cache:fixture");
   const capture = async (target: AppStateStore, provider: ProviderId) => {
     await (await build(target, provider)).complete({ prompt, system: "password=contoso-password-unique" });
     return calls.at(-1)!;
   };
   const defaultHosted = await capture(store, "anthropic");
-  assert.doesNotMatch(defaultHosted.prompt, /adele\.vance|CONTOSO-LT/);
+  assert.doesNotMatch(defaultHosted.prompt, /adele\.vance|CONTOSO-LT|Priya|Kapoor/);
   assert.match(defaultHosted.prompt, /"passkeyEnabled":true/);
+  assert.match(defaultHosted.prompt, /"isMfaRegistered":false,"isMfaCapable":null/);
   assert.equal(defaultHosted.system, "password=[redacted-secret]");
   assert.equal((await capture(store, "apple-foundation")).prompt, prompt);
+  await store.setRedaction({ setting: "posture", value: true });
   await store.setRedaction({ setting: "localModels", value: true });
-  assert.doesNotMatch((await capture(store, "apple-foundation")).prompt, /adele\.vance|CONTOSO-LT/);
+  const local = await capture(store, "apple-foundation");
+  assert.doesNotMatch(local.prompt, /adele\.vance|CONTOSO-LT|Priya|Kapoor/);
+  assert.match(local.prompt, /"isMfaRegistered":"\[withheld: posture\]","isMfaCapable":"\[withheld: posture\]"/);
   await store.setRedaction({ setting: "users", value: false });
+  const usersOff = await capture(store, "anthropic");
+  assert.match(usersOff.prompt, /Check Priya Kapoor/);
+  assert.match(usersOff.prompt, /"isMfaRegistered":"\[withheld: posture\]"/);
   await store.setRedaction({ organizationId, setting: "enabled", value: false });
   assert.equal((await capture(store, "anthropic")).prompt, prompt);
   close(store);
@@ -122,13 +132,14 @@ test("production build applies defaults, organization opt-out, local preferences
     paths: [{ scope: "machine", path: policyFile }],
     providerIds: providerCatalog.map(provider => provider.id), publicReferenceIds: [],
     read: async () => Buffer.from(JSON.stringify({
-      version: 1, lock: [], redaction: { forceOn: true, localModels: false, categories: { users: true, devices: false } },
+      version: 1, lock: [], redaction: { forceOn: true, localModels: false, categories: { users: true, devices: false, posture: false } },
     })),
   });
   assert.deepEqual(policy?.issues, []);
   const locked = open(policy);
   const enforced = await capture(locked, "anthropic");
-  assert.doesNotMatch(enforced.prompt, /adele\.vance/);
+  assert.doesNotMatch(enforced.prompt, /adele\.vance|Priya|Kapoor/);
+  assert.match(enforced.prompt, /"isMfaRegistered":false,"isMfaCapable":null/);
   assert.match(enforced.prompt, /CONTOSO-LT-0042/);
   assert.equal((await capture(locked, "apple-foundation")).prompt, prompt);
   await assert.rejects(locked.setRedaction({ organizationId, setting: "enabled", value: false }), /set by your IT department/);
@@ -136,6 +147,104 @@ test("production build applies defaults, organization opt-out, local preferences
   await assert.rejects(locked.setRedaction({ setting: "devices", value: true }), /set by your IT department/);
   await assert.rejects(locked.setRedaction({ setting: "localModels", value: true }), /set by your IT department/);
   await assert.rejects(locked.setRedaction({ setting: "users", value: "false" }), /valid redaction setting/);
+}));
+
+test("Chat withholds individual MFA flags and restores an uncached name across streamed follow-ups", async () => withStore(async ({ calls, open, close, reply }) => {
+  let store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  await store.setRedaction({ setting: "posture", value: true });
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: "anthropic" as const, model, acknowledgedAt: new Date().toISOString() };
+  const name = "Nora O'Connell";
+  const fields = { isMfaRegistered: true, isMfaCapable: false, mfaCapableCount: 17 };
+  reply(input => `Reviewed ${input.prompt.match(/for (USER_\d+)/)?.[1]}.`);
+  const first = await store.sendIntuneChatMessage({
+    content: `Review these user records for ${name}.\n${JSON.stringify(fields)}`, hostedProviderConsent,
+  });
+  assert.equal(first.assistantMessage.status, "completed", first.assistantMessage.error);
+  assert.equal(first.assistantMessage.content, `Reviewed ${name}.`);
+  const token = first.assistantMessage.redaction?.replacements.find(entry => entry.value === name)?.token;
+  assert.ok(token);
+  assert.match(calls[0]!.prompt, /chat:answer-pack/);
+  assert.match(calls[0]!.prompt, /"isMfaRegistered":"\[withheld: posture\]","isMfaCapable":"\[withheld: posture\]","mfaCapableCount":17/);
+  assert.ok(first.assistantMessage.redaction?.calls.some(call => call.prompt === calls[0]!.prompt));
+  close(store);
+
+  store = open();
+  const streamed: string[] = [];
+  const second = await store.streamIntuneChatMessage({
+    conversationId: first.conversation.id, content: "Check again for nora o'connell.", hostedProviderConsent,
+  }, event => { if (event.type === "delta") streamed.push(event.content); });
+  assert.equal(second.assistantMessage.status, "completed", second.assistantMessage.error);
+  assert.ok(streamed.join("").includes(name));
+  assert.match(calls.at(-1)!.prompt, /chat:history/);
+  assert.ok(calls.at(-1)!.prompt.includes(`Check again for ${token}.`));
+  for (const call of calls) {
+    assert.doesNotMatch(call.prompt + call.system, /nora|connell|isMfa(?:Registered|Capable)\\?":(?:true|false)/i);
+  }
+}));
+
+test("Chat keeps pasted name spellings out of provider calls without blocking dispatch", async () => withStore(async ({ calls, open, reply }) => {
+  const store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: "anthropic" as const, model, acknowledgedAt: new Date().toISOString() };
+  reply(() => "Reviewed.");
+  for (const content of [
+    "Check Priya\u00a0Kapoor's sign-in problem",
+    "Review Contoso\u00a0Falcon. How do I deploy it?",
+    "Explain https://learn.example/?q=for%20Fabrikam%20Falcon",
+    "Explain https://learn.example/?q=for+Fabrikam+Falcon",
+    "First\tLast\tPhone\nPriya\tKapoor\t\nLee\tChan\t\t42",
+    "Priya Kapoor\tErik Holm\tBerlin",
+    "Check Priya\u00a0Kapoor's sign-in problem.\nError:\n\t\tat line 4",
+    "Ask Priya Kapoor about this. The account of Priya\nKapoor is blocked.",
+    "User Priya Kapoor cannot sign in.\nPriya\nKapoor",
+    "Ask Priya Kapoor. Then Priya  Kapoor again.",
+    "Check Priya\u00a0Kapoor. " + "한국".normalize("NFD"),
+  ]) {
+    const before = calls.length;
+    const result = await store.sendIntuneChatMessage({ content, hostedProviderConsent });
+    assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.error);
+    assert.ok(calls.length > before);
+    assert.match(calls.at(-1)!.prompt, /USER_\d+/);
+    for (const call of calls.slice(before)) assert.doesNotMatch(call.prompt + call.system, /Priya|Kapoor|Falcon|Fabrikam|\bLee\b|\bChan\b|Erik|Holm/i);
+  }
+}));
+
+test("Chat and Nova mask both parts of a name between other export columns", async () => withStore(async ({ calls, open, reply }) => {
+  const store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  const scope = { tenantId: tenant.id, providerId: "anthropic" as const, model, isLocal: false };
+  const content = "1001\tAnna Maria\tKapoor\tuser1@example.test\n1002\tAna\tGarcía López\tHuman Resources";
+  reply(() => '{"kind":"research"}');
+  await store.classifyNovaCommand(content, { agents: [] }, { scope, signal: new AbortController().signal });
+  assert.match(JSON.parse(calls[0]!.prompt).currentRequest, /^1001\tUSER_\d+\tUSER_\d+\n1002\tUSER_\d+\tHuman Resources$/);
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: scope.providerId, model, acknowledgedAt: new Date().toISOString() };
+  reply(() => "Reviewed.");
+  const result = await store.sendIntuneChatMessage({ content, hostedProviderConsent });
+  assert.equal(result.assistantMessage.status, "completed", result.assistantMessage.error);
+  assert.ok(calls.length >= 2);
+  for (const call of calls) assert.doesNotMatch(call.prompt + call.system, /Anna|Maria|Kapoor|\bAna\b|García|López|user1@example\.test/);
+}));
+
+test("Chat cannot expose a posture field when truncating a long record in follow-up memory", async () => withStore(async ({ calls, open, reply }) => {
+  const store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  await store.setRedaction({ setting: "posture", value: true });
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: "anthropic" as const, model, acknowledgedAt: new Date().toISOString() };
+  reply(() => "Reviewed.");
+  const record = JSON.stringify({ isMfaRegistered: false, passkeyEnabled: true, isMfaCapable: false, note: '}"'.repeat(700) });
+  const first = await store.sendIntuneChatMessage({ content: `Review these user records.\n${record}`, hostedProviderConsent });
+  assert.equal(first.assistantMessage.status, "completed", first.assistantMessage.error);
+  assert.match(calls.at(-1)!.prompt, /"isMfaRegistered":"\[withheld: posture\]"/);
+  const second = await store.streamIntuneChatMessage({
+    conversationId: first.conversation.id, content: "Explain the earlier answer.", hostedProviderConsent,
+  }, () => {});
+  assert.equal(second.assistantMessage.status, "completed", second.assistantMessage.error);
+  assert.match(calls.at(-1)!.prompt, /chat:history/);
+  assert.match(calls.at(-1)!.prompt, /Review these user records\./);
+  for (const call of calls) {
+    assert.doesNotMatch(call.prompt + call.system, /(?:isMfaRegistered|isMfaCapable|passkeyEnabled)\\?":(?:true|false)/i);
+  }
 }));
 
 test("Chat answer packs and history use the same local map after restarting", async () => withStore(async ({ calls, open, close }) => {
@@ -242,13 +351,18 @@ test("every effective category reaches each desktop text model path", async () =
   await seedRun(personaId);
 
   const entries = REDACTION_CATEGORIES.map(category => [category, REDACTION_EXAMPLES[category]] as const);
-  const record = JSON.stringify(Object.fromEntries(entries.map(([, example]) => [example.field, example.before])));
+  const record = JSON.stringify({
+    ...Object.fromEntries(entries.map(([, example]) => [example.field, example.before])),
+    note: "Assigned to Maya Fischer.", isMfaRegistered: true, isMfaCapable: false,
+  });
   const variants = (value: string) => [...new Set([value, value.toLowerCase()].flatMap(form => [
     form, encodeURIComponent(form), Buffer.from(form).toString("base64"),
   ]))];
   const probes = Object.fromEntries(entries.map(([category, example]) => [
     category, typeof example.before === "boolean" ? [`"${example.field}":${example.before}`] : variants(example.before),
   ]));
+  probes.users!.push("Maya Fischer");
+  probes.posture!.push('"isMfaRegistered":true', '"isMfaCapable":false');
   assert.deepEqual(Object.keys(probes).sort(), [...REDACTION_CATEGORIES].sort());
   const encoded = Object.entries(probes).filter(([category]) => category !== "posture").flatMap(([, values]) => values).join("\n");
   const payload = `${record}\n${encoded}`;

@@ -2,6 +2,7 @@ import type { RunLlmApi } from "@openadminos/agent-sdk";
 import { fenceTenantData, hasRedactionToken } from "@openadminos/runtime";
 
 import { cleanMcpDescription, cleanMcpSchema } from "../mcp/host.js";
+import { promptPrefix } from "./prompt-prefix.js";
 import type { McpChatTool } from "./tools.js";
 
 /**
@@ -65,7 +66,7 @@ export class McpQueryWriterError extends Error {}
 
 export function buildMcpQueryWriterPrompt(input: Omit<McpQueryWriterInput, "llm" | "model" | "signal">): string {
   const question = input.question.trim();
-  const cut = question.length > QUESTION_CHARS ? `${question.slice(0, QUESTION_CHARS)} [...]` : question;
+  const cut = question.length > QUESTION_CHARS ? `${promptPrefix(question, QUESTION_CHARS)} [...]` : question;
   const results = input.earlierResults.slice(0, EARLIER_RESULT_LIMIT).map((item) => ({ server: item.serverName, title: item.title, ...(item.url ? { url: item.url } : {}), ...(item.id ? { id: item.id } : {}) }));
   const itemParams = input.tool.itemIds?.params ?? [];
   const itemFilter = input.tool.itemIds?.filter;

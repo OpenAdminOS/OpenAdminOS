@@ -10,7 +10,9 @@ import {
   type RunLlmApi,
   type TenantRecord,
 } from "@openadminos/agent-sdk";
+import { HostedRedactionSession, withHostedRedaction } from "@openadminos/runtime";
 
+import { resolveRedactionSettings } from "../hosted-redaction.js";
 import { runAgenticChat, type RunAgenticChatInput } from "./agentic-loop.js";
 import { toolStepFinish } from "./chat-steps.js";
 import { isMcpQueryWriterRequest, parseMcpQueryParams } from "./mcp-query-writer.js";
@@ -149,6 +151,35 @@ function observedContent(prompt: string): string {
 const callDocs = (query: string) => JSON.stringify({ tool: docsTool.name, params: { query } });
 
 describe("MCP tools in the Chat loop", () => {
+  it("omits JSON cut inside Graph fields or portal text during tool compaction", async () => {
+    await withStore(async store => {
+      const description = "Account detail.\n" + JSON.stringify({ isMfaRegistered: false, note: "x".repeat(4000) });
+      for (const tool of ["graph_get", "mcp__windows__portal_snapshot"] as const) {
+        const prompts: Array<{ prompt: string }> = [];
+        const tools = toolContext(store);
+        tools.graphForScopes = async () => ({
+          listManagedDevices: async () => [],
+          retireManagedDevice: async () => { throw new Error("write should not run"); },
+          request: async () => ({ value: [{ description }] }),
+        });
+        if (tool !== "graph_get") tools.portal = {
+          mode: "read",
+          tools: [{ name: tool, description: "Read the visible portal.", inputSchema: { type: "object" } }],
+          call: async () => ({ content: description }),
+        };
+        const result = await runAgenticChat({
+          ...input(store, scriptedLlm([
+            JSON.stringify({ tool, params: tool === "graph_get" ? { path: "/users" } : {} }),
+            '{"final":true,"answer":"Done."}',
+          ], prompts)), observationCharBudget: 3000, tools,
+        });
+        assert.equal(result.ok, true);
+        assert.match(prompts[1]!.prompt, /Account detail\./);
+        assert.doesNotMatch(prompts[1]!.prompt, /isMfaRegistered/);
+      }
+    });
+  });
+
   it("lists installed MCP tools with their host and the public-question rule", async () => {
     await withStore(async (store) => {
       const prompts: Array<{ system?: string; prompt: string }> = [];
@@ -679,6 +710,32 @@ const fetchTool: McpChatTool = {
 const callFetch = JSON.stringify({ tool: fetchTool.name, params: { url: "https://learn.microsoft.com/x" } });
 
 describe("The MCP query writer boundary", () => {
+  it("omits a cut JSON report from the query writer before hosted posture redaction", async () => {
+    await withStore(async store => {
+      const report = JSON.stringify({ isMfaRegistered: false, isMfaCapable: false, note: "x".repeat(1100) });
+      for (const data of [report, JSON.stringify(report), "[" + report + "]"]) {
+        const question = "Review.\n" + data;
+        const writer: string[] = [];
+        const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+        const llm = withHostedRedaction(scriptedLlm([
+          callDocs("Intune compliance grace period"), '{"final":true,"answer":"Done."}',
+        ], [], writer), new HostedRedactionSession({
+          categories: { ...resolveRedactionSettings(undefined, [], undefined).categories, posture: true },
+          redactSecrets: text => text,
+        }));
+        const result = await runAgenticChat({
+          ...input(store, llm, mcpContext(calls)), providerIsLocal: false, providerId: "anthropic",
+          questionKind: "docs", question, adminQuestion: question,
+        });
+        assert.equal(result.ok, true);
+        assert.equal(calls.length, 1);
+        assert.equal(writer.length, 1);
+        assert.match(writer[0]!, /Review\.\s+\[\.\.\.\]/);
+        assert.doesNotMatch(writer[0]!, /isMfaRegistered|isMfaCapable/);
+      }
+    });
+  });
+
   it("does not run the query writer when the compact budget has no call left for it", async () => {
     await withStore(async (store) => {
       const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];

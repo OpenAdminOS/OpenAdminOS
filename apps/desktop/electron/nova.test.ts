@@ -684,6 +684,29 @@ it('reports connector capabilities from configuration and never attaches an olde
   assert.match(old.text!, /no completed result/); assert.equal(old.pendingAction, undefined);
 });
 
+it("keeps a partial registration report out of Nova clarification prompts", async () => {
+  const f = fixture();
+  const previous: Array<string | undefined> = [];
+  const nova = new NovaService(f.secrets, async () => f.state, async () => assert.fail("Unexpected research"), fetch, {
+    ...novaSettingsHost, activeTenantId: async () => f.state.activeTenantId,
+    classifyCommand: async (_text, context) => {
+      previous.push(context.previousRequest);
+      return JSON.stringify({ kind: "clarify", reason: "destination" });
+    },
+    connectors: async () => [], send: async () => assert.fail("Unexpected delivery"),
+    startRun: async () => assert.fail("Unexpected run"),
+  });
+  const { sessionId } = await nova.handle({ action: "start", mode: "local", tenantId: "tenant-a", consent: false });
+  const ask = (text: string) => nova.handle({ action: "answer", sessionId: sessionId!, text });
+  const report = JSON.stringify({ isMfaRegistered: false, isMfaCapable: false, note: "x".repeat(1450) });
+  for (const payload of [report, JSON.stringify(report)]) {
+    await ask("Review the following account report. " + payload);
+    await ask("Actually, the second one");
+    assert.equal(previous.at(-1)?.trim(), "Review the following account report.");
+  }
+  assert.equal(previous.length, 4);
+});
+
 it('interprets unfamiliar delivery wording, resolves corrections and keeps approval visual', async () => {
   const f = fixture();
   const sends: unknown[] = [], questions: string[] = [], contexts: unknown[] = [];

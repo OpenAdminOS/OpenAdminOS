@@ -1,10 +1,19 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { isGenericTokens, normalizeTokens } from "./redaction-stopwords.js";
+import { decodedNameText, nameQueryText, nameRows, personNames } from "./redaction-person-names.js";
 import { canonicalEgressText as canonical } from "./canonical-egress.js";
 import type { LlmOptions, RedactionCategories, RedactionCategory, RedactionDisclosure, RunLlmApi } from "@openadminos/agent-sdk";
 
+const REGISTRATION_FIELDS = [
+  "isMfaRegistered", "isMfaCapable", "isPasswordlessCapable", "isSsprRegistered", "isSsprCapable", "isSsprEnabled",
+  "isSystemPreferredAuthenticationMethodEnabled", "methodsRegistered", "defaultMfaMethod",
+  "methodsEnabled", "methodsTargeted", "methodsReady", "methodsActive",
+  "systemPreferredAuthenticationMethods", "userPreferredMethodForSecondaryAuthentication",
+] as const;
+
 export const REDACTION_POSTURE_FIELDS = [
+  ...REGISTRATION_FIELDS, "isAdmin", "isRegistered", "isCapable", "authMethods",
   "authenticationMethodConfigurations", "isAttestationEnforced", "isSelfServiceRegistrationAllowed",
   "passkeyEnabled", "fido2Enabled", "isEnabled", "state", "settings",
   "passwordRequired", "passwordMinimumLength", "storageRequireEncryption",
@@ -43,7 +52,28 @@ const SECRET_FIELD = /^(?:api[_-]?key|client[_-]?secret|secret|password|passwd|p
 const SCRIPT_BODY = /^(?:base64)?(?:scriptcontent|scriptbody|detectionscript(?:content|body)?|remediationscript(?:content|body)?|shellscript|powershellscript)(?:base64)?$/i;
 const PUBLIC_NAME = /^(?:microsoft(?:\s+(?:entra|intune|defender|edge|office|teams|365|azure|authenticator|windows)\b.*)?|windows(?:\s+(?:10|11|server)\b.*)?|macos|linux|android|ios|sophos|splashtop|all users|all devices|global administrator|security administrator|intune administrator)$/i;
 const POSTURE = new Set<string>(REDACTION_POSTURE_FIELDS.map(key => key.toLowerCase()));
+const REGISTRATION = new Set<string>(REGISTRATION_FIELDS.map(key => key.toLowerCase()));
 const POSTURE_CONTEXT = /authenticationmethod|fido2|passkey|conditionalaccess|compliancepolic|configurationpolic|deviceconfiguration|securitydefault/i;
+
+function postureField(key: string, record: Record<string, unknown>, path: string, registrationReport: boolean): boolean {
+  if (!POSTURE.has(key)) return false;
+  if (key === "state" || key === "settings" || key === "isenabled") {
+    if (POSTURE_CONTEXT.test(path) || POSTURE_CONTEXT.test(String(record["@odata.type"] ?? ""))) return true;
+    if (key !== "isenabled") return false;
+  }
+  // Older registration reports also use generic keys which occur on unrelated objects.
+  if (["isregistered", "iscapable", "isenabled", "isadmin", "authmethods"].includes(key)) {
+    return registrationReport || Object.keys(record).some(field => REGISTRATION.has(field.toLowerCase()));
+  }
+  return true;
+}
+
+function registrationCounts(key: string, value: unknown): boolean {
+  if (!REGISTRATION.has(key) || !key.startsWith("is") || !value || typeof value !== "object" || Array.isArray(value)) return false;
+  const buckets = Object.entries(value);
+  return buckets.length > 0 && buckets.every(([label, count]) =>
+    /^(true|false|null)$/i.test(label) && Number.isSafeInteger(count) && count >= 0);
+}
 
 function contextKind(path: string): Kind | undefined {
   if (/devicehealthscript|remediation/i.test(path)) return "REMEDIATION";
@@ -68,11 +98,15 @@ function fieldKind(key: string, context: Kind | undefined): Kind | undefined {
 
 function structured(
   data: unknown, path: string, observe: (value: string, kind: Kind) => string,
-  categories?: RedactionCategories, withheld = () => {}, inherited?: Kind,
+  categories?: RedactionCategories, withheld = () => {}, inherited?: Kind, registrationReport = false,
 ): unknown {
-  if (Array.isArray(data)) return data.map(item => structured(item, path, observe, categories, withheld, inherited));
+  if (Array.isArray(data)) return data.map(item => structured(item, path, observe, categories, withheld, inherited, registrationReport));
   if (!data || typeof data !== "object") return data;
   const record = data as Record<string, unknown>;
+  // Graph can put the resource type only on the envelope around a page of rows.
+  const registration = registrationReport || (categories?.posture === true &&
+    [path, record.resource, record["@odata.type"], record["@odata.context"]]
+      .some(source => typeof source === "string" && /userRegistrationDetails/i.test(source)));
   const context = (typeof record["@odata.type"] === "string" ? contextKind(record["@odata.type"]) : undefined)
     ?? (typeof record["@odata.context"] === "string" ? contextKind(record["@odata.context"]) : undefined)
     ?? (typeof record.resource === "string" ? contextKind(record.resource) : undefined)
@@ -95,22 +129,23 @@ function structured(
       if (value !== "[redacted-secret]") withheld();
       return [key, "[redacted-secret]"];
     }
-    if (categories?.posture && value !== "[withheld: posture]" && POSTURE.has(lower) &&
-        (POSTURE_CONTEXT.test(path) || POSTURE_CONTEXT.test(String(record["@odata.type"] ?? "")) || !["state", "settings", "isenabled"].includes(lower))) {
+    if (categories?.posture && value !== "[withheld: posture]" && postureField(lower, record, path, registration)
+      && !registrationCounts(lower, value)) {
       withheld();
       return [key, "[withheld: posture]"];
     }
     const kind = fieldKind(lower, context) ?? (/[a-z](?:Id|ID)s?$/.test(key) ? "ID" : undefined);
     const apply = (item: unknown) => {
       const fieldPath = `${path}/${key}`;
-      if (typeof item !== "string") return structured(item, fieldPath, observe, categories, withheld, kind ?? context);
+      if (typeof item !== "string") return structured(item, fieldPath, observe, categories, withheld, kind ?? context, registration);
       const isName = ["displayname", "name", "appname", "applicationname"].includes(lower);
       if (kind && item.trim() && !(isName && (PUBLIC_NAME.test(item) || isGenericTokens(normalizeTokens(item))))) {
         return observe(item, kind);
       }
-      if (/^\s*[{[]/.test(item)) {
+      // A note or a conversation turn can include a report after introductory prose.
+      if (/^\s*[{[]/.test(item) || (categories?.posture && item.includes("{"))) {
         return mapJson(item, (data, _offset, original) => {
-          const edited = JSON.stringify(structured(data, fieldPath, observe, categories, withheld, context));
+          const edited = JSON.stringify(structured(data, fieldPath, observe, categories, withheld, context, registration));
           return edited === JSON.stringify(data) ? original : edited;
         });
       }
@@ -200,7 +235,7 @@ function scriptSummary(value: string) {
 }
 
 const bounds = (pattern: string) => `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
-const TOKEN = /\b(?:USER|DEVICE_SERIAL|DEVICE|GROUP|APP|POLICY|SCRIPT|REMEDIATION|CERT|ORG|DOMAIN|SITE|IP|MAC|IMEI|ID)_\d+\b/g;
+const TOKEN = /(?:\b|(?<=%[\da-fA-F]{2}))(?:USER|DEVICE_SERIAL|DEVICE|GROUP|APP|POLICY|SCRIPT|REMEDIATION|CERT|ORG|DOMAIN|SITE|IP|MAC|IMEI|ID)_\d+\b/g;
 
 export function hasRedactionToken(text: string): boolean {
   return new RegExp(TOKEN.source, "i").test(canonical(text));
@@ -208,10 +243,38 @@ export function hasRedactionToken(text: string): boolean {
 
 
 /** Process complete JSON values embedded in prose without changing surrounding text. */
-function mapJson(text: string, transform: (data: unknown, offset: number, original: string) => string, prose = (part: string) => part): string {
+function mapJson(text: string, transform: (data: unknown, offset: number, original: string) => string,
+  prose = (part: string) => part, mode: "preserve" | "learn" = "preserve"): string {
   let output = "";
   let copied = 0;
   for (let start = 0; start < text.length; start++) {
+    // A report copied from a log can itself be a JSON string containing
+    // serialized JSON, sometimes quoted again by a logging layer.
+    if (text[start] === '"') {
+      QUOTED_JSON.lastIndex = start;
+      const encoded = QUOTED_JSON.exec(text)?.[0];
+      if (!encoded) continue;
+      let inner: string;
+      let data: unknown;
+      let nested = false;
+      try {
+        inner = JSON.parse(encoded);
+        data = JSON.parse(inner);
+        if (typeof data === "string") {
+          nested = true;
+          inner = data;
+          data = JSON.parse(inner);
+        }
+      } catch { continue; }
+      if (!data || typeof data !== "object") continue;
+      const updated = transform(data, start, inner);
+      const quoted = mode === "learn" ? updated
+        : updated === inner ? encoded : JSON.stringify(nested ? JSON.stringify(updated) : updated);
+      output += prose(text.slice(copied, start)) + quoted;
+      copied = start + encoded.length;
+      start = copied - 1;
+      continue;
+    }
     if (text[start] !== "{" && text[start] !== "[") continue;
     const stack: string[] = [];
     let quoted = false;
@@ -241,12 +304,34 @@ function mapJson(text: string, transform: (data: unknown, offset: number, origin
 }
 
 const JSON_STRING = /"(?:[^"\\]|\\[\s\S])*"/.source;
+// Permit whitespace and one extra layer of quoting before the report.
+const QUOTED_JSON = /"(?=(?:\s|\\[rnt])*(?:\\"(?:\s|\\\\[rnt])*)?[\[{])(?:[^"\\]|\\[\s\S])*"/y;
 const JSON_STRING_FIELD = new RegExp(`(?:(${JSON_STRING})(\\s*:\\s*))?(${JSON_STRING})`, "g");
 
-function mapJsonStrings(json: string, transform: (value: string, key?: string) => string): string {
+// Learn from the same field boundaries that replacement sees after JSON.parse.
+// In particular the t in a JSON tab must not become part of the next email.
+// Keep escaped backslashes intact, including those in Windows paths.
+function jsonLearningText(text: string): string {
+  if (!/\\[rnt"]/.test(text)) return text;
+  return mapJson(text, (_data, _offset, original) => mapJsonStrings(original, value => value, "learn"), undefined, "learn");
+}
+
+function mapJsonStrings(json: string, transform: (value: string, key?: string) => string,
+  mode: "preserve" | "learn" = "preserve", levelsLeft = 2): string {
   const update = (encoded: string, key?: string) => {
+    if (mode === "learn" && !/\\[rnt"]/.test(encoded)) return encoded;
     const value = JSON.parse(encoded) as string;
-    const updated = transform(value, key);
+    // Nova can wrap a pasted JSON report in another JSON field. Read and
+    // replace its cells at the same depth, keeping the outer string intact.
+    const embedded = levelsLeft > 0 && /[{[]/.test(value) && (mode === "learn" || /\\[rnt]/.test(value));
+    const updated = embedded
+      ? mapJson(value, (_data, _offset, nested) => mapJsonStrings(nested, transform, mode, levelsLeft - 1),
+        part => transform(part, key), mode)
+      : transform(value, key);
+    if (mode === "learn") {
+      if (embedded) return '"' + updated + '"';
+      return encoded.replace(/\\[\\rnt]/g, escape => escape === "\\t" ? "\t" : escape === "\\\\" ? escape : "\n");
+    }
     return value === updated ? encoded : JSON.stringify(updated).replace(/[<>]/g, character => character === "<" ? "\\u003c" : "\\u003e");
   };
   return json.replace(JSON_STRING_FIELD, (_match, field: string | undefined, separator: string | undefined, value: string) =>
@@ -275,6 +360,7 @@ export interface RedactionSessionOptions {
 }
 
 const EMPTY_VALUES: readonly RedactionValue[] = [];
+type MatcherIndex = { known: Map<string, RedactionValue>; matchers: RegExp[] };
 
 export class HostedRedactionSession {
   private entries = new Map<string, RedactionEntry>();
@@ -283,13 +369,8 @@ export class HostedRedactionSession {
   private loaded = false;
   private scripts = new Set<string>();
   private withheld = 0;
-  private matcherCache?: {
-    values: readonly RedactionValue[];
-    entryCount: number;
-    scriptCount: number;
-    known: Map<string, RedactionValue>;
-    matchers: RegExp[];
-  };
+  private tenantIndex?: MatcherIndex & { values: readonly RedactionValue[]; labels: Set<string> };
+  private threadIndex?: MatcherIndex & { entryCount: number; scriptCount: number };
 
   constructor(private readonly config: RedactionSessionOptions) {}
 
@@ -315,33 +396,19 @@ export class HostedRedactionSession {
     this.counts.set(kind, number);
     const token = `${kind}_${this.config.tokenNamespace ?? ""}${number}`;
     this.entries.set(key, { kind, value, token });
-    const cached = this.matcherCache;
-    if (cached?.entryCount === this.entries.size - 1 &&
-        [...variants(value), decoded].every(form => {
-          const known = cached.known.get(form.toLowerCase());
-          return known?.kind === kind && known.value === value;
-        })) {
-      cached.entryCount = this.entries.size;
-    }
     this.changed = true;
     return token;
   }
 
-  private compiledMatchers(values: readonly RedactionValue[]) {
-    const cached = this.matcherCache;
-    if (cached?.values === values && cached.entryCount === this.entries.size && cached.scriptCount === this.scripts.size) {
-      return cached;
-    }
-    const active = [...this.entries.values()].filter(entry => this.config.categories[CATEGORY[entry.kind]]);
+  private compiledMatchers(values: readonly RedactionValue[]): MatcherIndex {
     const known = new Map<string, RedactionValue>();
-    const scriptValues = this.config.categories.scripts
-      ? [...this.scripts].map(value => ({ kind: "SCRIPT_BODY" as const, value }))
-      : [];
-    for (const entry of [...values, ...scriptValues, ...active]) {
+    for (const entry of values) {
       if (!this.config.categories[CATEGORY[entry.kind]] || entry.value.trim().length < 3) continue;
       for (const form of [...variants(entry.value), canonical(entry.value)]) {
         const key = form.toLowerCase();
         if (key) known.set(key, entry);
+        // Unicode regex case folding can't match a multi-character expansion (İ → i + dot).
+        if (key.length !== form.length) known.set(form, entry);
       }
     }
     const forms = [...known.keys()].sort((a, b) => b.length - a.length);
@@ -349,7 +416,23 @@ export class HostedRedactionSession {
     for (let offset = 0; offset < forms.length; offset += 750) {
       matchers.push(new RegExp(bounds(matcherSource(forms.slice(offset, offset + 750))), "giu"));
     }
-    return this.matcherCache = { values, entryCount: this.entries.size, scriptCount: this.scripts.size, known, matchers };
+    return { known, matchers };
+  }
+
+  // A new name learned in a turn changes the thread's map, not the tenant
+  // inventory. Only a new inventory snapshot needs its full set recompiled.
+  private tenantMatchers(values: readonly RedactionValue[]) {
+    if (this.tenantIndex?.values === values) return this.tenantIndex;
+    const labels = new Set(values.map(entry => entry.value.toLowerCase()));
+    return this.tenantIndex = { values, labels, ...this.compiledMatchers(values) };
+  }
+
+  private threadMatchers() {
+    const entryCount = this.entries.size;
+    const scriptCount = this.scripts.size;
+    if (this.threadIndex?.entryCount === entryCount && this.threadIndex.scriptCount === scriptCount) return this.threadIndex;
+    const scripts = [...this.scripts].map(value => ({ kind: "SCRIPT_BODY" as const, value }));
+    return this.threadIndex = { entryCount, scriptCount, ...this.compiledMatchers([...scripts, ...this.entries.values()]) };
   }
 
   private loadEntries(): void {
@@ -357,7 +440,7 @@ export class HostedRedactionSession {
     for (const entry of this.config.load?.() ?? []) {
       const key = this.key(entry.kind, entry.value);
       const existing = this.entries.get(key);
-      if (existing && existing.value !== entry.value) this.matcherCache = undefined;
+      if (existing && existing.value !== entry.value) this.threadIndex = undefined;
       this.entries.set(key, entry);
       const number = Number(entry.token.split("_").at(-1)?.slice(this.config.tokenNamespace?.length ?? 0));
       this.counts.set(entry.kind, Math.max(this.counts.get(entry.kind) ?? 0, number));
@@ -379,6 +462,7 @@ export class HostedRedactionSession {
       return redacted;
     };
     this.loadEntries();
+    const unmaskedFields = new Set<string>();
     // Learn structured and patterned values from both inputs before replacing either.
     const normalized = [options.prompt, options.system].map(text => text === undefined ? undefined : mapJson(text, (data, offset, original) => {
       const preceding = text.slice(Math.max(0, offset - 512), offset);
@@ -386,6 +470,7 @@ export class HostedRedactionSession {
       const context = source || defaultSource || /(?:\b(?:users|groups|managedDevices|applications|servicePrincipals|deviceConfigurations|deviceCompliancePolicies|deviceHealthScripts|deviceManagementScripts|organization|namedLocations|conditionalAccess)\b)[^\n]*$/i.exec(preceding)?.[0] || "";
       const edited = JSON.stringify(structured(data, context, (value, kind) => {
         const replacement = this.add(value, kind);
+        if (this.config.categories.users && replacement === value) unmaskedFields.add(canonical(value).toLowerCase());
         if (replacement !== value && replacement !== "[redacted-secret]") replaced++;
         return replacement;
       }, this.config.categories, () => { this.withheld++; }));
@@ -401,29 +486,69 @@ export class HostedRedactionSession {
           });
       }
     }
+    const names = new Map<string, string>();
     for (const text of normalized) {
       if (text === undefined) continue;
-      const decoded = canonical(this.config.redactSecrets(text));
-      for (const candidate of [decoded, ...decodedPayloads(decoded)]) {
+      const clean = jsonLearningText(this.config.redactSecrets(text));
+      const decoded = canonical(clean);
+      const payloads = decodedPayloads(decoded);
+      for (const candidate of [decoded, ...payloads]) {
         for (const [kind, pattern, valid] of PATTERNS) {
           if (!this.config.categories[CATEGORY[kind]]) continue;
           for (const match of candidate.matchAll(pattern)) if (!valid || valid(match[0])) this.add(match[0], kind);
+        }
+      }
+      if (this.config.categories.users) {
+        // Learn names within a line or table row. Once learned, the same
+        // name can also be masked when it wraps across a line break.
+        const lines = nameRows(clean);
+        const prose = nameQueryText(lines === clean ? decoded : canonical(lines)).replace(/ +/g, " ");
+        for (const candidate of [prose, ...payloads]) {
+          for (const name of personNames(candidate)) names.set(name.toLowerCase(), name);
+        }
+        // Keep the original spelling (e.g. decomposed accents) for matching and restoration.
+        if (lines !== prose) for (const name of personNames(lines)) {
+          const key = canonical(name).toLowerCase().replace(/ +/g, " ");
+          if (!name.includes("  ")) names.set(key, name);
         }
       }
     }
     const cache = Object.values(this.config.categories).some(Boolean)
       ? typeof this.config.values === "function" ? this.config.values() : this.config.values ?? EMPTY_VALUES
       : EMPTY_VALUES;
-    const { known, matchers } = this.compiledMatchers(cache);
+    const tenant = this.tenantMatchers(cache);
+    if (names.size) {
+      // Structured and indexed identities have a stronger classification than a guess,
+      // even when the admin switched their category off.
+      for (const key of unmaskedFields) names.delete(key);
+      for (const key of names.keys()) if (tenant.labels.has(key)) names.delete(key);
+      for (const { value } of this.entries.values()) names.delete(value.toLowerCase());
+      for (const value of names.values()) this.add(value, "USER");
+    }
+    const thread = this.threadMatchers();
+    const matchers = [...tenant.matchers, ...thread.matchers];
+    const lookup = (key: string) => thread.known.get(key) ?? tenant.known.get(key);
     const replace = (input: string) => {
       const text = secrets(input);
-      const matches = matchers.flatMap(matcher => [...text.matchAll(matcher)]);
-      matches.sort((a, b) => a.index - b.index || b[0].length - a[0].length);
+      const matches = matchers.flatMap(matcher => [...text.matchAll(matcher)].map(match => ({
+        start: match.index, end: match.index + match[0].length, entry: lookup(match[0].toLowerCase()),
+      })));
+      const view = (this.config.categories.users || this.config.categories.groups) && decodedNameText(text);
+      if (view) {
+        for (const matcher of matchers) {
+          for (const match of view.decoded.matchAll(matcher)) {
+            const entry = lookup(match[0].toLowerCase());
+            if ((entry?.kind !== "USER" && entry?.kind !== "GROUP") || !match[0].includes(" ")) continue;
+            const span = view.span(match.index, match[0]);
+            if (span) matches.push({ ...span, entry });
+          }
+        }
+      }
+      matches.sort((a, b) => a.start - b.start || b.end - a.end);
       let cursor = 0;
       let redacted = "";
-      for (const match of matches) {
-        if (match.index < cursor) continue;
-        const entry = known.get(match[0].toLowerCase());
+      for (const { start, end, entry } of matches) {
+        if (start < cursor) continue;
         if (!entry) throw new HostedRedactionResidueError(this.config.providerName);
         let replacement: string;
         if (entry.kind === "SCRIPT_BODY") {
@@ -433,8 +558,8 @@ export class HostedRedactionSession {
           replacement = this.add(entry.value, entry.kind);
           if (replacement !== "[redacted-secret]") replaced++;
         }
-        redacted += text.slice(cursor, match.index) + replacement;
-        cursor = match.index + match[0].length;
+        redacted += text.slice(cursor, start) + replacement;
+        cursor = end;
       }
       return redacted + text.slice(cursor);
     };
@@ -478,7 +603,7 @@ export class HostedRedactionSession {
       const length = disclosure.calls.reduce((sum, call) => sum + call.prompt.length + (call.system?.length ?? 0), 0);
       if (length + prompt.length + (system?.length ?? 0) <= 256_000 && disclosure.calls.length < 50) {
         disclosure.calls.push({ prompt, ...(system !== undefined ? { system } : {}) });
-        const sentTokens = new Set((prompt + "\n" + (system ?? "")).match(TOKEN));
+        const sentTokens = new Set(jsonLearningText(prompt + "\n" + (system ?? "")).match(TOKEN));
         const retainedTokens = new Set(disclosure.replacements.map(entry => entry.token));
         for (const entry of this.entries.values()) {
           if (sentTokens.has(entry.token) && !retainedTokens.has(entry.token)) disclosure.replacements.push({ token: entry.token, value: entry.value });
@@ -511,7 +636,7 @@ export class HostedRedactionSession {
           });
         }
         return restore(value);
-      });
+      }, "preserve", graphCall ? 0 : 2);
     }, restore);
   }
 }

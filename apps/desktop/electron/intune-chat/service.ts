@@ -1529,7 +1529,7 @@ export class IntuneChatService {
           `${index + 1}. ${fenceTenantData({
             title: entry.title, sourceType: entry.sourceType, createdAt: entry.createdAt,
             content: serialized.length <= 2800 ? entry.content : {
-              truncatedByHost: true, excerpt: trimForPrompt(serialized, 2800),
+              truncatedByHost: true, excerpt: trimForPrompt(typeof entry.content === "string" ? entry.content : serialized, 2800),
             },
           }, "workspace:evidence")}`,
         );

@@ -22,6 +22,7 @@ import { buildIntuneChatSystemPrompt } from "../state-helpers.js";
 import { fenceTenantData, HostedRedactionResidueError, reasoningWithoutAnswerInChain, stripTenantDataFences } from "@openadminos/runtime";
 import { tenantDataSourceForTool } from "./tools.js";
 import { writeMcpQuery } from "./mcp-query-writer.js";
+import { promptPrefix } from "./prompt-prefix.js";
 import { mcpSentText } from "./chat-steps.js";
 import { CitationRegistry, LEARN_SERVER_ID, RELEASE_COMMUNICATIONS_SERVER_ID, validFollowUps, validTitle, type ChatSourcePlan, type DocsIndexPassage, type ModelStepHooks, type ModelStepOutcome, type QuestionKindReason } from "./chat-steps.js";
 import { isSplashtopReadTool, SPLASHTOP_READ_TOOLS } from "../splashtop/reads.js";
@@ -1481,7 +1482,7 @@ function trimObservation(value: string, limit: number,
   let entries = 20;
   let stringLimit = Math.min(2000, Math.max(0, limit));
   const compact = (item: unknown): unknown => {
-    if (typeof item === "string") return item.length > stringLimit ? `${item.slice(0, stringLimit)} [truncated]` : item;
+    if (typeof item === "string") return item.length > stringLimit ? `${promptPrefix(item, stringLimit)} [truncated]` : item;
     if (Array.isArray(item)) return item.slice(0, entries).map(compact);
     if (item && typeof item === "object") return Object.fromEntries(Object.entries(item)
       .filter(([key]) => key.length <= stringLimit).slice(0, entries).map(([key, child]) => [key, compact(child)]));

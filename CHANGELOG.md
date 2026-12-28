@@ -22,6 +22,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
 
+- Mask full names in pasted text and spreadsheet cells and withhold individual MFA, passwordless and password reset fields when posture redaction is on. Omit incomplete records from shortened prompts, Nova clarifications and oversized Graph results.
+
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.
 
 - Browse 15 local models by hardware fit, review downloads and measure speed in Ollama or LM Studio, with signed catalog checks available in builds that pin a publisher key.

@@ -2627,6 +2627,9 @@ and offers reconnect or an admin consent handoff. Missing licence names Microsof
 Intune or the required Entra ID tier. Granted scopes with denied access point to
 Entra or Intune role assignment or activation. Unverified failures list consent,
 role, licence, and access-policy possibilities without recommending reconnect.
+If a single Graph record exceeds the response limit, omit its fields, mark the
+response truncated and suggest a narrower `$select`. A partial record could
+lose the field names that identify sensitive values.
 Structured access-denial fields are additive in run history, cache status, and
 multi-tenant readiness; persisted status values remain unchanged. Only an error
 from a Microsoft Graph call is classified. A new failure is classified from its
@@ -2819,7 +2822,11 @@ active tenant: list and search show only the active tenant's conversations
 read, rename, pin, delete, and export of another tenant's conversation by id.
 Follow-up questions receive bounded conversation memory: the last four
 completed turns as plain text under a hard character cap, with older turns
-dropped first. A prompt with write intent is answered by the deterministic
+dropped first. When a length limit cuts through a JSON object, array or
+quoted report in Chat history, workspace evidence, voice history, Nova
+clarifications or an MCP query prompt, omit the unfinished value to preserve
+structured redaction. Drop the clarification context if nothing usable remains.
+A prompt with write intent is answered by the deterministic
 write block before any cache refresh or model call, on both the streaming and
 non-streaming send paths. Deleting a conversation removes local
 messages and chat tool-call records only; it does not disconnect the tenant,
@@ -4293,9 +4300,38 @@ Enabled categories are checked again before dispatch. If the check finds a
 known sensitive value or matching pattern, the model request is blocked. Chat
 marks the answer as failed. The error names the provider when known and explains
 how to rephrase the request, use a local model, or review the redaction category.
-Free-text names missing from the index may be sent if they match no pattern.
-Posture is visible by default. Enabling posture redaction withholds the values
-of covered fields, which limits questions the model can answer about posture.
+With Users enabled, the device also looks for uncached full names in prompt
+and system text. It uses capitalization, nearby words, punctuation and a list
+of common admin terms. It recognizes some multi-part names, initials, accents,
+apostrophes and hyphens. It maps matched names back to the original text
+when pasting Unicode spaces, invisible marks, tabs, HTML entities or URL
+query values. Learning a name respects line boundaries. Tab-separated cells
+that each contain a full name get separate pseudonyms. A given name and
+surname in adjacent cells can still match as a pair, including compound
+names and tab-separated rows in typed Nova requests. The detector checks
+individual cells, adjacent pairs and longer sequences, including a display
+name beside its given name and surname. It reads complete quoted JSON
+exports and follows up to two nested JSON fields when learning names.
+Ambiguous columns can be grouped into one name or leave parts unmatched.
+Known full names and group names can span a line break or contain extra
+whitespace.
+Only the matching span is replaced. Matches use the same local USER pseudonyms
+as cached names. This heuristic can mistake labels for people and miss names,
+especially in incomplete JSON pasted by the user, single names, lowercase text
+and scripts without case. The final check cannot catch names that no rule
+recognizes.
+
+Posture is visible by default. Enabling posture redaction withholds covered
+structured values, including individual `isMfaRegistered` and `isMfaCapable`
+flags, passwordless capability, self-service password reset registration,
+enablement and capability, and registered, enabled, targeted, ready, active
+and preferred authentication methods. Boolean registration counts grouped
+by true, false or null stay visible. A complete report pasted as a JSON
+string receives the same field checks through up to two layers of quoting.
+Generic flags such as `isRegistered` and `isCapable` require registration report
+context. Withheld values stay out of the restoration map. Aggregate counts and
+plain-language descriptions of a person's status can still reach the model.
+Withholding these fields limits questions the model can answer about posture.
 The scripts category replaces recognized script bodies with a hash, byte
 count and line count.
 

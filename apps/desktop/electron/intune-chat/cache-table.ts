@@ -1,5 +1,6 @@
 import type { ChatDataTable, GraphCacheResourceKind, RunGraphApi } from "@openadminos/agent-sdk";
 import { fetchGraphCachePages } from "../state-helpers.js";
+import { promptPrefix } from "./prompt-prefix.js";
 import type { GraphCacheQueryPredicate } from "./sqlite-store.js";
 
 const LIST_FIELDS: Partial<Record<GraphCacheResourceKind, readonly string[]>> = {
@@ -131,7 +132,7 @@ export function chatTableNote(total: number, attached: boolean, attempted = true
 
 export function compactValue(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
-  if (typeof value === "string") return value.length > 800 ? `${value.slice(0, 800)}...` : value;
+  if (typeof value === "string") return value.length > 800 ? `${promptPrefix(value, 800)}...` : value;
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (Array.isArray(value)) {
     return value.slice(0, 25).map((item) => compactValue(item, depth + 1));
