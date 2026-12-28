@@ -45,7 +45,7 @@ export function runMetrics(run: RunRecord): Metrics | undefined {
       add(own(data, "duplicateNames"), { count: "Duplicate name groups" });
     } else {
       const days = own(own(data, "thresholds"), "staleSyncDays");
-      const threshold = (typeof days === "string" || typeof days === "number") && /^[1-9]\d{0,3}$/.test(String(days))
+      const threshold = (typeof days === "string" || typeof days === "number") && /^(0|[1-9]\d{0,3})$/.test(String(days))
         ? "last sync at least " + days + (Number(days) === 1 ? " day ago" : " days ago") : "configured threshold";
       add(data, { staleInventoryCount: "Stale inventory records (" + threshold + ")" });
     }

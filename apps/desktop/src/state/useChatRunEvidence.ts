@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunEvidencePreview, RunEvidenceSelection } from "../shared/openAdminOS";
 import { readComposerDraft } from "../shared/chat-drafts";
+import { ipcErrorMessage } from "../shared/ipc-error";
 
 type CheckedPreview = { destination: string; value: RunEvidencePreview };
 type Attachment = {
@@ -46,7 +47,7 @@ export function useChatRunEvidence(
       });
     } catch (caught) {
       if (request.current === generation) {
-        onError(caught instanceof Error ? caught.message : "Could not open the preview. Check the original run.");
+        onError(caught instanceof Error ? ipcErrorMessage(caught) : "Could not open the preview. Check the original run.");
       }
     } finally {
       if (request.current === generation) setOpening(false);

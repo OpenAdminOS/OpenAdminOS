@@ -1197,6 +1197,18 @@ describe("IntuneChat saved report questions", () => {
     expect(window.sessionStorage.getItem(chatDraftKey(slot))).toBeNull();
   });
 
+  it("shows recovery guidance without the Electron channel when restoring an unavailable result", async () => {
+    writeChatDraft(slot, "Review this report", selection);
+    const bridge = renderReport();
+    const advice = "The original run is unavailable. Choose Run again.";
+    vi.mocked(bridge.previewRunEvidence!).mockRejectedValue(new Error(
+      "Error invoking remote method 'openadminos:preview-run-evidence': Error: " + advice,
+    ));
+    expect(await screen.findByText(advice)).toBeVisible();
+    expect(screen.queryByText(/Error invoking remote method/)).toBeNull();
+    expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+  });
+
   it("keeps a changed report out of ordinary chat and requires a new selection", async () => {
     const user = userEvent.setup();
     const question = "Which count should I check first?";

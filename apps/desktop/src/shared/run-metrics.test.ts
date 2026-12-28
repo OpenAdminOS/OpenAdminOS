@@ -42,7 +42,9 @@ describe("Counts available to Ask about this result", () => {
       result: { thresholds: { staleSyncDays }, staleInventoryCount: 2 } }))?.fields[0]?.label;
     expect(label("30")).toBe("Stale inventory records (last sync at least 30 days ago)");
     expect(label("private")).toBe("Stale inventory records (configured threshold)");
-    expect(label(0)).toBe(label(undefined));
+    expect(label(0)).toBe("Stale inventory records (last sync at least 0 days ago)");
+    expect(label("0")).toBe(label(0));
+    expect(label(-1)).toBe(label(undefined));
   });
 
   it("ignores malformed or inherited counts and keeps later selections stable", () => {
