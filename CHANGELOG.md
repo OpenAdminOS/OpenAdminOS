@@ -16,7 +16,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
 
-- Detect more uncached full names on the device and withhold individual MFA, passwordless and password reset registration details when posture redaction is on.
+- Detect more uncached full names on the device and withhold individual MFA, passwordless and password reset registration details in prompts and follow-ups when posture redaction is on.
 
 - Keep imported sandbox reports out of Chat run links and Intune role removal reviews.
 

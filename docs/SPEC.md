@@ -2742,7 +2742,9 @@ active tenant: list and search show only the active tenant's conversations
 read, rename, pin, delete, and export of another tenant's conversation by id.
 Follow-up questions receive bounded conversation memory: the last four
 completed turns as plain text under a hard character cap, with older turns
-dropped first. A prompt with write intent is answered by the deterministic
+dropped first. If the per-message cutoff crosses a JSON object or array,
+omit that unfinished value so its fields cannot bypass structured redaction.
+A prompt with write intent is answered by the deterministic
 write block before any cache refresh or model call, on both the streaming and
 non-streaming send paths. Deleting a conversation removes local
 messages and chat tool-call records only; it does not disconnect the tenant,
@@ -4227,7 +4229,9 @@ catch names that no rule recognizes.
 Posture is visible by default. Enabling posture redaction withholds covered
 structured values, including individual `isMfaRegistered` and `isMfaCapable`
 flags, passwordless capability, self-service password reset registration,
-enablement and capability, and registered and preferred authentication methods.
+enablement and capability, and registered, enabled, targeted, ready, active
+and preferred authentication methods. Boolean registration counts grouped
+by true, false or null stay visible.
 Generic flags such as `isRegistered` and `isCapable` require registration report
 context. Withheld values stay out of the restoration map. Aggregate counts and
 plain-language descriptions of a person's status can still reach the model.

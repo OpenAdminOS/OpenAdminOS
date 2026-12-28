@@ -183,6 +183,27 @@ test("Chat withholds individual MFA flags and restores an uncached name across s
   }
 }));
 
+test("Chat cannot expose a posture field when truncating a long record in follow-up memory", async () => withStore(async ({ calls, open, reply }) => {
+  const store = open();
+  await store.setChatInvestigationMode("always-deterministic");
+  await store.setRedaction({ setting: "posture", value: true });
+  const hostedProviderConsent = { tenantId: tenant.id, providerId: "anthropic" as const, model, acknowledgedAt: new Date().toISOString() };
+  reply(() => "Reviewed.");
+  const record = JSON.stringify({ isMfaRegistered: false, passkeyEnabled: true, isMfaCapable: false, note: '}"'.repeat(700) });
+  const first = await store.sendIntuneChatMessage({ content: `Review these user records.\n${record}`, hostedProviderConsent });
+  assert.equal(first.assistantMessage.status, "completed", first.assistantMessage.error);
+  assert.match(calls.at(-1)!.prompt, /"isMfaRegistered":"\[withheld: posture\]"/);
+  const second = await store.streamIntuneChatMessage({
+    conversationId: first.conversation.id, content: "Explain the earlier answer.", hostedProviderConsent,
+  }, () => {});
+  assert.equal(second.assistantMessage.status, "completed", second.assistantMessage.error);
+  assert.match(calls.at(-1)!.prompt, /chat:history/);
+  assert.match(calls.at(-1)!.prompt, /Review these user records\./);
+  for (const call of calls) {
+    assert.doesNotMatch(call.prompt + call.system, /(?:isMfaRegistered|isMfaCapable|passkeyEnabled)\\?":(?:true|false)/i);
+  }
+}));
+
 test("Chat answer packs and history use the same local map after restarting", async () => withStore(async ({ calls, open, close }) => {
   let store = open();
   await store.setChatInvestigationMode("always-deterministic");

@@ -8,6 +8,7 @@ import type { LlmOptions, RedactionCategories, RedactionCategory, RedactionDiscl
 const REGISTRATION_FIELDS = [
   "isMfaRegistered", "isMfaCapable", "isPasswordlessCapable", "isSsprRegistered", "isSsprCapable", "isSsprEnabled",
   "isSystemPreferredAuthenticationMethodEnabled", "methodsRegistered", "defaultMfaMethod",
+  "methodsEnabled", "methodsTargeted", "methodsReady", "methodsActive",
   "systemPreferredAuthenticationMethods", "userPreferredMethodForSecondaryAuthentication",
 ] as const;
 
@@ -67,6 +68,13 @@ function postureField(key: string, record: Record<string, unknown>, path: string
   return true;
 }
 
+function registrationCounts(key: string, value: unknown): boolean {
+  if (!REGISTRATION.has(key) || !key.startsWith("is") || !value || typeof value !== "object" || Array.isArray(value)) return false;
+  const buckets = Object.entries(value);
+  return buckets.length > 0 && buckets.every(([label, count]) =>
+    /^(true|false|null)$/i.test(label) && Number.isSafeInteger(count) && count >= 0);
+}
+
 function contextKind(path: string): Kind | undefined {
   if (/devicehealthscript|remediation/i.test(path)) return "REMEDIATION";
   if (/devicemanagementscript|shellscript|powershellscript|platformscript/i.test(path)) return "SCRIPT";
@@ -121,7 +129,8 @@ function structured(
       if (value !== "[redacted-secret]") withheld();
       return [key, "[redacted-secret]"];
     }
-    if (categories?.posture && value !== "[withheld: posture]" && postureField(lower, record, path, registration)) {
+    if (categories?.posture && value !== "[withheld: posture]" && postureField(lower, record, path, registration)
+      && !registrationCounts(lower, value)) {
       withheld();
       return [key, "[withheld: posture]"];
     }

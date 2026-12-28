@@ -68,10 +68,12 @@ test("posture withholds registration details without hiding counts or unrelated 
     isMfaRegistered: false, isMfaCapable: true, isPasswordlessCapable: null,
     isSsprEnabled: true, isSsprRegistered: true, isSsprCapable: false,
     isSystemPreferredAuthenticationMethodEnabled: true, methodsRegistered: ["mobilePhone"],
+    methodsEnabled: ["mobilePhone"], methodsTargeted: ["softwareOneTimePasscode"],
+    methodsReady: ["voice"], methodsActive: ["phone"],
     systemPreferredAuthenticationMethods: ["push"], userPreferredMethodForSecondaryAuthentication: "sms",
     defaultMfaMethod: "sms", isAdmin: false,
   };
-  const counts = { mfaRegisteredCount: 18, mfaCapableCount: 9, totalUserCount: 20 };
+  const counts = { mfaRegisteredCount: 18, mfaCapableCount: 9, totalUserCount: 20, isMfaRegistered: { true: 18, false: 2 } };
   const other = { isEnabled: true, isRegistered: false, isCapable: false, isAdmin: true };
   const payload = {
     rows: [details, { ISMFACAPABLE: "false" }], counts, other,
@@ -94,6 +96,8 @@ test("posture withholds registration details without hiding counts or unrelated 
   const legacy = { "@odata.context": "$metadata#reports/credentialUserRegistrationDetails", value: [{ ...other, authMethods: ["sms"] }] };
   const page = JSON.parse(session.prepare({ prompt: JSON.stringify(legacy) }).prompt);
   assert.deepEqual(page.value, legacy.value.map(masked));
+  const invalidCounts = { isMfaCapable: { true: "person", false: 2 }, isSsprEnabled: { user: 1 } };
+  assert.deepEqual(JSON.parse(session.prepare({ prompt: JSON.stringify(invalidCounts) }).prompt), masked(invalidCounts));
 });
 
 test("person cues separate names from adjacent actions and keep distinct people apart", () => {

@@ -267,6 +267,7 @@ single name, a lowercase name or one written in a script without case.
 
 Turn on `posture` to withhold individual registration fields such as
 `isMfaRegistered` and `isMfaCapable`, passwordless capability, self-service
-password reset flags and registered or preferred authentication methods.
+password reset flags and registered, enabled, targeted, ready, active or
+preferred authentication methods.
 The model cannot use withheld values. Counts and descriptions in ordinary
 text can still reveal someone’s status.
