@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import Runs from "./Runs";
+import RunResult from "./RunResult";
 import {
   createAwaitingConfirmationRun,
   createMockAgent,
@@ -21,6 +22,31 @@ const secondTenant = {
 };
 
 describe("Runs", () => {
+  it("shows the review target and retains the search when returning from a plan", async () => {
+    const run = createAwaitingConfirmationRun({ tenantId: secondTenant.id });
+    const bridge = makeMockBridge({}, createMockAppState({ tenants: [mockTenant, secondTenant], runs: [run] }));
+    const user = userEvent.setup();
+    renderWithAppState(
+      <Routes>
+        <Route path="/runs" element={<Runs />} />
+        <Route path="/runs/:id" element={<RunResult />} />
+      </Routes>,
+      { route: "/runs?status=review", bridge },
+    );
+    const search = await screen.findByRole("searchbox", { name: "Search runs" });
+    await user.type(search, "absent");
+    expect(screen.getByText("No runs awaiting review")).toBeVisible();
+    await user.clear(search);
+    await user.type(search, "Fabrikam");
+    expect(screen.queryByText("No runs awaiting review")).toBeNull();
+    expect(screen.getByText("Fabrikam")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("button", { name: "Apply 2 changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Runs" }));
+    expect(await screen.findByRole("searchbox", { name: "Search runs" })).toHaveValue("Fabrikam");
+    expect(screen.getByRole("radio", { name: "Needs review" })).toHaveAttribute("aria-checked", "true");
+  });
+
   it("renders review and running sections only when populated, with addressable anchors", async () => {
     const reviewManual = createAwaitingConfirmationRun({ id: "review-manual" });
     const reviewGateway = createAwaitingConfirmationRun({

@@ -1,3 +1,4 @@
+import { userFacingFailureReason } from "../copy/errors";
 import { Link } from "react-router";
 import { IconWarning } from "./icons";
 import { Button } from "./Button";
@@ -29,7 +30,7 @@ const isLmStudioContextTooSmall = (e: string) => e.includes(LM_STUDIO_CONTEXT_PR
 
 /**
  * The sizes and the reload steps from the runtime's LM Studio context
- * error, without LM Studio's own text. The run header truncates the error,
+ * error, without LM Studio's own text. The run header omits long technical details,
  * so the playbook repeats what the admin needs to act on.
  */
 function lmStudioContextAdvice(error: string): string {
@@ -216,26 +217,38 @@ export function RunFailureRemediation({
     matched.unshift({ match: () => true, title: accessDenial.title, body: `${accessDenial.message} ${accessDenial.recovery}` });
   }
 
+  const reason = userFacingFailureReason(run.error);
+  const redactionBlocked = reason?.startsWith("OpenAdminOS stopped this request: a value from an enabled redaction category");
   return (
     <section className="border-l-2 border-[var(--color-danger)] bg-[var(--color-danger-soft)]">
       <div className="border-b border-[var(--color-danger)]/30 px-4 py-3">
         <div className="flex items-center gap-2.5 text-sm font-medium text-[var(--color-danger)]">
-          <IconWarning size={14} />
-          <span>Run failed</span>
-          <span className="opacity-50">·</span>
-          <span className="text-sm">{truncate(run.error, 120)}</span>
+          <IconWarning size={14} className="shrink-0" />
+          <span className="shrink-0">Run failed</span>
+          {reason && (
+            <>
+              <span className="opacity-50">·</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{reason}</span>
+            </>
+          )}
         </div>
       </div>
       <div className="p-4">
-        {matched.length === 0 ? (
+        {redactionBlocked ? (
+          <Link className="text-sm text-[var(--color-accent)] underline" to="/settings/privacy?target=redaction">
+            Review redaction settings
+          </Link>
+        ) : matched.length === 0 ? (
           <div>
             <div className="text-base font-medium text-[var(--color-text)]">
-              No matching playbook
+              What to check
             </div>
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--color-text-soft)]">
-              Inspect the Logs tab locally. If this is reproducible, use Report
-              this failure to submit a public GitHub issue after reviewing what
-              is safe to make public.
+              {run.logs.length > 0
+                ? "Check the logs in Run details."
+                : "No logs were recorded. Check the agent configuration and connection before retrying."}
+              {" "}If this is reproducible, use Report this failure to submit a public GitHub issue
+              after reviewing what is safe to make public.
             </p>
           </div>
         ) : (
@@ -283,8 +296,4 @@ export function RunFailureRemediation({
       </div>
     </section>
   );
-}
-
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max)}…`;
 }

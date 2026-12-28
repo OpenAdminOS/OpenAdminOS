@@ -449,6 +449,8 @@ describe("RunResult write confirmation", () => {
     const applyButton = screen.getByRole("button", { name: "Apply 2 changes" });
     const phraseInput = screen.getByRole("textbox", { name: "Type confirmation phrase" });
 
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    expect(phraseInput).not.toHaveFocus();
     expect(applyButton).toBeDisabled();
 
     await user.type(phraseInput, "offboard 2 devices");
@@ -953,6 +955,7 @@ it("opens run details on the Logs tab when a failed run has no error playbook", 
     plan: undefined,
     error: undefined,
     result: undefined,
+    logs: [{ id: "log-1", runId: "run-write-1", timestamp: "2026-10-10T10:01:00.000Z", level: "error", message: "Request failed" }],
     finishedAt: "2026-10-10T10:01:00.000Z",
   });
   const bridge = makeMockBridge(
@@ -964,6 +967,19 @@ it("opens run details on the Logs tab when a failed run has no error playbook", 
   expect(await screen.findByText("Run failed before producing a result. See the Logs tab for details.")).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("region", { name: "Run status" })).toHaveTextContent("Open Run details below for the logs.");
+});
+
+it("offers recovery without directing a failed run to empty logs", async () => {
+  const run = createAwaitingConfirmationRun({
+    status: "failed", plan: undefined, error: "Failure at /tmp/provider/session.log", result: undefined, logs: [],
+  });
+  const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [createMockAgent({ slug: run.agentSlug })], runs: [run] }));
+  renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+
+  expect(await screen.findByText("Run failed before producing a result.")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByRole("region", { name: "Run status" })).toHaveTextContent("Check the agent configuration");
+  expect(screen.queryByText(/\/tmp\/provider|for the logs|See the Logs tab|Check the logs/)).toBeNull();
 });
 
 function renderWithPreflight(runId: string, bridge: ReturnType<typeof makeMockBridge>) {

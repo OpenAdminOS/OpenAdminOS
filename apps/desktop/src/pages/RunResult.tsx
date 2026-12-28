@@ -1,7 +1,7 @@
 import { chatRunStatus, hasReviewableWriteOutcome, newChatRequestId, partialSystemApply } from "../shared/chat-runs";
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
 import { isPortableSkill } from "@openadminos/agent-sdk";
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { PageBody, PageHeader } from "../components/AppShell";
 import { ActivityFeed } from "../components/ActivityFeed";
@@ -46,7 +46,7 @@ import {
   StatusDot,
   type MenuEntry,
 } from "../components/ui";
-import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, historicalRunProvider, isRunVerified, runVerificationLabel, pairedInferenceCopy, runLocationLabel, userFacingErrorReason } from "../copy";
+import { ORGANIZATION_COPY, RERUN_COPY, RUN_LOCATION_COPY, historicalRunProvider, isRunVerified, runVerificationLabel, pairedInferenceCopy, runLocationLabel, userFacingErrorReason, userFacingFailureReason } from "../copy";
 import { Modal, ModalHeader } from "../components/Modal";
 import { createPendingIntent } from "../setup/pending-intent";
 import { useSetupFlow } from "../setup/SetupFlowContext";
@@ -92,7 +92,7 @@ export default function RunResult() {
   const { state } = useAppState();
   const run = state.runs.find((candidate) => candidate.id === id);
   if (!run) {
-    return <MissingRun onBack={() => navigate(`/runs${location.search}`)} />;
+    return <MissingRun onBack={() => navigate(`/runs${location.search}`, { state: location.state })} />;
   }
   return <RunResultPage key={run.id} run={run} />;
 }
@@ -116,7 +116,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
   const link = state.chatRunLinks?.find(entry => entry.tenantId === state.activeTenantId &&
     entry.tenantId === run.tenantId && entry.runId === run.id);
   const reviewRequest = useRef<{ parentRunId: string; id: string } | undefined>(undefined);
-  const closeToRuns = () => navigate(`/runs${location.search}`);
+  const closeToRuns = () => navigate(`/runs${location.search}`, { state: location.state });
 
   const agent = state.installedAgents.find(
     (candidate) => candidate.slug === run.agentSlug,
@@ -364,6 +364,7 @@ function RunResultPage({ run }: { run: RunRecord }) {
       <>
       {crossOrganizationDialog}
       <ConfirmationPage
+        key={JSON.stringify([run.id, run.status, run.plan, run.riskAssessment])}
         run={run}
         displayName={displayName}
         tenant={runTenant}
@@ -1080,9 +1081,11 @@ function describeRunStatus(run: RunRecord, nowMs: number): StatusView {
         headline: elapsed ? `Failed after ${elapsed}` : "Failed",
         detail: failedStep
           ? `Stopped at step ${failedIndex + 1} of ${total}: ${failedStep.label}`
-          : run.error
-            ? "The run stopped before it finished. The likely causes are listed below."
-            : "The run stopped before it finished. Open Run details below for the logs.",
+          : userFacingFailureReason(run.error)
+            ? "The run stopped before it finished. Review the error below."
+            : run.logs.length > 0
+              ? "The run stopped before it finished. Open Run details below for the logs."
+              : "The run stopped before it finished. Check the agent configuration and connection before retrying.",
         aside: finished,
       };
     }
@@ -1387,7 +1390,7 @@ function RunDetails({
       {open ? (
         <div id={panelId} className="border-t border-[var(--color-border-soft)] px-5 pb-5 pt-3">
           {/* "Where it stopped" already shows the pipeline for failed runs. */}
-          <ActivityFeed run={run} initialTab={openOnFailure ? "logs" : "pipeline"} />
+          <ActivityFeed run={run} initialTab={openOnFailure && run.logs.length > 0 ? "logs" : "pipeline"} />
         </div>
       ) : null}
     </div>
@@ -1422,6 +1425,9 @@ function ConfirmationPage({
   onReject: (runId: string) => Promise<RunRecord>;
   onRunForReal: () => void;
 }) {
+  // A new plan starts at its scope and warnings. An unchanged refresh preserves focus.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => { titleRef.current?.focus({ preventScroll: true }); }, []);
   const dryRun = run.dryRun === true || run.status === "planned";
   const [rejectError, setRejectError] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
@@ -1435,6 +1441,7 @@ function ConfirmationPage({
     <>
       <PageHeader
         title={displayName}
+        titleRef={titleRef}
         breadcrumb={<BackToRuns onClick={onBack} run={run} />}
         actions={
           <>
@@ -1544,7 +1551,6 @@ function ConfirmationPage({
                   <Button variant="primary" onClick={onRunForReal}>Run for real</Button>
                 </div>
               ) : <TypedConfirmation
-                key={JSON.stringify([run.id, plan, run.riskAssessment])}
                 runId={run.id}
                 plan={plan}
                 hasDestructiveChanges={destructiveCount > 0}
@@ -1668,7 +1674,7 @@ function TypedConfirmation({
   return (
     <section
       aria-labelledby="typed-confirmation-title"
-      className="border-t border-[var(--color-border)] pt-5"
+      className="@container border-t border-[var(--color-border)] pt-5"
     >
       <h2 id="typed-confirmation-title" className="text-md font-semibold text-[var(--color-text)]">
         Type the phrase below to confirm
@@ -1686,8 +1692,8 @@ function TypedConfirmation({
           I have reviewed the flagged actions
         </label>
       ) : null}
-      <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(220px,0.8fr)_minmax(260px,1fr)_auto]">
-        <div id="run-confirmation-phrase-value" className="flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
+      <div className="mt-4 grid grid-cols-1 gap-3 @[800px]:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_auto]">
+        <div id="run-confirmation-phrase-value" className="[overflow-wrap:anywhere] flex min-h-11 items-center rounded-lg bg-[var(--color-danger-soft)] px-4 font-mono text-base text-[var(--color-danger)] ring-1 ring-[var(--color-danger)]/25">
           {plan.confirmationPhrase}
         </div>
         <label htmlFor="run-confirmation-phrase" className="sr-only">
@@ -1697,19 +1703,18 @@ function TypedConfirmation({
           id="run-confirmation-phrase"
           aria-describedby="run-confirmation-phrase-value"
           name="run-confirmation-phrase"
-          autoFocus
           value={typed}
           onChange={(event) => setTyped(event.target.value)}
           placeholder="Type here to enable Apply"
           autoComplete="off"
           disabled={busy}
-          className={`h-11 rounded-lg bg-[var(--color-bg-raised)] px-4 font-mono text-base text-[var(--color-text)] ring-1 placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 ${
+          className={`h-11 min-w-0 rounded-lg bg-[var(--color-bg-raised)] px-4 font-mono text-base text-[var(--color-text)] ring-1 placeholder:text-[var(--color-text-placeholder)] focus:outline-none focus:ring-2 ${
             armed
               ? "ring-[var(--color-danger)] focus:ring-[var(--color-danger)]"
               : "ring-[var(--color-border)] focus:ring-[var(--color-focus)]"
           }`}
         />
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="secondary" size="md" onClick={() => void reject()} disabled={busy || rejectBlocked}>
             Reject plan
           </Button>
