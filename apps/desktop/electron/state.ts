@@ -4853,6 +4853,7 @@ export class AppStateStore {
       // Exclusion: queued/running runs are live runtime state and may still
       // receive progress snapshots, logs, connector audit entries, or results.
       if (run.status === "queued" || run.status === "running" || (run.office && officeMissionIds.has(run.office.missionId)) ||
+        (run.guestVerification && run.guestVerification.status !== "matched" && !run.writeReview) ||
         (run.rbacVerification && run.rbacVerification.status !== "matched" && !run.rbacVerification.closedAt)) {
         active.add(run.id);
         if (run.retryOfRunId && knownRunIds.has(run.retryOfRunId)) active.add(run.retryOfRunId);

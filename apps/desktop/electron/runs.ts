@@ -65,6 +65,7 @@ import {
 } from "./agent-draft-helpers.js";
 import { requestConnectorConfirmation } from "./connector-confirm-bridge.js";
 import { graphCacheResourcesForWrite } from "./intune-chat/planner.js";
+import { assertGuestConnection, initialGuestVerification, verifyGuestDisables } from "./guest-verification.js";
 import { assertRoleUndo, checkedTenant, freshServerAccess, hardenerPlanningGraph, isServerRolePilot, rolePreflight, verifyRole, withRoleReceipt } from "./rbac-verification.js";
 import { ownsChatHistory, sameChatAccount } from "./intune-chat/run-links.js";
 import { hasReviewableWriteOutcome } from "../src/shared/chat-runs.js";
@@ -1731,6 +1732,7 @@ export class RunService {
         await this.host.checkChatRunSession?.(tenant);
         this.assertTenantOpen(tenant.id);
       }
+      if (run.agentSlug === "stale-guest-cleanup") assertGuestConnection(persisted, run);
       if (isServerRolePilot(run)) {
         checkedTenant(persisted, run);
         assertAgentCompatible(withAgentCompatibility(agent, this.host.appVersion), "run");
@@ -2187,6 +2189,10 @@ export class RunService {
       if (!input.run.tenantId) throw new Error(noOrganizationRunCopy(input.agent));
       const baseLlm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
       const execution = this.executionOptions(input.run, controller.signal);
+      if (input.run.agentSlug === "stale-guest-cleanup") {
+        assertGuestConnection(await this.host.read(), input.run);
+        execution.beforeWrite = async () => { assertGuestConnection(await this.host.read(), input.run); };
+      }
       if (input.run.undoOfRunId) await assertRoleUndo(this.host, input.run, controller.signal);
       const preflight = isServerRolePilot(input.run)
         ? rolePreflight(this.host, input.run, await freshServerAccess(this.host, input.run, controller.signal))
@@ -2258,6 +2264,27 @@ export class RunService {
           onProgress: (next) =>
             this.queueRunSnapshot(this.stampTenant(next, selection.tenantId)),
         });
+        if (done.status === "completed" && done.agentSlug === "stale-guest-cleanup") {
+          // Persisted apply results survive an interrupted verification and are never replayed.
+          try {
+            const current = await this.getRun(done.id);
+            if (current?.tenantId && current.guestVerification && current.status === "completed") {
+              const guestVerification = await verifyGuestDisables(this.host, current, controller.signal);
+              await this.host.serialize(async () => {
+                const state = await this.host.read();
+                const latest = state.runs.find(run => run.id === current.id);
+                if (!latest?.tenantId || latest.status !== "completed" || latest.confirmedAt !== current.confirmedAt ||
+                    latest.tenantId !== current.tenantId || this.host.tenantWritable?.(latest.tenantId) === false) return;
+                assertGuestConnection(state, latest);
+                await this.host.write({ ...state, runs: state.runs.map(run =>
+                  run.id === latest.id ? { ...run, guestVerification } : run) });
+                this.host.emitStateChanged("run-updated", latest.id);
+              });
+            }
+          } catch {
+            await this.appendRunLog(done.id, "warn", "Read-back could not be saved. Check the guest accounts in Entra before retrying.").catch(() => undefined);
+          }
+        }
         if (done.status === "completed" && isServerRolePilot(done)) {
           // A failed check must never turn a completed apply into a retryable write.
           try {
@@ -2602,6 +2629,8 @@ export class RunService {
       if (previous?.undoReview) run = { ...run, undoReview: previous.undoReview };
       if (previous?.writeReview) run = { ...run, writeReview: previous.writeReview };
       if (previous?.rbacVerification) run = withRoleReceipt(run, previous.rbacVerification);
+      const guestVerification = previous?.guestVerification ?? initialGuestVerification(run);
+      if (guestVerification) run = { ...run, guestVerification };
       // A later snapshot of the same failure keeps the fit issue confirmed when it failed.
       if (run.status === "failed" && !run.modelFit && previous?.modelFit && previous.error === run.error) run = { ...run, modelFit: previous.modelFit };
       // A run deleted with its disconnected tenant never comes back from a

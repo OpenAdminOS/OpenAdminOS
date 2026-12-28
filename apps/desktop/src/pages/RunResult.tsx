@@ -701,6 +701,30 @@ function RunPage({
           {!live && run.rbacVerification && (
             <RoleVerification runId={run.id} verification={run.rbacVerification} active={run.tenantId === activeTenantId} />
           )}
+          {!live && run.executedOn?.kind !== "sandbox" && run.agentSlug === "stale-guest-cleanup" && run.guestVerification && (
+            <RunSection title="Guest account verification" meta={formatDate(run.guestVerification.checkedAt)}
+              bodyClassName="space-y-2 px-5 pb-5 text-sm">
+              <p role="status" className={run.guestVerification.status === "matched" ? "" : "text-[var(--color-warning)]"}>
+                {run.guestVerification.detail}
+              </p>
+              {run.guestVerification.checks.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer">Reviewed accounts and observed state</summary>
+                  <ul className="mt-2 space-y-2">
+                    {run.guestVerification.checks.map(check => (
+                      <li key={check.actionId} className="break-words">
+                        {run.plan?.actions.find(action => action.id === check.actionId)?.label ?? check.actionId}
+                        <span className={check.status === "matched" ? "text-[var(--color-text-muted)]" : "text-[var(--color-warning)]"}>
+                          {" · "}{check.detail}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              <p className="text-[var(--color-text-muted)]">This checks the account setting only. Existing sessions may remain active.</p>
+            </RunSection>
+          )}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />

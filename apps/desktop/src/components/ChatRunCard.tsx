@@ -36,6 +36,7 @@ export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: 
       </div>
       {live && run ? <div className="overflow-hidden"><RunProgressBar run={run} /></div> : null}
       {detail ? <p className="break-words text-[var(--color-text-muted)]">{detail}</p> : null}
+      {run?.guestVerification && <p className="break-words">{run.guestVerification.detail}</p>}
       {link.missingReceipt ? <p role="alert">Chat could not save this receipt. Open the run to follow it. Reload OpenAdminOS to retry linking it.</p> : null}
       {run ? (
         <div className="flex flex-wrap items-center gap-2">
