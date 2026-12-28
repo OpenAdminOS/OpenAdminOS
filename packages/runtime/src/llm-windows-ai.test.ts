@@ -36,6 +36,9 @@ test("detection never downloads or generates and distinguishes supported, disabl
     assert.equal(status.ready, false);
     assert.equal(status.needsDownload, state === "NotReady");
     assert.match(status.detail, detail);
+    if (state === "CapabilityMissing") {
+      assert.match(status.detail, /Settings → Privacy & security → Text and Image Generation/);
+    }
   }
   const path = await helper(t, 'if (input.command !== "prepare") process.exit(1); reply("Ready");');
   await prepareWindowsAi(path);
