@@ -69,7 +69,7 @@ export function SophosConnection({ organizationId, connection, focus }: {
   return (
     <section className="grid grid-cols-[30px_minmax(0,1fr)] items-start gap-3 border-t border-[var(--color-border-soft)] py-3">
       {/* TODO(ugur): Sophos logo licensing */}
-      <span aria-hidden="true" className="svc-mark" data-size="lg">SC</span>
+      <span aria-hidden="true" className="svc-mark" data-service="sophos" data-size="lg">SC</span>
       <div className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 ref={heading} tabIndex={-1} className="text-base font-medium">Sophos Central</h3>
