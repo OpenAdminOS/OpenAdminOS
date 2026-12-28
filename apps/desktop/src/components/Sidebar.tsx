@@ -570,10 +570,10 @@ function ConversationRow({
           </button>
         }
         items={[
-          { id: "pin", label: conversation.pinnedAt ? "Unpin" : "Pin", icon: <IconStar size={11} />, onSelect: onPin },
-          { id: "rename", label: "Rename", icon: <IconChat size={11} />, onSelect: onRename },
-          { id: "move", label: "Move to workspace", icon: <IconHardDrive size={11} />, disabled: conversation.scopeKind === "multi-tenant", onSelect: onMove },
-          { id: "export", label: "Export", icon: <IconDownload size={11} />, onSelect: onExport },
+          { id: "pin", label: conversation.pinnedAt ? "Unpin" : "Pin", icon: <IconStar size={11} />, disabled: conversation.unverifiedOwner, onSelect: onPin },
+          { id: "rename", label: "Rename", icon: <IconChat size={11} />, disabled: conversation.unverifiedOwner, onSelect: onRename },
+          { id: "move", label: "Move to workspace", icon: <IconHardDrive size={11} />, disabled: conversation.unverifiedOwner || conversation.scopeKind === "multi-tenant", onSelect: onMove },
+          { id: "export", label: "Export", icon: <IconDownload size={11} />, disabled: conversation.unverifiedOwner, onSelect: onExport },
           { type: "separator", id: "delete-separator" },
           { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
         ]}

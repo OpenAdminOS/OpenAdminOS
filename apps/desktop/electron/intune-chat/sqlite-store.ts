@@ -496,7 +496,7 @@ export class IntelligenceSqliteStore {
       )
       .all(...scope.params) as unknown as ConversationRow[];
     return rows.map(readConversation).map(chat => this.unverifiedOwner(chat)
-      ? { id: chat.id, title: UNVERIFIED_CHAT_TITLE, createdAt: chat.createdAt, updatedAt: chat.updatedAt, pinnedAt: chat.pinnedAt }
+      ? { id: chat.id, title: UNVERIFIED_CHAT_TITLE, unverifiedOwner: true, createdAt: chat.createdAt, updatedAt: chat.updatedAt, pinnedAt: chat.pinnedAt }
       : chat);
   }
 
@@ -3477,17 +3477,28 @@ export class IntelligenceSqliteStore {
     workspaceId: string;
     tenantId: string;
     conversationId: string;
-    title: string;
+    title?: string;
     now: string;
   }): WorkspaceLink {
     this.assertTenantWritable(input.tenantId, "workspace link");
+    // Both Link conversation and Move to workspace pass through here. For a
+    // new workspace a refusal rolls back the insert in the same transaction.
+    const conversation = this.getConversation(input.conversationId);
+    if (!conversation) throw new Error(`Conversation not found: ${input.conversationId}`);
+    if (conversation.scopeKind === "multi-tenant") {
+      throw new Error("Multi-tenant conversations cannot be linked directly to one workspace. Split the result into tenant-specific evidence instead.");
+    }
+    if (conversation.tenantId && conversation.tenantId !== input.tenantId) {
+      throw new Error("Conversation tenant does not match the workspace tenant.");
+    }
+    if (!conversation.tenantId) this.assertUnassignedHistory(conversation);
     return this.insertWorkspaceLink({
       id: input.id,
       workspaceId: input.workspaceId,
       tenantId: input.tenantId,
       type: "conversation",
       refId: input.conversationId,
-      title: input.title,
+      title: input.title ?? conversation.title,
       now: input.now,
     });
   }
@@ -4577,11 +4588,16 @@ export class IntelligenceSqliteStore {
     const freshness = freshnessRow?.freshness_json
       ? readJson<{ refreshedAt?: string }>(freshnessRow.freshness_json, {}).refreshedAt
       : undefined;
+    // Move to workspace copied the original chat title to both records.
+    // Protect existing copies, but preserve a separately renamed workspace.
+    const source = conversationCount && this.db.prepare(
+      "SELECT ref_id FROM workspace_links WHERE workspace_id = ? AND id = ? AND type = 'conversation' AND title = ?",
+    ).get(row.id, `wlink_${row.id}`, row.title);
     return {
       id: row.id,
       tenantId: row.tenant_id,
       tenantName: tenantNames.get(row.tenant_id),
-      title: row.title,
+      title: source ? this.workspaceChatTitle(String(source.ref_id), row.tenant_id, row.title) : row.title,
       status: row.status,
       evidenceCount,
       conversationCount,
@@ -4618,6 +4634,14 @@ export class IntelligenceSqliteStore {
     return rows.map(readWorkspaceNote);
   }
 
+  private workspaceChatTitle(id: string, tenantId: string, title: string): string {
+    const chat = this.getConversation(id);
+    if (!chat || chat.scopeKind === "multi-tenant" || (chat.tenantId && chat.tenantId !== tenantId) || this.unverifiedOwner(chat)) {
+      return UNVERIFIED_CHAT_TITLE;
+    }
+    return title;
+  }
+
   private listWorkspaceLinks(workspaceId: string): WorkspaceLink[] {
     const rows = this.db
       .prepare(
@@ -4627,7 +4651,9 @@ export class IntelligenceSqliteStore {
          ORDER BY created_at DESC`,
       )
       .all(workspaceId) as unknown as WorkspaceLinkRow[];
-    return rows.map(readWorkspaceLink);
+    return rows.map(readWorkspaceLink).map(link => link.type === "conversation"
+      ? { ...link, title: this.workspaceChatTitle(link.refId, link.tenantId, link.title) }
+      : link);
   }
 
   private listInvestigationToolTraces(

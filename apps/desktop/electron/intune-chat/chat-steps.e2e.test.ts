@@ -1512,10 +1512,41 @@ describe("Chat with no tenant connected (SPEC.md 4a, 2026-11-08)", () => {
       }
       const list = await store.listIntuneChatConversations();
       assert.equal(list.length, 7);
-      assert.ok(list.every(entry => entry.title === "Organization unverified"));
+      assert.ok(list.every(entry => entry.unverifiedOwner && entry.title === "Organization unverified"));
       assert.deepEqual(await store.searchIntuneChatConversations("Fabrikam"), []);
       assert.deepEqual(await store.searchIntuneChatConversations("serial"), []);
       assert.equal(prompts.length, 0);
+    });
+  });
+
+  it("checks chat ownership on both workspace paths and masks earlier copies on read and export", async () => {
+    await withHarness(async ({ store, cache }) => {
+      const now = new Date().toISOString();
+      const title = "Fabrikam laptops";
+      const conversationId = "unowned";
+      cache.createConversation({ id: conversationId, title, tenantId: null, now });
+      cache.insertMessage({ id: "documentation", conversationId, role: "assistant", content: "See Learn.",
+        status: "completed", questionKind: "docs", createdAt: now });
+      const moved = await store.createWorkspace({ tenantId: tenant.id, title, conversationId });
+      const linked = await store.createWorkspace({ tenantId: tenant.id, title: "Support" });
+      assert.equal((await store.linkWorkspaceConversation(linked.id, conversationId)).title, title);
+      assert.equal(moved.links[0]?.title, title);
+      // Simulate records linked before the ownership checks existed.
+      cache.insertToolCall({ id: "call", conversationId, messageId: "documentation",
+        type: "resolve_intune_access", status: "completed", createdAt: now });
+      await assert.rejects(store.linkWorkspaceConversation(linked.id, conversationId), /used tenant data/);
+      await assert.rejects(store.createWorkspace({ tenantId: tenant.id, title, conversationId }), /used tenant data/);
+      cache.createConversation({ id: "other", title, tenantId: "other-tenant", now });
+      await assert.rejects(store.createWorkspace({ tenantId: tenant.id, title, conversationId: "other" }), /does not match/);
+      const workspaces = await store.listWorkspaces();
+      assert.equal(workspaces.length, 2);
+      assert.equal(workspaces.find(item => item.id === moved.id)?.title, "Organization unverified");
+      for (const id of [moved.id, linked.id]) {
+        assert.equal((await store.getWorkspace(id))?.links[0]?.title, "Organization unverified");
+        assert.doesNotMatch(await store.exportWorkspaceDossier(id), /Fabrikam/);
+      }
+      assert.equal((await store.updateWorkspace(moved.id, { title: "Review" })).title, "Review");
+      assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
     });
   });
 

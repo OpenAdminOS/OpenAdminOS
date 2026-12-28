@@ -212,6 +212,19 @@ describe("Sidebar", () => {
     expect(within(dialog).getByText("Open Voice")).toBeInTheDocument();
   });
 
+  it("keeps deletion available but prevents moving an unverified conversation", async () => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({
+      listIntuneChatConversations: vi.fn(async () => [
+        { ...sidebarConversation, tenantId: undefined, title: "Organization unverified", unverifiedOwner: true },
+      ]),
+    });
+    renderRoute(<AppShell><div /></AppShell>, { path: "*", route: "/runs", bridge });
+    await user.click(await screen.findByRole("button", { name: "More actions for Organization unverified" }));
+    expect(screen.getByRole("menuitem", { name: "Move to workspace" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeEnabled();
+  });
+
   it.each([
     {
       action: "Pin",

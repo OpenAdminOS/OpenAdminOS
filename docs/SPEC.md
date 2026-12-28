@@ -4339,7 +4339,10 @@ inside the database transaction, including legacy source rows, tool results
 and linked runs. If ownership is uncertain, keep the original history in
 place and ask the admin to start a new conversation. Show a neutral title,
 omit the transcript from search, and disable its composer. Check completed
-tool calls in storage even when they have no visible trace.
+tool calls in storage even when they have no visible trace. Refuse both
+workspace linking and workspace creation from an unverified conversation.
+Mask its title on existing links, in exports and on a workspace that still
+uses the copied title. Leave separately edited workspace titles intact.
 
 Runs opens on the active organization. With no organization selected it
 shows unassigned runs. The header names the displayed scope. The Filter menu
