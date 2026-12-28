@@ -71,11 +71,13 @@ describe("Settings provider section", () => {
     const windows = providerCatalog.find(entry => entry.id === "windows-ai")!;
     const bridge = makeMockBridge({
       platform: "windows",
-      setupWindowsAi: async () => { throw new Error("Check Windows Update and disk space."); },
+      setupWindowsAi: async () => {
+        throw new Error("Error invoking remote method 'openadminos:setup-windows-ai': Error: Check Windows Update and disk space.");
+      },
     }, createMockAppState({ providers: [{ ...windows, status: "error", windowsAiSetup: "prepare" }] }));
     renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/providers", bridge });
     await userEvent.setup().click(await screen.findByRole("button", { name: "Prepare model" }));
-    expect(await screen.findByText("Check Windows Update and disk space.")).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Check Windows Update and disk space\.$/);
     expect(screen.getByRole("button", { name: "Prepare model" })).toBeEnabled();
   });
 

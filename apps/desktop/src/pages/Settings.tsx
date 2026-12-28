@@ -736,7 +736,8 @@ function ProviderRow({
       await window.openAdminOS.setupWindowsAi();
       await onRefresh();
     } catch (error) {
-      setSetupError(error instanceof Error ? error.message : "Windows AI setup failed. Check Windows Update and refresh providers.");
+      const reason = error instanceof Error ? hostErrorMessage(error) : "";
+      setSetupError(reason || "Windows AI setup failed. Check Windows Update and refresh providers.");
     } finally {
       setSettingUp(false);
     }
