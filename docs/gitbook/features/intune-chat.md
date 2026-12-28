@@ -7,7 +7,7 @@ description: "Ask read-only questions about a connected tenant and see exactly w
 
 Tenant Chat is the front door for investigating a connected tenant in plain language. It answers read-only questions about Intune and Entra by making bounded Microsoft Graph calls against the active tenant, then explaining the result.
 
-If you start a chat without an organization, you can continue it after connecting. If an earlier answer used tenant data and the app cannot verify which organization it belongs to, start a new conversation. The app keeps the original chat on the device.
+If you start a chat without an organization, you can continue it after connecting. If an earlier answer used tenant data and the app cannot verify which organization it belongs to, start a new conversation. The app keeps the original chat on the device under **Organization unverified**. Its original title and messages stay out of search.
 
 ## Start with the morning brief
 

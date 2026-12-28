@@ -1,5 +1,7 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
+import { isTenantTool } from "./tools.js";
+import { UNVERIFIED_CHAT_ERROR, UNVERIFIED_CHAT_TITLE } from "../../src/shared/chat-ownership.js";
 import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
@@ -493,7 +495,9 @@ export class IntelligenceSqliteStore {
          ORDER BY pinned_at IS NULL, pinned_at DESC, updated_at DESC`,
       )
       .all(...scope.params) as unknown as ConversationRow[];
-    return rows.map(readConversation);
+    return rows.map(readConversation).map(chat => this.unverifiedOwner(chat)
+      ? { id: chat.id, title: UNVERIFIED_CHAT_TITLE, createdAt: chat.createdAt, updatedAt: chat.updatedAt, pinnedAt: chat.pinnedAt }
+      : chat);
   }
 
   searchConversations(query: string, tenantId?: string): IntuneChatConversation[] {
@@ -516,7 +520,7 @@ export class IntelligenceSqliteStore {
          ORDER BY c.pinned_at IS NULL, c.pinned_at DESC, c.updated_at DESC`,
       )
       .all(like, like, ...scope.params) as unknown as ConversationRow[];
-    return rows.map(readConversation);
+    return rows.map(readConversation).filter(chat => !this.unverifiedOwner(chat));
   }
 
   getConversation(id: string): IntuneChatConversation | undefined {
@@ -628,22 +632,34 @@ export class IntelligenceSqliteStore {
     this.db.prepare(`DELETE FROM chat_conversations`).run();
   }
 
-  /** Check the full transcript, including older source rows and messages excluded from prompts. */
-  unassignedMessages(conversation: IntuneChatConversation): IntuneChatMessage[] {
-    if (conversation.tenantId || conversation.scopeKind === "multi-tenant" || conversation.multiTenantJobId ||
-        (conversation.tenantScope && conversation.tenantScope.kind !== "active")) {
+  // Check stored evidence directly. Display traces omit some tenant tools and
+  // older refreshes can lack a message id. Never scan message text for names.
+  private unverifiedOwner(chat: IntuneChatConversation): boolean {
+    if (chat.tenantId || chat.scopeKind === "multi-tenant") return false;
+    if (chat.multiTenantJobId || (chat.tenantScope && chat.tenantScope.kind !== "active")) return true;
+    if (this.db.prepare("SELECT 1 FROM chat_result_context WHERE conversation_id = ?").get(chat.id)) return true;
+    const tools = this.db.prepare(`SELECT type FROM chat_tool_calls
+      WHERE conversation_id = ? AND (status = 'completed' OR type = 'agent-run')`);
+    for (const { type } of tools.iterate(chat.id)) {
+      if (type === "agent-run" || type === "graph-cache-refresh" || (typeof type === "string" && isTenantTool(type))) return true;
+    }
+    const messages = this.db.prepare(`SELECT sources_json, answer_meta_json FROM chat_messages
+      WHERE conversation_id = ? AND (sources_json IS NOT NULL OR answer_meta_json IS NOT NULL)`);
+    for (const row of messages.iterate(chat.id)) {
+      const sources = row.sources_json ? readJson<IntuneChatMessage["sources"]>(String(row.sources_json), undefined) : [];
+      const meta = row.answer_meta_json ? readJson<AnswerMeta | null>(String(row.answer_meta_json), null) : {};
+      if (!Array.isArray(sources) || sources.some(source => !source || (!source.error && source.rows > 0)) ||
+          !meta || (meta.steps && !Array.isArray(meta.steps)) || usedTenantEvidence(meta) ||
+          meta.resultQuestion || meta.resultRunId || meta.localBrief || meta.dataTables?.length) return true;
+    }
+    return false;
+  }
+
+  assertUnassignedHistory(chat: IntuneChatConversation): void {
+    if (chat.tenantId || chat.scopeKind === "multi-tenant") {
       throw new Error("This conversation belongs to a tenant. Switch to that tenant, or start a new conversation.");
     }
-    const history = this.listMessages(conversation.id);
-    if (history.some(message =>
-      usedTenantEvidence(message) || message.sources?.some(source => !source.error && source.rows > 0) ||
-      message.resultQuestion || message.resultRunId || message.localBrief || message.dataTables?.length ||
-      message.toolTrace?.some(entry => !entry.error && (entry.tool === "resolve_intune_access" ||
-        entry.tool.startsWith("sophos_") || entry.tool.startsWith("splashtop_")))) ||
-      this.db.prepare("SELECT 1 FROM chat_tool_calls WHERE conversation_id = ? AND type = 'agent-run' LIMIT 1").get(conversation.id)) {
-      throw new Error("Earlier answers used tenant data, but the original organization cannot be verified. Start a new conversation.");
-    }
-    return history;
+    if (this.unverifiedOwner(chat)) throw new Error(UNVERIFIED_CHAT_ERROR);
   }
 
   /** A savepoint also works inside the transaction that admits a window chat. */
@@ -652,7 +668,7 @@ export class IntelligenceSqliteStore {
     try {
       const saved = this.getConversation(id);
       if (!saved) throw new Error("This conversation has been removed. Start a new conversation.");
-      this.unassignedMessages(saved);
+      this.assertUnassignedHistory(saved);
       const result = this.db.prepare(`UPDATE chat_conversations SET tenant_id = ?
         WHERE id = ? AND tenant_id IS NULL AND COALESCE(scope_kind, 'single-tenant') = 'single-tenant'`).run(tenantId, id);
       if (result.changes !== 1) throw new Error("This conversation changed. Open it again before sending.");
@@ -4396,6 +4412,8 @@ export class IntelligenceSqliteStore {
         tenant_id TEXT NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_chat_tools_conversation ON chat_tool_calls(conversation_id, status, type);
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id);
       CREATE INDEX IF NOT EXISTS idx_chat_run_receipts
         ON chat_tool_calls(conversation_id, message_id) WHERE type = 'agent-run';
     `);

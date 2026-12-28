@@ -3,6 +3,7 @@ import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { ChatRunCard } from "../components/ChatRunCard";
 import { briefTenantRun, morningIntent } from "../shared/daily-brief";
 import { runMetrics } from "../shared/run-metrics";
+import { UNVERIFIED_CHAT_ERROR, UNVERIFIED_CHAT_TITLE } from "../shared/chat-ownership";
 import { ipcErrorMessage } from "../shared/ipc-error";
 import { DailyBrief } from "../components/DailyBrief";
 import { IncidentNotes } from "../components/IncidentNotes";
@@ -330,6 +331,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const [stopping, setStopping] = useState(false);
   const [sendState, dispatchSend] = useReducer(chatSendReducer, initialChatSendState);
   const [failedRequest, setFailedRequest] = useState<FailedChatRequest | null>(null);
+  const [blockedChatId, setBlockedChatId] = useState<string | null>(null);
   const [errorReloadToken, setErrorReloadToken] = useState(0);
   const handleReloadAfterError = () => {
     setError(null);
@@ -665,6 +667,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       .getIntuneChatMessages(activeConversationId)
       .then(async (nextMessages) => {
         if (stale) return;
+        setBlockedChatId(null);
         setMessages(nextMessages);
         if (shouldRestoreScroll) {
           restoreConversationScrollRef.current = activeConversationId;
@@ -698,7 +701,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       .catch((caught) => {
         if (stale) return;
         setMessages([]);
-        setError(caught instanceof Error ? caught.message : String(caught));
+        const reason = ipcErrorMessage(caught);
+        if (reason === UNVERIFIED_CHAT_ERROR) {
+          setBlockedChatId(activeConversationId);
+          setError(null);
+        } else {
+          setError(reason);
+        }
       });
     return () => {
       stale = true;
@@ -2030,7 +2039,9 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const homeSuggestions = promptGroups.flatMap((group) => group.prompts).slice(0, 3);
   // After a connect, the starters come from what was connected (mockup 32, section B).
   const starterGroups = connectedStarters(activeTenant);
-  const unknownConversation = Boolean(
+  const ownershipBlocked = Boolean(blockedChatId && blockedChatId === activeConversationId);
+  const unavailableTitle = ownershipBlocked ? UNVERIFIED_CHAT_TITLE : "Conversation not found";
+  const unavailableConversation = ownershipBlocked || Boolean(
     shellLoaded &&
       routeConversationId &&
       conversationSearch.trim() === "" &&
@@ -2135,7 +2146,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       ),
     includeInstructions: includeWorkspaceInstructions,
     onIncludeInstructionsChange: setIncludeWorkspaceInstructions,
-    disabled: unknownConversation || runInProgress || runningMultiTenant,
+    disabled: unavailableConversation || runInProgress || runningMultiTenant,
   };
 
   const renderComposer = (placement: "home" | "docked") => (
@@ -2214,7 +2225,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       onStop={() => void handleStopGeneration()}
       sending={runInProgress}
       stopping={stopping}
-      disabled={unknownConversation || runningMultiTenant}
+      disabled={unavailableConversation || runningMultiTenant}
       activeTenant={activeTenant}
       scopeProps={composerScopeProps}
       installedAgents={state.installedAgents}
@@ -2235,7 +2246,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const homeOpen =
     !workspaceView &&
     activeConversationId === null &&
-    !unknownConversation &&
+    !unavailableConversation &&
     !multiTenantPreflight &&
     displayedMessages.length === 0 &&
     !shownProgress;
@@ -2266,13 +2277,13 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         <span className="block max-w-full truncate text-sm font-medium text-[var(--color-text-soft)]">
           {workspaceView
             ? "Workspaces"
-            : unknownConversation
-              ? "Conversation not found"
+            : unavailableConversation
+              ? unavailableTitle
               : activeConversation?.title ?? ""}
         </span>
       </TopBarTitle>
       <TopBarActions>
-        {activeConversation && !workspaceView ? (
+        {activeConversation && !workspaceView && !ownershipBlocked ? (
           <ConversationActionsMenu
             conversation={activeConversation}
             sending={sending}
@@ -2531,14 +2542,16 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
           className="min-h-0 flex-1 overflow-y-auto"
         >
           <div className="mx-auto flex min-h-full w-full max-w-[788px] flex-col px-6 pb-14 pt-[18px]">
-            {unknownConversation ? (
+            {unavailableConversation ? (
               <div className="flex flex-1 items-center justify-center py-16">
                 <div role="status" className="w-full max-w-[520px] rounded-2xl bg-[var(--color-surface)] p-6 text-center ring-1 ring-[var(--color-border-soft)]">
                   <h1 className="font-serif text-lg font-medium text-[var(--color-text)]">
-                    Conversation not found
+                    {unavailableTitle}
                   </h1>
                   <p className="mx-auto mt-2 max-w-[420px] text-base leading-5 text-[var(--color-text-muted)]">
-                    It may have been deleted, or this link belongs to another local profile. No tenant data was changed.
+                    {ownershipBlocked
+                      ? "Earlier answers used tenant data. OpenAdminOS cannot verify the original organization. The original chat stays on this device."
+                      : "It may have been deleted, or this link belongs to another local profile. No tenant data was changed."}
                   </p>
                   <Button className="mt-5" variant="primary" leadingIcon={<IconPlus size={12} />} onClick={() => startNewConversation(true)}>
                     Start a new conversation

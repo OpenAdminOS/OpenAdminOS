@@ -966,13 +966,14 @@ export class IntuneChatService {
     return provider;
   }
 
-  private async requireConversationAccess(conversationId: string): Promise<void> {
+  private async requireConversationAccess(conversationId: string, deleting = false): Promise<void> {
     const store = this.host.requireIntelligenceStore();
     const conversation = store.getConversation(conversationId);
     if (!conversation) {
       throw new Error(`Chat conversation not found: ${conversationId}`);
     }
     assertConversationAccess(conversation, await this.activeTenantId());
+    if (!deleting && !conversation.tenantId && conversation.scopeKind !== "multi-tenant") store.assertUnassignedHistory(conversation);
   }
 
   async listIntuneChatConversations(): Promise<IntuneChatConversation[]> {
@@ -1020,7 +1021,7 @@ export class IntuneChatService {
     if (!conversationId.trim()) {
       throw new Error("Conversation id is required.");
     }
-    await this.requireConversationAccess(conversationId);
+    await this.requireConversationAccess(conversationId, true);
     this.host.requireIntelligenceStore().deleteConversation(conversationId);
   }
 
@@ -1033,9 +1034,8 @@ export class IntuneChatService {
     const conversation = store.getConversation(conversationId);
     if (!conversation) return [];
     assertConversationAccess(conversation, activeTenantId);
-    return !conversation.tenantId && conversation.scopeKind !== "multi-tenant"
-      ? store.unassignedMessages(conversation)
-      : store.listMessages(conversationId);
+    if (!conversation.tenantId && conversation.scopeKind !== "multi-tenant") store.assertUnassignedHistory(conversation);
+    return store.listMessages(conversationId);
   }
 
   async listTenantGroups(): Promise<TenantGroup[]> {
@@ -2320,7 +2320,7 @@ export class IntuneChatService {
       ? store.getConversation(input.conversationId)
       : undefined;
     if (conversation) {
-      if (noTenant) store.unassignedMessages(conversation);
+      if (noTenant) store.assertUnassignedHistory(conversation);
       else {
         assertConversationTenant(conversation, tenant.id);
         // A conversation started without a tenant belongs to the first tenant it is continued in.
@@ -2941,13 +2941,13 @@ export class IntuneChatService {
       throw new Error("This conversation has been removed. Start a new conversation.");
     }
     if (conversation) {
-      if (noTenant) store.unassignedMessages(conversation);
+      if (noTenant) store.assertUnassignedHistory(conversation);
       else {
         assertConversationTenant(conversation, tenant.id);
         // A conversation started without a tenant belongs to the first tenant it is continued in.
         if (!conversation.tenantId) {
           // The journal repeats this check when it binds the chat in its admission transaction.
-          if (attempt) store.unassignedMessages(conversation);
+          if (attempt) store.assertUnassignedHistory(conversation);
           else store.bindConversationTenant(conversation.id, tenant.id);
           conversation = { ...conversation, tenantId: tenant.id };
         }

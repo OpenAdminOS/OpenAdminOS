@@ -1494,6 +1494,31 @@ describe("Chat with no tenant connected (SPEC.md 4a, 2026-11-08)", () => {
     });
   });
 
+  it("checks stored tenant tools even without a visible trace and keeps blocked history out of search", async () => {
+    await withHarness(async ({ store, cache, prompts }) => {
+      const now = new Date().toISOString();
+      for (const type of ["query_cache", "resolve_intune_access", "sophos_list_endpoints",
+        "splashtop_list_computers", "graph-cache-refresh", "agent-run", "saved-result"] as const) {
+        const conversationId = "unowned-" + type;
+        const messageId = "answer-" + type;
+        cache.createConversation({ id: conversationId, title: "Fabrikam laptops", tenantId: null, now });
+        cache.insertMessage({ id: messageId, conversationId, role: "assistant", content: "Fabrikam-serial",
+          status: "completed", createdAt: now });
+        if (type === "saved-result") cache.setChatResultContext(conversationId, { count: 1 }, now);
+        else cache.insertToolCall({ id: "call-" + type, conversationId, messageId, type, status: "completed", createdAt: now });
+        await assert.rejects(store.getIntuneChatMessages(conversationId), /used tenant data/, type);
+        await assert.rejects(store.sendIntuneChatMessage({ content: DOCS_QUESTION, conversationId }), /used tenant data/, type);
+        assert.equal(cache.getConversation(conversationId)?.tenantId, undefined);
+      }
+      const list = await store.listIntuneChatConversations();
+      assert.equal(list.length, 7);
+      assert.ok(list.every(entry => entry.title === "Organization unverified"));
+      assert.deepEqual(await store.searchIntuneChatConversations("Fabrikam"), []);
+      assert.deepEqual(await store.searchIntuneChatConversations("serial"), []);
+      assert.equal(prompts.length, 0);
+    });
+  });
+
   it("recognizes source rows stored before Chat tracked tenant evidence explicitly", async () => {
     await withHarness(async ({ store, cache, prompts }) => {
       const now = new Date().toISOString();
@@ -1514,6 +1539,9 @@ describe("Chat with no tenant connected (SPEC.md 4a, 2026-11-08)", () => {
       cache.createConversation({ id: "chat_guest", title: "Devices not synced", tenantId: null, now });
       cache.insertMessage({ id: "docs", conversationId: "chat_guest", role: "assistant", content: "Read the documentation.",
         questionKind: "docs", status: "completed", createdAt: now });
+      cache.insertToolCall({ id: "lookup", conversationId: "chat_guest", messageId: "docs", type: "find_graph_endpoint",
+        status: "completed", createdAt: now });
+      assert.equal((await store.searchIntuneChatConversations("documentation"))[0]?.title, "Devices not synced");
       script([{ kind: "docs", sources: [], final: true, answer: "Devices sync every eight hours." }]);
       await store.sendIntuneChatMessage({ content: "How often do Intune devices sync?", conversationId: "chat_guest" });
       assert.equal(cache.getConversation("chat_guest")?.tenantId, tenant.id);
