@@ -60,7 +60,7 @@ export const comparisons: Comparison[] = [
       ["When the Microsoft server fits", "Use it to check a device's compliance or update an Entra group from your MCP client. The server allows up to 100 requests per minute per user. If your client lacks CIMD support, register an app in the tenant and get admin consent for MCP.Server.Access."],
       ["When OpenAdminOS fits", "Use it to review stale devices against Intune sync and Entra sign-in records. The Offboarding agent plans up to 100 retire actions per run by default. Check the diff and type OFFBOARD N DEVICES with the proposed count to proceed."],
     ],
-    limits: "OpenAdminOS is in public preview. It has no app-only Microsoft 365 sign-in. Exchange, SharePoint and Teams as services are planned and unavailable. Scheduled writes still wait for approval, and Linux schedules require the app to stay open.",
+    limits: "OpenAdminOS has no app-only Microsoft 365 sign-in. Exchange, SharePoint and Teams as services are planned and unavailable. Scheduled writes still wait for approval, and Linux schedules require the app to stay open.",
     faq: [
       ["Can I use Microsoft MCP Server for IT Admins to retire Intune devices?", "No. The server supports Intune reads and excludes the reporting APIs. The OpenAdminOS Offboarding agent can retire devices after you review the diff and type the confirmation phrase."],
       ["Why did the Microsoft server deny an Entra write?", "One possible cause is client support. The server denies writes if your MCP client lacks elicitation on MCP protocol version 2026-07-28."],
@@ -79,7 +79,7 @@ export const comparisons: Comparison[] = [
     title: "OpenAdminOS vs Security Copilot agents in Intune",
     description: "Compare licensing for Security Copilot agents in Intune and OpenAdminOS. Check SCU requirements and what changed for device offboarding.",
     question: "Which Security Copilot agents can I use in Intune now?",
-    answer: "Microsoft lists one available agent in Intune, the Vulnerability Remediation Agent, in public preview. Microsoft removed the Device Offboarding Agent from the Intune admin center on June 1, 2026. OpenAdminOS has an Offboarding agent for stale devices and no equivalent to the Vulnerability Remediation Agent.",
+    answer: "Microsoft lists the Vulnerability Remediation Agent as the only agent in its Intune overview. Microsoft removed the Device Offboarding Agent from the Intune admin center on June 1, 2026. OpenAdminOS has an Offboarding agent for stale devices and no equivalent to the Vulnerability Remediation Agent.",
     headers: ["Decision", "Vulnerability Remediation Agent", "OpenAdminOS Offboarding agent"],
     rows: [
       ["Task", "Prioritize vulnerabilities in Windows and apps in Intune using Defender Vulnerability Management data.", "Identify stale devices from Intune sync and Entra sign-in records."],
@@ -93,9 +93,9 @@ export const comparisons: Comparison[] = [
       ["When OpenAdminOS fits", "Use the Offboarding agent when you need to check which devices have stopped syncing and review a retirement plan. The default limit is 100 actions per run. You can schedule the review, and the write waits for confirmation."],
       ["How to check capacity", "Microsoft 365 E5 and E7 include 400 security compute units (SCUs) per month per 1,000 paid user licenses, capped at 10,000 per month. Microsoft is rolling this out in phases. Without E5 or E7, provision SCUs."],
     ],
-    limits: "OpenAdminOS is in public preview and does not provide the Vulnerability Remediation Agent's CVE prioritization and remediation workflow. It requires delegated sign-in and the Microsoft licenses for the data you read.",
+    limits: "OpenAdminOS does not provide the Vulnerability Remediation Agent's CVE prioritization and remediation workflow. It requires delegated sign-in and the Microsoft licenses for the data you read.",
     faq: [
-      ["Which agents does Microsoft's Intune overview list now?", "It lists the Vulnerability Remediation Agent in public preview. As of 2026-12-28, the overview no longer lists the Policy Configuration Agent or Change Review Agent. Their former documentation addresses redirect to the overview."],
+      ["Which agents does Microsoft's Intune overview list now?", "It lists the Vulnerability Remediation Agent. As of 2026-12-28, the overview no longer lists the Policy Configuration Agent or Change Review Agent. Their former documentation addresses redirect to the overview."],
       ["What licenses does the Vulnerability Remediation Agent need?", "You need Intune Plan 1, Security Copilot with sufficient SCUs and Defender Vulnerability Management through Defender for Endpoint P2 or the standalone product."],
       ["What happened to the Device Offboarding Agent?", "Microsoft closed new setup on April 30, 2026, and removed the agent from the Intune admin center on June 1, 2026."],
       ["Does OpenAdminOS need SCUs?", "No. OpenAdminOS uses the model you select. A hosted provider's own account limits may apply."],
@@ -123,7 +123,7 @@ export const comparisons: Comparison[] = [
     headers: ["Decision", "Lokka", "Microsoft MCP Server for IT Admins", "OpenAdminOS"],
     rows: [
       ["Setup", "Local MCP server with your MCP client.", "Microsoft-hosted server with your MCP client.", "Desktop app with an optional local MCP gateway, off by default."],
-      ["Coverage", "Microsoft Graph and Azure Resource Manager in global and US Government clouds.", "Entra reads and writes, Intune reads excluding reporting APIs, in the global cloud.", "Intune, Entra and Defender through Graph. Also Sophos Central (Preview) and Splashtop."],
+      ["Coverage", "Microsoft Graph and Azure Resource Manager in global and US Government clouds.", "Entra reads and writes, Intune reads excluding reporting APIs, in the global cloud.", "Intune, Entra and Defender through Graph. Chat also connects to Splashtop."],
       ["Sign-in", "User or service principal with a secret or certificate.", "Delegated user access.", "Delegated user access for Microsoft 365."],
       ["Write controls", "Experimental guardrails are off by default.", "Your MCP client must support elicitation on protocol version 2026-07-28 to confirm each write.", "A diff and confirmation for each write, plus a typed phrase for destructive actions."],
     ],
@@ -132,7 +132,7 @@ export const comparisons: Comparison[] = [
       ["When the Microsoft server fits", "Choose it for delegated Entra changes from your existing MCP client when you want Microsoft to run the server. Check your client's confirmation support and data retention policy first."],
       ["When OpenAdminOS fits", "Choose it for recurring investigations and change plans. You can run read agents on a schedule and review proposed writes in the app. A scheduled write cannot skip confirmation."],
     ],
-    limits: "OpenAdminOS is in public preview. It has no Azure Resource Manager support or app-only Microsoft 365 sign-in. Its local MCP gateway gives a client access to one connected tenant at a time.",
+    limits: "OpenAdminOS has no Azure Resource Manager support or app-only Microsoft 365 sign-in. Its local MCP gateway gives a client access to one connected tenant at a time.",
     faq: [
       ["Is Lokka a Microsoft product?", "No. Lokka is a personal project by Merill Fernando."],
       ["Is Lokka open source?", "Versions 0.3.0 and earlier use the MIT license. Lokka 2.x is free for personal and commercial use under its own license agreement. Its source is not public."],

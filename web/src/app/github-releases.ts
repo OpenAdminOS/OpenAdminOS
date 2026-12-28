@@ -50,7 +50,7 @@ export interface ReleaseNote {
   summary: string;
 }
 
-/** First readable line of a release body: skips headings and blank lines. */
+/** Keep the homepage focused on shipped features, even when release notes discuss other builds. */
 function summarize(body: string | null | undefined) {
   for (const raw of (body ?? "").split("\n")) {
     const line = raw
@@ -59,6 +59,9 @@ function summarize(body: string | null | undefined) {
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/[`*_]/g, "");
     if (!line || line.startsWith("#")) continue;
+    if (/\b(?:samples?|demos?|previews?|nightl(?:y|ies)|pre-?releases?)\b/i.test(line)) {
+      return "Release notes";
+    }
     return line.length > 150 ? `${line.slice(0, 147).trimEnd()}...` : line;
   }
   return "";

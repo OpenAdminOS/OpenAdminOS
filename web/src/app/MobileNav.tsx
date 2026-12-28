@@ -8,7 +8,7 @@ export interface MobileNavItem {
   label: string;
   external?: boolean;
   /** Shown as a button instead of a text link. */
-  cta?: "primary" | "secondary";
+  cta?: boolean;
   /** In the desktop header only from the xl breakpoint. The menu always lists it. */
   wideOnly?: boolean;
 }
@@ -106,11 +106,9 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
             tabIndex={isOpen ? undefined : -1}
             onClick={() => closeIfRouteWillNotChange(item)}
             className={`block rounded-[10px] px-3 py-2.5 text-sm transition-colors ${
-              item.cta === "primary"
+              item.cta
                 ? "mt-1 bg-brand-ink font-medium text-brand-on-ink hover:bg-brand-ink-hover"
-                : item.cta === "secondary"
-                  ? "mt-1 border border-brand-line-strong font-medium text-brand-ink hover:bg-brand-hover"
-                  : "text-brand-muted hover:bg-brand-hover hover:text-brand-ink"
+                : "text-brand-muted hover:bg-brand-hover hover:text-brand-ink"
             }`}
           >
             {item.label}

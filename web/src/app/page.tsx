@@ -9,6 +9,7 @@ import { getGitHubRepoStats } from "./github-repo";
 import { REGISTRY_AGENTS } from "./home/agents";
 import { RegistryList } from "./home/RegistryList";
 import { BRAND_MARKS } from "./home/brandMarks";
+import { AppCrop } from "./home/AppShot";
 import { AppWindow } from "./home/AppWindow";
 import { DownloadCta } from "./home/DownloadCta";
 import { FigureApproval, FigureEvidence, FigureLocal } from "./home/Figures";
@@ -21,7 +22,6 @@ import { MarketingShell } from "./MarketingShell";
 import { getLatestReleaseDownloads } from "./release-downloads";
 import {
   AGENT_BUILD_BOOKING_URL,
-  DEMO_BOOKING_URL,
   DOCS_URL,
   GITHUB_URL,
   HOME_DESCRIPTION,
@@ -51,12 +51,11 @@ const heading = "font-display text-balance text-[clamp(2.25rem,4vw,3.5rem)] lead
 const spacing = "py-16 sm:py-24 lg:py-28";
 const textLink = "inline-flex items-center gap-2 text-sm font-medium hover:underline underline-offset-4";
 
-// Keep in sync with "What agents connect to" in README.md. Only list a
-// service as available when the app can use it today.
+// List generally available connections here. The docs cover the full connector catalog.
 const STACK = [
   {
     status: "Available today",
-    services: "Microsoft 365 (Intune, Entra and Defender), Splashtop, and Sophos Central (Preview)",
+    services: "Microsoft 365 (Intune, Entra and Defender) and Splashtop",
   },
   { status: "Run report delivery", services: "Teams, Slack, Discord, Outlook, WhatsApp Web, Signal" },
   {
@@ -111,37 +110,21 @@ const TOUR: readonly TourItem[] = [
     tone: "sage",
   },
   {
-    id: "marketplace",
-    title: "Marketplace",
-    text: "Browse agents and MCP tools. Review what a listing reads, where its queries go, and where it runs before you install it.",
-    screen: "marketplace",
-    alt: "Marketplace Discover tab featuring the read-only Microsoft Learn MCP tool alongside a spotlight list of MCP tools",
-    tone: "sand",
-    link: { href: "/registry", label: "How the registry works" },
-  },
-  {
     id: "team",
     title: "Agent Team",
     text: "Give a teammate a role, an organization, a provider, and up to eight installed agents. Run it once or on a schedule. Each result links back to its run.",
     screen: "agent-team",
+    link: { href: "/registry", label: "How the registry works" },
     alt: "Agent Team office with three teammates and a link to the review inbox",
     tone: "slate",
-  },
-  {
-    id: "changes",
-    title: "Write confirmation",
-    text: "A write agent prepares a plan and stops for review. Acknowledge flagged actions and type the confirmation phrase before applying a destructive change.",
-    screen: "write-confirmation",
-    alt: "Write confirmation for the Offboarding agent listing two device retirements and a typed phrase field",
-    tone: "clay",
-    link: { href: "/trust-model", label: "Read the trust model" },
   },
   {
     id: "connections",
     title: "Connections",
     text: "See what Chat and agents can read for the active organization, which model is in use, and where queries and reports can go.",
     screen: "connections",
-    alt: "Contoso Connections reach map showing Microsoft 365 services, this device, and where data can go",
+    link: { href: "/trust-model", label: "Read the trust model" },
+    alt: "Connections map showing Microsoft 365 services, this device, and where data can go",
     tone: "sage",
   },
 ];
@@ -218,7 +201,7 @@ const COMMON_QUESTIONS = [
   {
     question: "What can agents connect to?",
     answer:
-      "Agents use Microsoft Graph to check Intune and Entra devices, users, groups, sign-ins, Conditional Access, compliance posture, app assignments, audit logs, and related signals. Chat also connects to Splashtop and Sophos Central (Preview). Run reports can be delivered to Teams, Slack, Discord, Outlook, WhatsApp Web, and Signal. ServiceNow, Jira, Google Workspace, Salesforce, and a generic webhook are planned and not available yet.",
+      "Agents use Microsoft Graph to check Intune and Entra devices, users, groups, sign-ins, Conditional Access, compliance posture, app assignments, audit logs, and related signals. Chat also connects to Splashtop. Run reports can be delivered to Teams, Slack, Discord, Outlook, WhatsApp Web, and Signal. ServiceNow, Jira, Google Workspace, Salesforce, and a generic webhook are planned and not available yet.",
   },
   {
     question: "What Microsoft Graph permissions do agents need?",
@@ -233,7 +216,7 @@ const COMMON_QUESTIONS = [
   {
     question: "Can you build an agent for us?",
     answer:
-      "Yes. Book a free 60-minute call and bring one task you do by hand today. We build the agent with you on the call, in your own copy of the app, and you keep it. We never sign in to your tenant. A free 30-minute demo is also available.",
+      "Yes. Book a free 60-minute call and bring one task you do by hand today. We build the agent with you on the call, in your own copy of the app, and you keep it. We never sign in to your tenant.",
   },
   {
     question: "Is OpenAdminOS a Microsoft product?",
@@ -345,39 +328,22 @@ export default async function HomePage() {
     ],
   };
 
-  const demo = (
-    <a
-      href={DEMO_BOOKING_URL}
-      target="_blank"
-      rel="noreferrer"
-      className={`${buttonSecondary} h-12 px-5 text-[15px] max-[365px]:px-3`}
-    >
-      Book a demo <ArrowIcon diagonal />
-    </a>
-  );
-
   return (
     <MarketingShell landing>
       <JsonLd data={structuredData} />
       <section className={styles.hero}>
         <div className={`${wrap} ${styles.intro}`}>
           <div className="relative z-10 py-2 lg:py-12">
-            <div className="inline-flex items-center gap-3 text-sm text-brand-muted max-[20rem]:flex-col max-[365px]:gap-2 max-[365px]:text-xs">
-              <span className="inline-flex items-center gap-2.5">
-                <span aria-hidden className="size-2 rounded-full bg-brand-ok ring-4 ring-brand-ok-surface" />
-                Public preview
-              </span>
-              {latestRelease.version ? (
-                <a
-                  className="inline-flex items-center gap-1.5 border-l border-brand-line-strong pl-3 font-medium text-brand-ink hover:underline max-[20rem]:border-0 max-[20rem]:pl-0"
-                  href={latestRelease.releaseNotesUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {latestRelease.version} release notes <ArrowIcon diagonal />
-                </a>
-              ) : null}
-            </div>
+            {latestRelease.version ? (
+              <a
+                href={latestRelease.releaseNotesUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 text-sm font-medium text-brand-muted hover:text-brand-ink hover:underline"
+              >
+                {latestRelease.version} release notes <ArrowIcon diagonal />
+              </a>
+            ) : null}
             <h1 className={`font-display ${styles.title}`}>
               Sovereign local AI
               <br /> and agents for IT.
@@ -387,7 +353,14 @@ export default async function HomePage() {
               by default. Hosted models are optional and clearly labeled. You approve every change.
             </p>
             <DownloadCta urls={downloadUrls} className="mt-8 max-lg:[&>div]:justify-center">
-              {demo}
+              <a
+                href={DOCS_URL}
+                target="_blank"
+                rel="noreferrer"
+                className={`${buttonSecondary} h-12 px-5 text-[15px] max-[365px]:px-3`}
+              >
+                Read the docs <ArrowIcon diagonal />
+              </a>
             </DownloadCta>
           </div>
           <div className={styles.diagram}>
@@ -566,11 +539,20 @@ export default async function HomePage() {
             Destructive actions always require typed confirmation.
           </p>
         </div>
-        <Stage tone="clay" className="overflow-hidden rounded-[18px] p-5 sm:p-10">
+        <Stage tone="clay" className="grid gap-5 overflow-hidden rounded-[18px] p-5 sm:p-10">
           <AppWindow
             screen="write-confirmation"
-            alt="Offboarding review with two proposed device retirements and a field requiring RETIRE 2 DEVICES before Apply unlocks"
-            crop={{ x: 680, y: 120, width: 1720, aspect: "1720 / 1480" }}
+            alt="Offboarding review warning that two device retirements can interrupt access"
+            crop={{ x: 660, y: 120, width: 1750, aspect: "1750 / 458" }}
+          />
+          <AppCrop
+            screen="write-confirmation"
+            alt="Destructive changes require acknowledgement and the phrase RETIRE 2 DEVICES before Apply is enabled"
+            x={660}
+            y={1200}
+            width={1750}
+            aspect="1750 / 400"
+            className="rounded-[12px] shadow-(--shadow-frame)"
           />
         </Stage>
       </section>
@@ -838,9 +820,7 @@ export default async function HomePage() {
         <p className="mx-auto mt-5 max-w-lg text-pretty leading-7 text-brand-muted">
           Install OpenAdminOS, choose a model, and connect your tenant. Start with a read-only check.
         </p>
-        <DownloadCta urls={downloadUrls} className="mt-8" centered>
-          {demo}
-        </DownloadCta>
+        <DownloadCta urls={downloadUrls} className="mt-8" centered />
         <Link href="/book#build" className={`${textLink} mt-8`}>
           Build an agent with us for free <ArrowIcon />
         </Link>

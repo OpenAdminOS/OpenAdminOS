@@ -18,16 +18,14 @@ import { card, eyebrow } from "./ui";
 
 const NAV_ACTIONS: readonly MobileNavItem[] = [
   { href: GITHUB_URL, label: "GitHub", external: true },
-  { href: "/book", label: "Book a demo", cta: "secondary" },
-  { href: "/download", label: "Download", cta: "primary" },
+  { href: "/download", label: "Download", cta: true },
 ];
 
 const MARKETING_NAV_ITEMS: readonly MobileNavItem[] = [
   { href: "/trust-model", label: "Trust model" },
   { href: "/registry", label: "Registry" },
   { href: "/benchmarks", label: "Benchmarks" },
-  // Blog and Roadmap leave the header below xl so the two buttons fit at lg;
-  // the footer still links both.
+  // The footer and mobile menu keep Blog and Roadmap at every width.
   { href: "/blog", label: "Blog", wideOnly: true },
   // Same tab: the roadmap is part of the site, on its own host.
   { href: ROADMAP_URL, label: "Roadmap", wideOnly: true },
@@ -43,7 +41,6 @@ const FOOTER_GROUPS: readonly {
     title: "Product",
     links: [
       { href: "/download", label: "Download" },
-      { href: "/book", label: "Book a demo" },
       { href: "/book#build", label: "We build an agent for you" },
       { href: "/trust-model", label: "Trust model" },
       { href: "/registry", label: "Agent registry" },
@@ -57,7 +54,6 @@ const FOOTER_GROUPS: readonly {
       { href: DOCS_URL, label: "Documentation", external: true },
       { href: "/blog", label: "Blog" },
       { href: "/compare", label: "Compare" },
-      { href: "/examples", label: "Examples" },
       { href: "/use-cases/intune", label: "Intune use cases" },
     ],
   },
@@ -128,11 +124,7 @@ export function MarketingShell({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`ml-2 inline-flex h-9 items-center whitespace-nowrap rounded-[10px] px-3.5 font-medium transition-colors ${
-                    item.cta === "primary"
-                      ? "bg-brand-ink text-brand-on-ink hover:bg-brand-ink-hover"
-                      : "border border-brand-line-strong text-brand-ink hover:bg-brand-hover"
-                  }`}
+                  className="ml-2 inline-flex h-9 items-center whitespace-nowrap rounded-[10px] bg-brand-ink px-3.5 font-medium text-brand-on-ink transition-colors hover:bg-brand-ink-hover"
                 >
                   {item.label}
                 </Link>

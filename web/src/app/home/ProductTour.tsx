@@ -125,7 +125,7 @@ export function ProductTour({ items }: { items: readonly TourItem[] }) {
       <button
         type="button"
         onClick={() => setStopped((value) => !value)}
-        aria-label={stopped ? "Play the product tour" : "Pause the product tour"}
+        aria-label={stopped ? "Resume screen rotation" : "Pause screen rotation"}
         title={stopped ? "Play" : "Pause"}
         className={`inline-flex h-8 w-8 items-center justify-center rounded-full text-brand-muted transition-colors hover:bg-brand-hover hover:text-brand-ink ${className}`}
       >

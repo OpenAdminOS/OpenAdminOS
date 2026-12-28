@@ -28,7 +28,7 @@ export default function ComparePage() {
           ["Microsoft MCP Server for IT Admins", "Your MCP client and a hosted server", "Read Intune data or change Entra objects", "No Intune writes or reporting APIs"],
           ["Security Copilot agents in Intune", "Intune admin center", "Prioritize CVEs and get remediation guidance", "Requires Security Copilot capacity and Defender Vulnerability Management"],
           ["Lokka", "Your MCP client and a local server", "Test Microsoft Graph and Azure Resource Manager calls", "Lokka's FAQ advises against production use"],
-          ["OpenAdminOS", "Desktop app", "Investigate tenant data and review proposed changes", "Public preview with delegated Microsoft 365 access"],
+          ["OpenAdminOS", "Desktop app", "Investigate tenant data and review proposed changes", "Delegated Microsoft 365 access only"],
         ]}
       />
       <div className="mt-12 grid gap-4 lg:grid-cols-3">

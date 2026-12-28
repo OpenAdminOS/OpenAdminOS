@@ -154,26 +154,18 @@ The docs GitHub Action checks generated docs on pull requests and, after commits
 
 ### Marketing website: booking calls
 
-Approved 2026-11-17. The marketing site offers two free calls with the
-maintainer, both on Microsoft Teams and booked on Cal.com under the
-maintainer's account: a 30-minute demo (`cal.com/ugur-koc/openadminos-demo`)
-and a 60-minute call where we build an agent for one of the customer's tasks
-(`cal.com/ugur-koc/openadminos-agent-build`, event title "We build an
-OpenAdminOS agent for you"). Both booking forms require a name and email address
-and accept optional notes and additional guests' email addresses. The agent-build
-form also requires an answer to "What should the agent do?" Cal.com processes
-booking details in the United States on our behalf. We keep booking details for
-12 months after the call. Calls use our EU-hosted Microsoft 365 tenant, and we
-do not record them.
-The header shows "Book a demo" as an outlined button next to Download and links
-to `/book`, which presents both calls. The homepage hero and closing section
-link to the demo, and a band after the registry section presents the build
-call. On the build call the customer shares their screen and runs every step
-in their own app and tenant. We never sign in to their tenant or ask for a
-password. The site only links to Cal.com and loads
-nothing from it, and the privacy policy names Cal.com as the booking service.
+The marketing site offers a free 60-minute call to build an agent with the
+maintainer. The homepage links to the build call after the registry and
+explains the session at `/book`. The booking link opens
+`cal.com/ugur-koc/openadminos-agent-build`. The site loads nothing from Cal.com.
+The form requires a name, email address and an answer to "What should the
+agent do?" and accepts optional notes and additional guests' email addresses.
+Cal.com processes booking details in the United States on our behalf. We keep
+them for 12 months after the call. Calls use Microsoft Teams in our EU-hosted
+tenant. The customer shares their screen and runs the steps in their own app.
+We never sign in to their tenant, ask for a password or record the call.
 The homepage groups Blog and Roadmap under Resources. Inner pages omit them
-from the header between `lg` and `xl` so both buttons fit. The footer and
+from the header between `lg` and `xl`. The footer and
 mobile menu keep them.
 
 ### Marketing website canonical host
@@ -297,8 +289,12 @@ text is server-rendered in the initial HTML and remains directly accessible to
 users. Keep the primary product definition expanded by default.
 The homepage navigation groups the product tour, trust model, model providers
 and Intune use cases under Product. Registry and Benchmarks have direct links.
-Resources contains documentation, examples, the blog and the roadmap.
-GitHub, theme, demo and download actions sit together on the right.
+Resources contains documentation, the blog and the roadmap.
+GitHub, theme and download actions sit together on the right.
+The marketing pages focus on the current release. Omit release-stage badges,
+sample galleries and demo bookings from the homepage and shared navigation.
+The separate agent build call stays available. This is a presentation choice
+and does not change the release channel or support status of the app.
 The mobile header keeps the theme and menu controls in view with enlarged
 browser fonts. Below 20rem, providers, registry filters and project stats
 stack vertically, and access labels sit below the agent names.
@@ -308,7 +304,7 @@ write plans, and connector-backed delivery examples.
 The marketing homepage (2026-12-28) leads with "Sovereign local AI and
 agents for IT". Sovereign means local models run on the user's machine by
 default, with hosted models optional and labeled. The split hero pairs
-the public preview status, latest release notes, OS-aware download and demo
+the latest release notes, OS-aware download and documentation link
 with an original exploded illustration of agents, a local model and the
 device. Its three locally served WebP layers can be assembled or separated.
 Reduced motion skips the opening animation and transitions.
@@ -320,8 +316,7 @@ official monochrome Mistral mark. Microsoft, Apple, OpenAI, Google and Meta
 stay text-only due to their logo restrictions. A cell fills from the bottom
 with a light brand tint on hover.
 
-The product tour shows real captures of Chat, Marketplace, Agent Team, Write
-confirmation and Connections. On desktop, vertical tabs sit beside the
+The product section shows real captures of Chat, Agent Team and Connections. On desktop, vertical tabs sit beside the
 capture. Narrow screens use an accordion with a sidebar-free crop. While
 visible it advances automatically unless the visitor selects a screen or
 prefers reduced motion. Hover, keyboard focus and the Pause/Play button pause
@@ -329,13 +324,15 @@ it. Captures and stage art crossfade at a stable height. The tour preloads
 the active theme when it nears the viewport.
 
 A service and report delivery summary, three illustrated steps, a local and
-hosted data comparison with four guarantees, and a real write review follow.
+hosted data comparison with four guarantees, and two crops showing the risk warning and typed confirmation follow.
 The registry filters by read or write access. Native disclosures keep every
 agent description and full Graph permissions available without JavaScript.
 The authoring link opens the guide to building a YAML agent. The build call,
 benchmarks, open source stats, latest stable releases, attributed quote,
 memberships, FAQ and closing download follow. The changelog excludes nightlies
 and the documentation index, and is omitted when GitHub is unavailable.
+For release summaries that promote other builds or sample workflows, show a
+release notes link without the excerpt.
 The Member of row (decided 2026-11-13) shows the NVIDIA
 Inception Program badge and the KI Bundesverband logo, each linking to its
 owner's home page (nvidia.com and ki-verband.de). It states memberships as

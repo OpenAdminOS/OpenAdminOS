@@ -2,9 +2,9 @@ import { BLOG_POSTS, blogPostPath } from "./blog/posts";
 import { CHECKED, comparisons, hub } from "./compare/comparisons";
 
 export const siteRoutes = [
-  ["/", "2026-06-05"],
-  ["/download", "2026-06-04"],
-  ["/book", "2026-11-17"],
+  ["/", "2026-12-28"],
+  ["/download", "2026-12-28"],
+  ["/book", "2026-12-28"],
   ["/examples", "2026-07-04"],
   ["/registry", "2026-12-28"],
   ["/trust-model", "2026-06-02"],
