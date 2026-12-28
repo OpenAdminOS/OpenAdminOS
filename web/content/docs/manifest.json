@@ -145,6 +145,13 @@
           "children": []
         },
         {
+          "title": "Local models",
+          "source": "features/local-models.md",
+          "route": "features/local-models",
+          "path": "features/local-models",
+          "children": []
+        },
+        {
           "title": "Cache and Nova",
           "source": "features/cache-and-nova.md",
           "route": "features/cache-and-nova",

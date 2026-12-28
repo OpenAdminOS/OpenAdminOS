@@ -30,6 +30,8 @@ The result is one choice of what answers in Chat:
 
 **Continue without a model** is below the choice. Chat shows the same choice when no model is selected. You can run the scan again from **Settings, Providers**, which shows the same answer for each runtime as the scan, for example "Installed, not running".
 
+To compare models that fit this device, [browse local models](../features/local-models.md). You can download a build for Ollama or LM Studio, measure its speed and choose it for Chat.
+
 ## Use Windows AI on a Copilot+ PC
 
 Use the signed Windows release on a compatible Copilot+ PC with [Windows 11 version 25H2, build 26200.7309 or later](https://learn.microsoft.com/en-us/windows/ai/apis/troubleshooting). Windows manages the language model (Phi Silica or its successor). You can use it for text Chat and agent runs without a hosted model account.

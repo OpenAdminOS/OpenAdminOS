@@ -40,6 +40,7 @@ test("pages keep their published GitBook URLs", () => {
     "basics/installation",
   );
   assert.equal(routeFor("trust/local-first.md"), "trust-model/local-first");
+  assert.equal(routeFor("features/local-models.md"), "features/local-models");
   assert.equal(routeFor("connectors/README.md"), "connectors/connectors");
   assert.equal(routeFor("agents/README.md"), "agents/agents");
   assert.equal(routeFor("generated/agents/mfa-gap-audit.md"), "agents/mfa-gap-audit");
