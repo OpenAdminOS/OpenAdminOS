@@ -78,7 +78,7 @@ export async function verifyGuestDisables(host: RunServiceHost, run: RunRecord, 
 
   const checks: Check[] = actions.map(action => ({
     actionId: action.id, status: "unknown",
-    detail: failedIds.has(action.id) ? "The change failed. Inspect this account in Entra." : "The account could not be verified.",
+    detail: failedIds.has(action.id) ? "The change was not confirmed. Inspect this account in Entra." : "The account could not be verified.",
   }));
   const signal = AbortSignal.any([parent, AbortSignal.timeout(30_000)]);
   const assertCurrent = async () => {
@@ -145,7 +145,7 @@ export async function verifyGuestDisables(host: RunServiceHost, run: RunRecord, 
     detail: [
       `Entra confirmed ${matches} of ${checks.length} guest account${checks.length === 1 ? "" : "s"} disabled.`,
       different ? `${different} still enabled.` : "",
-      failed.length ? `${failed.length} change${failed.length === 1 ? "" : "s"} failed.` : "",
+      failed.length ? `${failed.length} change${failed.length === 1 ? "" : "s"} unconfirmed.` : "",
       unknown > failed.length ? `${unknown - failed.length} unverified.` : "",
       matches < checks.length ? "Check these accounts in Entra before retrying." : "",
     ].filter(Boolean).join(" "),

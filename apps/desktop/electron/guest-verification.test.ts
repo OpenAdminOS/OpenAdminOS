@@ -215,7 +215,8 @@ test("a typed approval applies the bundled plan once, verifies only successful P
     assert.equal(done.status, "completed");
     assert.equal(done.guestVerification?.status, "unknown");
     assert.deepEqual(done.guestVerification?.checks.map(c => c.status), ["matched", "unknown"]);
-    assert.match(done.guestVerification?.detail ?? "", /1 of 2.*1 change failed/);
+    assert.match(done.guestVerification?.detail ?? "", /1 of 2.*1 change unconfirmed/);
+    assert.match(done.guestVerification?.checks[1]?.detail ?? "", /not confirmed/);
     assert.deepEqual(requests, expected);
     store.close();
     store = open();
