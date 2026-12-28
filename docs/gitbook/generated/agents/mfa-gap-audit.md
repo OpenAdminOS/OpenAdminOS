@@ -21,7 +21,7 @@ Finds accounts without a usable MFA method, flags admins and guests, and reviews
 | Preferred model | `not pinned` |
 | Minimum app version | `0.8.0` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-12-27 · `3b46f9ca` |
+| Last changed | 2026-12-28 · `81f496b8` |
 
 ## Execution
 
