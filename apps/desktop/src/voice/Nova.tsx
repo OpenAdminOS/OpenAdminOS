@@ -14,7 +14,7 @@ import { novaActionIntent, novaConnectorQuestion } from "../shared/nova-action-i
 import { NovaConversation, ConversationIcon, type NovaConversationItem } from "./NovaConversation";
 import { NovaTranscript, isNovaConversationOnly, novaCommentaryChunks } from "../shared/nova-transcript";
 import { novaInputWaitMs } from "../shared/nova-input-boundary";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { useAppState } from "../state";
@@ -31,6 +31,7 @@ import {
   type NovaSpeechStatus,
 } from "@openadminos/agent-sdk";
 import { OPEN_NOVA_EVENT, type OpenNovaDetail } from "../shared/nova-panel";
+import { overlayStackSize, registerOverlay } from "../shared/overlay-stack";
 import { NOVA_CHECK_DOCUMENTATION, NOVA_DOCUMENTATION_SETTINGS, NOVA_INSTALL_DOCUMENTATION, NOVA_SESSION_CONTEXT_CHANGED, NOVA_SESSION_CONTEXT_ENDED_REASON, NOVA_SESSION_ENDED_BEFORE_CARD, NOVA_SESSION_ENDED_REASON, NOVA_SESSION_PROFILE_CHANGED } from "../shared/nova-session";
 import "./nova.css";
 
@@ -73,7 +74,10 @@ export function Nova({
   const { state, refresh, loading } = useAppState();
   const location = useLocation(),
     navigate = useNavigate();
-  const [open, setOpen] = useState(bubble);
+  const [panelLaunch, setPanelLaunch] = useState(0);
+  const open = bubble || panelLaunch > 0;
+  const launcher = useRef<HTMLElement | null>(null);
+  const overlayId = useId();
   const [question, setQuestion] = useState("");
   const [screenQuestion, setScreenQuestion] = useState("");
   const [screenResult, setScreenResult] = useState<NovaScreenResponse>();
@@ -530,15 +534,42 @@ export function Nova({
       if (token === generation.current) setChecking(false);
     }
   }
+  function hidePanel() {
+    discardScreen();
+    setExpanded(false);
+    setPanelLaunch(0);
+  }
+  function closePanel() {
+    stop();
+    queuedShortcut.current = undefined;
+    setShortcutNotice("");
+    hidePanel();
+  }
+  const escapePanel = useEffectEvent(() => {
+    if (phaseRef.current !== "idle") {
+      // Stop also withdraws pending actions. Do not send a decision on Escape.
+      stop();
+      if (panel.current?.contains(document.activeElement)) panel.current.focus();
+    } else if (expanded) {
+      setExpanded(false);
+    } else {
+      closePanel();
+    }
+  });
   useEffect(() => {
     const openPanel = (event?: Event) => {
-      setOpen(true);
+      setPanelLaunch(value => value + 1);
       const shortcut = (event as CustomEvent<OpenNovaDetail | undefined> | undefined)?.detail?.shortcut;
       if (shortcut) requestShortcut.current(shortcut);
     };
     const keydown = (e: KeyboardEvent) => {
-      if (!bubble && e.key === "Escape") stop();
-      if (!bubble && e.code === "KeyV" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.defaultPrevented) {
+      if (bubble || e.defaultPrevented || e.isComposing || overlayStackSize() > 0) return;
+      if (e.key === "Escape" && panel.current &&
+        (phaseRef.current !== "idle" || panel.current.contains(document.activeElement))) {
+        e.preventDefault();
+        if (!e.repeat) escapePanel();
+      }
+      if (e.code === "KeyV" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault();
         if (!e.repeat) openPanel();
       }
@@ -707,8 +738,8 @@ export function Nova({
           if (bubble) void api?.novaWindow("draft-screen-question", screenQuestion).catch(error => setScreenError(voiceErrorMessage(error)));
           else {
             navigate("/chat", { state: { screenQuestionDraft: screenQuestion } });
-            discardScreen();
-            setOpen(false);
+            launcher.current = null;
+            hidePanel();
           }
         }}>Ask in Chat</Button>}
         <Button size="sm" variant="secondary" onClick={discardScreen}>Clear answer</Button>
@@ -1546,13 +1577,13 @@ export function Nova({
     } else if (!bubble && reason === "nova-screen-draft") {
       void api?.novaWindow("take-screen-question").then(draft => {
         if (draft) {
-          discardScreen();
-          setOpen(false);
+          launcher.current = null;
+          hidePanel();
           navigate("/chat", { state: { screenQuestionDraft: draft } });
         }
       }).catch(error => setError(voiceErrorMessage(error)));
     } else if (!bubble && reason === "nova-open-main") {
-      setOpen(true);
+      setPanelLaunch(value => value + 1);
       toggleConversation(true);
       setTransferNotice("");
       void api?.novaWindow("take-conversation").then(setIncomingTransfer)
@@ -1610,7 +1641,27 @@ export function Nova({
     return () => onHostedChange?.(false);
   }, [active, mode, onHostedChange]);
   useEffect(() => {
+    if (bubble) return;
+    if (!panelLaunch) {
+      if (launcher.current?.isConnected) launcher.current.focus({ preventScroll: true });
+      launcher.current = null;
+      return;
+    }
+    const focusPanel = () => {
+      if (!panel.current || overlayStackSize() > 0 || panel.current.contains(document.activeElement)) return;
+      const current = document.activeElement;
+      launcher.current = current instanceof HTMLElement && current !== document.body ? current : null;
+      panel.current.focus();
+    };
+    // The palette and account menu restore their own invoker on the next frame.
+    // Wait for that handoff when the item that opened Nova has disappeared.
+    if (document.activeElement !== document.body) return focusPanel();
+    const frame = window.requestAnimationFrame(focusPanel);
+    return () => window.cancelAnimationFrame(frame);
+  }, [bubble, panelLaunch]);
+  useEffect(() => {
     if (!open || !expanded) return;
+    const unregister = registerOverlay({ id: overlayId, onEscape: escapePanel });
     const previousFocus = document.activeElement as HTMLElement | null;
     const siblings = Array.from(document.body.children).filter(
       (element): element is HTMLElement =>
@@ -1623,13 +1674,14 @@ export function Nova({
     panel.current?.focus();
     revealControls();
     return () => {
+      unregister();
       clearTimeout(controlsTimer.current);
       siblings.forEach((element, index) => {
         element.inert = previousInert[index];
       });
       if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [open, expanded, revealControls]);
+  }, [open, expanded, overlayId, revealControls]);
   useEffect(() => {
     if (expanded && active) revealControls();
   }, [expanded, active, revealControls]);
@@ -1855,13 +1907,7 @@ export function Nova({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => {
-                stop();
-                queuedShortcut.current = undefined;
-                setShortcutNotice("");
-                discardScreen();
-                setOpen(false);
-              }}
+              onClick={closePanel}
             >
               Close
             </Button>
