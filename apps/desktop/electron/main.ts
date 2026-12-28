@@ -4,6 +4,7 @@ import { companionDraftScope } from "../src/shared/companion-draft.js";
 import { parseRunSelection } from "./intune-chat/run-evidence.js";
 import { ModelOverrideError } from "./intune-chat/model-fit.js";
 import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
+import { ModelCatalogUpdates } from "./model-catalog-updates.js";
 import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
 import { deviceControlPermissionSettings } from "./device-control/desktop/permissions.js";
@@ -8649,9 +8650,11 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     "openadminos:get-provider-destination",
     handleTrusted((_event, providerId: unknown) => store.providerDestination(validateProviderId(providerId))),
   );
+  const modelCatalog = new ModelCatalogUpdates(join(app.getPath("userData"), "local-model-catalog-v1.json"));
   const manageLocalModels = (runtime: LocalModelRuntime) => new LocalModelManagement({
     // The smoke provider list is synthetic. Avoid hardware discovery and model
     // downloads when the renderer asks for local recommendations on startup.
+    catalog: () => modelCatalog.current(),
     endpoint: async () => isSmokeLaunch ? undefined : store.localModelManagementEndpoint(runtime),
     readSpeeds: () => store.getLocalModelSpeeds(runtime),
     saveSpeed: (name, speed) => store.saveLocalModelSpeed(runtime, name, speed),
@@ -8671,10 +8674,17 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   }
   ipcMain.handle("openadminos:get-local-model-recommendations",
     handleTrusted((_event, refresh: unknown, runtime: unknown) => localModelService(runtime).get(refresh === true)));
+  ipcMain.handle("openadminos:refresh-local-model-catalog", handleTrusted(() => {
+    if (isSmokeLaunch || Object.values(localModels).some(service => service.busy)) {
+      throw new Error("Finish any local model downloads and measurements before checking the catalog.");
+    }
+    return modelCatalog.refresh();
+  }));
   ipcMain.handle("openadminos:start-local-model-action",
-    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown) => {
+    handleTrusted((_event, ref: unknown, action: unknown, runtime: unknown, version: unknown) => {
+      if (modelCatalog.busy) throw new Error("Wait for the catalog check to finish, then try again.");
       if (action !== "download" && action !== "measure") throw new Error("Choose Download or Measure speed.");
-      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action);
+      localModelService(runtime).start(requireBoundedString(ref, "catalog model", 256), action, version);
     }));
   ipcMain.handle("openadminos:cancel-local-model-action",
     handleTrusted((_event, ref: unknown, runtime: unknown) => localModelService(runtime).cancel(requireBoundedString(ref, "catalog model", 256))));

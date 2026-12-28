@@ -4226,7 +4226,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    */
   getProviderDestination?(providerId: ProviderId): Promise<string>;
   getLocalModelRecommendations?(refreshHardware?: boolean, runtime?: LocalModelRuntime): Promise<LocalModelSnapshot | undefined>;
-  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime): Promise<void>;
+  refreshLocalModelCatalog?(): Promise<void>;
+  startLocalModelAction?(ref: string, action: "download" | "measure", runtime?: LocalModelRuntime, version?: number): Promise<void>;
   cancelLocalModelAction?(ref: string, runtime?: LocalModelRuntime): Promise<void>;
   onLocalModelChange?(listener: (snapshot: LocalModelSnapshot) => void): () => void;
   /** Reads metadata for a local model without loading it or sending a prompt. */
