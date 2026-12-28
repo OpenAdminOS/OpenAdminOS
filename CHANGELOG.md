@@ -4,7 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Schedule installed read-only agents for selected weekdays or a single calendar date in a chosen time zone, with next-run and usage previews.
+- Schedule installed read-only agents for selected weekdays or a single date, review the next run and usage, and repair schedules affected by time zone changes. Existing Agent Team schedules keep their fixed UTC offsets.
 
 - Move menu bar questions into Chat for review, keep search failures and cache notices visible alongside model choices, improve Nova keyboard controls and make desktop actions easier to reach in smaller windows.
 

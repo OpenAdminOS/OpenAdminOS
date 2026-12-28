@@ -41,6 +41,11 @@ Check **Runs** for the result. A clock change that skips the chosen time skips
 that weekday. For a one-time run, choose a time that exists on that date.
 A repeated time runs only at its first occurrence.
 
+If time zone rules change and the saved time no longer matches the calendar,
+automatic runs pause. Review the proposed next run and choose **Save schedule**.
+Choose a new date if the original date has passed. When you run several due
+agents together, a busy agent is skipped and the others can still start.
+
 Usage estimates use the latest 20 completed runs for that agent, tenant, provider,
 and selected model. The range runs from typical usage (median) to the 90th
 percentile, scaled to the next 30 days for recurring schedules or a single run
