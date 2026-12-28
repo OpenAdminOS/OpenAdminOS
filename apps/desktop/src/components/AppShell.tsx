@@ -109,13 +109,18 @@ function ShellLayout({
     <div className="flex h-full w-full overflow-hidden bg-[var(--color-bg)] text-[var(--color-text)]">
       <a
         href="#main-content"
+        onClick={(event) => {
+          // HashRouter owns the fragment. Skip navigation must leave the route intact.
+          event.preventDefault();
+          document.getElementById("main-content")?.focus();
+        }}
         className="fixed left-3 top-3 z-[200] -translate-y-24 rounded-md bg-[var(--color-accent)] px-3 py-2 text-sm font-semibold text-[var(--color-on-accent)] transition-transform focus:translate-y-0"
       >
         Skip to main content
       </a>
       <Sidebar onOpenPalette={() => setPaletteOpen(true)} />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar />
+        <TopBar inert={paletteOpen} />
         <ManagedPolicyNotice />
         <DeviceControlReviewBanner />
         <main id="main-content" tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

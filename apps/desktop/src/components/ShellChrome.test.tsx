@@ -14,6 +14,36 @@ import { AppShell } from "./AppShell";
 import { SAMPLE_DATA_REMOVED_NOTICE } from "../copy";
 
 describe("shell chrome", () => {
+  it("skips to main without replacing the hash router's current route", async () => {
+    const user = userEvent.setup();
+    renderRoute(<AppShell><button>Review run</button></AppShell>, {
+      path: "*", route: "/runs?status=review#needs-review", bridge: makeMockBridge(),
+    });
+    const hash = window.location.hash;
+    await user.tab();
+    expect(screen.getByRole("link", { name: "Skip to main content" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("main")).toHaveFocus();
+    expect(window.location.hash).toBe(hash);
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Review run" })).toHaveFocus();
+  });
+
+  it("dismisses the palette with Escape and returns to the invoker even with a query", async () => {
+    const user = userEvent.setup();
+    renderRoute(<AppShell><button>Review run</button></AppShell>, {
+      path: "*", route: "/runs", bridge: makeMockBridge(),
+    });
+    const invoker = screen.getByRole("button", { name: "Review run" });
+    invoker.focus();
+    await user.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox", { name: "Search commands, agents, or pages" });
+    await waitFor(() => expect(input).toHaveFocus());
+    await user.keyboard("changes{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Command Palette" })).not.toBeInTheDocument();
+    await waitFor(() => expect(invoker).toHaveFocus());
+  });
+
   it("says once that the sample data was removed by the upgrade", async () => {
     const dismissSampleDataRemovedNotice = vi.fn(async () => createMockAppState());
     renderRoute(<AppShell><div /></AppShell>, {

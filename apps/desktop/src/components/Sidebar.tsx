@@ -260,6 +260,7 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
             <button
               type="button"
               onClick={toggleSidebar}
+              id="collapse-sidebar"
               aria-label="Collapse sidebar"
               className="app-region-no-drag inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--color-text-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
             >
