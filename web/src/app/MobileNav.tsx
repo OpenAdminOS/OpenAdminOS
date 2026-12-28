@@ -53,25 +53,25 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
         aria-expanded={isOpen}
         title={isOpen ? "Close menu" : "Open menu"}
         onClick={() => setIsOpen((current) => !current)}
-        className="relative z-40 inline-flex h-10 w-10 items-center justify-center rounded-[10px] border border-brand-line text-brand-ink transition-colors hover:bg-brand-hover"
+        className="relative z-40 flex size-[40px] items-center justify-center rounded-[10px] border border-brand-line text-brand-ink transition-colors hover:bg-brand-hover"
       >
         <span className="sr-only">{isOpen ? "Close menu" : "Open menu"}</span>
         <span
           aria-hidden
-          className="flex h-4 w-4 flex-col justify-center gap-1"
+          className="flex size-[16px] flex-col justify-center gap-[4px]"
         >
           <span
-            className={`block h-px w-4 bg-current transition ${
+            className={`block h-px w-full bg-current transition ${
               isOpen ? "translate-y-[5px] rotate-45" : ""
             }`}
           />
           <span
-            className={`block h-px w-4 bg-current transition ${
+            className={`block h-px w-full bg-current transition ${
               isOpen ? "opacity-0" : ""
             }`}
           />
           <span
-            className={`block h-px w-4 bg-current transition ${
+            className={`block h-px w-full bg-current transition ${
               isOpen ? "-translate-y-[5px] -rotate-45" : ""
             }`}
           />
@@ -91,7 +91,7 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
         id={menuId}
         aria-label="Mobile navigation"
         aria-hidden={!isOpen}
-        className={`absolute right-0 top-[calc(100%+0.75rem)] z-40 w-[min(18rem,calc(100vw-3rem))] origin-top-right max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-[14px] bg-brand-raised p-1.5 shadow-(--shadow-pop) transition ${
+        className={`absolute right-0 top-[calc(100%+0.75rem)] z-40 w-[min(18rem,calc(100vw-48px))] origin-top-right max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-[14px] bg-brand-raised p-1.5 shadow-(--shadow-pop) transition ${
           isOpen
             ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
             : "pointer-events-none -translate-y-1 scale-[0.98] opacity-0"

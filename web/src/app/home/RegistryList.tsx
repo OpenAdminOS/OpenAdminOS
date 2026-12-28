@@ -18,7 +18,7 @@ export function RegistryList({ agents }: { agents: readonly RegistryAgent[] }) {
         <div
           role="group"
           aria-label="Filter by agent access"
-          className="inline-flex rounded-xl border border-brand-line p-1"
+          className="inline-flex rounded-xl border border-brand-line p-1 max-[20rem]:w-full max-[20rem]:flex-col"
         >
           {(Object.keys(modes) as (keyof typeof modes)[]).map((mode) => (
             <button

@@ -299,6 +299,9 @@ The homepage navigation groups the product tour, trust model, model providers
 and Intune use cases under Product. Registry and Benchmarks have direct links.
 Resources contains documentation, examples, the blog and the roadmap.
 GitHub, theme, demo and download actions sit together on the right.
+The mobile header keeps the theme and menu controls in view with enlarged
+browser fonts. Below 20rem, providers, registry filters and project stats
+stack vertically, and access labels sit below the agent names.
 The examples gallery at `/examples` is also a secondary marketing page, with
 copyable Build your own Agent prompts grouped by read investigations, confirmed
 write plans, and connector-backed delivery examples.

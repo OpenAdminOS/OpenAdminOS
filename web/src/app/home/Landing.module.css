@@ -121,3 +121,23 @@
     grid-template-columns: 1fr 16% minmax(0, 38%) 1rem;
   }
 }
+
+/* Large browser fonts can leave less than 20rem across a phone screen. */
+@media (width < 20rem) {
+  .models {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .registryRow[aria-hidden] {
+    display: none;
+  }
+
+  summary.registryRow {
+    grid-template-columns: minmax(0, 1fr) 1rem;
+  }
+
+  .registryRow > [aria-hidden] {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+}

@@ -46,7 +46,7 @@ export const metadata: Metadata = pageMetadata({
 const benchmarkTiles = rankedModels();
 const benchmarkLead = leadOverHosted();
 
-const wrap = "mx-auto w-full max-w-7xl px-6 sm:px-10";
+const wrap = "mx-auto w-full max-w-7xl px-[24px] sm:px-10";
 const heading = "font-display text-balance text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.05]";
 const spacing = "py-16 sm:py-24 lg:py-28";
 const textLink = "inline-flex items-center gap-2 text-sm font-medium hover:underline underline-offset-4";
@@ -362,14 +362,14 @@ export default async function HomePage() {
       <section className={styles.hero}>
         <div className={`${wrap} ${styles.intro}`}>
           <div className="relative z-10 py-2 lg:py-12">
-            <div className="inline-flex items-center gap-3 text-sm text-brand-muted max-[365px]:gap-2 max-[365px]:text-xs">
+            <div className="inline-flex items-center gap-3 text-sm text-brand-muted max-[20rem]:flex-col max-[365px]:gap-2 max-[365px]:text-xs">
               <span className="inline-flex items-center gap-2.5">
                 <span aria-hidden className="size-2 rounded-full bg-brand-ok ring-4 ring-brand-ok-surface" />
                 Public preview
               </span>
               {latestRelease.version ? (
                 <a
-                  className="inline-flex items-center gap-1.5 border-l border-brand-line-strong pl-3 font-medium text-brand-ink hover:underline"
+                  className="inline-flex items-center gap-1.5 border-l border-brand-line-strong pl-3 font-medium text-brand-ink hover:underline max-[20rem]:border-0 max-[20rem]:pl-0"
                   href={latestRelease.releaseNotesUrl}
                   target="_blank"
                   rel="noreferrer"
@@ -486,7 +486,7 @@ export default async function HomePage() {
             {DATA_ROWS.map((row) => (
               <div key={row.label} className="py-4">
                 <dt className="text-sm text-brand-faint">{row.label}</dt>
-                <dd className="mt-2 grid grid-cols-2 gap-4 text-[15px]">
+                <dd className="mt-2 grid gap-4 text-[15px] min-[20rem]:grid-cols-2">
                   <span>
                     <span className="block text-xs text-brand-ok">Local model</span>
                     {row.local}
@@ -602,7 +602,7 @@ export default async function HomePage() {
       </section>
 
       <section id="build-call" className={`${wrap} scroll-mt-24`}>
-        <div className="band-ink relative isolate overflow-hidden rounded-[18px] p-7 sm:p-14 lg:p-16">
+        <div className="band-ink relative isolate overflow-hidden rounded-[18px] p-[28px] sm:p-14 lg:p-16">
           <div
             aria-hidden
             className="brand-dots absolute inset-0 -z-10 opacity-60 [mask-image:linear-gradient(90deg,black,transparent_65%)]"
@@ -661,7 +661,7 @@ export default async function HomePage() {
         <div className="space-y-7" data-reveal>
           {benchmarkTiles.map((model, index) => (
             <div key={model.id}>
-              <div className="flex items-baseline justify-between gap-4">
+              <div className="flex items-baseline justify-between gap-4 max-[20rem]:flex-wrap">
                 <p className="font-medium">
                   {model.name}
                   <span className="ml-2 text-sm font-normal text-brand-muted">
@@ -695,7 +695,7 @@ export default async function HomePage() {
               View on GitHub <ArrowIcon diagonal />
             </a>
           </div>
-          <dl data-reveal className="mt-12 grid grid-cols-2 gap-y-8 md:flex">
+          <dl data-reveal className="mt-12 grid gap-y-8 min-[20rem]:grid-cols-2 md:flex">
             {stats.map((item) => (
               <div key={item.label} className="flex-1 border-l border-brand-line-strong px-5 sm:px-8">
                 <dt className="text-sm text-brand-muted">{item.label}</dt>
@@ -708,7 +708,7 @@ export default async function HomePage() {
 
           {releases.length > 0 ? (
             <div className="mt-16">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between">
                 <h3 className="font-medium">Changelog</h3>
                 <a href={`${GITHUB_URL}/releases`} target="_blank" rel="noreferrer" className={textLink}>
                   All releases <ArrowIcon diagonal />

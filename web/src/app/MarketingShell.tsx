@@ -86,7 +86,7 @@ export function MarketingShell({
   landing?: boolean;
 }) {
   return (
-    <div className="relative flex min-h-screen flex-col bg-brand-bg text-brand-ink">
+    <div className="relative flex min-h-screen flex-col bg-brand-bg text-brand-ink max-[20rem]:wrap-anywhere">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-brand-ink focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-brand-on-ink"
@@ -95,12 +95,12 @@ export function MarketingShell({
       </a>
       <header className="sticky top-0 z-40 border-b border-brand-line-soft bg-brand-bg/85 backdrop-blur-md supports-[backdrop-filter]:bg-brand-bg/70">
         <div
-          className={`mx-auto flex w-full max-w-7xl items-center justify-between px-6 sm:px-10 ${landing ? "h-[76px]" : "h-16"}`}
+          className={`mx-auto flex w-full max-w-7xl items-center justify-between px-[24px] sm:px-10 ${landing ? "h-[76px]" : "h-16"}`}
         >
           <Link href={homeHref} aria-label="OpenAdminOS home" className="flex items-center rounded-md">
             {landing ? (
-              <span className="inline-flex items-center gap-2 text-[21px] font-semibold tracking-[-0.045em]">
-                <LogoMark className="size-9" /> OpenAdminOS
+              <span className="inline-flex items-center gap-[8px] text-[21px] font-semibold tracking-[-0.045em]">
+                <LogoMark className="size-[36px]" /> OpenAdminOS
               </span>
             ) : (
               <Wordmark />
@@ -139,8 +139,8 @@ export function MarketingShell({
               ))}
             </nav>
           )}
-          <div className="flex items-center gap-2 lg:hidden">
-            <ThemeToggle className="relative z-40" />
+          <div className="flex items-center gap-[8px] lg:hidden">
+            <ThemeToggle className="relative z-40 max-h-[36px] max-w-[36px]" />
             <MobileNav items={landing ? [...landingLinks, ...NAV_ACTIONS] : MARKETING_NAV_ITEMS} />
           </div>
         </div>
