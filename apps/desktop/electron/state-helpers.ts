@@ -58,6 +58,7 @@ import {
   staleManagedDeviceSyncThresholdDays,
   thresholdIsoDaysBefore,
 } from "./intune-chat/planner.js";
+import { promptPrefix } from "./intune-chat/prompt-prefix.js";
 import { DEVICE_FIELD_WORDS, deviceRowFilters, QUESTION_WORDS } from "./intune-chat/structured-question.js";
 import { withAgentCompatibility } from "./agent-draft-helpers.js";
 import { isOllamaKeptContextFailure } from "../src/shared/ollama-failure.js";
@@ -482,7 +483,7 @@ export function isTerminalRunStatus(status: RunRecord["status"]): boolean {
 export function trimForPrompt(value: string, maxLength: number): string {
   const normalized = value.replace(/\r\n/g, "\n").trim();
   if (normalized.length <= maxLength) return normalized;
-  return `${normalized.slice(0, Math.max(0, maxLength - 32)).trimEnd()}\n[truncated locally]`;
+  return `${promptPrefix(normalized, Math.max(0, maxLength - 32)).trimEnd()}\n[truncated locally]`;
 }
 
 
@@ -1482,31 +1483,6 @@ export const CHAT_MEMORY_MAX_TURNS = 4;
 export const CHAT_MEMORY_MAX_CHARS = 4000;
 const CHAT_MEMORY_MAX_MESSAGE_CHARS = 1000;
 
-// The provider boundary can redact a complete JSON record, but cutting it in
-// half turns all its fields into plain text. Omit the unfinished object or
-// array, including its envelope, so context-dependent fields stay protected.
-function historyPrefix(text: string): string {
-  const prefix = text.slice(0, CHAT_MEMORY_MAX_MESSAGE_CHARS);
-  let start = -1;
-  let depth = 0;
-  let quoted = false;
-  for (let i = 0; i < prefix.length; i++) {
-    const char = prefix[i];
-    if (quoted) {
-      if (char === "\\") i++;
-      else if (char === '"') quoted = false;
-    } else if (char === "{" || char === "[") {
-      if (!depth) {
-        if (!/^\s*(?:["{\[\d-]|true\b|false\b|null\b)/.test(prefix.slice(i + 1))) continue;
-        start = i;
-      }
-      depth++;
-    } else if (depth && char === '"') quoted = true;
-    else if (depth && (char === "}" || char === "]")) depth--;
-  }
-  return depth ? prefix.slice(0, start) : prefix;
-}
-
 /**
  * Bounded plain-text memory for follow-up questions. The non-voice
  * prompt used to contain only the current question, so "Show only the
@@ -1527,7 +1503,7 @@ export function boundedConversationMemory(
   const format = (message: IntuneChatMessage): string => {
     const text = message.content.trim();
     const bounded = text.length > CHAT_MEMORY_MAX_MESSAGE_CHARS
-      ? `${historyPrefix(text)} [truncated]`
+      ? `${promptPrefix(text, CHAT_MEMORY_MAX_MESSAGE_CHARS)} [truncated]`
       : text;
     return `${message.role === "user" ? "User" : "Assistant"}: ${bounded}`;
   };

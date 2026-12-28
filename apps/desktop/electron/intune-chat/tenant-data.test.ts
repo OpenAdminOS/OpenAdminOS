@@ -75,6 +75,28 @@ test("Chat fences answer packs, workspace evidence and history and filters every
   } finally { await f.close(); }
 });
 
+test("Chat keeps the prose preceding oversized JSON notes and omits partial workspace records", async () => {
+  const f = await fixture();
+  try {
+    const workspace = await f.store.createWorkspace({ title: "Review", tenantId: "tenant-a" });
+    const record = { isMfaRegistered: false, note: "x".repeat(3000) };
+    const note = await f.store.addWorkspaceNote(workspace.id, "Review this note.\n" + JSON.stringify(record));
+    const evidence = await f.store.pinWorkspaceEvidence({ workspaceId: workspace.id, sourceType: "manual",
+      sourceRef: { id: "source" }, title: "Audit report", content: record });
+    const text = await f.store.pinWorkspaceEvidence({ workspaceId: workspace.id, sourceType: "manual",
+      sourceRef: { id: "text" }, title: "Report excerpt", content: "Account detail.\n" + JSON.stringify(record) });
+    await f.store.sendIntuneChatMessage({ content: "Which users should I review?", workspaceContext: {
+      workspaceId: workspace.id, evidenceIds: [evidence.id, text.id], noteIds: [note.id], includeInstructions: false,
+    } });
+    const prompt = f.prompts[0]!.prompt;
+    assert.match(prompt, /Review this note\./);
+    assert.match(prompt, /Audit report/);
+    assert.match(prompt, /Account detail\./);
+    assert.match(prompt, /truncatedByHost/);
+    assert.doesNotMatch(prompt, /isMfaRegistered/);
+  } finally { await f.close(); }
+});
+
 test("Office protects reviewed local evidence and stops sending when its Ollama model becomes cloud-backed", async () => {
   let cloud = false;
   const server = createServer((_request, response) => {

@@ -44,6 +44,13 @@ it('routes exact directory totals to their own verified resource and preserves c
     assert.equal(voiceInventoryAnswer(question, []), undefined);
   }
 });
+it("keeps complete records and drops an oversized registration report from voice history", () => {
+  const text = 'Review {"total":3} then ' + JSON.stringify({ isMfaRegistered: false, note: "x".repeat(1000) });
+  const result = voiceConversationContext("What about them?", [], false, [{ role: "user", text }]);
+  assert.match(result.history, /Review .*total.*then/);
+  assert.doesNotMatch(result.history + result.planningQuestion, /isMfaRegistered/);
+});
+
 it("answers unfiltered inventory questions from exact resource totals without conflating Entra and Intune", () => {
   const answer = voiceInventoryAnswer("Do you see any of my devices?", [
     status(),
