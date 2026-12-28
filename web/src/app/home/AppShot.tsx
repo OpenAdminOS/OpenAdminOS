@@ -19,36 +19,20 @@ export const SHOT_HEIGHT = 1600;
  * A real screenshot of the desktop app in the active theme. Both files are
  * rendered; CSS shows the one that matches (see .theme-img-* in
  * globals.css). Both are lazy, so the hidden one is never fetched.
- *
- * `priority` is for the above-the-fold capture: an inline script reads the
- * theme the head script already resolved and preloads only that file at high
- * priority, so the other theme never competes for bandwidth.
  */
 export function AppShot({
   screen,
   alt,
   className = "",
   style,
-  priority = false,
-  nonce,
 }: {
   screen: AppScreen;
   alt: string;
   className?: string;
   style?: CSSProperties;
-  priority?: boolean;
-  nonce?: string;
 }) {
   return (
     <>
-      {priority ? (
-        <script
-          nonce={nonce}
-          dangerouslySetInnerHTML={{
-            __html: `(function(){var t=document.documentElement.dataset.theme==="dark"?"dark":"light";var l=document.createElement("link");l.rel="preload";l.as="image";l.href="/app/${screen}-"+t+".webp";l.setAttribute("fetchpriority","high");document.head.appendChild(l)})();`,
-          }}
-        />
-      ) : null}
       {(["light", "dark"] as const).map((theme) => (
         <img
           key={theme}
@@ -58,7 +42,6 @@ export function AppShot({
           alt={alt}
           loading="lazy"
           decoding="async"
-          fetchPriority={priority ? "high" : undefined}
           className={`theme-img-${theme} ${className}`}
           style={style}
         />

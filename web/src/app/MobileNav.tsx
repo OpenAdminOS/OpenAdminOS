@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 export interface MobileNavItem {
   href: string;
@@ -16,17 +16,21 @@ export interface MobileNavItem {
 export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const pathname = usePathname();
 
   function closeIfRouteWillNotChange(item: MobileNavItem) {
-    if (item.external || item.href === pathname) setIsOpen(false);
+    if (item.external || item.href === pathname || item.href.startsWith("#")) setIsOpen(false);
   }
 
   useEffect(() => {
     if (!isOpen) return;
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setIsOpen(false);
+      if (event.key === "Escape") {
+        setIsOpen(false);
+        trigger.current?.focus();
+      }
     }
 
     document.addEventListener("keydown", handleKeyDown);
@@ -43,6 +47,7 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
   return (
     <div className="relative lg:hidden">
       <button
+        ref={trigger}
         type="button"
         aria-controls={menuId}
         aria-expanded={isOpen}
@@ -73,11 +78,12 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
         </span>
       </button>
 
+      {/* Header blur makes the header the containing block for fixed children. */}
       {isOpen && (
         <div
           aria-hidden="true"
           onClick={() => setIsOpen(false)}
-          className="fixed inset-0 z-30 cursor-default bg-transparent"
+          className="fixed inset-x-0 top-0 z-30 h-dvh cursor-default bg-transparent"
         />
       )}
 
@@ -85,7 +91,7 @@ export function MobileNav({ items }: { items: readonly MobileNavItem[] }) {
         id={menuId}
         aria-label="Mobile navigation"
         aria-hidden={!isOpen}
-        className={`absolute right-0 top-[calc(100%+0.75rem)] z-40 w-[min(18rem,calc(100vw-3rem))] origin-top-right overflow-hidden rounded-[14px] bg-brand-raised p-1.5 shadow-(--shadow-pop) transition ${
+        className={`absolute right-0 top-[calc(100%+0.75rem)] z-40 w-[min(18rem,calc(100vw-3rem))] origin-top-right max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-[14px] bg-brand-raised p-1.5 shadow-(--shadow-pop) transition ${
           isOpen
             ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
             : "pointer-events-none -translate-y-1 scale-[0.98] opacity-0"

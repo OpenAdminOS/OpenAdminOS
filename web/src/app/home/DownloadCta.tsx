@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { buttonPrimary } from "../ui";
+import { ArrowIcon } from "./icons";
 
 type Platform = "macos" | "windows" | "linux";
 
@@ -29,9 +30,6 @@ function detectPlatform(): Detected {
   return null;
 }
 
-const secondaryLink =
-  "inline-flex h-12 items-center justify-center whitespace-nowrap rounded-[10px] px-4 text-[15px] font-medium text-brand-muted transition-colors hover:bg-brand-hover hover:text-brand-ink";
-
 /**
  * Primary download button. The server render (and the no-JavaScript page)
  * links to /download, which lists every installer, so nobody gets a build for
@@ -51,7 +49,7 @@ export function DownloadCta({
   /** Further actions shown right after the download button. */
   children?: ReactNode;
 }) {
-  const row = `flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center${centered ? " sm:justify-center" : ""}`;
+  const row = `flex flex-wrap items-center gap-3${centered ? " justify-center" : ""}`;
 
   const [platform, setPlatform] = useState<Detected>(null);
 
@@ -61,36 +59,38 @@ export function DownloadCta({
 
   if (platform === "unsupported") {
     return (
-      <div className={`flex flex-col gap-3 ${centered ? "items-center text-center" : ""} ${className}`}>
-        <p className="max-w-md text-[15px] leading-7 text-brand-muted">
-          OpenAdminOS is a desktop app for Windows, macOS, and Linux. Open this
-          page on your computer to install it.
-        </p>
+      <div className={className}>
         <div className={row}>
-          <Link href="/download" className={`${buttonPrimary} h-12 px-5 text-[15px]`}>
-            See the desktop downloads
+          <Link href="/download" className={`${buttonPrimary} h-12 px-5 text-[15px] max-[365px]:px-3`}>
+            Downloads
           </Link>
           {children}
         </div>
+        <p className="mt-4 text-sm text-brand-muted">Desktop app for Windows, macOS, and Linux.</p>
       </div>
     );
   }
 
   return (
-    <div className={`${row} ${className}`}>
-      {platform ? (
-        <a href={urls[platform]} className={`${buttonPrimary} h-12 px-5 text-[15px]`}>
-          <PlatformIcon platform={platform} />
-          {LABELS[platform]}
-        </a>
-      ) : (
-        <Link href="/download" className={`${buttonPrimary} h-12 px-5 text-[15px]`}>
-          Download
-        </Link>
-      )}
-      {children}
-      <Link href="/download" className={secondaryLink}>
-        All platforms and checksums
+    <div className={className}>
+      <div className={row}>
+        {platform ? (
+          <a href={urls[platform]} className={`${buttonPrimary} h-12 px-5 text-[15px] max-[365px]:px-3`}>
+            <PlatformIcon platform={platform} />
+            {LABELS[platform]}
+          </a>
+        ) : (
+          <Link href="/download" className={`${buttonPrimary} h-12 px-5 text-[15px] max-[365px]:px-3`}>
+            Download
+          </Link>
+        )}
+        {children}
+      </div>
+      <Link
+        href="/download"
+        className="mt-4 inline-flex items-center gap-2 text-sm text-brand-muted hover:text-brand-ink hover:underline"
+      >
+        All platforms and checksums <ArrowIcon />
       </Link>
     </div>
   );

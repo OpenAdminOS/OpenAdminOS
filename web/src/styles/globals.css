@@ -251,16 +251,6 @@
   }
 }
 
-/* Two-tone lead paragraph: the first sentence in ink, the rest muted. */
-.lead-two-tone {
-  color: var(--color-brand-faint);
-}
-
-.lead-two-tone strong {
-  color: var(--color-brand-ink);
-  font-weight: inherit;
-}
-
 @keyframes tour-progress {
   from {
     transform: scaleX(0);

@@ -1,0 +1,164 @@
+.diagram {
+  position: relative;
+  aspect-ratio: 600 / 540;
+  container-type: inline-size;
+  isolation: isolate;
+}
+
+.machine {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* The board stays on its axis. In the closed position, opposing edges meet. */
+.machine img {
+  position: absolute;
+  width: 77%;
+  left: 11.5%;
+  top: 24.333%;
+  transition: transform 750ms var(--ease-calm);
+  transform: translateY(var(--offset, 0%));
+}
+
+.lid {
+  --offset: -35%;
+}
+.bottom {
+  --offset: 35%;
+}
+
+.diagram[data-assembled="true"] .lid {
+  --offset: -7.5%;
+}
+.diagram[data-assembled="true"] .bottom {
+  --offset: 9.5%;
+}
+.diagram[data-assembled="true"] .shadow {
+  transform: translateY(-110%);
+}
+
+.shadow {
+  position: absolute;
+  width: 66%;
+  left: 18%;
+  bottom: 8%;
+  height: 13%;
+  border-radius: 50%;
+  background: light-dark(#223b3152, #000b);
+  filter: blur(4cqw);
+  transition: transform 750ms var(--ease-calm);
+}
+
+.labels {
+  transition: opacity 400ms ease 350ms;
+  pointer-events: none;
+}
+
+.labels svg {
+  position: absolute;
+  width: 100%;
+  color: light-dark(#6f756f, #a5b4b1);
+  filter: drop-shadow(0 1px 0 #ffffff60);
+}
+
+.labels span {
+  position: absolute;
+  font: 400 clamp(10px, 2.1cqw, 13px)/1.2 var(--font-mono);
+  letter-spacing: -0.025em;
+  color: var(--color-brand-muted);
+}
+
+.agents {
+  bottom: 87.6%;
+  left: 76.6%;
+}
+.model {
+  top: 76.5%;
+  left: 1.5%;
+}
+.device {
+  top: 89%;
+  left: 78.83%;
+}
+
+.diagram[data-assembled="true"] .labels {
+  opacity: 0;
+  transition-delay: 0s;
+}
+
+.toggle {
+  position: absolute;
+  bottom: 3%;
+  left: 1.5%;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--color-brand-line);
+  background: var(--color-brand-bg);
+  color: var(--color-brand-muted);
+  transition:
+    background 180ms ease,
+    color 180ms ease;
+}
+
+.toggle svg {
+  width: 20px;
+}
+
+.toggle:hover {
+  background: var(--color-brand-ink);
+  color: var(--color-brand-on-ink);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .machine img {
+    animation: separate 1.15s var(--ease-calm);
+  }
+  .labels {
+    animation: appear 1.2s ease;
+  }
+  @keyframes separate {
+    from {
+      transform: translateY(calc(var(--offset, 0%) * 0.25));
+    }
+  }
+  @keyframes appear {
+    0%,
+    45% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+}
+
+@media (scripting: none) {
+  .toggle {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .machine img,
+  .shadow,
+  .labels {
+    transition: none;
+  }
+}
+
+@container (max-width: 430px) {
+  .toggle {
+    width: 34px;
+    height: 34px;
+    bottom: 1%;
+  }
+  .device {
+    left: auto;
+    right: 2%;
+  }
+}
