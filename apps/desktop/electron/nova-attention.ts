@@ -1,3 +1,4 @@
+import { findingOpenNow } from "../src/shared/chat-runs.js";
 import type { AppState, NovaAnswerLink, OfficeFinding, RunRecord } from "@openadminos/agent-sdk";
 
 /**
@@ -18,12 +19,6 @@ export interface NovaAttention {
   links: NovaAnswerLink[];
   findings: OfficeFinding[];
   approvals: RunRecord[];
-}
-
-function openNow(finding: OfficeFinding, now: number): boolean {
-  if (finding.state === "open") return true;
-  // A snooze that ran out counts as open, also before the next tick reopens it.
-  return finding.state === "snoozed" && Date.parse(finding.snoozedUntil ?? "") <= now;
 }
 
 const SEVERITY_ORDER: Record<OfficeFinding["severity"], number> = { warning: 0, info: 1 };
@@ -52,7 +47,7 @@ export function novaAttention(state: AppState, now: Date): NovaAttention {
   const time = now.getTime();
   const findings = tenantId
     ? (state.office?.findings ?? [])
-        .filter((finding) => finding.tenantId === tenantId && openNow(finding, time))
+        .filter((finding) => finding.tenantId === tenantId && findingOpenNow(finding, time))
         .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || Date.parse(b.changedAt) - Date.parse(a.changedAt))
     : [];
   const approvals = tenantId

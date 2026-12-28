@@ -2,6 +2,7 @@ import {
   GRAPH_CACHE_RESOURCE_KINDS,
   type GraphCacheResourceKind,
   type ModelFitIssue,
+  type StartRunOptions,
   type ProviderId,
 } from "../shared/openAdminOS";
 
@@ -12,11 +13,17 @@ export type PendingIntent =
   | {
       kind: "chat-send";
       conversationId: string | null;
+      tenantId?: string;
+      homeAccountId?: string;
+      connectionId?: string;
+      withRunEvidence?: true;
       returnTo: string;
       createdAt: string;
     }
   | {
       kind: "agent-run";
+      source?: StartRunOptions["source"];
+      chatParentRunId?: string;
       slug: string;
       retryOfRunId?: string;
       undoRunId?: string;
@@ -104,11 +111,21 @@ function isPendingIntent(value: unknown): value is PendingIntent {
     case "chat-send":
       return (
         (value.conversationId === null || isBoundedString(value.conversationId, 256)) &&
-        onlyKnownKeys(value, ["kind", "conversationId", "returnTo", "createdAt"])
+        (value.tenantId === undefined || isBoundedString(value.tenantId, 256)) &&
+        (value.homeAccountId === undefined || isBoundedString(value.homeAccountId, 256)) &&
+        (value.connectionId === undefined || isBoundedString(value.connectionId, 256)) &&
+        (value.withRunEvidence === undefined || value.withRunEvidence === true) &&
+        onlyKnownKeys(value, ["kind", "conversationId", "tenantId", "homeAccountId", "connectionId", "withRunEvidence", "returnTo", "createdAt"])
       );
     case "agent-run":
       return (
         isBoundedString(value.slug, 160) &&
+        ((!value.source && !value.chatParentRunId) || isBoundedString(value.tenantId, 256)) &&
+        (value.source === undefined || (isRecord(value.source) && value.source.type === "intune-chat" &&
+          isBoundedString(value.source.conversationId, 256) &&
+          (value.source.messageId === undefined || isBoundedString(value.source.messageId, 256)) &&
+          onlyKnownKeys(value.source, ["type", "conversationId", "messageId"]))) &&
+        (value.chatParentRunId === undefined || isBoundedString(value.chatParentRunId, 256)) &&
         (value.tenantId === undefined || isBoundedString(value.tenantId, 256)) &&
         (value.providerId === undefined || isProviderId(value.providerId)) &&
         (value.model === undefined || isBoundedString(value.model, 256)) &&
@@ -121,6 +138,8 @@ function isPendingIntent(value: unknown): value is PendingIntent {
         onlyKnownKeys(value, [
           "kind",
           "slug",
+          "source",
+          "chatParentRunId",
           "tenantId",
           "providerId",
           "model",

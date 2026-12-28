@@ -1508,10 +1508,10 @@ export function boundedConversationMemory(
   };
   for (let index = 0; index < messages.length; index += 1) {
     const user = messages[index]!;
-    if (user.role !== "user" || user.status !== "completed" || !user.content.trim()) continue;
+    if (user.role !== "user" || user.status !== "completed" || user.resultQuestion || !user.content.trim()) continue;
     const assistant = messages[index + 1];
     if (
-      !assistant ||
+      !assistant || assistant.resultQuestion ||
       assistant.role !== "assistant" ||
       assistant.status !== "completed" ||
       !assistant.content.trim()

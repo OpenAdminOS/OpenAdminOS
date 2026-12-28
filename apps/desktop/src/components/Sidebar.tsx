@@ -1,3 +1,6 @@
+import { chatRunStatus } from "../shared/chat-runs";
+import { useChatAttention } from "../state/useChatAttention";
+import { useLiveChatRuns } from "../state/live-chat-run";
 import { novaHint } from "../shared/nova-keyboard";
 import {
   useEffect,
@@ -62,6 +65,7 @@ function NavRow({ item }: { item: NavItem }) {
   const row = (
     <NavLink
       to={item.to}
+      aria-label={item.to === "/runs" && item.count ? `Runs, ${item.count} waiting for review across all organizations` : undefined}
       className={({ isActive }) =>
         `group flex h-[var(--nav-h)] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 text-base transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)] ${
           isActive
@@ -105,7 +109,7 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const { state } = useAppState();
   const { collapsed, toggleSidebar } = useShellChrome();
   const {
-    conversations,
+    conversations: loadedConversations,
     activeConversationId,
     workspaceSearch,
     setWorkspaceSearch,
@@ -122,21 +126,31 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
     moveToWorkspace,
   } = useConversations();
   const { state: updateState, retry, restart } = useUpdateState();
+  // A tenant switch can render before the conversation list refresh finishes.
+  const conversations = useMemo(() => loadedConversations.filter(conversation =>
+    !conversation.tenantId || conversation.scopeKind === "multi-tenant" || conversation.tenantId === state.activeTenantId),
+    [loadedConversations, state.activeTenantId]);
   const [workspacesOpen, setWorkspacesOpen] = useState(true);
   const activeTenant = state.activeTenantId
     ? state.tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
   const running = state.runs.filter((run) => run.status === "queued" || run.status === "running");
   const reviewCount = state.runs.filter((run) => run.status === "awaiting-confirmation").length;
-  const findingCount = (state.office?.findings ?? []).filter(
-    (finding) => finding.tenantId === state.activeTenantId && finding.state === "open",
-  ).length;
+  const { findings, decisions, byConversation } = useChatAttention(state);
+  const findingCount = findings.length;
+  const live = new Set(useLiveChatRuns().filter(run => run.tenantId === state.activeTenantId).map(run => run.conversationId));
+  const [decisionsOpen, setDecisionsOpen] = useState(true);
+  const rowStatus = (conversationId: string) => {
+    const current = byConversation.get(conversationId);
+    if (live.has(conversationId) && (!current || current.rank < 3)) return "Investigating";
+    return current?.run ? chatRunStatus(current.run) : current ? "Run unavailable" : undefined;
+  };
   const runningLabel = useMemo(() => {
     if (running.length !== 1) return `${running.length} runs in progress`;
-    const personaId = running[0]?.office?.personaId;
+    const personaId = running[0]?.tenantId === state.activeTenantId ? running[0]?.office?.personaId : undefined;
     const persona = state.office?.personas.find((entry) => entry.id === personaId);
     return persona ? `${persona.name} is working` : "1 run in progress";
-  }, [running, state.office?.personas]);
+  }, [running, state.office?.personas, state.activeTenantId]);
   const pinned = conversations.filter((conversation) => conversation.pinnedAt);
   const recentGroups = useMemo(() => {
     const groups = new Map<string, typeof conversations>();
@@ -276,6 +290,24 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
         </nav>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          {decisions.length + findingCount > 0 ? (
+            <SidebarSection label="Needs you" count={decisions.length + findingCount} open={decisionsOpen} onToggle={() => setDecisionsOpen(current => !current)}>
+              {decisions.map(run => (
+                <button key={run.id} type="button" onClick={() => navigate(`/runs/${encodeURIComponent(run.id)}`)}
+                  className="flex min-h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-sm hover:bg-[var(--color-hover)] focus-visible:ring-1">
+                  <span className="min-w-0 flex-1 truncate">{state.installedAgents.find(agent => agent.slug === run.agentSlug)?.name ?? run.agentSlug}</span>
+                  <span className="max-w-[55%] shrink-0 text-right text-xs text-[var(--color-warning)]">{chatRunStatus(run)}</span>
+                </button>
+              ))}
+              {findings.map(finding => (
+                <button key={finding.id} type="button" onClick={() => navigate("/office")}
+                  className="flex min-h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-sm hover:bg-[var(--color-hover)] focus-visible:ring-1">
+                  <span className="min-w-0 flex-1 truncate">{finding.title}</span>
+                  <span className="shrink-0 text-xs text-[var(--color-text-muted)]">Agent Team</span>
+                </button>
+              ))}
+            </SidebarSection>
+          ) : null}
           {pinned.length > 0 ? (
             <SidebarSection
               label="Pinned"
@@ -287,6 +319,7 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
                 <ConversationRow
                   key={conversation.id}
                   conversation={conversation}
+                  status={rowStatus(conversation.id)}
                   active={conversation.id === activeConversationId}
                   tenants={state.tenants}
                   onOpen={() => openConversation(conversation.id)}
@@ -357,6 +390,7 @@ export function Sidebar({ onOpenPalette }: { onOpenPalette?: () => void }) {
                 <ConversationRow
                   key={conversation.id}
                   conversation={conversation}
+                  status={rowStatus(conversation.id)}
                   active={conversation.id === activeConversationId}
                   tenants={state.tenants}
                   onOpen={() => openConversation(conversation.id)}
@@ -427,7 +461,7 @@ function SidebarSection({
         >
           {open ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />}
           <span>{label}</span>
-          <span className="tabular-nums opacity-70">{count}</span>
+          <span className="tabular-nums opacity-70">({count})</span>
         </button>
         {action}
       </div>
@@ -438,6 +472,7 @@ function SidebarSection({
 
 function ConversationRow({
   conversation,
+  status,
   active,
   tenants,
   onOpen,
@@ -448,6 +483,7 @@ function ConversationRow({
   onDelete,
 }: {
   conversation: ReturnType<typeof useConversations>["conversations"][number];
+  status?: string;
   active: boolean;
   tenants: ReturnType<typeof useAppState>["state"]["tenants"];
   onOpen: () => void;
@@ -491,7 +527,8 @@ function ConversationRow({
         onClick={onOpen}
         onContextMenu={openContextMenu}
         title={conversation.title}
-        className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 pr-8 text-left text-sm text-[var(--color-text-soft)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--color-accent)]"
+        aria-label={status ? `${conversation.title}, ${status}` : conversation.title}
+        className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 py-1 pr-8 text-left text-sm text-[var(--color-text-soft)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--color-accent)]"
       >
         {conversation.scopeKind === "multi-tenant" ? (
           <MultiTenantTile />
@@ -500,7 +537,10 @@ function ConversationRow({
         ) : (
           <span className="h-4 w-4 rounded-[4px] bg-[var(--color-raised)] ring-1 ring-[var(--color-border-soft)]" />
         )}
-        <span className={`truncate ${active ? "font-medium text-[var(--color-text)]" : ""}`}>{conversation.title}</span>
+        <span className="min-w-0 flex-1">
+          <span className={`block truncate ${active ? "font-medium text-[var(--color-text)]" : ""}`}>{conversation.title}</span>
+          <span role="status" className="block truncate text-xs text-[var(--color-text-muted)]">{status}</span>
+        </span>
       </button>
       <Menu
         ariaLabel={`Actions for ${conversation.title}`}

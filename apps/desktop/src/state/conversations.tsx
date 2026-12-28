@@ -26,6 +26,7 @@ import {
   conversationCacheSummary,
 } from "../shared/conversation-export";
 import { userFacingErrorReason } from "../copy";
+import { watchHostChatRuns } from "./live-chat-run";
 import { useAppState } from "./AppStateContext";
 
 export type ConversationPanelMode = "chats" | "workspaces";
@@ -106,7 +107,7 @@ export function ConversationWorkspaceProvider({ children }: { children: ReactNod
   const navigate = useNavigate();
   const location = useLocation();
   const toast = useToast();
-  const { state } = useAppState();
+  const { state, loading } = useAppState();
   const initialConversationId = routeConversationId(location.pathname);
   const navigateRef = useRef(navigate);
   const [conversations, setConversations] = useState<IntuneChatConversation[]>([]);
@@ -118,7 +119,14 @@ export function ConversationWorkspaceProvider({ children }: { children: ReactNod
   const activeTenantIdRef = useRef(state.activeTenantId);
   activeTenantIdRef.current = state.activeTenantId;
   const locationRef = useRef(location);
-  const [shellLoaded, setShellLoaded] = useState(false);
+  // The list can resolve before the first profile snapshot. A list from the
+  // fallback scope must never make the next tenant's transcript ready.
+  const [profileReady, setProfileReady] = useState(!loading);
+  const [loadedTenant, setLoadedTenant] = useState<string | null>();
+  const shellLoaded = profileReady && loadedTenant === (state.activeTenantId ?? null);
+  useEffect(() => {
+    if (!loading) setProfileReady(true);
+  }, [loading]);
   const [conversationSearch, setConversationSearch] = useState("");
   const conversationSearchRef = useRef("");
   const skipInitialSearchRef = useRef(true);
@@ -227,7 +235,7 @@ export function ConversationWorkspaceProvider({ children }: { children: ReactNod
           : nextConversations;
       });
       setCacheStatus(nextCache);
-      setShellLoaded(true);
+      setLoadedTenant(requestedTenantId ?? null);
       if (preferredActiveConversationId !== undefined) {
         const preferredVisible =
           preferredActiveConversationId &&
@@ -242,6 +250,14 @@ export function ConversationWorkspaceProvider({ children }: { children: ReactNod
     },
     [openConversation],
   );
+
+  useEffect(() => {
+    const api = window.openAdminOS;
+    if (!api) return;
+    return watchHostChatRuns(api, state.activeTenantId, () => {
+      toast.error("Chat could not reload live answers. Refocus the window to check again.");
+    });
+  }, [state.activeTenantId, toast]);
 
   const reloadWorkspaces = useCallback(async () => {
     const next = (await window.openAdminOS?.listWorkspaces()) ?? [];
@@ -270,7 +286,7 @@ export function ConversationWorkspaceProvider({ children }: { children: ReactNod
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    setShellLoaded(false);
+    setLoadedTenant(undefined);
     setPendingConversation(null);
     // Drop the previous tenant's conversations immediately on switch;
     // waiting for the reload left them listed and openable in between.

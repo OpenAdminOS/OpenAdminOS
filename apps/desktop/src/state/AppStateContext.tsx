@@ -190,6 +190,9 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
   const setState = useCallback((next: SetStateAction<AppState>) => {
     setStateSnapshot(current => {
       const updated = typeof next === "function" ? next(current) : next;
+      // Provider scans can settle out of order across a switch or a run update.
+      if (updated.snapshotRevision !== undefined && current.snapshotRevision !== undefined &&
+          updated.snapshotRevision < current.snapshotRevision) return current;
       // Mutation replies can omit the main process shortcut status.
       if (updated.novaRegisteredShortcut === undefined && current.novaRegisteredShortcut !== undefined)
         return { ...updated, novaRegisteredShortcut: current.novaRegisteredShortcut };

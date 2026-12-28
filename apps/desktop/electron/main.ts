@@ -1,4 +1,6 @@
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
+import { parseRunSelection } from "./intune-chat/run-evidence.js";
+import { ModelOverrideError } from "./intune-chat/model-fit.js";
 import { readLmStudioDisk, readOllamaDisk } from "./hardware-probe.js";
 import { LocalModelManagement } from "./local-model-management.js";
 import { DeviceControlConfirmationWindow } from "./device-control/confirmation-window.js";
@@ -230,6 +232,7 @@ import {
   assessWritePlanSafely,
   listRegisteredConnectors,
   probeMxcSandbox,
+  GRAPH_CLI_CLIENT_ID,
 } from "@openadminos/runtime";
 import { validateCacheDetail, validateCachePage } from "./intune-chat/cache-page.js";
 import { GRAPH_CACHE_RESOURCES } from "./intune-chat/planner.js";
@@ -279,6 +282,9 @@ const isMenuBarLaunch = process.argv.includes(MENU_BAR_ARG);
 const isMacosLoginItemLaunch = wasOpenedByMacosLoginItem();
 const isIntuneChatSmokeLaunch =
   !app.isPackaged && process.env.OPENADMINOS_INTUNE_CHAT_SMOKE === "1";
+const isAdminThreadsSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1";
+const isChatThreadSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_CHAT_THREAD_SMOKE === "1";
+const isRoleCheckSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ROLE_CHECK_SMOKE === "1";
 const intuneChatSmokeUserData = process.env.OPENADMINOS_INTUNE_CHAT_SMOKE_USER_DATA;
 const isReportIssueSmokeLaunch =
   !app.isPackaged && process.env.OPENADMINOS_REPORT_ISSUE_SMOKE === "1";
@@ -339,8 +345,6 @@ const supportIssueSources = new Set([
   "settings-about",
   "native-menu",
 ]);
-const intuneChatStreamControllers = new Map<string, AbortController>();
-const pendingIntuneChatStreamCancellations = new Set<string>();
 const multiTenantChatStreamControllers = new Map<string, AbortController>();
 const agentSlugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const agentCategories = new Set([
@@ -659,13 +663,22 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
   if (!isIntuneChatSmokeLaunch) return;
   mkdirSync(userDataDir, { recursive: true });
   const now = new Date().toISOString();
+  const agents = isAdminThreadsSmoke || isRoleCheckSmoke ? loadScreenshotRegistryEntries()
+    .filter(entry => isRoleCheckSmoke ? entry.slug === "intune-rbac-hardener"
+      : entry.slug === "find-inactive-devices" || entry.slug === "stale-guest-cleanup")
+    .map(entry => ({
+      ...entry, registryId: entry.id, installedAt: now,
+      registryPath: join(dirname(findScreenshotRegistryIndexPath()), entry.slug),
+    })) : undefined;
   writeFileSync(
     join(userDataDir, "state.json"),
     JSON.stringify(
       {
         activeProviderId: "ollama",
         activeModelByProviderId: { ollama: smokeModelName },
-        installedAgents: [
+        automaticNetworkRequestsEnabled: false,
+        installedAgents: isAdminThreadsSmoke ? agents : [
+          ...(agents ?? []),
           {
             id: "offboarding-agent",
             slug: "offboarding-agent",
@@ -681,15 +694,23 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
             installedAt: now,
           },
         ],
-        runs: [],
+        runs: isRoleCheckSmoke ? [roleCheckSmokeRun(now), roleCheckSmokeRun(now, true), {
+          id: "smoke-partial-run", agentSlug: "offboarding-agent", tenantId: "smoke-tenant",
+          status: "completed", queuedAt: now, confirmedAt: now, finishedAt: now, steps: [], logs: [],
+          result: { successCount: 1, failureCount: 1 },
+        }] : [],
         tenants: [
           {
             id: "smoke-tenant",
             displayName: "Smoke Tenant",
             username: "admin@smoke.invalid",
             homeAccountId: "smoke-home-account",
+            ...(isRoleCheckSmoke ? { connectionId: "new-connection" } : {}),
             addedAt: now,
             entraTier: "p1",
+            ...(isAdminThreadsSmoke ? { grantedScopes: DEFAULT_GRAPH_READ_SCOPE_NAMES.map(qualifyScope) } : {}),
+            // Only device access to start. Adding Defender must not trigger the live license probe.
+            ...(isChatThreadSmoke ? { grantedScopes: servicePartById("intune.devices")!.scopes.map(scope => qualifyScope(scope.name)) } : {}),
           },
         ],
         activeTenantId: "smoke-tenant",
@@ -1119,18 +1140,93 @@ function findScreenshotRegistryIndexPath(): string {
 }
 
 let officeRehearsalRevision = 0;
+const smokeRole = {
+  objectId: "smoke-role", displayName: "Example server role", roleScopeTagIds: ["0"],
+  allowedResourceActions: ["Microsoft.Intune_ManagedDevices_Read"],
+};
+function roleCheckSmokeRun(now: string, deletedChat = false): RunRecord {
+  const actionId = "server-operations-role";
+  const attemptId = "smoke-attempt";
+  const name = "Create example role";
+  return {
+    id: deletedChat ? "smoke-role-deleted-chat" : "smoke-role-run", status: "completed", agentSlug: "intune-rbac-hardener",
+    tenantId: "smoke-tenant", rbacConnection: { homeAccountId: "smoke-home-account",
+      connectionId: deletedChat ? "new-connection" : "original-connection", clientId: GRAPH_CLI_CLIENT_ID },
+    ...(deletedChat ? { chatSource: { accountId: "smoke-home-account", connectionId: "new-connection",
+      conversationId: "deleted-chat", requestId: "old-review", fingerprint: "saved" } } : {}),
+    queuedAt: now, confirmedAt: now, finishedAt: now, steps: [], logs: [],
+    plan: { summary: name, confirmationPhrase: "APPLY 1 CHANGE", actions: [{
+      id: actionId, kind: "graph-write", label: name, severity: "default",
+      request: { method: "POST", path: "/deviceManagement/roleDefinitions", body: {
+        displayName: smokeRole.displayName, rolePermissions: [{ resourceActions: [{ allowedResourceActions: smokeRole.allowedResourceActions }] }],
+      } },
+    }] },
+    result: { completed: [{ id: actionId, name, kind: "role", objectId: smokeRole.objectId, attemptId }], failed: [] },
+    rbacVerification: { status: deletedChat ? "matched" : "unknown", actionId, attemptId, checkedAt: now,
+      detail: "Check the example role.", expected: smokeRole,
+      ...(deletedChat ? { observed: { ...smokeRole, assignmentCount: 0 } } : {}) },
+  };
+}
+const smokeGraphCounts = { reads: 0, writes: 0 };
 function createIntuneChatSmokeGraph(): RunGraphApi {
   const captureTime = Date.now();
   const syncDaysAgo = (days: number) =>
     new Date(captureTime - (days * 24 + 1) * 60 * 60 * 1000).toISOString();
   return {
     async listManagedDevices() {
+      smokeGraphCounts.reads++;
       return [];
     },
     async retireManagedDevice() {
+      smokeGraphCounts.writes++;
       throw new Error("The Intune Chat smoke test must not perform write actions.");
     },
     async request(input) {
+      if (input.method !== "GET") {
+        smokeGraphCounts.writes++;
+        throw new Error("The Intune Chat smoke test must not perform write actions.");
+      }
+      smokeGraphCounts.reads++;
+      if (isRoleCheckSmoke) {
+        const role = "/deviceManagement/roleDefinitions/" + smokeRole.objectId;
+        if (input.path === role && smokeGraphCounts.reads < 5) return {
+          ...smokeRole, id: smokeRole.objectId, isBuiltIn: false,
+          rolePermissions: [{ resourceActions: [{ allowedResourceActions: smokeRole.allowedResourceActions }] }],
+        };
+        if (input.path === role + "/roleAssignments") return {
+          value: smokeGraphCounts.reads === 2 ? [] : [{ id: "assignment" }],
+        };
+        throw new Error("The role read was denied.");
+      }
+      if (isAdminThreadsSmoke) {
+        const groupId = "22222222-3333-4444-5555-666666666666";
+        const userId = "99999999-3333-4444-5555-666666666666";
+        if (input.path === "/groups" && input.query?.$filter === "displayName eq 'Finance'") {
+          return { value: [{ id: groupId, displayName: "Finance" }] };
+        }
+        if (input.path === "/groups/" + groupId + "/transitiveMembers") return { value: [{ id: userId }] };
+        if (input.path === "/auditLogs/signIns") {
+          return { value: [
+            { id: "event1", userId, createdDateTime: syncDaysAgo(1), status: { errorCode: 53000 } },
+            { id: "unrelated", userId: "77777777-3333-4444-5555-666666666666", createdDateTime: syncDaysAgo(1), status: { errorCode: 12345 } },
+          ] };
+        }
+      }
+      if (isAdminThreadsSmoke && input.path === "/users") {
+        return { value: [{
+          id: "guest-smoke", accountEnabled: true, displayName: "Example Guest",
+          userPrincipalName: "guest@smoke.invalid", externalUserState: "Accepted",
+          signInActivity: { lastSignInDateTime: syncDaysAgo(200) },
+          externalUserStateChangeDateTime: syncDaysAgo(300), createdDateTime: syncDaysAgo(300),
+        }] };
+      }
+      if (isAdminThreadsSmoke && input.path === "/deviceManagement/managedDevices") {
+        return { value: ["WIN-SELECTED", "WIN-OMITTED", "WIN-UNKNOWN"].map((deviceName, i) => ({
+          id: "smoke-device-" + i, deviceName, lastSyncDateTime: syncDaysAgo(210 - i),
+          managedDeviceOwnerType: i === 2 ? undefined : "company",
+          managementState: "managed", operatingSystem: "Windows", complianceState: "noncompliant",
+        })) };
+      }
       if (input.path === "/deviceManagement/managedDevices") {
         return {
           value: [
@@ -1195,6 +1291,10 @@ function officeRehearsalAnswer(prompt:string): string {
   return `REHEARSAL: Supplied compliance evidence changed between checks. Review collection freshness and the source run before deciding on remediation. The evidence does not establish policy causation. Sources: ${sources || "current collection"}.`;
 }
 
+let hostedResultSmokeCalls = 0;
+let unrelatedSmokeCalls = 0;
+let releaseSecondChatSmoke: (() => void) | undefined;
+
 function createIntuneChatSmokeLlm(): RunLlmApi {
   const redactionAnswer = (prompt: string) => {
     const identity = prompt.match(/\bUSER_\d+\b/)?.[0] ?? "adele.vance@contoso.com";
@@ -1204,6 +1304,14 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     available: true,
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isAdminThreadsSmoke && options.prompt.startsWith("Summarize this saved selection.")) {
+        hostedResultSmokeCalls++;
+        if (/WIN-SELECTED|WIN-OMITTED|WIN-UNKNOWN/.test(options.prompt) ||
+            !/\bDEVICE_\d+\b/.test(options.prompt) || (options.prompt.match(/"deviceName":/g)?.length !== 2)) {
+          throw new Error("The recording provider did not receive exactly two redacted devices.");
+        }
+        return { text: "Two redacted rows reached the recording provider.", model: "contoso-hosted-fixture" };
+      }
       if (isModelFitCapture) return { text: modelFitCaptureAnswer, model: smokeModelName };
       if (isRedactionCapture) return { text: redactionAnswer(options.prompt), model: redactionCaptureModel };
       if (isOfficeSmokeLaunch) return {text:officeRehearsalAnswer(options.prompt),model:smokeModelName};
@@ -1213,6 +1321,19 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isAdminThreadsSmoke && options.prompt.includes("He was removed from the Finance group yesterday.")) {
+        const answer = "Check Alex’s individual sign-in event.";
+        yield { delta: answer, accumulated: answer, done: true, model: smokeModelName };
+        return;
+      }
+      if (isAdminThreadsSmoke && options.prompt.includes("What is two plus two?")) {
+        unrelatedSmokeCalls++;
+        if (/WIN-SELECTED|WIN-OMITTED|WIN-UNKNOWN|Saved result only|Two redacted rows|Which of these are company-owned|Summarize this saved selection/i.test(options.prompt)) {
+          throw new Error("An earlier saved result entered the unrelated question.");
+        }
+        yield { delta: "Four.", accumulated: "Four.", done: true, model: "contoso-hosted-fixture" };
+        return;
+      }
       if (isModelFitCapture) {
         yield { delta: modelFitCaptureAnswer, accumulated: modelFitCaptureAnswer, done: true, model: smokeModelName };
         return;
@@ -1225,6 +1346,19 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       if (isOfficeSmokeLaunch) {
         const text=officeRehearsalAnswer(options.prompt);
         yield {delta:text,accumulated:text,done:true,model:smokeModelName};return;
+      }
+      if (isChatThreadSmoke) {
+        const second = options.prompt.includes("Hold smoke answer B");
+        const text = second ? "Partial answer B" : "Partial answer A";
+        yield { delta: text, accumulated: text, done: false, model: smokeModelName };
+        await new Promise<void>((resolve) => {
+          if (second) releaseSecondChatSmoke = resolve;
+          if (options.signal?.aborted) resolve();
+          else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        options.signal?.throwIfAborted();
+        yield { delta: " complete", accumulated: text + " complete", done: true, model: smokeModelName };
+        return;
       }
       if (options.prompt.includes("Hold response for cancellation smoke")) {
         yield {
@@ -1274,7 +1408,7 @@ function createSmokeProviders(model = isRedactionCapture ? redactionCaptureModel
           models: isModelFitCapture ? [model, "qwen3:4b"] : [model],
           defaultModel: model,
         }
-      : isModelFitCapture && provider.id === "anthropic"
+      : (isModelFitCapture || isAdminThreadsSmoke) && provider.id === "anthropic"
         ? { ...provider, status: "connected", models: ["contoso-hosted-fixture"], defaultModel: "contoso-hosted-fixture", cli: { state: "ready" } }
         : isDeviceControlCapture && provider.id === "anthropic"
         ? { ...provider, status: "connected", models: [captureConsentModel], defaultModel: captureConsentModel }
@@ -1328,16 +1462,95 @@ function failScreenshotCapture(error: unknown): void {
   app.exit(1);
 }
 
+type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated";
+
 async function runIntuneChatSmoke(): Promise<void> {
   if (!isIntuneChatSmokeLaunch) return;
   const window = mainWindow;
   if (!window || window.isDestroyed()) {
     throw new Error("Intune Chat smoke window was not available.");
   }
-  const result = await window.webContents.executeJavaScript(
-    `(${intuneChatSmokeScript.toString()})()`,
-    true,
-  );
+  const step = (phase?: ChatSmokePhase) =>
+    window.webContents.executeJavaScript(`(${intuneChatSmokeScript.toString()})(${JSON.stringify(phase)})`, true);
+  const reload = async () => {
+    const loaded = new Promise<void>(resolve => window.webContents.once("did-finish-load", () => resolve()));
+    window.webContents.reload();
+    await loaded;
+  };
+  if (isRoleCheckSmoke) {
+    const result = await step("role");
+    if (smokeGraphCounts.reads !== 5 || smokeGraphCounts.writes) throw new Error("Role checks must issue exactly five reads and no writes.");
+    const audit = JSON.parse((await store.exportAuditLog({ format: "json" })).content);
+    for (const [runId, type] of [
+      ["smoke-role-run", "role.verification.rebound"], ["smoke-role-run", "role.verification.closed"],
+      ["smoke-partial-run", "run.write.reviewed"],
+    ]) {
+      if (audit.events.filter((row: { runId?: string; type: string }) => row.runId === runId && row.type === type).length !== 1) {
+        throw new Error("Expected one audit event for " + type);
+      }
+    }
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...result, ...smokeGraphCounts, reviewAuditEvents: 3 }));
+    app.exit(0);
+    return;
+  }
+  if (isAdminThreadsSmoke) {
+    const read = await step("read");
+    await reload();
+    const before = smokeGraphCounts.reads;
+    await step("preview");
+    await reload();
+    const evidence = await step("evidence");
+    if (smokeGraphCounts.reads !== before) throw new Error("The selected evidence triggered a new Graph read.");
+    await step("plan");
+    await reload();
+    const rejected = await step("reject");
+    const beforeInvestigation = smokeGraphCounts.reads;
+    const investigation = await step("investigate");
+    const investigationReads = smokeGraphCounts.reads - beforeInvestigation;
+    if (investigationReads !== 3) throw new Error("The group investigation must use exactly three Graph reads.");
+    await store.setChatInvestigationMode("always-deterministic");
+    const beforeIndividual = smokeGraphCounts.reads;
+    await step("individual");
+    const individualReads = smokeGraphCounts.reads - beforeIndividual;
+    const beforeHosted = smokeGraphCounts.reads;
+    await store.setActiveProviderAndModel("anthropic", "contoso-hosted-fixture");
+    await reload();
+    await step("hosted-result");
+    if (hostedResultSmokeCalls !== 1 || smokeGraphCounts.reads !== beforeHosted) {
+      throw new Error("Review, cancel and confirm must make one hosted fixture call and no Graph requests.");
+    }
+    await step("unrelated");
+    const subsequentReads = smokeGraphCounts.reads - beforeHosted;
+    if (unrelatedSmokeCalls !== 1 || hostedResultSmokeCalls !== 1) {
+      throw new Error("Expected one unrelated answer with no repeated result call.");
+    }
+    const audit = JSON.parse((await store.exportAuditLog({ format: "json" })).content);
+    const decisions = audit.events.filter((row: { runId?: string; type: string }) =>
+      row.runId === rejected.id && row.type === "write.confirmation.rejected");
+    if (decisions.length !== 1 || smokeGraphCounts.writes) throw new Error("The rejection must have one audit entry and no writes.");
+    console.log("[intune-chat-smoke] passed", JSON.stringify({
+      ...read, ...evidence, ...rejected, ...investigation, investigationReads, individualReads, hostedResultSmokeCalls, unrelatedSmokeCalls, subsequentReads, ...smokeGraphCounts, rejectionAuditEvents: decisions.length,
+    }));
+    app.exit(0);
+    return;
+  }
+  if (isChatThreadSmoke) {
+    await step("start");
+    const updated = await store.addTenantAccess("smoke-tenant", ["defender.incidents"]);
+    if (!updated.tenants[0]?.grantedScopes?.includes("graph:SecurityIncident.Read.All") ||
+        store.chatAttempts.snapshot(window.webContents.id).attempts.length !== 2) {
+      throw new Error("Adding access during an answer must leave both admitted answers running.");
+    }
+    await reload();
+    await step("resume");
+    if (!releaseSecondChatSmoke) throw new Error("The second answer did not reach the smoke provider.");
+    releaseSecondChatSmoke();
+    const result = await step("check");
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...result, incrementalGrant: true }));
+    app.exit(0);
+    return;
+  }
+  const result = await step();
   console.log("[intune-chat-smoke] passed", JSON.stringify(result));
   app.exit(0);
 }
@@ -2995,7 +3208,7 @@ async function screenshotCaptureStepScript(
   return location.hash;
 }
 
-async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
+async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<string, unknown>> {
   const waitFor = async (
     predicate: () => boolean,
     label: string,
@@ -3007,7 +3220,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error(
-      `Timed out waiting for ${label}. Current page text: ${(document.body.textContent ?? "").slice(0, 1400)}`,
+      `Timed out waiting for ${label} at ${location.hash}. Current page text: ${(document.body.textContent ?? "").slice(0, 1400)}`,
     );
   };
   const bodyText = () => document.body.textContent ?? "";
@@ -3114,7 +3327,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     await waitFor(newChatReady, `${label} settled`);
   };
-  const setTextarea = async (value: string) => {
+  const setTextarea = async (value: string, busy = false) => {
     await waitFor(() => Boolean(document.querySelector("textarea")), "chat input");
     const textarea = document.querySelector("textarea");
     if (!(textarea instanceof HTMLTextAreaElement)) {
@@ -3130,7 +3343,7 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
     // Native value changes happen before React commits the draft. Waiting only
     // for the DOM value can dispatch Enter into the previous empty-input closure.
     await waitFor(() => {
-      const send = findButton("Send");
+      const send = findNamedButton(busy ? "Stop" : "Send");
       return textarea.value === value && Boolean(send && !send.disabled);
     }, "chat draft ready to send");
   };
@@ -3204,6 +3417,270 @@ async function intuneChatSmokeScript(): Promise<Record<string, unknown>> {
       disconnect: () => observer.disconnect(),
     };
   };
+
+  if (phase) {
+    const api = (window as typeof window & { openAdminOS: import("@openadminos/agent-sdk").OpenAdminOSApi }).openAdminOS;
+    const card = (slug: string) => document.querySelector(`section[aria-label="Agent run · ${slug}"]`);
+    const readAgent = "find-inactive-devices";
+    const writeAgent = "stale-guest-cleanup";
+    const launch = async (slug: string, button: string) => {
+      await setTextarea("/" + slug);
+      await clickNamedButton("Send");
+      const dialog = () => Array.from(document.querySelectorAll('[role="dialog"]')).find(item => item.textContent?.includes("Review run"));
+      await waitFor(() => Boolean(dialog()), "agent preflight");
+      if (slug === readAgent) {
+        await waitFor(() => ["30", "90", "180", "The chat question does not change them."].every(s => dialog()?.textContent?.includes(s)), "actual agent thresholds");
+      }
+      const action = () => Array.from(dialog()!.querySelectorAll("button")).find(item => item.textContent?.trim() === button);
+      await waitFor(() => Boolean(action() && !action()?.disabled), "enabled reviewed action " + button);
+      action()!.click();
+      await waitFor(() => location.hash.startsWith("#/runs/") && Boolean(findNamedButton("Back to conversation")), "linked run");
+    };
+    if (phase === "role") {
+      await waitFor(newChatReady, "empty Chat");
+      location.hash = "/runs/smoke-role-run";
+      await waitFor(() => bodyText().includes("Unverified") && Boolean(findNamedButton("Check again")), "initial role check");
+      for (const status of ["Role verified", "Role differs", "Unverified"]) {
+        await clickNamedButton("Check again");
+        await waitFor(() => bodyText().includes(status) && bodyText().includes("The original connection changed.") &&
+          !findNamedButton("Undo changes"), status);
+      }
+      if (bodyText().includes("1 assignments")) throw new Error("A denied read left stale assignment evidence.");
+      await clickNamedButton("Close as unverified");
+      await clickNamedButton("Confirm closure");
+      await waitFor(() => bodyText().includes("Closed as unverified") && !findNamedButton("Check again"), "closed role check");
+      location.hash = "/runs/smoke-partial-run";
+      await waitFor(() => bodyText().includes("Partially applied") && Boolean(findNamedButton("Mark reviewed")), "partial outcome");
+      await clickNamedButton("Mark reviewed");
+      await waitFor(() => bodyText().includes("Reviewed on this device") && !findNamedButton("Mark reviewed"), "local review");
+      const partial = await api.getRun("smoke-partial-run");
+      if (!partial?.writeReview || partial.status !== "completed" || !bodyText().includes("Partially applied")) {
+        throw new Error("Local review lost the original partial outcome.");
+      }
+      location.hash = "/runs/smoke-role-deleted-chat";
+      await waitFor(() => bodyText().includes("Role verified") && Boolean(findNamedButton("Undo changes")), "saved role without Chat");
+      if (findNamedButton("Back to conversation")) throw new Error("A deleted Chat link was restored.");
+      await clickNamedButton("Undo changes");
+      await waitFor(() => bodyText().includes("Review the removal in Runs.") &&
+        bodyText().includes("typed confirmation"), "fresh undo review from Runs");
+      if ((await api.getAppState()).runs.some(run => run.undoOfRunId)) throw new Error("Opening the review started an undo.");
+      return { matched: true, different: true, unverified: true, closed: true, reviewed: true, deletedChatUndoReview: true };
+    }
+    if (phase === "read") {
+      await waitFor(newChatReady, "empty Chat");
+      await setTextarea("Which devices have not synced in 45 days?");
+      await pressEnterInTextarea();
+      await waitFor(() => location.hash.startsWith("#/chat/") && Boolean(findNamedButton("Send")), "saved question");
+      await launch(readAgent, "Start run");
+      await clickNamedButton("Back to conversation");
+      await waitFor(() => Boolean(card(readAgent)?.textContent?.includes("Completed")), "completed read receipt");
+      return { readReceipt: true };
+    }
+    const panel = () => document.querySelector('section[aria-label="Run evidence"]');
+    const followUp = "Which of these are company-owned?";
+    if (phase === "unrelated") {
+      await setTextarea("What is two plus two?");
+      await pressEnterInTextarea();
+      await waitFor(() => Boolean(document.querySelector("[data-hosted-send]")), "unrelated question disclosure");
+      document.querySelector<HTMLButtonElement>("[data-hosted-send]")!.click();
+      await waitFor(() => bodyText().includes("Four."), "ordinary answer without prior result context");
+      return {};
+    }
+    if (phase === "preview" || phase === "hosted-result") {
+      if (phase === "hosted-result") {
+        const run = (await api.getAppState()).runs.find(row => row.agentSlug === readAgent);
+        if (!run?.chatSource) throw new Error("The read receipt was lost.");
+        location.hash = "/chat/" + run.chatSource.conversationId;
+      }
+      await clickNamedButton("Ask about this result");
+      await waitFor(() => Boolean(panel()?.textContent?.includes("3 of 3 selected")), "run preview");
+      const omit = Array.from(panel()!.querySelectorAll("label")).find(row => row.textContent?.includes("WIN-OMITTED"));
+      omit?.querySelector("input")?.click();
+      await waitFor(() => Boolean(panel()?.textContent?.includes("2 of 3 selected")), "selected evidence");
+      if (phase === "hosted-result") {
+        await setTextarea("Summarize this saved selection.");
+        await pressEnterInTextarea();
+        await waitFor(() => bodyText().includes("2 selected device rows from run"), "hosted result disclosure");
+        await clickNamedButton("Cancel");
+        await waitFor(() => !document.querySelector("[data-hosted-send]"), "dismissed disclosure");
+        await pressEnterInTextarea();
+        await waitFor(() => Boolean(document.querySelector("[data-hosted-send]")), "fresh disclosure");
+        document.querySelector<HTMLButtonElement>("[data-hosted-send]")!.click();
+        await waitFor(() => bodyText().includes("Two redacted rows reached the recording provider.") && !!findNamedButton("Send"), "redacted saved evidence");
+        return {};
+      }
+      await setTextarea(followUp);
+      if (JSON.stringify(sessionStorage).includes("WIN-OMITTED")) throw new Error("Chat saved raw result rows in the draft.");
+      return {};
+    }
+    if (phase === "evidence") {
+      await waitFor(() => Boolean(panel()?.textContent?.includes("2 of 3 selected")) &&
+        document.querySelector("textarea")?.value === followUp, "restored run selection and question");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("1 of 2 selected devices have ownership recorded as Company.") &&
+        bodyText().includes("Ownership is unknown for 1.") && !panel() && Boolean(findNamedButton("Send")), "answer from selected rows");
+      const read = (await api.getAppState()).runs.find(run => run.agentSlug === readAgent);
+      if (!read?.chatSource) throw new Error("The completed read lost its Chat link.");
+      const saved = await api.getIntuneChatMessages(read.chatSource.conversationId);
+      const answer = saved.at(-1)?.content ?? "";
+      if (!answer.includes(read.id) || !answer.includes(read.finishedAt!) || !answer.includes("WIN-SELECTED") ||
+          answer.includes("WIN-OMITTED") || !answer.includes("2 of 3 rows selected")) {
+        throw new Error("The saved answer did not identify precisely the reviewed evidence.");
+      }
+      return { restoredSelection: true, selectedRows: 2, evidenceReads: 0 };
+    }
+    if (phase === "plan") {
+      await launch(writeAgent, "Prepare changes");
+      await waitFor(() => Boolean(findNamedButton("Reject plan")), "diff review");
+      await clickNamedButton("Back to conversation");
+      await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Needs review")), "pending receipt");
+      await openNewChat("another conversation during review");
+      await waitFor(() => Array.from(document.querySelectorAll("button[title] [role=status]"))
+        .some(row => row.textContent === "Needs review"), "sidebar review while elsewhere");
+      location.hash = "/runs";
+      await waitFor(() => Boolean(findNamedButton("Review")), "review queue");
+      return {};
+    }
+    if (phase === "reject") {
+      await clickNamedButton("Review");
+      await waitFor(() => Boolean(findNamedButton("Reject plan")), "restored plan");
+      const apply = findNamedButton("Apply 1 change");
+      if (!apply?.disabled) throw new Error("Apply did not require a typed confirmation.");
+      const pending = (await api.getAppState()).runs.find(run => run.agentSlug === writeAgent);
+      if (pending?.status !== "awaiting-confirmation") throw new Error("Expected a pending change.");
+      const blocked = await api.cancelRun(pending.id).then(() => false, reason => /Review or reject the plan/.test(String(reason)));
+      if (!blocked || (await api.getRun(pending.id))?.status !== "awaiting-confirmation") {
+        throw new Error("Cancellation removed a pending decision without rejection.");
+      }
+      await clickNamedButton("Reject plan");
+      await waitFor(() => bodyText().includes("Rejected") && !findNamedButton("Reject plan"), "rejected run");
+      await clickNamedButton("Back to conversation");
+      await waitFor(() => Boolean(card(writeAgent)?.textContent?.includes("Rejected") &&
+        card(readAgent)?.textContent?.includes("Completed")), "same conversation with both receipts");
+      const { runs, chatRunLinks } = await api.getAppState();
+      const rejected = runs.find(run => run.agentSlug === writeAgent);
+      if (runs.length !== 2 || chatRunLinks?.length !== 2 || rejected?.status !== "rejected" ||
+          rejected.confirmedAt || !rejected.rejectedAt || !rejected.chatSource ||
+          !location.hash.startsWith("#/chat/" + rejected.chatSource.conversationId + "?message=")) {
+        throw new Error("Unexpected run state or Chat location after rejection.");
+      }
+      return { id: rejected.id, rejected: true, pendingCancelBlocked: true, restoredRunLinks: chatRunLinks.length };
+    }
+    if (phase === "individual") {
+      await openNewChat("new individual sign-in question");
+      await setTextarea("Why did Alex's sign-in fail? He was removed from the Finance group yesterday.");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("Check Alex’s individual sign-in event.") &&
+        Boolean(findNamedButton("Send")), "individual answer with group context");
+      return {};
+    }
+    if (phase === "investigate") {
+      await openNewChat("new investigation");
+      for (const question of [
+        "Investigate sign-in failures for Alex in the Field Services group. Last 7 days.",
+        "Investigate sign-in failures for Alex in the J. Smith group. Last 7 days.",
+        "Why did Alex's sign-in fail? Only in the Finance group.",
+        "Investigate sign-in failures for the Finance, Marketing and HR groups in the last 7 days",
+      ]) {
+        await setTextarea(question);
+        await pressEnterInTextarea();
+        await waitFor(() => {
+          const transcript = document.querySelector('[role="log"]')?.textContent ?? "";
+          return location.hash.startsWith("#/chat/") && transcript.includes(question) &&
+            transcript.includes("Which exact Entra group") && Boolean(findNamedButton("Send"));
+        }, "mixed or multiple group filters");
+        await openNewChat("new scoped investigation");
+      }
+      await setTextarea("Investigate sign-in failures for group Finance in the last 7 days only on Monday");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("Which exact Entra group") && Boolean(findNamedButton("Send")), "weekday clarification");
+      await setTextarea('Investigate sign-in failures for group "Finance" over the last 7 days after our device rollout');
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("1 failed sign-in") && Boolean(findNamedButton("Send")), "bounded sign-in result");
+      await clickButton("signIns · live");
+      const table = () => document.querySelector('[role=region][aria-label*="signIns"] table');
+      await waitFor(() => Boolean(table()?.textContent?.includes("event1")), "linked sign-in row");
+      const column = Array.from(table()!.querySelectorAll("th")).find(th => th.textContent?.startsWith("Error"));
+      column?.querySelector("button")?.click();
+      await waitFor(() => column?.getAttribute("aria-sort") === "ascending", "sort by sign-in error");
+      column?.querySelector("button")?.click();
+      await waitFor(() => column?.getAttribute("aria-sort") === "descending", "reverse sign-in sort");
+      const rows = table()!.querySelectorAll("tbody tr");
+      if (rows.length !== 1 || !rows[0]?.textContent?.includes("53000") || table()?.textContent?.includes("unrelated")) {
+        throw new Error("The investigation included an unrelated sign-in or omitted its matched error.");
+      }
+      return { sortedSignIns: true };
+    }
+    const ready = (name: string) => Boolean(findNamedButton("Stop")) && bodyText().includes("Partial answer " + name);
+    const draft = "Keep this draft in A";
+    const expectBusy = async (send: Promise<unknown>) => {
+      try { await send; } catch (error) {
+        if (String(error).includes("already running in this conversation")) return;
+        throw error;
+      }
+      throw new Error("Chat accepted a second question in a busy conversation.");
+    };
+    if (phase === "start") {
+      location.hash = "/chat";
+      await waitFor(newChatReady, "empty Chat");
+      await setTextarea("Hold smoke answer A.");
+      await pressEnterInTextarea();
+      await waitFor(() => ready("A"), "first answer");
+      const first = (await api.getChatAttempts!()).attempts[0]!;
+      await expectBusy(api.sendIntuneChatMessage({ conversationId: first.conversationId, content: "Duplicate A" }));
+      await setTextarea(draft, true);
+      await pressEnterInTextarea();
+      await openNewChat("independent composer");
+      await setTextarea("Hold smoke answer B.");
+      await pressEnterInTextarea();
+      await waitFor(() => ready("B"), "second answer");
+      const { attempts } = await api.getChatAttempts!();
+      if (attempts.length !== 2 || attempts[0]!.conversationId === attempts[1]!.conversationId) {
+        throw new Error("Expected two independent active conversations.");
+      }
+      await clickButton("Hold smoke answer A");
+      await waitFor(() => ready("A") && document.querySelector("textarea")?.value === draft, "return to A with its draft intact");
+      return {};
+    }
+    if (phase === "resume") {
+      await waitFor(() => ready("A") && document.querySelector("textarea")?.value === draft, "reattached answer and draft");
+      await clickNamedButton("Stop");
+      await waitFor(() => bodyText().includes("Response stopped by user"), "cancelled A");
+      const { attempts } = await api.getChatAttempts!();
+      if (attempts.length !== 1 || attempts[0]!.userMessage.content !== "Hold smoke answer B.") {
+        throw new Error("Stopping A did not leave only B active.");
+      }
+      await clickButton("Hold smoke answer B");
+      await waitFor(() => ready("B"), "still running B");
+      return {};
+    }
+    await waitFor(() => bodyText().includes("Partial answer B complete") && !findNamedButton("Stop"), "completed B");
+    if ((await api.getChatAttempts!()).attempts.length) throw new Error("A finished answer is still active.");
+    for (const [name, status] of [["A", "cancelled"], ["B", "completed"]]) {
+      await clickButton("Hold smoke answer " + name);
+      await waitFor(() => bodyText().includes(name === "A" ? "Response stopped by user" : "Partial answer B complete"), "saved " + name);
+      const messages = await api.getIntuneChatMessages(decodeURIComponent(location.hash.slice("#/chat/".length)));
+      if (messages.length !== 2 || messages[0]?.content !== "Hold smoke answer " + name + "." || messages[1]?.status !== status) {
+        throw new Error("Unexpected saved conversation " + name);
+      }
+    }
+    // Send through the other IPC contract first. The lock must be acquired
+    // synchronously, before either request finishes provider discovery.
+    const conversationId = decodeURIComponent(location.hash.slice("#/chat/".length));
+    const content = "Hold non-streaming reply.";
+    const pending = api.sendIntuneChatMessage({ conversationId, content, refreshIfStale: false });
+    await expectBusy(api.streamIntuneChatMessage({ conversationId, content: "Duplicate B" }, () => {}));
+    await waitFor(() => bodyText().includes(content) && Boolean(findNamedButton("Stop")), "non-streaming answer in Chat");
+    const live = (await api.getChatAttempts!()).attempts;
+    if (live.length !== 1 || live[0]?.conversationId !== conversationId) throw new Error("The non-streaming answer was not registered.");
+    await api.cancelIntuneChatStream(live[0].streamId);
+    const cancelled = await pending;
+    const messages = await api.getIntuneChatMessages(conversationId);
+    if (cancelled.assistantMessage.status !== "cancelled" || messages.length !== 4 ||
+        messages[2]?.content !== content || messages[3]?.id !== cancelled.assistantMessage.id ||
+        (await api.getChatAttempts!()).attempts.length) throw new Error("The non-streaming answer did not finish exactly once.");
+    return { simultaneousAnswers: 2, restoredAfterReload: true, first: "cancelled", second: "completed", guardedBothSendMethods: true };
+  }
 
   location.hash = "/chat";
   await waitFor(
@@ -5071,6 +5548,9 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
   if (value.skillQuestion !== undefined) {
     options.skillQuestion = requireBoundedString(value.skillQuestion, "Question", 500);
   }
+  if (value.chatRequestId !== undefined) options.chatRequestId = requireBoundedString(value.chatRequestId, "startRun.chatRequestId", 80);
+  if (value.chatParentRunId !== undefined) options.chatParentRunId = requireBoundedString(value.chatParentRunId, "startRun.chatParentRunId", 256);
+  if (value.rbacAuditRunId !== undefined) options.rbacAuditRunId = requireBoundedString(value.rbacAuditRunId, "startRun.rbacAuditRunId", 256);
   if (value.dryRun !== undefined) {
     if (typeof value.dryRun !== "boolean") throw new Error("startRun.dryRun must be a boolean.");
     options.dryRun = value.dryRun;
@@ -5078,6 +5558,7 @@ function validateStartRunOptions(value: unknown): StartRunOptions | undefined {
   if (value.runForRealOfRunId !== undefined) options.runForRealOfRunId = requireBoundedString(value.runForRealOfRunId, "startRun.runForRealOfRunId", 256);
   if (value.retryOfRunId !== undefined) options.retryOfRunId = requireBoundedString(value.retryOfRunId, "startRun.retryOfRunId", 256);
   if (value.undoRunId !== undefined) options.undoRunId = requireBoundedString(value.undoRunId, "startRun.undoRunId", 256);
+  if (value.undoReviewId !== undefined) options.undoReviewId = requireBoundedString(value.undoReviewId, "startRun.undoReviewId", 80);
   if (value.tenantId !== undefined) {
     options.tenantId = requireBoundedString(value.tenantId, "startRun.tenantId", 256);
   }
@@ -5516,6 +5997,7 @@ function validateProviderId(value: unknown, name = "providerId"): ProviderId {
   return providerId as ProviderId;
 }
 
+
 function validateHostedProviderConsent(
   value: unknown,
 ): SendIntuneChatMessageInput["hostedProviderConsent"] | undefined {
@@ -5594,7 +6076,7 @@ function validateHostedProviderConsent(
     if (value.noTenant !== true) {
       throw new Error("hostedProviderConsent.noTenant must be true when present.");
     }
-    if (value.tenantId !== undefined || workspaceContext) {
+    if (value.tenantId !== undefined || workspaceContext || value.runEvidence !== undefined || value.runEvidenceOfferId !== undefined) {
       throw new Error("hostedProviderConsent.noTenant cannot be combined with a tenant or workspace context.");
     }
     return { noTenant: true, providerId, ...(model !== undefined ? { model } : {}), acknowledgedAt, ...remember, ...ollama, ...fitOffer };
@@ -5607,6 +6089,8 @@ function validateHostedProviderConsent(
     ...remember,
     ...ollama,
     ...(workspaceContext ? { workspaceContext } : {}),
+    ...(value.runEvidence !== undefined ? { runEvidence: parseRunSelection(value.runEvidence) } : {}),
+    ...(value.runEvidenceOfferId !== undefined ? { runEvidenceOfferId: requireBoundedString(value.runEvidenceOfferId, "hostedProviderConsent.runEvidenceOfferId", 128) } : {}),
     ...fitOffer,
   };
 }
@@ -5664,6 +6148,7 @@ function validateSendIntuneChatMessageInput(value: unknown): SendIntuneChatMessa
     ...(value.hostedProviderConsent !== undefined
       ? { hostedProviderConsent: validateHostedProviderConsent(value.hostedProviderConsent) }
       : {}),
+    ...(value.runEvidence !== undefined ? { runEvidence: parseRunSelection(value.runEvidence) } : {}),
     ...(value.workspaceContext !== undefined
       ? { workspaceContext: validateWorkspacePromptContextInput(value.workspaceContext) }
       : {}),
@@ -6763,6 +7248,7 @@ async function createWindow({
   });
 
   officeWindowMode = officeFullscreen(mainWindow);
+  mainWindow.webContents.on("did-start-loading", () => store.repairChatReceiptsOnReload());
 
   if (!isScreenshotCaptureLaunch && persistState) {
     attachWindowStatePersistence(mainWindow);
@@ -7998,65 +8484,77 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     }),
   );
   ipcMain.handle(
+    "openadminos:prepare-run-evidence-consent",
+    handleTrusted((_event, conversationId: unknown, content: unknown, selection: unknown) =>
+      store.prepareRunEvidenceConsent(requireBoundedString(conversationId, "conversationId", 128),
+        requireBoundedString(content, "content", 20_000), parseRunSelection(selection))),
+  );
+  ipcMain.handle(
+    "openadminos:preview-run-evidence",
+    handleTrusted((_event, conversationId: unknown, runId: unknown) =>
+      store.previewRunEvidence(requireBoundedString(conversationId, "conversationId", 128), requireBoundedString(runId, "runId", 128))),
+  );
+  ipcMain.handle(
     "openadminos:preview-intune-chat-send",
     handleTrusted((_event, input: unknown) => {
       if (!isPlainRecord(input)) throw new Error("Chat preview input must be an object.");
       return store.previewIntuneChatSend({ content: requireBoundedString(input.content, "content", 20_000) });
     }),
   );
+  const chatWindow = (event: IpcMainInvokeEvent) => {
+    const sender = event.sender;
+    if ((sender !== mainWindow?.webContents && sender !== companionWindow?.webContents) ||
+        !event.senderFrame || event.senderFrame !== sender.mainFrame) {
+      throw new Error("Open Chat in the desktop app to use this action.");
+    }
+    return sender;
+  };
+  // Both IPC contracts share the same reservation, conversation lock and journal.
+  const startWindowChat = (event: IpcMainInvokeEvent, input: unknown, streamId?: string) => {
+    const sender = chatWindow(event);
+    const message = validateSendIntuneChatMessageInput(input);
+    if (!streamId) {
+      if (message.runEvidence) throw new Error("Open the run in desktop Chat to ask about a selected result.");
+      if (message.modelOverride || message.hostedProviderConsent?.modelFitOfferId !== undefined) {
+        throw new ModelOverrideError("Choosing another provider for one request works only in Chat. Send the question there.");
+      }
+    }
+    const id = streamId ?? randomUUID();
+    // A detached frame cannot receive an old invoke's transcript. A new
+    // trusted frame in the same window attaches by reading the snapshot.
+    const frame = event.senderFrame;
+    const send = (channel: string, payload: unknown, originalFrame: boolean) => {
+      if (sender.isDestroyed() || !isAllowedAppNavigation(sender.getURL()) ||
+          (sender !== mainWindow?.webContents && sender !== companionWindow?.webContents)) return;
+      if (originalFrame && sender.mainFrame !== frame) return;
+      try { sender.send(channel, payload); } catch {
+        // Navigation can dispose the frame between the check and dispatch.
+        // The authoritative answer is still persisted by the host.
+      }
+    };
+    return store.startWindowChat(sender.id, id, message,
+      (streamEvent: IntuneChatStreamEvent) => {
+        if (streamId) send("openadminos:intune-chat-stream-event", { streamId: id, event: streamEvent }, true);
+      },
+      (revision) => send("openadminos:chat-attempts-changed", { streamId: id, revision }, false));
+  };
   ipcMain.handle(
     "openadminos:send-intune-chat-message",
-    handleTrusted((_event, input: unknown) =>
-      store.sendIntuneChatMessage(validateSendIntuneChatMessageInput(input)),
-    ),
+    handleTrusted((event, input: unknown) => startWindowChat(event, input)),
   );
   ipcMain.handle(
     "openadminos:stream-intune-chat-message",
-    handleTrusted((event, streamId: unknown, input: unknown) => {
-      const safeStreamId = requireBoundedString(streamId, "streamId", 128);
-      const controller = new AbortController();
-      intuneChatStreamControllers.set(safeStreamId, controller);
-      if (pendingIntuneChatStreamCancellations.delete(safeStreamId)) {
-        controller.abort();
-      }
-      return store.streamIntuneChatMessage(
-        validateSendIntuneChatMessageInput(input),
-        (streamEvent: IntuneChatStreamEvent) => {
-          event.sender.send("openadminos:intune-chat-stream-event", {
-            streamId: safeStreamId,
-            event: streamEvent,
-          });
-        },
-        { signal: controller.signal },
-      ).finally(() => {
-        intuneChatStreamControllers.delete(safeStreamId);
-        pendingIntuneChatStreamCancellations.delete(safeStreamId);
-      });
-    }),
+    handleTrusted((event, streamId: unknown, input: unknown) =>
+      startWindowChat(event, input, requireBoundedString(streamId, "streamId", 128))),
+  );
+  ipcMain.handle(
+    "openadminos:get-chat-attempts",
+    handleTrusted((event) => store.chatAttempts.snapshot(chatWindow(event).id)),
   );
   ipcMain.handle(
     "openadminos:cancel-intune-chat-stream",
-    handleTrusted((_event, streamId: unknown) => {
-      const safeStreamId = requireBoundedString(streamId, "streamId", 128);
-      const controller = intuneChatStreamControllers.get(safeStreamId);
-      if (controller) {
-        controller.abort();
-        return;
-      }
-      // The renderer exposes Stop as soon as it dispatches a stream. Its
-      // cancellation IPC can arrive before the stream handler has registered
-      // the AbortController, so remember that bounded request briefly.
-      if (pendingIntuneChatStreamCancellations.size >= 128) {
-        const oldest = pendingIntuneChatStreamCancellations.values().next().value;
-        if (oldest) pendingIntuneChatStreamCancellations.delete(oldest);
-      }
-      pendingIntuneChatStreamCancellations.add(safeStreamId);
-      const expiry = setTimeout(
-        () => pendingIntuneChatStreamCancellations.delete(safeStreamId),
-        10_000,
-      );
-      expiry.unref();
-    }),
+    handleTrusted((event, streamId: unknown) =>
+      store.chatAttempts.cancel(chatWindow(event).id, requireBoundedString(streamId, "streamId", 128))),
   );
   ipcMain.handle(
     "openadminos:list-tenant-groups",
@@ -9293,10 +9791,17 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       ),
     ),
   );
+  ipcMain.handle("openadminos:check-rbac-verification", handleTrusted((_event, runId: unknown, action: unknown) => {
+    if (action !== "read" && action !== "close") throw new Error("Select Check again or Close as unverified.");
+    return store.checkRbacVerification(requireBoundedString(runId, "runId", 128), action);
+  }));
   ipcMain.handle("openadminos:reject-run", handleTrusted((_event, runId: unknown) =>
-    store.rejectRun(requireBoundedString(runId, "runId", 128)),
+    store.rejectRun(requireBoundedString(runId, "runId", 128), { activeOrganizationOnly: true }),
   ),
   );
+  ipcMain.handle("openadminos:mark-run-reviewed", handleTrusted((_event, runId: unknown) =>
+    store.markRunReviewed(requireBoundedString(runId, "runId", 128)),
+  ));
   ipcMain.handle("openadminos:cancel-run", handleTrusted((_event, runId: unknown) =>
     store.cancelRun(requireBoundedString(runId, "runId", 128)),
   ),
@@ -9989,6 +10494,12 @@ if (!gotLock) {
             graphFactory: () => settingsCaptureGraph ?? createIntuneChatSmokeGraph(),
             llmFactory: () => createIntuneChatSmokeLlm(),
             providerListFactory: () => createSmokeProviders(),
+            ...(isChatThreadSmoke ? {
+              interactiveSignIn: async ({ scopes }) => ({
+                account: { homeAccountId: "smoke-home-account", tenantId: "smoke-tenant", username: "admin@smoke.invalid" },
+                scopes: [...(scopes ?? [])],
+              } as import("@azure/msal-node").AuthenticationResult),
+            } : {}),
           }
         : isReportIssueSmokeLaunch
         ? { providerListFactory: () => createSmokeProviders("report-smoke-model") }
@@ -10014,6 +10525,7 @@ if (!gotLock) {
       console.warn("[upgrade] removing the sample data failed", error),
     );
     await store.recoverInterruptedRuns();
+    store.recoverInterruptedChat();
     applySandboxedCodeEnabled(await store.getSandboxedCodeEnabled());
     registerIpcHandlers(readDevicePolicy);
     if (!isScreenshotCaptureLaunch) void registerNovaKey(true).catch(error => console.warn("[nova] Could not report shortcut startup status", error));

@@ -23,6 +23,15 @@ describe("pending setup intents", () => {
     expect(readPendingIntent()).toBeNull();
   });
 
+  it("persists a Chat launch source through setup with IDs only", () => {
+    const source = { type: "intune-chat" as const, conversationId: "chat-1", messageId: "answer-1" };
+    const intent = createPendingIntent({ kind: "agent-run", slug: "device-inventory", source, tenantId: "a", returnTo: "/agents" });
+    writePendingIntent(intent);
+    expect(readPendingIntent()).toEqual(intent);
+    writePendingIntent({ ...intent, source: { ...source, content: "private" } } as never);
+    expect(readPendingIntent()).toBeNull();
+  });
+
   it("persists only safe action metadata", () => {
     const intent = createPendingIntent(
       {

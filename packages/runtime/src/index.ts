@@ -71,6 +71,7 @@ import {
 } from "./agent-template.js";
 import { scriptAgentTemplateToModule } from "./script-agent.js";
 import { intuneRbacWritePolicy } from "./intune-rbac-hardener.js";
+export { readServerRole, sameRbacObjectId } from "./rbac-verification.js";
 import {
   disposeBuiltConnectors,
   noSecrets,

@@ -1,4 +1,5 @@
 import { agentSettingError, isPortableSkill, isRemoteBackedModel, providerForModel, settingValues, type AgentSettingsPrecheck } from "@openadminos/agent-sdk";
+import { newChatRequestId } from "../shared/chat-runs";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ServiceMark } from "../components/ServiceMark";
 import { ProviderLogo } from "../components/ProviderLogo";
@@ -70,6 +71,7 @@ import { isProviderImplemented } from "../shared/providers";
 import { extractWhatsAppRecipientInput } from "../shared/whatsappTarget";
 import {
   activeOrganizationOf,
+  hardenerReadScopes,
   partIdsFor,
   organizationForTenant,
   formatServiceList,
@@ -117,8 +119,10 @@ import {
 
 const RunProviderSettings = lazy(() => import("./Settings").then(module => ({ default: module.RunProviderSettings })));
 
-type RunChoice = RerunChoice & { runForRealOfRunId?: string; retryOfRunId?: string };
+type RunChoice = RerunChoice & { runForRealOfRunId?: string; retryOfRunId?: string; rbacAuditRunId?: string };
 type PendingRun = RunChoice & {
+  chatRequestId?: string;
+  undoReviewId?: string;
   slug: string;
   organizationId: string | null;
   settings: Record<string, unknown> | null;
@@ -339,9 +343,18 @@ export default function AgentDetail({
 
   const queueRunPreflight = useCallback((choice: RunChoice = {}) => {
     if (!agent || (guidedRun && agent.mode !== "read")) return;
+    const parentId = choice.undoRunId ?? choice.runForRealOfRunId;
+    const linked = choice.source || choice.chatParentRunId || (parentId &&
+      state.chatRunLinks?.some(link => link.runId === parentId && link.tenantId === state.activeTenantId));
+    const undoFromRuns = !linked && choice.undoRunId && state.runs.some(run =>
+      run.id === choice.undoRunId && run.tenantId === state.activeTenantId && run.chatSource);
     const reviewed: PendingRun = {
       ...choice,
       ...(isPortableSkill(agent.slug) ? { skillQuestion: choice.skillQuestion ?? STALE_QUESTION } : {}),
+      ...(agent.slug === "intune-rbac-hardener" && searchParams.get("audit") && !parentId
+        ? { rbacAuditRunId: searchParams.get("audit")! } : {}),
+      chatRequestId: linked ? newChatRequestId() : undefined,
+      undoReviewId: undoFromRuns ? newChatRequestId() : undefined,
       slug: agent.slug,
       organizationId,
       settings: state.runs.find(run => run.id === choice.runForRealOfRunId)?.inputSettings ?? agent.settings ?? null,
@@ -349,7 +362,7 @@ export default function AgentDetail({
     reviewOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setRunError(null);
     setPendingRun(reviewed);
-  }, [agent, guidedRun, organizationId, state.runs]);
+  }, [agent, guidedRun, organizationId, state.runs, state.chatRunLinks, state.activeTenantId, searchParams]);
 
   useEffect(() => {
     const reviewed = pendingRunChoice;
@@ -411,7 +424,7 @@ export default function AgentDetail({
     clearingResumedIntent.current = startRunOnOpen ? location.pathname : null;
     navigate(location.pathname, { replace: true, state: null });
     const restoredTenantId = resumed.tenantId
-      ? resumed.undoRunId || state.tenants.some(tenant => tenant.id === resumed.tenantId)
+      ? resumed.source || resumed.chatParentRunId || resumed.undoRunId || state.tenants.some(tenant => tenant.id === resumed.tenantId)
         ? resumed.tenantId
         : state.activeTenantId
       : undefined;
@@ -419,6 +432,8 @@ export default function AgentDetail({
       toast.info(`The original tenant is no longer connected. Review this run against ${activeTenant.displayName}.`);
     }
     queueRunPreflight({
+      ...(resumed.source ? { source: resumed.source } : {}),
+      ...(resumed.chatParentRunId ? { chatParentRunId: resumed.chatParentRunId } : {}),
       ...(resumed.dryRun ? { dryRun: true } : {}),
       ...(resumed.runForRealOfRunId ? { runForRealOfRunId: resumed.runForRealOfRunId } : {}),
       ...(restoredTenantId ? { tenantId: restoredTenantId } : {}),
@@ -505,10 +520,14 @@ export default function AgentDetail({
         ...(choice.runForRealOfRunId ? { runForRealOfRunId: choice.runForRealOfRunId } : {}),
         ...(choice.retryOfRunId ? { retryOfRunId: choice.retryOfRunId } : {}),
         ...(choice.undoRunId ? { undoRunId: choice.undoRunId } : {}),
+        ...(choice.undoReviewId ? { undoReviewId: choice.undoReviewId } : {}),
+        ...(choice.rbacAuditRunId ? { rbacAuditRunId: choice.rbacAuditRunId } : {}),
         ...pinTenant,
         ...(choice.source ? { source: choice.source } : {}),
         ...(onDeviceRerun || skillSlug ? { requireOnDeviceModel: true } : {}),
         ...(skillSlug ? { skillQuestion: skillQuestion.trim() } : {}),
+        ...(choice.chatRequestId ? { chatRequestId: choice.chatRequestId } : {}),
+        ...(choice.chatParentRunId ? { chatParentRunId: choice.chatParentRunId } : {}),
         ...(fitLike ? { bindProviderEndpoint: true, expectedProviderDestination: choice.expectedProviderDestination } : {}),
         providerId: pendingProviderId,
         ...(pendingModel ? { model: pendingModel } : {}),
@@ -594,6 +613,7 @@ export default function AgentDetail({
     const next = new URLSearchParams(searchParams);
     next.delete("action");
     next.delete("step");
+    next.delete("audit");
     next.delete("field");
     next.delete("install");
     next.delete("add");
@@ -709,6 +729,8 @@ export default function AgentDetail({
   const originalSteps = selectedSteps.length ? selectedSteps : settingValues(settings?.find(setting => setting.id === "steps")?.default);
   const organizations = resolveOrganizations(state);
   const needs = agentNeeds(agent, activeTenant, organizations.length > 0);
+  const reviewedAgent = pendingRunChoice?.dryRun && agent.slug === "intune-rbac-hardener"
+    ? { ...agent, scopes: hardenerReadScopes(preview?.manifest) } : agent;
   const reviewAfterInstall = installedFromReview === slug;
   const rebindReviewOrganization = (nextOrganizationId: string | null, tenantId?: string) => {
     setPendingRun(current => current && current.slug === slug && current.organizationId === organizationId &&
@@ -720,7 +742,7 @@ export default function AgentDetail({
     if (guidedRun) setReviewedPermissions(true);
     const serviceIds = agentServiceIds(agent);
     const granted = pendingTenant ? availableScopeSet(pendingTenant) : new Set<string>();
-    const parts = missingPartsForScopes(agent.scopes, granted, serviceIds);
+    const parts = missingPartsForScopes(reviewedAgent.scopes, granted, serviceIds);
     const unconnected = serviceIds.filter(id => !pendingTenant || serviceStatus(pendingTenant, id) === "missing");
     const partIds = [
       ...parts.map(part => part.id),
@@ -1173,7 +1195,8 @@ export default function AgentDetail({
           open={configureOpen}
           onClose={() => { setConfigureOpen(false); setHardeningStep(undefined); setConfigureField(undefined); }}
           agent={agent}
-          initialOverrides={hardeningStep ? { steps: [...new Set([...originalSteps, hardeningStep])].join(",") } : undefined}
+          initialOverrides={hardeningStep ? { steps: hardeningStep === "server-operations-role" && searchParams.has("audit")
+            ? hardeningStep : [...new Set([...originalSteps, hardeningStep])].join(",") } : undefined}
           focusField={configureField}
           precheck={preview.settingsPrecheck}
           manifest={preview.manifest}
@@ -1311,7 +1334,13 @@ export default function AgentDetail({
           open={pendingRunChoice !== null && !configureOpen && !accessFix && !providerFix && !choosingOrganization && !connectingOrganization && !confirmHosted}
           returnFocusTo={reviewOpener}
           dryRun={pendingRunChoice?.dryRun === true}
-          agent={agent}
+          fromNewChat={pendingRunChoice?.fromNewChat}
+          undoFromRuns={Boolean(pendingRunChoice?.undoReviewId)}
+          inactivityBands={agent.slug === "find-inactive-devices" && pendingRunChoice?.source
+            ? settings?.filter(setting => ["warnDays", "staleDays", "retireDays"].includes(setting.id))
+              .map(setting => `${setting.label} · ${pendingRunChoice.settings?.[setting.id] ?? setting.default}`).join(" / ")
+            : undefined}
+          agent={reviewedAgent}
           settingsCheckSlug={preview?.settingsPrecheck && !pendingRunChoice?.undoRunId ? agent.slug : undefined}
           skill={skillSlug && pendingRunChoice ? {
             question: pendingRunChoice.skillQuestion ?? STALE_QUESTION,
@@ -3150,6 +3179,8 @@ function noOrganizationReportLine(destinations: { mayGo: string[]; skipped: stri
 /** What Run again keeps from the original run when it opens the preflight. */
 export interface RerunChoice {
   skillQuestion?: string;
+  chatParentRunId?: string;
+  fromNewChat?: boolean;
   source?: StartRunOptions["source"];
   undoRunId?: string;
   tenantId?: string;
@@ -3170,6 +3201,9 @@ function isRunProviderReady(provider: ProviderSummary | undefined): boolean {
 
 function RunPreflightModal({
   dryRun,
+  fromNewChat,
+  undoFromRuns,
+  inactivityBands,
   open,
   skill,
   returnFocusTo,
@@ -3209,6 +3243,9 @@ function RunPreflightModal({
 }: {
   returnFocusTo: RefObject<HTMLElement | null>;
   skill?: SkillReview;
+  fromNewChat?: boolean;
+  undoFromRuns?: boolean;
+  inactivityBands?: string;
   settingsCheckSlug?: string;
   settingsCheckLoading?: boolean;
   settingsCheckValues?: Record<string, unknown> | null;
@@ -3461,6 +3498,9 @@ function RunPreflightModal({
           <PreflightFact label="Organization">
             {activeTenant && !(skill && serviceFree) ? organizationName ?? activeTenant.displayName : serviceFree ? "None needed" : "None active"}
           </PreflightFact>
+          {fromNewChat ? <PreflightFact label="Result">Open Runs to find this result. This agent starts outside a saved conversation.</PreflightFact> : null}
+          {undoFromRuns ? <PreflightFact label="Undo">Review the removal in Runs. This will not restore the deleted conversation.</PreflightFact> : null}
+          {inactivityBands ? <PreflightFact label="Thresholds">{inactivityBands}. Uses the agent settings. The chat question does not change them.</PreflightFact> : null}
           <PreflightFact label="Reads">
             {serviceFree ? null : (
               <span className="mr-1.5 inline-flex translate-y-[3px] gap-1" aria-hidden="true">

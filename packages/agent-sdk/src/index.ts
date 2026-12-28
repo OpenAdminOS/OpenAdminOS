@@ -789,9 +789,28 @@ export interface PortableSkillStatus {
   files: { name: string; content: string }[];
 }
 
+/** Host-validated, local navigation only. No model context or write authority. */
+export interface ChatRunLink {
+  conversationId: string;
+  receiptId: string;
+  messageId?: string;
+  tenantId: string;
+  runId: string;
+  agentSlug: string;
+  missingReceipt?: boolean;
+}
+
 export interface StartRunOptions {
   /** Reviewed question for this one manual device health investigation. */
   skillQuestion?: string;
+  /** Source of the reviewed server-role recommendation. No audit payload is forwarded. */
+  rbacAuditRunId?: string;
+  /** Stable for one review, including a retry after the reply was lost. */
+  chatRequestId?: string;
+  /** For an ordinary rerun, only the host resolves its conversation. */
+  chatParentRunId?: string;
+  /** Fresh review in Runs after deletion of the original Chat conversation. */
+  undoReviewId?: string;
   undoRunId?: string;
   /** Plan a write agent without permitting any apply or external mutation. */
   dryRun?: boolean;
@@ -1099,7 +1118,75 @@ export interface RunLogRecord {
   metadata?: Record<string, unknown>;
 }
 
+export interface ServerRoleExpectation {
+  objectId: string;
+  displayName: string;
+  allowedResourceActions: string[];
+  roleScopeTagIds: string[];
+}
+
+export interface ServerRoleReadBack {
+  status: "matched" | "different" | "unknown" | "pending";
+  checkedAt: string;
+  detail: string;
+  observed?: ServerRoleExpectation & { assignmentCount: number };
+}
+
+export interface ServerAccessSnapshot {
+  capturedAt: string;
+  action: "wipe";
+  scopes: string[];
+  settings: Record<string, string>;
+  serverIds: string[];
+  defenderOnlyIds: string[];
+  targetScopes: { targetId: string; scopeTagIds: string[] }[];
+  /** Opaque path IDs include source assignments and group memberships, never display labels. */
+  paths: { principalId: string; targetId: string; pathId: string; sourceIds: string[]; kind: string; assignmentMode: string; approval: string }[];
+  gaps: string[];
+}
+
+export interface RbacVerification extends ServerRoleReadBack {
+  actionId: string;
+  attemptId: string;
+  requestId?: string;
+  /** Full role IDs from the final read-only preflight. Existing IDs cannot establish creation. */
+  inventory?: { capturedAt: string; roleIds: string[]; matchingNameIds: string[] };
+  expected?: ServerRoleExpectation;
+  /** Latest replacement sign-in used only for a GET check. The run's write binding is immutable. */
+  readRebind?: { at: string; connectionId: string };
+  closedAt?: string;
+  closedByAccountId?: string;
+  before?: ServerAccessSnapshot;
+  after?: ServerAccessSnapshot;
+  access?: {
+    status: "incomplete" | "unchanged" | "changed" | "reduced";
+    detail: string;
+  };
+}
+
 export interface RunRecord {
+  rbacAuditRunId?: string;
+  /** Host-observed prompts and unresolved writes, independent of model text. */
+  waitingForSignIn?: boolean;
+  uncertainWrite?: boolean;
+  /** Local acknowledgement of an unresolved outcome. This never changes the result. */
+  writeReview?: { reviewedAt: string; homeAccountId: string; username: string };
+  /** Local read-back evidence, separate from the apply outcome and agent output. */
+  rbacVerification?: RbacVerification;
+  /** Pinned when the hardener queues, rechecked before a write or verification. */
+  rbacConnection?: { connectionId?: string; homeAccountId: string; clientId?: string };
+  /** Recorded with admission. Only a validated link can be used to navigate or attach evidence. */
+  chatSource?: {
+    conversationId: string;
+    messageId?: string;
+    accountId: string;
+    connectionId?: string;
+    requestId: string;
+    fingerprint: string;
+    parentRunId?: string;
+  };
+  /** Idempotency for an undo reviewed in Runs without a surviving Chat link. */
+  undoReview?: { requestId: string; fingerprint: string };
   undoOfRunId?: string;
   dryRun?: boolean;
   /** Input settings saved at queue time for a fresh run after a dry run. */
@@ -1483,6 +1570,10 @@ export type FirstRunCheckpoint =
   | { step: "result"; organizationId: string; agentId: string; runId: string };
 
 export interface AppState {
+  /** The active tenant's structured launch receipts only. Status comes from runs. */
+  chatRunLinks?: ChatRunLink[];
+  /** Sequence assigned by the desktop host before gathering the snapshot. */
+  snapshotRevision?: number;
   redaction?: RedactionSettings;
   appVersion: string;
   activeProviderId: ProviderId;
@@ -1643,6 +1734,7 @@ export interface IntuneChatAgentSuggestion {
 }
 
 export interface ChatDataTable {
+  source?: "live" | "cache";
   partial?: boolean;
   resource: GraphCacheResourceKind;
   filters: string;
@@ -1653,6 +1745,8 @@ export interface ChatDataTable {
 }
 
 export interface IntuneChatMessage {
+  /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
+  resultQuestion?: boolean;
   redaction?: RedactionDisclosure;
   dataTables?: ChatDataTable[];
   id: string;
@@ -2984,6 +3078,8 @@ export type HostedProviderChatConsent =
       acknowledgedAt: string;
       remember?: boolean;
       workspaceContext?: HostedProviderWorkspaceContextConsent;
+      runEvidence?: RunEvidenceSelection;
+      runEvidenceOfferId?: string;
       /** The model fit offer this acknowledgement accepts; an override needs it (ChatModelOverride). */
       modelFitOfferId?: string;
     }
@@ -3348,7 +3444,27 @@ export interface WorkspacePromptContextSummary {
 export interface HostedProviderWorkspaceContextConsent
   extends WorkspacePromptContextSummary {}
 
+export interface RunEvidenceSelection {
+  runId: string;
+  digest: string;
+  rowIds: string[];
+}
+
+export interface RunEvidencePreview {
+  runId: string;
+  conversationId: string;
+  tenantId: string;
+  digest: string;
+  finishedAt: string;
+  total: number;
+  omitted: number;
+  thresholds: string;
+  rows: Array<{ key: string; device: string; ownership: string; lastSync: string }>;
+}
+
 export interface SendIntuneChatMessageInput {
+  /** Explicit one-turn selection. Main rebuilds the preview from the linked read run. */
+  runEvidence?: RunEvidenceSelection;
   conversationId?: string;
   content: string;
   /**
@@ -3405,6 +3521,20 @@ export interface IntuneChatProgressStep {
   label: string;
   status: IntuneChatProgressStepStatus;
   detail?: string;
+}
+
+/** In-memory projection for reconnecting the same desktop window after a reload. */
+export interface LiveChatAttempt {
+  streamId: string;
+  tenantId?: string;
+  conversationId: string;
+  userMessage: IntuneChatMessage;
+  assistantMessage: IntuneChatMessage;
+  progress?: { message: string; progressPercent: number; steps: IntuneChatProgressStep[] };
+}
+export interface ChatAttemptSnapshot {
+  revision: number;
+  attempts: LiveChatAttempt[];
 }
 
 export type IntuneChatStreamEvent =
@@ -4040,6 +4170,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * With no tenant, whether a question would reach the model. A question
    * blocked on the device needs no hosted confirmation.
    */
+  previewRunEvidence?(conversationId: string, runId: string): Promise<RunEvidencePreview>;
+  prepareRunEvidenceConsent?(conversationId: string, content: string, selection: RunEvidenceSelection): Promise<string>;
   previewIntuneChatSend?(input: { content: string }): Promise<{ reachesModel: boolean }>;
   /**
    * An opaque fingerprint of where a provider is reached now (its address,
@@ -4058,8 +4190,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
     onEvent: (event: IntuneChatStreamEvent) => void,
     options?: { streamId?: string },
   ): Promise<SendIntuneChatMessageResult>;
-  /** Cancels one stream when an id is given; omitting it cancels every active stream in this renderer (legacy). */
-  cancelIntuneChatStream(streamId?: string): Promise<void>;
+  /** A change invalidates the snapshot. No content is sent with the notification. */
+  onChatAttemptsChanged?(listener: (revision: number) => void): () => void;
+  getChatAttempts?(): Promise<ChatAttemptSnapshot>;
+  cancelIntuneChatStream(streamId: string): Promise<void>;
   listTenantGroups(): Promise<TenantGroup[]>;
   saveTenantGroup(input: { id?: string; name: string; tenantIds: string[] }): Promise<TenantGroup>;
   deleteTenantGroup(id: string): Promise<void>;
@@ -4419,7 +4553,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   startRun(agentSlug: string, options?: StartRunOptions): Promise<RunRecord>;
   getRun(id: string): Promise<RunRecord | undefined>;
   confirmRun(runId: string, phrase: string): Promise<RunRecord>;
+  checkRbacVerification?(runId: string, action: "read" | "close"): Promise<void>;
   rejectRun(runId: string): Promise<RunRecord>;
+  markRunReviewed?(runId: string): Promise<void>;
   /**
    * Soft-cancel a running or queued run. The run is immediately marked
    * as `cancelled` in state and the UI stops receiving progress
@@ -4803,6 +4939,14 @@ export interface AgentManifestPreview {
   isUserAuthored?: boolean;
   manifest: AgentTemplate;
   sourceText: string;
+}
+
+/** Host and renderer agree on the hardener's GET-only planning consent. */
+export function hardenerReadScopes(manifest?: AgentTemplate): string[] {
+  const allowed = new Set(["DeviceManagementRBAC.Read.All", "RoleManagement.Read.Directory", "GroupMember.Read.All", "User.Read.All"]);
+  return [...new Set((manifest?.skills ?? []).flatMap(skill =>
+    skill.format === "graph" && skill.settings.method === "GET"
+      ? skill.settings.scopes.filter(scope => allowed.has(scope)) : []))];
 }
 
 export type AgentDefinition = AgentContract &

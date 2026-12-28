@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>OpenAdminOS · Administrative threads</title>
+<link rel="stylesheet" href="_design.css"><style>
+body{display:grid;grid-template-columns:230px 1fr;height:auto;min-height:100vh;overflow:auto}
+aside{background:var(--bg-1);border-right:1px solid var(--border);padding:20px}
+main{width:min(720px,94%);margin:40px auto}h1{font-size:20px}
+p,li{margin:12px 0}section{margin:16px 0;border:1px solid var(--border);padding:16px;border-radius:10px;background:var(--bg-2)}
+button{color:inherit;background:var(--bg-3);padding:6px 12px;border:1px solid var(--border);border-radius:6px}
+small{color:var(--text-2);display:block}.attention{color:var(--warning)}.selected{border-left:2px solid currentColor;padding-left:9px}
+label{display:block;margin:8px 0}input{accent-color:var(--accent)}
+</style></head>
+<body><aside><b>Contoso</b><small>Ollama · On this device</small><p>Finance sign-ins<small>Investigating</small></p>
+<p class="selected">Inactive devices<small>Run completed</small></p><p>Guest cleanup<small class="attention">Needs review</small></p></aside>
+<main><h1>Inactive devices</h1><p>Which devices have not synced in 45 days?</p>
+<section><b>Find inactive devices</b> · Completed<small>Read only · 2 devices · 27 Dec</small><p><button>Open run</button> <button>Ask about this result</button></p></section>
+<section><b>Selected run evidence</b><small>Contoso · 2 of 2 devices · For this question only</small>
+<label><input type="checkbox" checked> FIN-05 · Company · Last sync 20 Oct</label>
+<label><input type="checkbox" checked> FIN-07 · Personal · Last sync 18 Oct</label>
+<button>Remove</button></section><p>Which of these are company-owned?</p>
+<section>FIN-05 is company-owned.<small>Source · Find inactive devices · 27 Dec · 2 selected devices</small></section>
+<section><b>Guest cleanup</b> · <span class="attention">Needs review</span><p>Check the proposed changes before applying them.</p><button>Review changes</button></section>
+<section><b>Outcome review</b> · <span class="attention">Partially applied</span>
+<p>Check the affected objects before retrying. Marking this run reviewed clears its reminder and records your review on this device. It does not verify or change anything in the organization.</p>
+<button>Mark reviewed</button></section>
+</main></body></html>

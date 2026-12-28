@@ -64,6 +64,10 @@ export type GraphWriteMethod = "POST" | "PATCH" | "PUT" | "DELETE";
 
 /** A Graph write about to be sent. It never carries the request body, only its digest. */
 export interface GraphWriteAuditAttempt {
+  /** Token acquisition or another pre-dispatch check failed. No request could have left the host. */
+  notSent?: true;
+  /** Reviewed host policy action when the caller can identify it. */
+  actionId?: string;
   /** Shared by the attempt and its result. */
   attemptId: string;
   method: GraphWriteMethod;
@@ -87,6 +91,7 @@ export type GraphWriteErrorClass =
   | "http-error";
 
 export interface GraphWriteAuditResult {
+  actionId?: string;
   attemptId: string;
   method: GraphWriteMethod;
   path: string;
@@ -106,6 +111,31 @@ export interface GraphWriteAuditSink {
   attempted(attempt: GraphWriteAuditAttempt): void | Promise<void>;
   /** A rejection is reported in the run log; the write already happened. */
   result(result: GraphWriteAuditResult): void | Promise<void>;
+}
+
+// Host-only channel. A body can itself contain "status", "id" and "httpStatus".
+// Keep the receipt on the request, never inside the JSON consumed by agents.
+const writeReceipt = Symbol("Graph write receipt");
+
+// Node fetch defaults to Accept-Language: *. These Graph PIM endpoints parse
+// it as a culture name and return HTTP 400 (CultureNotFoundException).
+const pimScheduleReads = new Set([
+  "/roleManagement/directory/roleEligibilitySchedules",
+  "/roleManagement/directory/roleAssignmentSchedules",
+  "/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances",
+]);
+export interface GraphWriteReceipt {
+  actionId: string;
+  attemptId?: string;
+  status?: number;
+  requestId?: string;
+  errorClass?: GraphWriteErrorClass;
+  auditFailed?: boolean;
+}
+
+export function requestWithReceipt(graph: Pick<RunGraphApi, "request">, input: SdkGraphRequestInput, receipt: GraphWriteReceipt) {
+  const request = { ...input, [writeReceipt]: receipt };
+  return graph.request(request);
 }
 
 /** The audit log could not record a Graph write, so it was not sent. */
@@ -270,6 +300,7 @@ export function createGraphAdapter(options: GraphAdapterOptions): RunGraphApi {
         method !== "DELETE" &&
         input.body !== undefined;
       return await graphRequest<unknown>({
+        receipt: (input as SdkGraphRequestInput & { [writeReceipt]?: GraphWriteReceipt })[writeReceipt],
         method,
         url,
         tokenProvider: options.tokenProvider,
@@ -279,7 +310,9 @@ export function createGraphAdapter(options: GraphAdapterOptions): RunGraphApi {
         retryBackoffMs,
         timeoutMs,
         expectJson: method !== "DELETE",
-        extraHeaders: input.headers,
+        extraHeaders: method === "GET" && pimScheduleReads.has(input.path)
+          ? { "accept-language": "en-US", ...input.headers }
+          : input.headers,
         body: hasBody ? JSON.stringify(input.body) : undefined,
         idempotent: method === "GET" || method === "PUT" || method === "DELETE",
         baseUrl,
@@ -311,6 +344,7 @@ function buildGraphUrl(
 }
 
 interface GraphRequestInput {
+  receipt?: GraphWriteReceipt;
   method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   url: string;
   tokenProvider: GraphAdapterOptions["tokenProvider"];
@@ -364,26 +398,49 @@ async function graphRequest<T>(input: GraphRequestInput): Promise<T> {
   const path = input.baseUrl ? shortenPath(input.url, input.baseUrl) : input.url.split("?")[0] ?? input.url;
   const sink = input.writeAudit;
   if (!sink) {
-    if (input.unauditedWrites === true) return sendGraphRequest<T>(input, exchange);
+    if (input.unauditedWrites === true) {
+      try {
+        return await sendGraphRequest<T>(input, exchange);
+      } catch (error) {
+        if (input.receipt) input.receipt.errorClass = classifyWriteFailure(error, exchange);
+        throw error;
+      } finally {
+        if (input.receipt) input.receipt.status = exchange.status;
+      }
+    }
     throw new GraphWriteUnauditedError(method, path);
   }
   const attemptId = randomUUID();
-  try {
-    await sink.attempted({
-      attemptId,
-      method,
-      path,
-      ...(input.body !== undefined
-        ? { bodyDigest: createHash("sha256").update(input.body).digest("hex") }
-        : {}),
-    });
-  } catch (cause) {
-    throw new GraphWriteAuditError(method, path, cause);
-  }
+  const action = input.receipt ? { actionId: input.receipt.actionId } : {};
+  // Token acquisition can wait for interactive consent. Persist the dispatch
+  // marker and run the host's final write checks only once a token is ready.
+  let auditStarted = false;
+  const recordAttempt = async (notSent = false) => {
+    auditStarted = true;
+    try {
+      await sink.attempted({
+        ...action,
+        attemptId,
+        method,
+        path,
+        ...(notSent ? { notSent: true } : {}),
+        ...(input.body !== undefined
+          ? { bodyDigest: createHash("sha256").update(input.body).digest("hex") }
+          : {}),
+      });
+    } catch (cause) {
+      throw new GraphWriteAuditError(method, path, cause);
+    }
+    if (input.receipt) input.receipt.attemptId = attemptId;
+  };
   const startMs = Date.now();
   const record = async (result: Pick<GraphWriteAuditResult, "outcome" | "errorClass">) => {
+    if (input.receipt) Object.assign(input.receipt, {
+      status: exchange.status, requestId: exchange.requestId, errorClass: result.errorClass,
+    });
     try {
       await sink.result({
+        ...action,
         attemptId,
         method,
         path,
@@ -394,16 +451,21 @@ async function graphRequest<T>(input: GraphRequestInput): Promise<T> {
         durationMs: Date.now() - startMs,
       });
     } catch (error) {
+      if (input.receipt && exchange.attempts) input.receipt.auditFailed = true;
       const message = `The audit log could not record the result of ${method} ${path}. ${describe(error)}`;
       if (input.log) input.log("warn", message);
       else console.warn(`[graph] ${message}`);
     }
   };
   try {
-    const value = await sendGraphRequest<T>(input, exchange);
+    const value = await sendGraphRequest<T>(input, exchange, recordAttempt);
     await record({ outcome: "ok" });
     return value;
   } catch (error) {
+    // Keep an auditable pair even for a refused sign-in. Never retry a failed
+    // audit append or record a result without its attempt.
+    if (error instanceof GraphWriteAuditError && auditStarted) throw error;
+    if (!auditStarted) await recordAttempt(true);
     await record({ outcome: "failed", errorClass: classifyWriteFailure(error, exchange) });
     throw error;
   }
@@ -496,17 +558,17 @@ export function auditGraphWritesFetch(
 }
 
 function classifyWriteFailure(error: unknown, exchange: GraphExchange): GraphWriteErrorClass {
+  if (exchange.attempts === 0) return "not-sent";
   const message = describe(error);
   if (message === GRAPH_REQUEST_CANCELLED) return "cancelled";
   if (error instanceof GraphAccessDeniedError) return "access-denied";
   if (exchange.status === 401) return "unauthorized";
   if (exchange.status !== undefined) return "http-error";
-  if (exchange.attempts === 0) return "not-sent";
   if (message.startsWith("Graph request timed out")) return "timeout";
   return "network-error";
 }
 
-async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExchange): Promise<T> {
+async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExchange, beforeFirstSend?: () => Promise<void>): Promise<T> {
   const expectJson = input.expectJson ?? true;
   const shortPath = input.baseUrl ? shortenPath(input.url, input.baseUrl) : input.url;
   const query = extractQuery(input.url);
@@ -553,6 +615,10 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
     let body = "";
     let retryable = false;
     const idempotent = input.idempotent ?? true;
+    if (attempt === 1 && beforeFirstSend) {
+      await beforeFirstSend();
+      if (input.signal?.aborted) throw new Error(GRAPH_REQUEST_CANCELLED);
+    }
     // Only the last request decides what the audit result reports.
     exchange.attempts = attempt;
     delete exchange.status;
@@ -575,7 +641,8 @@ async function sendGraphRequest<T>(input: GraphRequestInput, exchange: GraphExch
         const requestId = response.headers?.get("request-id") ?? response.headers?.get("client-request-id");
         if (requestId) exchange.requestId = requestId;
 
-        retryable = response.status === 429 || (response.status >= 500 && idempotent);
+        // A reviewed create has a single attempt and must never be resubmitted.
+        retryable = (!input.receipt && response.status === 429) || (response.status >= 500 && idempotent);
         if (response.status !== 401 && !(retryable && attempt < input.maxRetries)) {
           const requireBody = response.ok && expectJson;
           body = await response.text().catch((error: unknown) => {

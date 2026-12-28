@@ -151,3 +151,33 @@ it("shows update notes and disables Start while precheck directs the admin to a 
   expect(bridge.precheckAgent).toHaveBeenLastCalledWith(agent.slug, mockTenant.id, expect.objectContaining({ group: "approver-group" }));
   expect(bridge.startRun).not.toHaveBeenCalled();
 });
+
+it("shows only the hardener's declared read scopes when reviewing a dry run", async () => {
+  const user = userEvent.setup();
+  const read = "DeviceManagementRBAC.Read.All";
+  const write = "DeviceManagementRBAC.ReadWrite.All";
+  const installed = createMockAgent({
+    name: "Intune RBAC Hardener", slug: "intune-rbac-hardener", mode: "write", scopes: [read, write],
+    services: ["intune", "entra"],
+  });
+  const preview: AgentTemplate = {
+    ...manifest,
+    skills: [{ id: "roles", format: "graph", label: "Read roles", settings: {
+      method: "GET", path: "/deviceManagement/roleDefinitions", scopes: [read],
+    } }],
+  };
+  const bridge = makeMockBridge({
+    getAgentManifest: vi.fn(async () => ({ kind: "agent-template" as const, manifest: preview, sourceText: "", settingsPrecheck: true })),
+    precheckAgent: vi.fn(async () => ({ ok: true as const, actionsCount: 1, summary: "Ready", skipped: [] })),
+  }, createMockAppState({ installedAgents: [installed] }));
+  renderRoute(<AgentDetail />, { path: "/agents/:slug", route: "/agents/intune-rbac-hardener", bridge });
+  await user.click(await screen.findByRole("button", { name: "Prepare changes" }));
+  const live = await screen.findByRole("dialog", { name: "Review run" });
+  expect(live).toHaveTextContent(write);
+  await user.click(within(live).getByRole("button", { name: "Dry run" }));
+  const dry = await screen.findByRole("dialog", { name: "Review dry run" });
+  expect(dry).toHaveTextContent(read);
+  expect(dry).not.toHaveTextContent(write);
+  await waitFor(() => expect(within(dry).getByRole("button", { name: "Start dry run" })).toBeEnabled());
+  expect(bridge.startRun).not.toHaveBeenCalled();
+});

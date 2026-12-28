@@ -21,6 +21,16 @@ Snapshots are built from the local Graph cache, so the timeline reflects what Op
 
 The read-only `query_drift` tool lets [Tenant Chat](intune-chat.md) answer questions about recorded changes without leaving the app. Like the rest of Chat, it is read-only and never writes back to the tenant.
 
+## Verify a new Intune role
+
+On a compatible desktop with sandboxed agents enabled, the Intune RBAC Hardener can propose an unassigned Server Operations role. You can prepare a dry run with read permissions. Review the proposed permissions and scope, and use the exact confirmation phrase on the live run. A pending or unknown result needs investigation in Intune before another attempt. An approval request ID cannot identify a created role. If Intune returns an invalid ID, OpenAdminOS stops before assigning anything to that object. Verify the result in Intune before retrying.
+
+The run page checks the returned role ID, permissions, scope tags and assignments. Canceling during Microsoft consent before a write is sent leaves an audit record. **Check again** repeats the reads. After reconnecting, use the same account and app registration to check again. If you can no longer read the role, **Close as unverified** records your decision locally and allows history pruning. It does not change Intune. If a role gained another assignment or a related assignment removal is still pending, undo leaves the role in place.
+
+If you deleted the conversation, open the original completed run in **Runs** and choose **Undo changes**. Start a fresh review using the original account and connection. The app checks the role again and requires typed confirmation before removal. The conversation stays deleted. If the connection changed, review removal in the Intune admin center under **Tenant administration**.
+
+The separate server wipe assessment compares the observed paths to enrolled targets. Creating an unassigned role leaves existing grants in place. If either check lacks evidence, the comparison stays incomplete. Check membership, account status, licensing, role permissions and PIM eligibility in Entra and Intune. For multi-admin approval policies, check the operation, platform and excluded applications. Missing policy details can leave the comparison incomplete. For a targeted script, remediation or Win32 app, confirm whether it runs as System and review its scope tags and excluded groups. Run the auditor again to check remaining access. Reversing an eligible change requires a new review.
+
 ## Evidence And Export
 
 A drift diff can be split into tenant-scoped [Workspace](workspaces.md) evidence, keeping the snapshot id and freshness with the pinned entry. Individual entries export to a local Markdown record that includes the snapshot reference. Nothing is uploaded.

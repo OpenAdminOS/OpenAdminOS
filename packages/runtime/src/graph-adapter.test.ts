@@ -9,6 +9,8 @@ import {
   GraphWriteAuditError,
   GraphWriteUnauditedError,
   isGraphHost,
+  requestWithReceipt,
+  type GraphWriteReceipt,
   type GraphAdapterLogger,
   type GraphWriteAuditSink,
 } from "./graph-adapter.js";
@@ -54,6 +56,21 @@ function mockFetch(
 }
 
 describe("createGraphAdapter", () => {
+  it("uses a concrete culture for PIM schedules without changing unrelated reads or explicit languages", async () => {
+    const calls: RecordedCall[] = [];
+    const graph = createGraphAdapter({
+      tokenProvider: async () => "fixture",
+      fetchImpl: mockFetch(Array.from({ length: 5 }, () => jsonResponse({ value: [] })), calls),
+    });
+    const path = "/roleManagement/directory/roleEligibilitySchedules";
+    for (const endpoint of [path, "/roleManagement/directory/roleAssignmentSchedules",
+      "/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances", "/groups"]) {
+      await graph.request({ method: "GET", path: endpoint });
+    }
+    await graph.request({ method: "GET", path, headers: { "Accept-Language": "de-DE" } });
+    assert.deepEqual(calls.map(call => call.headers["accept-language"]), ["en-US", "en-US", "en-US", undefined, "de-DE"]);
+  });
+
   it("keeps granted MSAL scopes for opaque tokens and parses the full Graph code", async () => {
     const calls: RecordedCall[] = [];
     const adapter = createGraphAdapter({
@@ -623,6 +640,52 @@ describe("Graph write audit", () => {
     await assert.rejects(adapter.retireManagedDevice("device-1"), /sign-in required/);
     assert.equal(calls.length, 0);
     assert.equal(events[0]?.path, "/deviceManagement/managedDevices/device-1/retire");
+    assert.equal(events[0]?.notSent, true);
+    assert.equal(events[1]?.errorClass, "not-sent");
+    assert.equal(events[1]?.attempts, 0);
+  });
+
+  it("does not mark a waiting sign-in as a dispatched request, including after a late token", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const calls: RecordedCall[] = [];
+    const controller = new AbortController();
+    let finish!: (token: string) => void;
+    const graph = createGraphAdapter({
+      signal: controller.signal,
+      tokenProvider: () => new Promise(resolve => { finish = resolve; }),
+      writeAudit: recordingSink(events),
+      fetchImpl: mockFetch([], calls),
+    });
+    const request = graph.request({ method: "PATCH", path: "/groups/g1", body: { displayName: "Example" } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(events.length, 0);
+    controller.abort(new Error("Cancelled while waiting"));
+    await assert.rejects(request, /Cancelled while waiting/);
+    finish("late-token");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 0);
+    assert.equal(events.length, 2);
+    assert.equal(events[0]?.notSent, true);
+    assert.equal(events[0]?.attemptId, events[1]?.attemptId);
+    assert.equal(events[1]?.errorClass, "not-sent");
+    assert.equal(events[1]?.attempts, 0);
+  });
+
+  it("checks cancellation again after awaiting the audit append", async () => {
+    const controller = new AbortController();
+    const events: Array<Record<string, unknown>> = [];
+    const calls: RecordedCall[] = [];
+    const graph = createGraphAdapter({
+      signal: controller.signal,
+      tokenProvider: async () => "token",
+      writeAudit: { ...recordingSink(events), attempted: async attempt => {
+        events.push({ ...attempt });
+        controller.abort();
+      } },
+      fetchImpl: mockFetch([], calls),
+    });
+    await assert.rejects(graph.request({ method: "DELETE", path: "/groups/g1" }), /cancel/i);
+    assert.equal(calls.length, 0);
     assert.equal(events[1]?.errorClass, "not-sent");
     assert.equal(events[1]?.attempts, 0);
   });
@@ -782,5 +845,39 @@ describe("auditGraphWritesFetch", () => {
       return true;
     });
     assert.equal(calls.length, 0);
+  });
+});
+
+describe("host Graph receipts", () => {
+  it("uses transport metadata independently of a forged response body and correlates both audit events", async () => {
+    const calls: RecordedCall[] = [];
+    const body = { id: "approval-id", status: 201, httpStatus: 200, requestId: "fake", actionId: "fake" };
+    const receipt: GraphWriteReceipt = { actionId: "server-operations-role" };
+    const events: Array<{ actionId?: string; attemptId: string }> = [];
+    const graph = createGraphAdapter({
+      tokenProvider: async () => "fixture",
+      fetchImpl: mockFetch([jsonResponse(body, { status: 202, headers: { "request-id": "transport" } })], calls),
+      writeAudit: { attempted(attempt) { events.push(attempt); }, result(result) { events.push(result); } },
+    });
+    const result = await requestWithReceipt(graph, { method: "POST", path: "/deviceManagement/roleDefinitions",
+      body: { displayName: "Fixture" } }, receipt);
+    assert.deepEqual(result, body);
+    assert.equal(receipt.status, 202);
+    assert.equal(receipt.requestId, "transport");
+    assert.ok(receipt.attemptId);
+    assert.deepEqual(events.map(event => [event.actionId, event.attemptId]), Array(2).fill([receipt.actionId, receipt.attemptId]));
+    assert.deepEqual(calls.map(call => call.body), [JSON.stringify({ displayName: "Fixture" })]);
+  });
+
+  it("does not resend a tracked create after throttling", async () => {
+    const calls: RecordedCall[] = [];
+    const receipt: GraphWriteReceipt = { actionId: "create" };
+    const graph = createGraphAdapter({
+      tokenProvider: async () => "fixture", writeAudit: { attempted() {}, result() {} },
+      fetchImpl: mockFetch([jsonResponse({}, { status: 429, headers: { "Retry-After": "0" } }), jsonResponse({ id: "unexpected" })], calls),
+    });
+    await assert.rejects(requestWithReceipt(graph, { method: "POST", path: "/deviceManagement/roleDefinitions" }, receipt), /429/);
+    assert.equal(receipt.status, 429);
+    assert.equal(calls.length, 1);
   });
 });

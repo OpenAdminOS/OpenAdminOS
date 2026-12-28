@@ -4,6 +4,14 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Use the shared provider fixture in desktop tests for concurrent chats, linked runs and Intune role verification.
+
+- Keep imported sandbox reports out of Chat run links and Intune role removal reviews.
+
+- Start a fresh, reviewed Intune role removal from Runs after deleting the original Chat conversation.
+
+- Keep Chat investigations running across conversations and window reloads, follow agent reviews from the sidebar, ask about selected inactive devices, correlate sign-in failures, and distinguish pending Intune changes from verified roles and effective access.
+
 - Added a read-only MFA gap audit that flags admins and guests, distinguishes missing registration from unusable methods and reviews Conditional Access policies.
 
 - Added an exportable PowerShell skill for read-only Intune sync and compliance checks with an on-device model and a six-device sample.

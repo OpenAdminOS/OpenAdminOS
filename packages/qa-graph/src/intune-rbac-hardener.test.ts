@@ -195,6 +195,46 @@ describe("Intune RBAC undo plans", () => {
     { ...policy, kind: "approvalPolicy", properties: policySettings },
   ].map(row => ({ ...row, name: row.displayName, objectId: row.id }));
   const evidence = { roleDefinitions: [role], roleAssignments: [assignment], maaPolicies: [policy] };
+  const roleId = "aaaaaaab-1234-5678-abcd-000000000001";
+  const assignmentId = "bbbbbbba-1234-5678-abcd-000000000002";
+  const createdRole = { ...role, kind: "role", objectId: roleId, properties: { allowedResourceActions: role.permissions } };
+
+  it("matches GUIDs in either case and keeps the original reviewed role ID in the delete request", () => {
+    for (const id of [roleId, roleId.toUpperCase()]) {
+      const live = { roleDefinitions: [{ ...role, id }], roleAssignments: [] };
+      const plan = buildUndoPlan(live, [{ ...createdRole, objectId: roleId.toUpperCase() }]);
+      assert.equal(plan.actions[0]?.request?.path, `/deviceManagement/roleDefinitions/${roleId.toUpperCase()}`);
+      assert.equal(plan.actions[0]?.metadata?.objectId, roleId.toUpperCase());
+    }
+    const distinct = { roleDefinitions: [{ ...role, id: "opaque-a" }], roleAssignments: [] };
+    assert.throws(() => buildUndoPlan(distinct, [{ ...createdRole, objectId: "opaque-A" }]), /Nothing left to undo/);
+  });
+
+  it("blocks role deletion for an external assignment even if its role GUID differs in case", () => {
+    const live = {
+      roleDefinitions: [{ ...role, id: roleId }],
+      roleAssignments: [{ ...assignment, roleDefinition: { id: roleId.toUpperCase() } }],
+    };
+    assert.throws(() => buildUndoPlan(live, [createdRole]), /Nothing left to undo/);
+  });
+
+  it("reconciles assignment detail and dependency GUIDs without changing the reviewed diff", async () => {
+    const settings = { __undoRunId: "run", __undoObjects: [createdRole, {
+      ...assignment, kind: "assignment", objectId: assignmentId, properties: { roleDefinitionId: roleId, members: ["opaque-A"] },
+    }] };
+    const plan = (upper: boolean, member = "opaque-A") => planner.planFromTenant(async ({ method, path }) => {
+      assert.equal(method, "GET");
+      if (path === "/deviceManagement/roleDefinitions") return { value: [{ ...role, id: roleId }] };
+      if (path === "/deviceManagement/roleAssignments") return { value: [{ id: assignmentId }] };
+      assert.equal(path, `/deviceManagement/roleAssignments/${assignmentId}`);
+      return { id: upper ? assignmentId.toUpperCase() : assignmentId, displayName: assignment.displayName,
+        roleDefinition: { id: upper ? roleId.toUpperCase() : roleId }, members: [member] };
+    }, settings);
+    const reviewed = await plan(false);
+    assert.deepEqual(reviewed.actions.map(action => action.metadata?.objectId), [assignmentId, roleId]);
+    assert.deepEqual(await plan(true), reviewed);
+    await assert.rejects(plan(false, "opaque-a"), /Nothing left to undo/);
+  });
 
   it("deletes in reverse dependency order and skips created scope tags", () => {
     const plan = buildUndoPlan(evidence, objects);
