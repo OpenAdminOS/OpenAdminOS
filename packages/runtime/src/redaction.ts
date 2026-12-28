@@ -1,10 +1,18 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { isGenericTokens, normalizeTokens } from "./redaction-stopwords.js";
+import { personNames } from "./redaction-person-names.js";
 import { canonicalEgressText as canonical } from "./canonical-egress.js";
 import type { LlmOptions, RedactionCategories, RedactionCategory, RedactionDisclosure, RunLlmApi } from "@openadminos/agent-sdk";
 
+const REGISTRATION_FIELDS = [
+  "isMfaRegistered", "isMfaCapable", "isPasswordlessCapable", "isSsprRegistered", "isSsprCapable", "isSsprEnabled",
+  "isSystemPreferredAuthenticationMethodEnabled", "methodsRegistered", "defaultMfaMethod",
+  "systemPreferredAuthenticationMethods", "userPreferredMethodForSecondaryAuthentication",
+] as const;
+
 export const REDACTION_POSTURE_FIELDS = [
+  ...REGISTRATION_FIELDS, "isAdmin", "isRegistered", "isCapable", "authMethods",
   "authenticationMethodConfigurations", "isAttestationEnforced", "isSelfServiceRegistrationAllowed",
   "passkeyEnabled", "fido2Enabled", "isEnabled", "state", "settings",
   "passwordRequired", "passwordMinimumLength", "storageRequireEncryption",
@@ -43,7 +51,21 @@ const SECRET_FIELD = /^(?:api[_-]?key|client[_-]?secret|secret|password|passwd|p
 const SCRIPT_BODY = /^(?:base64)?(?:scriptcontent|scriptbody|detectionscript(?:content|body)?|remediationscript(?:content|body)?|shellscript|powershellscript)(?:base64)?$/i;
 const PUBLIC_NAME = /^(?:microsoft(?:\s+(?:entra|intune|defender|edge|office|teams|365|azure|authenticator|windows)\b.*)?|windows(?:\s+(?:10|11|server)\b.*)?|macos|linux|android|ios|sophos|splashtop|all users|all devices|global administrator|security administrator|intune administrator)$/i;
 const POSTURE = new Set<string>(REDACTION_POSTURE_FIELDS.map(key => key.toLowerCase()));
+const REGISTRATION = new Set<string>(REGISTRATION_FIELDS.map(key => key.toLowerCase()));
 const POSTURE_CONTEXT = /authenticationmethod|fido2|passkey|conditionalaccess|compliancepolic|configurationpolic|deviceconfiguration|securitydefault/i;
+
+function postureField(key: string, record: Record<string, unknown>, path: string, registrationReport: boolean): boolean {
+  if (!POSTURE.has(key)) return false;
+  if (key === "state" || key === "settings" || key === "isenabled") {
+    if (POSTURE_CONTEXT.test(path) || POSTURE_CONTEXT.test(String(record["@odata.type"] ?? ""))) return true;
+    if (key !== "isenabled") return false;
+  }
+  // Older registration reports also use generic keys which occur on unrelated objects.
+  if (["isregistered", "iscapable", "isenabled", "isadmin", "authmethods"].includes(key)) {
+    return registrationReport || Object.keys(record).some(field => REGISTRATION.has(field.toLowerCase()));
+  }
+  return true;
+}
 
 function contextKind(path: string): Kind | undefined {
   if (/devicehealthscript|remediation/i.test(path)) return "REMEDIATION";
@@ -68,11 +90,15 @@ function fieldKind(key: string, context: Kind | undefined): Kind | undefined {
 
 function structured(
   data: unknown, path: string, observe: (value: string, kind: Kind) => string,
-  categories?: RedactionCategories, withheld = () => {}, inherited?: Kind,
+  categories?: RedactionCategories, withheld = () => {}, inherited?: Kind, registrationReport = false,
 ): unknown {
-  if (Array.isArray(data)) return data.map(item => structured(item, path, observe, categories, withheld, inherited));
+  if (Array.isArray(data)) return data.map(item => structured(item, path, observe, categories, withheld, inherited, registrationReport));
   if (!data || typeof data !== "object") return data;
   const record = data as Record<string, unknown>;
+  // Graph can put the resource type only on the envelope around a page of rows.
+  const registration = registrationReport || (categories?.posture === true &&
+    [path, record.resource, record["@odata.type"], record["@odata.context"]]
+      .some(source => typeof source === "string" && /userRegistrationDetails/i.test(source)));
   const context = (typeof record["@odata.type"] === "string" ? contextKind(record["@odata.type"]) : undefined)
     ?? (typeof record["@odata.context"] === "string" ? contextKind(record["@odata.context"]) : undefined)
     ?? (typeof record.resource === "string" ? contextKind(record.resource) : undefined)
@@ -95,22 +121,22 @@ function structured(
       if (value !== "[redacted-secret]") withheld();
       return [key, "[redacted-secret]"];
     }
-    if (categories?.posture && value !== "[withheld: posture]" && POSTURE.has(lower) &&
-        (POSTURE_CONTEXT.test(path) || POSTURE_CONTEXT.test(String(record["@odata.type"] ?? "")) || !["state", "settings", "isenabled"].includes(lower))) {
+    if (categories?.posture && value !== "[withheld: posture]" && postureField(lower, record, path, registration)) {
       withheld();
       return [key, "[withheld: posture]"];
     }
     const kind = fieldKind(lower, context) ?? (/[a-z](?:Id|ID)s?$/.test(key) ? "ID" : undefined);
     const apply = (item: unknown) => {
       const fieldPath = `${path}/${key}`;
-      if (typeof item !== "string") return structured(item, fieldPath, observe, categories, withheld, kind ?? context);
+      if (typeof item !== "string") return structured(item, fieldPath, observe, categories, withheld, kind ?? context, registration);
       const isName = ["displayname", "name", "appname", "applicationname"].includes(lower);
       if (kind && item.trim() && !(isName && (PUBLIC_NAME.test(item) || isGenericTokens(normalizeTokens(item))))) {
         return observe(item, kind);
       }
-      if (/^\s*[{[]/.test(item)) {
+      // A note or a conversation turn can include a report after introductory prose.
+      if (/^\s*[{[]/.test(item) || (categories?.posture && item.includes("{"))) {
         return mapJson(item, (data, _offset, original) => {
-          const edited = JSON.stringify(structured(data, fieldPath, observe, categories, withheld, context));
+          const edited = JSON.stringify(structured(data, fieldPath, observe, categories, withheld, context, registration));
           return edited === JSON.stringify(data) ? original : edited;
         });
       }
@@ -342,6 +368,8 @@ export class HostedRedactionSession {
       for (const form of [...variants(entry.value), canonical(entry.value)]) {
         const key = form.toLowerCase();
         if (key) known.set(key, entry);
+        // Unicode regex case folding can't match a multi-character expansion (İ → i + dot).
+        if (key.length !== form.length) known.set(form, entry);
       }
     }
     const forms = [...known.keys()].sort((a, b) => b.length - a.length);
@@ -379,6 +407,7 @@ export class HostedRedactionSession {
       return redacted;
     };
     this.loadEntries();
+    const unmaskedFields = new Set<string>();
     // Learn structured and patterned values from both inputs before replacing either.
     const normalized = [options.prompt, options.system].map(text => text === undefined ? undefined : mapJson(text, (data, offset, original) => {
       const preceding = text.slice(Math.max(0, offset - 512), offset);
@@ -386,6 +415,7 @@ export class HostedRedactionSession {
       const context = source || defaultSource || /(?:\b(?:users|groups|managedDevices|applications|servicePrincipals|deviceConfigurations|deviceCompliancePolicies|deviceHealthScripts|deviceManagementScripts|organization|namedLocations|conditionalAccess)\b)[^\n]*$/i.exec(preceding)?.[0] || "";
       const edited = JSON.stringify(structured(data, context, (value, kind) => {
         const replacement = this.add(value, kind);
+        if (this.config.categories.users && replacement === value) unmaskedFields.add(canonical(value).toLowerCase());
         if (replacement !== value && replacement !== "[redacted-secret]") replaced++;
         return replacement;
       }, this.config.categories, () => { this.withheld++; }));
@@ -401,19 +431,40 @@ export class HostedRedactionSession {
           });
       }
     }
+    const names = new Map<string, string>();
     for (const text of normalized) {
       if (text === undefined) continue;
-      const decoded = canonical(this.config.redactSecrets(text));
-      for (const candidate of [decoded, ...decodedPayloads(decoded)]) {
+      const clean = this.config.redactSecrets(text);
+      const decoded = canonical(clean);
+      const payloads = decodedPayloads(decoded);
+      for (const candidate of [decoded, ...payloads]) {
         for (const [kind, pattern, valid] of PATTERNS) {
           if (!this.config.categories[CATEGORY[kind]]) continue;
           for (const match of candidate.matchAll(pattern)) if (!valid || valid(match[0])) this.add(match[0], kind);
         }
       }
+      if (this.config.categories.users) {
+        // Keep real and JSON-escaped line breaks as boundaries instead of joining adjacent labels.
+        const lines = clean.replace(/[\r\n\u0085\u2028\u2029]+|\\[rn]/g, "|");
+        const prose = lines === clean ? decoded : canonical(lines);
+        for (const candidate of [prose, ...payloads]) {
+          for (const name of personNames(candidate)) names.set(name.toLowerCase(), name);
+        }
+        // Keep the original spelling (e.g. decomposed accents) for matching and restoration.
+        if (lines !== prose) for (const name of personNames(lines)) names.set(canonical(name).toLowerCase(), name);
+      }
     }
     const cache = Object.values(this.config.categories).some(Boolean)
       ? typeof this.config.values === "function" ? this.config.values() : this.config.values ?? EMPTY_VALUES
       : EMPTY_VALUES;
+    if (names.size) {
+      // Structured and indexed identities have a stronger classification than a guess,
+      // even when the admin switched their category off.
+      for (const key of unmaskedFields) names.delete(key);
+      for (const { value } of cache) names.delete(value.toLowerCase());
+      for (const { value } of this.entries.values()) names.delete(value.toLowerCase());
+      for (const value of names.values()) this.add(value, "USER");
+    }
     const { known, matchers } = this.compiledMatchers(cache);
     const replace = (input: string) => {
       const text = secrets(input);

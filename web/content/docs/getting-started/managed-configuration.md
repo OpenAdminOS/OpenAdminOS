@@ -256,6 +256,17 @@ precedence over the user file for the whole redaction object.
 The categories are `users`, `devices`, `groups`, `apps`, `policies`,
 `scripts`, `certificates`, `organization`, `network`, `hardwareIds`,
 `objectIds`, and `posture`. All default to on except `posture`. The app
-always removes recognized secrets from hosted text requests. Names typed
-in free text may be sent if they are missing from the cache and match no
-pattern.
+always removes recognized secrets from hosted text requests.
+
+With `users` on, the app also looks for uncached full names in text on the
+device. For example, “Check Nora O'Connell’s access” can become “Check
+USER_1’s access” before a request leaves the device. The app restores the
+name in the answer locally. This check uses capitalization and surrounding
+words. It can mistake a label for a person or miss a name, especially a
+single name, a lowercase name or one written in a script without case.
+
+Turn on `posture` to withhold individual registration fields such as
+`isMfaRegistered` and `isMfaCapable`, passwordless capability, self-service
+password reset flags and registered or preferred authentication methods.
+The model cannot use withheld values. Counts and descriptions in ordinary
+text can still reveal someone’s status.

@@ -3,7 +3,7 @@ import { createSandboxBroker } from "./sandbox-broker.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  REDACTION_CATEGORIES, REDACTION_EXAMPLES, type LlmOptions, type RedactionCategories, type RedactionCategory, type RunLlmApi, type RunContext,
+  REDACTION_CATEGORIES, REDACTION_EXAMPLES, type LlmOptions, type RedactionCategories, type RedactionCategory, type RedactionDisclosure, type RunLlmApi, type RunContext,
 } from "@openadminos/agent-sdk";
 import {
   HostedRedactionResidueError, HostedRedactionSession, REDACTION_POSTURE_FIELDS,
@@ -28,6 +28,7 @@ const fixture = {
   organization: { displayName: "Contoso Endpoint Administration", verifiedDomains: [{ name: "contoso.onmicrosoft.com" }, { name: "contoso-admin.example" }], id: "d3daa1fb-b66e-4400-8d55-834c5938b249" },
   namedLocations: { displayName: "Contoso East Annex" },
   authenticationMethodsPolicy: { passkeyEnabled: true, fido2Enabled: true, state: "enabled" },
+  registrations: [{ isMfaRegistered: true, isMfaCapable: false, isPasswordlessCapable: null }],
 };
 const canaries: Record<RedactionCategory, readonly string[]> = {
   users: Object.values(fixture.users),
@@ -41,7 +42,8 @@ const canaries: Record<RedactionCategory, readonly string[]> = {
   network: [fixture.managedDevices.ipAddress, fixture.managedDevices.wiFiMacAddress, fixture.managedDevices.ipAddressV6],
   hardwareIds: [fixture.managedDevices.serialNumber, fixture.managedDevices.imei],
   objectIds: [fixture.organization.id],
-  posture: ['"passkeyEnabled":true', '"storageRequireEncryption":true', '"fido2Enabled":true'],
+  posture: ['"passkeyEnabled":true', '"storageRequireEncryption":true', '"fido2Enabled":true',
+    '"isMfaRegistered":true', '"isMfaCapable":false', '"isPasswordlessCapable":null'],
 };
 const values: RedactionValue[] = [];
 collectRedactionValues(fixture, "", value => values.push(value));
@@ -59,6 +61,92 @@ test("all category switches cover synthetic fields and use verified examples", (
   }
   assert.ok(REDACTION_POSTURE_FIELDS.includes("authenticationMethodConfigurations"));
   assert.ok(REDACTION_POSTURE_FIELDS.includes("passkeyEnabled"));
+});
+
+test("posture withholds registration details without hiding counts or unrelated flags", () => {
+  const details = {
+    isMfaRegistered: false, isMfaCapable: true, isPasswordlessCapable: null,
+    isSsprEnabled: true, isSsprRegistered: true, isSsprCapable: false,
+    isSystemPreferredAuthenticationMethodEnabled: true, methodsRegistered: ["mobilePhone"],
+    systemPreferredAuthenticationMethods: ["push"], userPreferredMethodForSecondaryAuthentication: "sms",
+    defaultMfaMethod: "sms", isAdmin: false,
+  };
+  const counts = { mfaRegisteredCount: 18, mfaCapableCount: 9, totalUserCount: 20 };
+  const other = { isEnabled: true, isRegistered: false, isCapable: false, isAdmin: true };
+  const payload = {
+    rows: [details, { ISMFACAPABLE: "false" }], counts, other,
+    embedded: JSON.stringify({ credentialUserRegistrationDetails: [other] }),
+  };
+  const prompt = JSON.stringify(payload);
+  const system = JSON.stringify({ isMfaRegistered: null });
+  const disclosure: RedactionDisclosure = { calls: [], replacements: [] };
+  const session = new HostedRedactionSession({ categories: flags("users"), redactSecrets, disclosure });
+  const sent = session.prepare({ prompt, system });
+  const masked = (row: object) => Object.fromEntries(Object.keys(row).map(key => [key, "[withheld: posture]"]));
+  assert.deepEqual(JSON.parse(sent.prompt), {
+    rows: [masked(details), masked({ ISMFACAPABLE: false })], counts, other,
+    embedded: JSON.stringify({ credentialUserRegistrationDetails: [masked(other)] }),
+  });
+  assert.equal(sent.system, '{"isMfaRegistered":"[withheld: posture]"}');
+  assert.equal(disclosure.withheld, Object.keys(details).length + Object.keys(other).length + 2);
+  assert.deepEqual(disclosure.replacements, []);
+  assert.deepEqual(new HostedRedactionSession({ categories: flags("posture"), redactSecrets }).prepare({ prompt, system }), { prompt, system });
+  const legacy = { "@odata.context": "$metadata#reports/credentialUserRegistrationDetails", value: [{ ...other, authMethods: ["sms"] }] };
+  const page = JSON.parse(session.prepare({ prompt: JSON.stringify(legacy) }).prompt);
+  assert.deepEqual(page.value, legacy.value.map(masked));
+});
+
+test("person cues separate names from adjacent actions and keep distinct people apart", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const prompt = "Mark White and Ana María García signed in. Show me Grant McDonald’s devices.\nUser: София Петрова";
+  const sent = session.prepare({ prompt, system: "Compare MARK WHITE with grant mcdonald." });
+  assert.equal(sent.prompt, "USER_1 and USER_2 signed in. Show me USER_3’s devices.\nUser: USER_4");
+  assert.equal(sent.system, "Compare USER_1 with USER_3.");
+  assert.equal(session.restore(sent.prompt), prompt);
+});
+
+test("notes can contain escaped line breaks, decomposed accents and registration JSON after prose", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const name = "Ame\u0301lie Lefevre";
+  const prompt = JSON.stringify({ note: `Support ticket\n${name} needs access.\nReport: {"isMfaRegistered":true,"isMfaCapable":false}` });
+  const sent = session.prepare({ prompt, system: "Look up Jane Doe vs Maria Garcia." });
+  assert.equal(JSON.parse(sent.prompt).note, 'Support ticket\nUSER_1 needs access.\nReport: {"isMfaRegistered":"[withheld: posture]","isMfaCapable":"[withheld: posture]"}');
+  assert.equal(session.restore("USER_1"), name);
+  assert.equal(sent.system, "Look up USER_2 vs USER_3.");
+});
+
+test("uncached names in prose, tenant notes and system text share locally restorable user tokens", () => {
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  const prompt = "Can Zoë O’Neill and Anne-Marie de la Cruz sign in? Check Zoë O’Neill’s account.";
+  const system = JSON.stringify({ notes: ["Assigned to İpek Yılmaz.", "Ask Jean-Luc Picard or Mary J. Watson.", "Zoë O’Neill"] });
+  const sent = session.prepare({ prompt, system });
+  assert.equal(sent.prompt, "Can USER_1 and USER_2 sign in? Check USER_1’s account.");
+  assert.deepEqual(JSON.parse(sent.system!), { notes: ["Assigned to USER_3.", "Ask USER_4 or USER_5.", "USER_1"] });
+  assert.equal(session.restore(sent.prompt), prompt);
+  assert.equal(session.restore(sent.system!), system);
+  assert.equal(session.prepare({ prompt: "zoë o’neill / Anne-Marie%20de%20la%20Cruz" }).prompt, "USER_1 / USER_2");
+  assert.deepEqual(new HostedRedactionSession({ categories: flags("users"), redactSecrets }).prepare({ prompt, system }), { prompt, system });
+});
+
+test("name detection keeps common admin phrases, commands and known non-user objects intact", () => {
+  const prompt = [
+    "Show me Microsoft Entra ID, Conditional Access, Windows Hello for Business and Security Defaults.",
+    "Check Microsoft Graph, Azure Active Directory, Global Administrator and Privileged Role Administrator.",
+    "Review Sign-in Logs, Device Compliance, User Registration Details, Temporary Access Pass and Company Portal.",
+    "List Enterprise Applications and Service Principals. Compare Windows Update and Microsoft Defender for Endpoint.",
+    "Check Google Chrome and Adobe Acrobat. Review Project Falcon in the Help Desk.",
+    "Use Claude Code or GitHub Copilot. Read the PowerShell script and run Get-MgUser.",
+    "Microsoft Release Communications is unavailable. Try Fresh Start or Wipe. Read Splashtop.",
+    "Alice\nSmith\nUSER_3 DEVICE_2 POLICY_1",
+  ].join("\n");
+  const session = new HostedRedactionSession({ categories: flags(), redactSecrets });
+  assert.equal(session.prepare({ prompt }).prompt, prompt);
+  const cached: RedactionValue[] = [{ kind: "APP", value: "Fabrikam Orion" }];
+  const input = { prompt: '{"groupName":"Phoenix Delta"}', system: "Check Fabrikam Orion and Phoenix Delta." };
+  const known = (disabled?: RedactionCategory) => new HostedRedactionSession({ categories: flags(disabled), values: cached, redactSecrets }).prepare(input);
+  assert.equal(known().system, "Check APP_1 and GROUP_1.");
+  assert.equal(known("apps").system, "Check Fabrikam Orion and GROUP_1.");
+  assert.deepEqual(known("groups"), { prompt: input.prompt, system: "Check APP_1 and Phoenix Delta." });
 });
 
 for (const disabled of [undefined, ...REDACTION_CATEGORIES, "all"] as const) {
@@ -147,6 +235,8 @@ test("canonical residue blocks the call when it cannot be replaced safely", asyn
   const llm = withHostedRedaction(mock, new HostedRedactionSession({ categories: flags(), values, redactSecrets }));
   await assert.rejects(llm.complete({ prompt: "CONTO&#83;O-LT-0042" }), HostedRedactionResidueError);
   await assert.rejects(llm.complete({ prompt: "%7B%22passkeyEnabled%22%3Atrue%7D" }), HostedRedactionResidueError);
+  await assert.rejects(llm.complete({ prompt: "%7B%22isMfaCapable%22%3Afalse%7D" }), HostedRedactionResidueError);
+  await assert.rejects(llm.complete({ prompt: "Find Nor&#97; Walsh." }), HostedRedactionResidueError);
   assert.equal(invoked, false);
 });
 

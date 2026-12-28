@@ -4203,9 +4203,22 @@ Enabled categories are checked again before dispatch. If the check finds a
 known sensitive value or matching pattern, the model request is blocked. Chat
 marks the answer as failed. The error names the provider when known and explains
 how to rephrase the request, use a local model, or review the redaction category.
-Free-text names missing from the index may be sent if they match no pattern.
-Posture is visible by default. Enabling posture redaction withholds the values
-of covered fields, which limits questions the model can answer about posture.
+With Users enabled, the device also looks for uncached full names in prompt
+and system text. It uses capitalization, nearby words, punctuation and a list
+of common admin terms. It recognizes some multi-part names, initials, accents,
+apostrophes and hyphens. Matches use the same local USER pseudonyms as cached
+names. This heuristic can mistake labels for people and miss names, especially
+single names, lowercase text and scripts without case. The final check cannot
+catch names that no rule recognizes.
+
+Posture is visible by default. Enabling posture redaction withholds covered
+structured values, including individual `isMfaRegistered` and `isMfaCapable`
+flags, passwordless capability, self-service password reset registration,
+enablement and capability, and registered and preferred authentication methods.
+Generic flags such as `isRegistered` and `isCapable` require registration report
+context. Withheld values stay out of the restoration map. Aggregate counts and
+plain-language descriptions of a person's status can still reach the model.
+Withholding these fields limits questions the model can answer about posture.
 The scripts category replaces recognized script bodies with a hash, byte
 count and line count.
 
