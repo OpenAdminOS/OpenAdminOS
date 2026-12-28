@@ -13,6 +13,21 @@ function ScheduleReviewRoute() {
 }
 
 describe("Agent library recovery", () => {
+  it("shows a labeled batch menu only in Schedules and the skill tool only in Installed", async () => {
+    const user = userEvent.setup();
+    const scheduled = createMockAgent({ schedule: { enabled: true, intervalSeconds: 900, organizationId: "org-tenant-1" } });
+    const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [scheduled] }));
+    renderRoute(<Agents />, { path: "/agents", route: "/agents", bridge });
+    expect(await screen.findByRole("button", { name: "PowerShell skill" })).toHaveAttribute("data-variant", "ghost");
+    expect(screen.queryByRole("button", { name: "Schedule actions" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Schedules" }));
+    expect(screen.queryByRole("button", { name: "PowerShell skill" })).toBeNull();
+    const batch = screen.getByRole("button", { name: "Schedule actions" });
+    expect(batch).toHaveTextContent("Schedule actions");
+    await user.click(batch);
+    expect(screen.getByRole("menuitem", { name: "Run all scheduled" })).toBeVisible();
+  });
+
   it("offers Marketplace browsing when no agents are installed", async () => {
     const bridge = makeMockBridge({}, createMockAppState({ installedAgents: [] }));
     renderWithAppState(
@@ -35,6 +50,7 @@ describe("Agent library recovery", () => {
     renderRoute(<Agents />, { path: "/agents", route: "/agents?filter=scheduled&mode=write", bridge });
 
     expect(await screen.findByRole("heading", { name: "No schedules enabled" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Schedule actions" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Choose an agent" }));
     expect(await screen.findByRole("button", { name: "Run Inventory summary" })).toBeVisible();
   });
