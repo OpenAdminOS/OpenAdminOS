@@ -22,6 +22,7 @@ import {
   SOCIAL_IMAGE_PATH,
   TWITTER_IMAGE_PATH,
   absoluteUrl,
+  organizationSchema,
 } from "../../seo";
 import { DocsArticle } from "./DocsArticle";
 import { DocsToc } from "./DocsToc";
@@ -105,6 +106,9 @@ export async function DocsRoutePage({
   if (!page) notFound();
 
   const crumbs = breadcrumbs(page, base);
+  const organization = organizationSchema();
+  const publisher = { "@id": organization["@id"] };
+  const websiteId = `${docsUrl("")}#website`;
   const sourceUrl = page.generated
     ? `${DOCS_REPO_URL}/blob/main/scripts/generate-gitbook-docs.mjs`
     : `${DOCS_REPO_URL}/edit/main/docs/gitbook/${page.source}`;
@@ -115,16 +119,21 @@ export async function DocsRoutePage({
         data={{
           "@context": "https://schema.org",
           "@graph": [
+            organization,
+            {
+              "@type": "WebSite",
+              "@id": websiteId,
+              name: DOCS_SITE_NAME,
+              url: docsUrl(""),
+              publisher,
+            },
             {
               "@type": "TechArticle",
               headline: page.title,
               description: page.summary,
               url: docsUrl(page.route),
-              isPartOf: {
-                "@type": "WebSite",
-                name: DOCS_SITE_NAME,
-                url: docsUrl(""),
-              },
+              publisher,
+              isPartOf: { "@id": websiteId },
             },
             {
               "@type": "BreadcrumbList",

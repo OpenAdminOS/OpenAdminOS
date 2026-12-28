@@ -1,14 +1,16 @@
 # OpenAdminOS
 
-OpenAdminOS is an open-source, local-first desktop platform for IT administrators
-to run agent workflows against the services they manage. It is not tied to one
-vendor. Microsoft 365 is supported today through Intune, Entra, and Defender;
-ServiceNow, Jira, Salesforce, and a generic webhook are planned. Google Workspace
-has been proposed.
+OpenAdminOS is a free, open-source, local-first desktop app for IT admins.
+It is in public preview on Windows, macOS, and Linux. The app connects to
+Microsoft 365 through Intune, Entra, and Defender, to Sophos Central
+(Preview), and to Splashtop through its Open API. Registry agents use
+Microsoft Graph for Microsoft 365. For Sophos Central and Splashtop,
+use Chat to inspect data and plan changes that require typed confirmation.
 
 Primary website: https://www.openadminos.com/
 Source code: https://github.com/OpenAdminOS/OpenAdminOS
 Documentation: https://docs.openadminos.com/
+Documentation index: https://docs.openadminos.com/llms.txt
 License: MIT
 
 ## Key pages
@@ -24,6 +26,15 @@ License: MIT
 - Privacy policy: https://www.openadminos.com/privacy
 - Terms of use: https://www.openadminos.com/terms
 - Legal notice: https://www.openadminos.com/legal-notice
+- Benchmarks: https://www.openadminos.com/benchmarks
+- Book a call: https://www.openadminos.com/book
+
+## Comparisons
+
+- Compare IT admin tools: https://www.openadminos.com/compare
+- Microsoft MCP Server for IT Admins: https://www.openadminos.com/compare/microsoft-mcp-server-for-it-admins
+- Security Copilot agents in Intune: https://www.openadminos.com/compare/security-copilot-agents-intune
+- Lokka alternatives: https://www.openadminos.com/compare/lokka-alternatives
 
 ## Blog posts
 
@@ -48,11 +59,31 @@ License: MIT
 
 ## Product facts
 
-- OpenAdminOS is a desktop app, not a web SaaS control plane.
-- Local LLM providers keep tenant data, prompts, and run results on the admin's
-  machine.
-- Hosted providers are optional and are labeled before tenant context is sent.
-- Write agents always pause for diff confirmation.
-- Destructive operations require typed confirmation.
-- Agents declare Microsoft Graph scopes, read/write mode, model requirements,
-  and connector egress in their manifests.
+- Microsoft 365 uses delegated permissions and no application permissions.
+  No client secret is needed.
+  Sign-in and Microsoft Graph calls still go to Microsoft.
+- Microsoft Teams, Slack, Discord, Outlook, WhatsApp Web, and Signal send
+  run reports. These outbound connectors do not read messages or inboxes.
+- ServiceNow, Jira, Salesforce, a generic webhook, Exchange, SharePoint,
+  Teams as a service, and Jamf Pro are planned with no dates. Google Workspace
+  is proposed. None of these services are available yet.
+- On-device options include Ollama, LM Studio, Lemonade, and Apple Foundation
+  Models on compatible Macs. With a model that runs on the device, tenant
+  data and prompts are processed there. Public references you enable can
+  receive words from a question. Delivery rules or connector steps you
+  configure can send run reports.
+- Hosted options include OpenAI through Codex CLI, Anthropic through Claude
+  Code CLI, GitHub Copilot CLI, and Google Gemini CLI. They use your existing
+  vendor sign-in. OpenAdminOS stores no API key for these CLIs. For Azure
+  OpenAI, you use your own deployment and OpenAdminOS stores one encrypted
+  key locally. The app identifies the destination before sending prompts.
+- The registry index lists 19 agent and dashboard manifests. There are 16
+  read entries and 3 write agents (offboarding-agent, stale-guest-cleanup,
+  intune-rbac-hardener). Two entries work inside Agent Team
+  (team-evidence-review and team-script-draft).
+- Most agents use YAML alone. Three also ship script files
+  (intune-device-posture-auditor, intune-rbac-auditor, intune-rbac-hardener).
+  Agent catalog: https://docs.openadminos.com/agents/agent-catalog
+- Agents declare Graph scopes, read/write mode, model requirements, and
+  connector egress in their manifests. Write agents always pause for diff
+  confirmation. Destructive operations require a typed phrase.
