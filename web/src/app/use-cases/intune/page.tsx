@@ -12,9 +12,9 @@ import {
   websiteSchema,
 } from "../../seo";
 
-const TITLE = "Intune admin agents for Microsoft 365 tenants";
+const TITLE = "AI agents for Intune device audits and offboarding";
 const DESCRIPTION =
-  "Use OpenAdminOS agents to investigate Intune devices, compliance policies, app assignments, sign-ins, and stale assets with local Graph workflows.";
+  "Use AI agents for Intune to find inactive devices, audit compliance and review proposed retirements. See the Graph permissions and approve each change.";
 
 export const metadata: Metadata = pageMetadata({
   title: TITLE,
@@ -48,7 +48,7 @@ const CRITERIA = [
   },
   {
     title: "A write gate that cannot be skipped",
-    text: "OpenAdminOS write agents show a diff and wait for confirmation before applying changes to devices, groups or policies. Destructive actions need a typed phrase such as RETIRE 47 DEVICES. There is no trust-this-agent setting.",
+    text: "OpenAdminOS write agents show a diff and wait for confirmation before applying changes to devices, groups or policies. Destructive actions need a typed phrase such as OFFBOARD 47 DEVICES. There is no trust-this-agent setting.",
   },
   {
     title: "A clear data boundary",
@@ -99,7 +99,7 @@ export default function IntuneUseCasePage() {
         path: "/use-cases/intune",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-12-24",
+        dateModified: "2026-12-28",
       }),
       {
         "@type": "FAQPage",
@@ -123,8 +123,8 @@ export default function IntuneUseCasePage() {
       <PageIntro
         tone="sage"
         eyebrow="Intune use cases"
-        title="Tenant investigations that need more than a script."
-        description={DESCRIPTION}
+        title={TITLE}
+        description="Use Find inactive devices to flag stale inventory and Intune Device Posture Auditor to check compliance and enrollment. The Offboarding agent shows proposed retirements and waits for typed confirmation."
       />
 
       <section className="mt-12 grid gap-4 md:grid-cols-2">
@@ -183,7 +183,14 @@ export default function IntuneUseCasePage() {
           ))}
         </div>
         <p className="mt-6 max-w-3xl text-sm leading-6 text-brand-muted">
-          For the full list, read the{" "}
+          <Link href="/compare" className="font-medium text-link">Compare IT admin tools</Link>{" "}
+          or check{" "}
+          <Link href="/compare/security-copilot-agents-intune" className="font-medium text-link">
+            which Security Copilot agents are available in Intune
+          </Link>.
+        </p>
+        <p className="mt-4 max-w-3xl text-sm leading-6 text-brand-muted">
+          Read the{" "}
           <Link href="/trust-model" className="font-medium text-link">
             trust model
           </Link>{" "}

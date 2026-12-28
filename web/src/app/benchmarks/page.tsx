@@ -14,8 +14,11 @@ import {
   GITHUB_URL,
   JsonLd,
   breadcrumbSchema,
+  organizationSchema,
   pageMetadata,
+  softwareApplicationSchema,
   webPageSchema,
+  websiteSchema,
 } from "../seo";
 import { DivergenceChart } from "./DivergenceChart";
 import { TradeoffChart } from "./TradeoffChart";
@@ -73,17 +76,19 @@ export default function BenchmarksPage() {
   return (
     <MarketingShell>
       <JsonLd
-        data={webPageSchema({
-          name: TITLE,
-          description: DESCRIPTION,
-          path: "/benchmarks",
-        })}
-      />
-      <JsonLd
-        data={breadcrumbSchema([
-          { name: "Home", path: "/" },
-          { name: TITLE, path: "/benchmarks" },
-        ])}
+        data={{
+          "@context": "https://schema.org",
+          "@graph": [
+            organizationSchema(),
+            websiteSchema(),
+            softwareApplicationSchema(),
+            webPageSchema({ name: TITLE, description: DESCRIPTION, path: "/benchmarks" }),
+            breadcrumbSchema([
+              { name: "Home", path: "/" },
+              { name: TITLE, path: "/benchmarks" },
+            ]),
+          ],
+        }}
       />
 
       <section className="w-full max-w-7xl pt-10 sm:pt-16">

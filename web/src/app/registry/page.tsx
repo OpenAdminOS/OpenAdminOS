@@ -12,12 +12,13 @@ import {
   websiteSchema,
 } from "../seo";
 
-const TITLE = "IT admin agent registry";
+const TITLE = "OpenAdminOS agent registry for Microsoft 365 admins";
 const DESCRIPTION =
-  "Browse the OpenAdminOS registry model for IT admin agents, including declared permissions, read/write mode, model requirements, and review gates. Current agents target Microsoft 365, Intune, and Entra.";
+  "The OpenAdminOS registry lists 19 agents and dashboards for Intune, Entra and Defender. Review permissions for 16 read entries and three write agents.";
 
 export const metadata: Metadata = pageMetadata({
   title: TITLE,
+  absoluteTitle: true,
   description: DESCRIPTION,
   path: "/registry",
 });
@@ -25,7 +26,7 @@ export const metadata: Metadata = pageMetadata({
 const AGENT_GROUPS = [
   {
     name: "Investigation agents",
-    examples: "Sign-in failure explainer, risky sign-in triage, tenant health report",
+    examples: "Sign-in failure explainer, risky user triage, tenant health report",
     detail:
       "Read-only agents collect evidence from Microsoft Graph and produce an admin-readable report. They can run without a write confirmation because they do not change the tenant.",
   },
@@ -37,7 +38,7 @@ const AGENT_GROUPS = [
   },
   {
     name: "Write-plan agents",
-    examples: "Stale guest cleanup, offboarding agent",
+    examples: "Stale guest cleanup, offboarding agent, Intune RBAC hardener",
     detail:
       "Write agents prepare a bounded change plan first. The desktop app always shows the diff before any Graph write runs, and destructive changes require typed confirmation.",
   },
@@ -54,7 +55,7 @@ export default function RegistryPage() {
         path: "/registry",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-06-02",
+        dateModified: "2026-12-28",
       }),
       breadcrumbSchema([
         { name: "Home", path: "/" },
@@ -80,9 +81,15 @@ export default function RegistryPage() {
       <PageIntro
         tone="sage"
         eyebrow="Agent registry"
-        title="Community agents with declared tenant access."
+        title={TITLE}
         description={DESCRIPTION}
       />
+
+      <p className="mt-6 text-sm">
+        <a href="https://docs.openadminos.com/agents/agent-catalog" className="font-medium text-link">
+          View all 19 entries and their permissions in the agent catalog
+        </a>
+      </p>
 
       <section className="mt-12 grid gap-4 lg:grid-cols-3">
         {AGENT_GROUPS.map((group) => (
