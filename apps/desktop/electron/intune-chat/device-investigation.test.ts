@@ -73,8 +73,13 @@ it("resolves one exact Intune name or ID, leaving fleet and general guidance to 
   for (const q of [question, "Why is FIN-05 marked as non-compliant?", "Diagnose compliance for device FIN-05",
     'Investigate why device "FIN-05" is not compliant']) assert.deepEqual(planDeviceInvestigation(q), { name: "FIN-05" }, q);
   assert.deepEqual(planDeviceInvestigation('Why is device "Finance room" noncompliant?'), { name: "Finance room" });
+  assert.deepEqual(planDeviceInvestigation('Investigate compliance for "Windows 11 devices"'), { name: "Windows 11 devices" });
+  assert.deepEqual(planDeviceInvestigation("Investigate compliance for FIN-devices"), { name: "FIN-devices" });
   assert.deepEqual(planDeviceInvestigation("Investigate compliance for Intune device ID " + managed.toUpperCase()), { id: managed });
   for (const q of ["Why are these devices noncompliant?", "List noncompliant devices", "How do I investigate compliance for FIN-05?",
+    "Investigate compliance issues for Windows 11 devices", "Investigate compliance for co-managed devices",
+    "Investigate compliance for Windows 11 PCs", "Diagnose compliance on Windows 10 laptops",
+    "Investigate compliance for co-managed endpoints",
     "Why did sign-ins fail for device FIN-05?", "Retire noncompliant devices"]) assert.equal(planDeviceInvestigation(q), undefined, q);
 });
 
@@ -82,6 +87,7 @@ it("refuses ambiguous targets and restrictions before any call", async () => {
   const f = fixture();
   for (const q of ["Why is my device noncompliant?", "Why is this device noncompliant?",
     "Investigate compliance for device A and B", 'Why is device "A" or "B" noncompliant?',
+    "Investigate compliance for device FIN-05 and other devices", 'Investigate compliance for "FIN-05" and other devices',
     "Why is FIN-05 noncompliant since Monday?", "Why is device FIN-05 noncompliant for Alex?",
     "Investigate compliance for Intune device ID ../users", 'Why is device "foo?skip=1" noncompliant?',
     "Why is device FIN-05 noncompliant, and how did the rollout go?"]) {

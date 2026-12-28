@@ -35,7 +35,10 @@ export function planDeviceInvestigation(question: string): Plan | undefined {
   if (/^(?:it|that|this|my|our|the|a|an|all|same|previous|last|(?:\w+ )?(?:device|laptop|computer|machine|PC|phone|policy))$/i.test(name)) return {};
   if (guid(name)) return { id: guid(name) };
   if (deviceName.test(name) && !/\s/.test(name) && (name !== target || /[-_.\d]/.test(name))) return { name };
-  if (name !== target || /["\d_.-]/.test(target)) return {};
+  if (name !== target || target.includes('"')) return {};
+  // Versions and hyphens in fleet descriptions do not identify a device.
+  if (/\s(?:devices|laptops|computers|machines|PCs|phones|endpoints)$/i.test(target)) return;
+  if (/[\d_.-]/.test(target)) return {};
   return;
 }
 
