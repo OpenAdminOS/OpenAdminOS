@@ -10,7 +10,7 @@ secondary_keywords:
   - "Microsoft 365 admin agents"
   - "Graph scopes"
   - "Intune automation"
-updated_at: "2026-12-25"
+updated_at: "2026-12-28"
 linkedin_angle: "Microsoft Graph gives agents the tenant evidence. The runtime decides whether that evidence becomes a safe admin workflow or a black box."
 ---
 
@@ -212,7 +212,7 @@ Before installing or running an agent, ask:
 
 If the product cannot answer those questions, the issue is not the AI model. The issue is the runtime contract.
 
-For how OpenAdminOS keeps read scopes, your own roles and write confirmation apart, see `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`. For asking tenant questions without writing Graph requests yourself, see `/blog/ask-intune-entra-questions-plain-language-without-graph-queries`.
+For how OpenAdminOS keeps read scopes, your own roles and write confirmation apart, see `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`. For asking tenant questions without writing Graph requests yourself, see `/blog/ask-intune-entra-questions-plain-language-without-graph-queries`. To compare Microsoft's MCP server, Lokka and OpenAdminOS as ways to give AI access to Graph, see `/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos`.
 
 ## Related reading
 
