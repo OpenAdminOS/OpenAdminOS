@@ -3,15 +3,22 @@ import { Button } from "./Button";
 
 export type RunAttachment = { preview: RunEvidencePreview; selection: RunEvidenceSelection };
 
+export function inactiveDeviceCount(run: RunRecord): number | undefined {
+  const result = run.result as { inactiveCounts?: Record<string, unknown>; buckets?: Record<string, unknown> } | undefined;
+  const bands = ["warn", "stale", "retire"];
+  const buckets = bands.map(band => result?.buckets?.[band]);
+  if (buckets.every(Array.isArray)) return buckets.reduce((sum, rows) => sum + rows.length, 0);
+  const counts = bands.map(band => result?.inactiveCounts?.[band]);
+  if (counts.every((n): n is number => Number.isSafeInteger(n))) return counts.reduce((sum, n) => sum + n, 0);
+}
+
 export function RunEvidenceAction({ run, disabled, allowSummary, onSelect }: {
   run: RunRecord | undefined; disabled: boolean; allowSummary?: boolean; onSelect: () => void;
 }) {
   if (!run?.chatSource || run.status !== "completed" || run.dryRun) return null;
   const devices = run.agentSlug === "find-inactive-devices";
   if (!devices && !allowSummary) return null;
-  const counts = devices ? (run.result as { inactiveCounts?: Record<string, unknown> } | undefined)?.inactiveCounts : undefined;
-  const total = counts && [counts.warn, counts.stale, counts.retire].every(Number.isSafeInteger)
-    ? Number(counts.warn) + Number(counts.stale) + Number(counts.retire) : undefined;
+  const total = devices ? inactiveDeviceCount(run) : undefined;
   return <>
     {total !== 0 && <Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={onSelect}>Ask about this result</Button>}
     {total !== undefined && <span className="text-xs text-[var(--color-text-muted)]">{total} inactive {total === 1 ? "device" : "devices"}</span>}

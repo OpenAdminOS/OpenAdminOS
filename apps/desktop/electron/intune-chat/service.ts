@@ -2226,6 +2226,9 @@ export class IntuneChatService {
   }
 
   async prepareRunEvidenceConsent(conversationId: string, content: string, selection: RunEvidenceSelection) {
+    if (planChatContext(content).hasWriteIntent) {
+      throw new Error("Ask a read-only question about the saved result. To make changes, open the relevant agent for review.");
+    }
     selectReport(await this.previewRunEvidence(conversationId, selection.runId), selection);
     return this.runEvidenceOffers.issue(conversationId, content, selection);
   }

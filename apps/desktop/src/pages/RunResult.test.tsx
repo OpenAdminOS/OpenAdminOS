@@ -88,7 +88,9 @@ describe("Ask about a report from Runs", () => {
     expect(screen.queryByText("Report conversation")).toBeNull();
   });
 
-  it.each([{ dryRun: true }, { tenantId: "other" }, { agentSlug: "stale-guest-cleanup" }])("omits unsupported reports (%j)", async change => {
+  it.each([{ dryRun: true }, { tenantId: "other" }, { agentSlug: "stale-guest-cleanup" },
+    { agentSlug: "find-inactive-devices", result: { buckets: { retire: [], stale: [], warn: [] } } },
+  ])("omits unsupported reports (%j)", async change => {
     show(change);
     await screen.findByRole("region", { name: "Run status" });
     expect(screen.queryByRole("button", { name: "Ask about this result" })).toBeNull();

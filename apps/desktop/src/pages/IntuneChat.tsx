@@ -3,6 +3,7 @@ import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { ChatRunCard } from "../components/ChatRunCard";
 import { briefTenantRun, morningIntent } from "../shared/daily-brief";
 import { runMetrics } from "../shared/run-metrics";
+import { ipcErrorMessage } from "../shared/ipc-error";
 import { DailyBrief } from "../components/DailyBrief";
 import { IncidentNotes } from "../components/IncidentNotes";
 import { chatRunStatus } from "../shared/chat-runs";
@@ -935,7 +936,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
           if (targetConversationId) runEvidenceOfferId = await api.prepareRunEvidenceConsent?.(targetConversationId, content, runEvidence);
           if (!runEvidenceOfferId) throw new Error("Cannot confirm this selection. Reopen the result and try again.");
         } catch (caught) {
-          if (mountedRef.current && inScope()) setError(caught instanceof Error ? caught.message : "Reopen the result and try again.");
+          if (mountedRef.current && inScope()) setError(caught instanceof Error ? ipcErrorMessage(caught) : "Reopen the result and try again.");
           return;
         }
         if (!mountedRef.current || !inScope()) return;
@@ -2605,13 +2606,15 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                           setPinWorkspaceId(attachedWorkspaceId || workspaces[0]?.id || "");
                         }}
                       />
-                      {message.role === "assistant" && message.resultQuestion && message.resultRunId && (
+                      {message.role === "assistant" && message.resultQuestion && message.resultRunId && (linkedRuns.has(message.resultRunId) ? (
                         <div className="mb-3 flex flex-wrap gap-2">
                           <Button variant="secondary" size="sm" disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
                             onClick={() => void attachResult(message.resultRunId!)}>Ask about this result</Button>
                           <Button variant="ghost" size="sm" onClick={() => navigate("/runs/" + encodeURIComponent(message.resultRunId!))}>Open run</Button>
                         </div>
-                      )}
+                      ) : <p className="mb-3 text-xs text-[var(--color-text-muted)]">
+                        This report is no longer in Runs. Run the check again to ask another question.
+                      </p>)}
                       {message.role === "assistant" && message.status === "completed" && message.id !== shownProgressMessageId && message.followUps?.[0] ? (
                         <FollowUpChip
                           followUp={message.followUps[0]}

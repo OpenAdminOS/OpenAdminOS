@@ -8,6 +8,7 @@ import { ActivityFeed } from "../components/ActivityFeed";
 import { MarkdownPreview, stripMarkdownToPlainText } from "../components/MarkdownPreview";
 import { DeviceHealthReport, isDeviceHealthResult } from "../components/DeviceHealthReport";
 import { ResultPanel } from "../components/ResultPanel";
+import { inactiveDeviceCount } from "../components/RunEvidence";
 import { RunFailureRemediation } from "../components/RunFailureRemediation";
 import { ModelFitNotice } from "../components/ModelFitNotice";
 import { isOnDeviceModel, type ModelFitChoice, type ModelFitChoices } from "../shared/model-fit";
@@ -496,7 +497,7 @@ function AskAboutRun({ run, tenant }: { run: RunRecord; tenant: TenantRecord }) 
   const devices = run.agentSlug === "find-inactive-devices";
   if (run.status !== "completed" || run.dryRun || run.plan || run.origin || run.office ||
       run.officeContext || run.attestedBy || run.executedOn?.kind === "sandbox" || run.confirmedAt ||
-      run.briefSource?.mode === "write" || (!devices && !runMetrics(run))) return null;
+      run.briefSource?.mode === "write" || (devices ? inactiveDeviceCount(run) === 0 : !runMetrics(run))) return null;
 
   const open = async () => {
     if (opening) return;

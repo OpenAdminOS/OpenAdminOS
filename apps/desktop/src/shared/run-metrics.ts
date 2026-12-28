@@ -44,7 +44,10 @@ export function runMetrics(run: RunRecord): Metrics | undefined {
       add(own(data, "missingPrimaryUser"), { count: "Devices without a primary user" });
       add(own(data, "duplicateNames"), { count: "Duplicate name groups" });
     } else {
-      add(data, { staleInventoryCount: "Stale inventory records" });
+      const days = own(own(data, "thresholds"), "staleSyncDays");
+      const threshold = (typeof days === "string" || typeof days === "number") && /^[1-9]\d{0,3}$/.test(String(days))
+        ? "last sync at least " + days + (Number(days) === 1 ? " day ago" : " days ago") : "configured threshold";
+      add(data, { staleInventoryCount: "Stale inventory records (" + threshold + ")" });
     }
     return report(title, "DeviceManagementManagedDevices.Read.All");
   }

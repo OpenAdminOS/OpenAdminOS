@@ -1138,13 +1138,16 @@ describe("IntuneChat saved report questions", () => {
       { key: "r7", label: "Admins without usable MFA", value: 3 },
     ] },
   };
-  const renderReport = (messages: IntuneChatMessage[] = []) => {
+  const renderReport = (messages: IntuneChatMessage[] = [], pruned = false) => {
     const bridge = makeMockBridge({
       listIntuneChatConversations: vi.fn(async () => [conversation]),
       getIntuneChatMessages: vi.fn(async () => messages),
       previewRunEvidence: vi.fn(async () => preview),
       prepareRunEvidenceConsent: vi.fn(async () => "fresh-offer").mockResolvedValueOnce("initial-offer"),
-    }, createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" } }));
+    }, createMockAppState({ activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" },
+      runs: pruned ? [] : [{ id: selection.runId, tenantId: mockTenant.id, agentSlug: "mfa-gap-audit",
+        status: "completed", queuedAt: conversation.createdAt, finishedAt: preview.finishedAt, logs: [], steps: [] }],
+    }));
     renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: `/chat/${conversation.id}`, bridge });
     return bridge;
   };
@@ -1215,6 +1218,15 @@ describe("IntuneChat saved report questions", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
     expect(bridge.prepareRunEvidenceConsent).toHaveBeenCalledWith(conversation.id, question, { ...selection, rowIds: ["r0"] });
     expect(await screen.findByText(/1 selected count from MFA gap audit/)).toBeVisible();
+  });
+
+  it("keeps the answer but removes both actions for a pruned report", async () => {
+    const bridge = renderReport([{ id: "removed", conversationId: conversation.id, role: "assistant", status: "completed",
+      createdAt: conversation.updatedAt, content: "Saved answer.", resultQuestion: true, resultRunId: selection.runId }], true);
+    expect(await screen.findByText(/This report is no longer in Runs/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open run" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask about this result" })).toBeNull();
+    expect(bridge.previewRunEvidence).not.toHaveBeenCalled();
   });
 
   it("reopens the original result from a saved answer only when asked and preserves a new draft", async () => {

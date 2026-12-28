@@ -1346,6 +1346,13 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     async complete(options) {
       if (isDailySmoke && options.prompt.includes("run:counts")) {
         hostedResultSmokeCalls++;
+        if (hostedResultSmokeCalls === 2) {
+          if (!options.prompt.includes("Guests without usable MFA") || (options.prompt.match(/"label":/g)?.length !== 1) ||
+              /private-account-marker|Admins without usable MFA|Review the three admin accounts|Which accounts should I prioritize/.test(options.prompt)) {
+            throw new Error("The new question inherited earlier content or the wrong counts.");
+          }
+          return { text: "The selected count covers three guests.", model: "contoso-hosted-fixture" };
+        }
         if (!options.prompt.includes("Admins without usable MFA") || !options.prompt.includes("Accounts without usable MFA") ||
             /private-account-marker|Guests without usable MFA|FIN-05/.test(options.prompt) ||
             (options.prompt.match(/"label":/g)?.length !== 4)) {
@@ -1562,8 +1569,8 @@ async function runIntuneChatSmoke(): Promise<void> {
     if (!smokeDisabled || smokeGraphCounts.writes !== 1) throw new Error("Expected one reviewed synthetic guest change.");
     const beforeReport = smokeGraphCounts.reads;
     const report = await step("report");
-    if (hostedResultSmokeCalls !== 1 || smokeGraphCounts.reads !== beforeReport || smokeGraphCounts.writes !== 1) {
-      throw new Error("A saved report should make one confirmed model call and no Graph requests.");
+    if (hostedResultSmokeCalls !== 2 || smokeGraphCounts.reads !== beforeReport || smokeGraphCounts.writes !== 1) {
+      throw new Error("Each report question should make one confirmed model call and no Graph requests.");
     }
     console.log("[intune-chat-smoke] passed", JSON.stringify({ ...saved, ...report, ...smokeGraphCounts }));
     app.exit(0);
@@ -3627,6 +3634,17 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
         bodyText().includes("4 of 5 counts selected"), "answer from saved counts");
       await clickNamedButton("Ask about this result");
       await waitFor(() => Boolean(panel()?.textContent?.includes("5 of 5 selected")), "another report question");
+      for (const box of panel()!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+        if (!box.getAttribute("aria-label")?.startsWith("Guests without usable MFA")) box.click();
+      }
+      await waitFor(() => Boolean(panel()?.textContent?.includes("1 of 5 selected")), "guest count alone");
+      await setTextarea("What does this count tell me about guests?");
+      await pressEnterInTextarea();
+      await waitFor(() => bodyText().includes("1 selected count from MFA gap audit") &&
+        Boolean(document.querySelector("[data-hosted-send]")), "second disclosure");
+      document.querySelector<HTMLButtonElement>("[data-hosted-send]")!.click();
+      await waitFor(() => !panel() && bodyText().includes("The selected count covers three guests.") &&
+        bodyText().includes("Review the three admin accounts first."), "two answers retained");
       if (location.hash !== reportChat) throw new Error("The follow-up opened a different conversation.");
       return { manualReport: true, repeatQuestion: true };
     }

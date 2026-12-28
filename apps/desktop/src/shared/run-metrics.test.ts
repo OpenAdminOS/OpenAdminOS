@@ -37,6 +37,14 @@ describe("Counts available to Ask about this result", () => {
     expect(JSON.stringify(metrics)).not.toContain("private");
   });
 
+  it("uses only a validated day count to describe the saved inventory threshold", () => {
+    const label = (staleSyncDays: unknown) => runMetrics(run({ agentSlug: "compliance-overview",
+      result: { thresholds: { staleSyncDays }, staleInventoryCount: 2 } }))?.fields[0]?.label;
+    expect(label("30")).toBe("Stale inventory records (last sync at least 30 days ago)");
+    expect(label("private")).toBe("Stale inventory records (configured threshold)");
+    expect(label(0)).toBe(label(undefined));
+  });
+
   it("ignores malformed or inherited counts and keeps later selections stable", () => {
     const metrics = runMetrics(run({ result: {
       overview: [{ reported: 35 }, { reported: 16 }],

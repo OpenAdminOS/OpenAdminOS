@@ -52,9 +52,11 @@ export function previewReport(store: IntelligenceSqliteStore, tenant: TenantReco
   let conversation;
   if (run.chatSource) {
     if (!sameChatAccount(run.chatSource, tenant) ||
-        (conversationId !== undefined && conversationId !== run.chatSource.conversationId) ||
-        !store.getChatRunLink(run, run.chatSource.conversationId)) throw new Error(RESULT_CHANGED);
+        (conversationId !== undefined && conversationId !== run.chatSource.conversationId)) throw new Error(RESULT_CHANGED);
     conversation = store.getConversation(run.chatSource.conversationId);
+    if (!conversation || !store.getChatRunLink(run, run.chatSource.conversationId)) {
+      throw new Error("The original conversation or its run link is unavailable. Choose Run again, then ask about the new result.");
+    }
   } else if (conversationId === undefined) {
     conversation = store.getOrCreateResultChat(tenant.id, run.id, metrics?.title ?? "Find inactive devices");
   } else if (store.isResultChat(tenant.id, run.id, conversationId)) {

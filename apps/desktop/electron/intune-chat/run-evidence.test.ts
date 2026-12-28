@@ -136,6 +136,7 @@ test("a hosted MFA question requires single-use consent and sends only the selec
   const content = "What should I prioritize based on these counts?";
   const runEvidence = { runId: run.id, digest: preview.digest, rowIds: ["r2", "r7"] };
   const input = { conversationId: conversation.id, content, runEvidence };
+  await assert.rejects(service.prepareRunEvidenceConsent(conversation.id, "Enable MFA for these admins", runEvidence), /read-only/);
   const consent = {
     tenantId: tenant.id, providerId: provider.id, model: "mock", acknowledgedAt: new Date().toISOString(),
     runEvidence, runEvidenceOfferId: await service.prepareRunEvidenceConsent(conversation.id, content, runEvidence),
@@ -190,7 +191,7 @@ test("old linked device reports stay in their source chat and manual ones get a 
   assert.match(assistantMessage.content, /WIN-01/);
   assert.doesNotMatch(assistantMessage.content, /never-sent/);
   db.deleteConversation(chat.id);
-  await assert.rejects(service.openRunConversation(run.id));
+  await assert.rejects(service.openRunConversation(run.id), /original conversation.*Run again/);
   assert.deepEqual(prompts, []);
   assert.deepEqual(calls, []);
 });
