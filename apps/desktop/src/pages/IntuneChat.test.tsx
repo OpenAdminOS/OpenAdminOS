@@ -1120,6 +1120,28 @@ describe("IntuneChat hosted-provider disclosure", () => {
 });
 
 describe("IntuneChat hosted-provider consent", () => {
+  it.each(["Brief me in Chat", "Investigate now"])("runs %s without hosted consent or a remembered grant", async label => {
+    const user = userEvent.setup();
+    const bridge = makeMockBridge({}, createMockAppState({
+      activeProviderId: "openai", activeModelByProviderId: { openai: "gpt-5" },
+    }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.click(await screen.findByRole("button", { name: label }));
+    await waitFor(() => expect(bridge.streamIntuneChatMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(bridge.streamIntuneChatMessage).mock.calls[0]?.[0].hostedProviderConsent).toBeUndefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("can request the local briefing with no model set up", async () => {
+    const user = userEvent.setup();
+    const providers = mockProviders.map(provider => ({ ...provider, status: "not-installed" as const, models: [] }));
+    const bridge = makeMockBridge({}, createMockAppState({ providers }));
+    renderRoute(<IntuneChat />, { path: "/chat/:conversationId?", route: "/chat", bridge });
+    await user.click(await screen.findByRole("button", { name: "Brief me in Chat" }));
+    await waitFor(() => expect(bridge.streamIntuneChatMessage).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("groups models from the same Ollama server by location and confirms a Cloud send", async () => {
     const user = userEvent.setup();
     const providers = mockProviders.map((provider) => provider.id === "ollama"

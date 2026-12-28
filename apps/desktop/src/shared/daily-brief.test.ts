@@ -114,6 +114,11 @@ describe("Daily brief", () => {
     const after = dailyBrief(state([...data.runs, run("success", -1)]), now);
     expect(after.alerts).toEqual([]);
     expect(after.items).toMatchObject([{ id: "read:success" }]);
+    const replacement = run("replacement", -1, { assessmentKey: "new-version" });
+    expect(dailyBrief(state([replacement, failed]), now).alerts).toEqual([]);
+    expect(dailyBrief(state([failed, { ...replacement, dryRun: true }]), now).alerts).toMatchObject([{ id: "failed:fail" }]);
+    expect(dailyBrief(state([failed, { ...replacement, agentSlug: "other" }]), now).alerts).toMatchObject([{ id: "failed:fail" }]);
+    expect(dailyBrief(state([failed, { ...replacement, status: "failed" }]), now).alerts).toMatchObject([{ id: "failed:replacement" }]);
   });
 
   it("limits schedule alerts to this organization's due or blocked reads, excludes work in progress", () => {

@@ -9,6 +9,14 @@ import { chatRunStatus, runNeedsDecision } from "./chat-runs.js";
 
 export const dailyBriefPrompt = "What changed since yesterday?";
 export const investigateNowPrompt = "What happened since yesterday? Investigate anything unusual, prepare the fixes, and let me know what needs my approval.";
+
+export function morningIntent(question: string): "local" | "investigate" | undefined {
+  const request = question.trim().toLowerCase().replace(/\s+/g, " ");
+  // Additional filters, time ranges, or requested actions must never be dropped.
+  if (/^(?:what (?:happened|changed) (?:since yesterday|in the (?:last|past) 24 hours)|(?:give me (?:my |a )?)?morning brief(?:ing)?)[?.!]?$/.test(request)) return "local";
+  if (/^(?:what (?:happened|changed) since yesterday[?.] )?investigate anything unusual(?:, prepare (?:the )?fixes,? and let me know what needs my approval)?[?.!]?$/.test(request)) return "investigate";
+}
+
 const day = 86_400_000;
 // The desktop checks due schedules once a minute. Don't flag the normal wait for that tick.
 const schedulerTick = 60_000;
@@ -152,6 +160,7 @@ export function dailyBrief(state: BriefState, now: number): Brief {
   let completed = 0;
   const inFlight = new Set<string>();
   const reports = new Map<string, RunRecord[]>();
+  const lastResult = new Map<string, RunRecord>();
   // Team findings own their review, snooze and recurrence rules in Needs you.
   for (const run of state.runs) {
     if (!briefTenantRun(run, tenant)) continue;
@@ -171,6 +180,10 @@ export function dailyBrief(state: BriefState, now: number): Brief {
       continue;
     }
     if (run.status !== "completed" && run.status !== "failed") continue;
+    // A replacement check can resolve a failure even after a settings or
+    // version change. Only compare counts within an assessment below.
+    const last = lastResult.get(run.agentSlug);
+    if (!last || at > Date.parse(last.finishedAt!)) lastResult.set(run.agentSlug, run);
     if (at > now - day && run.status === "completed") completed++;
     const key = JSON.stringify([run.agentSlug, run.assessmentKey || null, run.assessmentKey ? null : run.id]);
     const batch = reports.get(key) ?? [];
@@ -182,7 +195,7 @@ export function dailyBrief(state: BriefState, now: number): Brief {
     batch.sort((a, b) => Date.parse(b.finishedAt!) - Date.parse(a.finishedAt!));
     const latest = batch[0]!;
     if (Date.parse(latest.finishedAt!) <= now - day) continue;
-    if (latest.status === "failed") items.push({
+    if (latest.status === "failed" && lastResult.get(latest.agentSlug) === latest) items.push({
       id: `failed:${latest.id}`, title: `${displaySlug(latest.agentSlug)} failed`,
       detail: "Check the error and access requirements in Runs.", alert: true, at: Date.parse(latest.finishedAt!),
       href: `/runs/${encodeURIComponent(latest.id)}`, runId: latest.id,

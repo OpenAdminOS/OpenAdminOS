@@ -675,8 +675,8 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
     join(userDataDir, "state.json"),
     JSON.stringify(
       {
-        activeProviderId: "ollama",
-        activeModelByProviderId: { ollama: smokeModelName },
+        activeProviderId: isDailySmoke ? "anthropic" : "ollama",
+        activeModelByProviderId: { ollama: smokeModelName, ...(isDailySmoke ? { anthropic: "contoso-hosted-fixture" } : {}) },
         automaticNetworkRequestsEnabled: false,
         installedAgents: isAdminThreadsSmoke ? agents : [
           ...(agents ?? []),
@@ -1527,6 +1527,12 @@ async function runIntuneChatSmoke(): Promise<void> {
   if (isDailySmoke) {
     await step("brief");
     if (smokeGraphCounts.reads || smokeGraphCounts.writes) throw new Error("The local briefing used Graph.");
+    const audit = JSON.parse((await store.exportAuditLog({ format: "json" })).content);
+    if (audit.events.some((row: { type: string }) => row.type === "hosted-provider.consent")) {
+      throw new Error("A local brief recorded a hosted consent.");
+    }
+    await store.setActiveProviderAndModel("ollama", smokeModelName);
+    await reload();
     await step("daily");
     await reload();
     const saved = await step("record");
@@ -3484,6 +3490,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
     const note = "Checked the guest owner and documented the approval.";
     if (phase === "brief") {
       await waitFor(newChatReady, "empty Chat");
+      if ((await api.getAppState()).activeProviderId !== "anthropic") throw Error("Expected the hosted fixture.");
       await waitFor(() => bodyText().includes("Monitoring") && bodyText().includes("Noncompliant devices · 4 (+3)"), "changed compliance count");
       await clickNamedButton("Brief me in Chat");
       await waitFor(() => location.hash.startsWith("#/chat/") && bodyText().includes("Compared with run smoke-check-0") &&

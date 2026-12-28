@@ -1,16 +1,11 @@
 import type { IntuneChatAgentSuggestion, IntuneChatSource } from "@openadminos/agent-sdk";
 import { dailyBrief, dailyBriefText, briefTenantRun } from "../../src/shared/daily-brief.js";
 import { chatRunStatus, runNeedsDecision } from "../../src/shared/chat-runs.js";
+import { DRIFT_TRACKED_RESOURCES } from "./drift/tracked-resources.js";
+import { definitionForResource } from "./planner.js";
 import type { ChatStepRecorder } from "./chat-steps.js";
 import type { ChatPersistedState } from "./service.js";
 import type { IntuneChatToolContext } from "./tools.js";
-
-export function morningIntent(question: string): "local" | "investigate" | undefined {
-  const request = question.trim().toLowerCase().replace(/\s+/g, " ");
-  // Additional filters, time ranges, or requested actions must never be dropped.
-  if (/^(?:what (?:happened|changed) (?:since yesterday|in the (?:last|past) 24 hours)|(?:give me (?:my |a )?)?morning brief(?:ing)?)[?.!]?$/.test(request)) return "local";
-  if (/^(?:what (?:happened|changed) since yesterday[?.] )?investigate anything unusual(?:, prepare (?:the )?fixes,? and let me know what needs my approval)?[?.!]?$/.test(request)) return "investigate";
-}
 
 const row = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && !!value && !Array.isArray(value);
@@ -57,16 +52,23 @@ export async function morningAnswer(intent: "local" | "investigate",
   const from = new Date(now - day).toISOString();
   const to = new Date(now).toISOString();
   await checked();
-  const history = await ctx.getDriftTimeline({ tenantId: tenant.id, from, to, limit: cap }).catch(() => undefined);
+  // Drift checks the current connection again. Cap it to this turn's grants
+  // as well, since an empty resource list means every tracked resource.
+  const resources = [...DRIFT_TRACKED_RESOURCES].filter(resource =>
+    definitionForResource(resource).scopes.every(scope => ctx.grantedScopes.has(scope)));
+  const history = resources.length
+    ? await ctx.getDriftTimeline({ tenantId: tenant.id, resources, from, to, limit: cap }).catch(() => undefined)
+    : undefined;
   await checked();
   if (history?.tenantId === tenant.id) {
-    const entries = history.entries.slice(0, cap).filter(e => !e.timestampOnly && Date.parse(e.capturedAt) > now - day && Date.parse(e.capturedAt) <= now);
+    const entries = history.entries.slice(0, cap).filter(e => resources.includes(e.resource) &&
+      e.changeKind !== "baseline" && !e.timestampOnly && Date.parse(e.capturedAt) > now - day && Date.parse(e.capturedAt) <= now);
     const counts = new Map<string, number>();
     for (const entry of entries) counts.set(entry.resource, (counts.get(entry.resource) ?? 0) + 1);
     parts.push(`Changes · ${entries.length} recorded configuration difference${plural(entries.length)}` +
       (entries.length ? " (" + [...counts].map(([key,n]) => key + " " + n).join(", ") + ")" : "") +
       ". Capture times can differ from change times. Open Changes for the recorded evidence." +
-      (history.hasMore || history.historyTruncated || history.omittedResources?.length ? " Coverage is incomplete." : ""));
+      (resources.length < DRIFT_TRACKED_RESOURCES.size || history.hasMore || history.historyTruncated || history.omittedResources?.length ? " Coverage is incomplete." : ""));
     if (entries.length) suggest("tenant-change-audit", "Check recent directory activity alongside the local changes.");
   } else parts.push("Local change history unavailable. Check access in Connections and open Changes.");
   if (intent === "local") {

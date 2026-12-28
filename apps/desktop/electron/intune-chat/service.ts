@@ -1,5 +1,6 @@
 import { investigateSignIns, planSignInInvestigation } from "./investigate.js";
-import { morningAnswer, morningIntent } from "./morning.js";
+import { morningAnswer } from "./morning.js";
+import { morningIntent } from "../../src/shared/daily-brief.js";
 import { investigateDevice, planDeviceInvestigation } from "./device-investigation.js";
 import { type RunEvidenceSelection } from "@openadminos/agent-sdk";
 import { RunEvidenceOffers, deviceAnswer, previewDevices, RESULT_CHANGED, selectDevices } from "./run-evidence.js";
@@ -31,6 +32,7 @@ import {
   notConnectedAnswerText,
   notGrantedServiceForScopes,
   partsNeededForScopes,
+  providerCatalog,
   serviceStatus,
   resolveProviderDefaultModel,
   graphAccessDenialFromError,
@@ -2807,7 +2809,11 @@ export class IntuneChatService {
     let admitted = false;
     return this.leasedScope(noTenant ? undefined : tenant.id, options.signal, async (leaseSignal) => {
     if (leaseSignal) options = { ...options, signal: leaseSignal };
-    const providers = await this.host.listProviders();
+    const morning = !input.runEvidence && !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
+      !input.workspaceContext && !input.modelOverride ? morningIntent(content) : undefined;
+    // The fixed briefing has no inference path. Keep the active profile binding
+    // without probing model installations or asking for a hosted destination.
+    const providers = morning ? [...providerCatalog] : await this.host.listProviders();
     const activeProvider = this.resolveActiveProvider(providers, persisted.activeProviderId);
     // One request may run on a provider the admin chose after the local model could not do it (model-fit.ts),
     // once, for the offer the host made with that failed answer.
@@ -2857,7 +2863,7 @@ export class IntuneChatService {
     if (options.scope && (options.scope.tenantId !== tenant.id || options.scope.providerId !== providerId))
       throw new Error("Nova's tenant or provider changed. Start a new conversation.");
     const selectedModel = turn.model;
-    if ((attempt || input.runEvidence) && this.host.providerTarget && !options.providerBinding) {
+    if (!morning && (attempt || input.runEvidence) && this.host.providerTarget && !options.providerBinding) {
       const { endpoint } = await this.host.providerTarget(providerId);
       options = { ...options, providerBinding: { endpoint, scope: "model-fit" } };
     }
@@ -2882,7 +2888,7 @@ export class IntuneChatService {
       this.requireHostedChatConsent(input, noTenant ? undefined : tenant, provider, providerId, workspaceContext?.summary, selectedModel, options.scheduledConsent);
       consentVerified = true;
     };
-    if (reachesModel) verifyConsent();
+    if (!morning && reachesModel) verifyConsent();
     const selection = input.runEvidence;
     const evidenceConsent = input.hostedProviderConsent?.noTenant ? undefined : input.hostedProviderConsent;
     if ((evidenceConsent?.runEvidence || evidenceConsent?.runEvidenceOfferId) && (!selection || provider.isLocal)) {
@@ -2958,7 +2964,7 @@ export class IntuneChatService {
     // Audited once the send is cleared: a refused send records no consent.
     // The consent audit is per tenant; a no-tenant send has none to record against.
     // A follow-up's consent was recorded when it was set; the fire time adds none.
-    if (provider?.isLocal === false && input.hostedProviderConsent && !noTenant && !options.scheduledConsent) {
+    if (!morning && provider?.isLocal === false && input.hostedProviderConsent && !noTenant && !options.scheduledConsent) {
       this.recordHostedProviderConsentSafely({
         tenantIds: [tenant.id],
         providerId,
@@ -3008,8 +3014,6 @@ export class IntuneChatService {
     // Code answers this question exactly from one resource; nothing else is planned or refreshed for it.
     if (structured) planned.resources = [structured.resource];
     const restriction = restrictPlannedResourcesForTenant(planned, tenant, noTenant);
-    const morning = !selection && !noTenant && !options.voice && !options.scope && !options.scheduledConsent &&
-      !input.workspaceContext && !input.modelOverride ? morningIntent(content) : undefined;
     const userMessage: IntuneChatMessage = {
       id: `msg_${randomUUID()}`,
       conversationId: conversation.id,
@@ -3051,8 +3055,8 @@ export class IntuneChatService {
       content: "",
       status: "streaming",
       createdAt: new Date().toISOString(),
-      providerId,
-      ...(selectedModel ? { model: selectedModel } : {}),
+      ...(morning ? { localBrief: true } : { providerId }),
+      ...(selectedModel && !morning ? { model: selectedModel } : {}),
       ...(turn.switchedFrom ? { switchedFrom: turn.switchedFrom } : {}),
     };
     const initialCacheStatus: GraphCacheStatus = {

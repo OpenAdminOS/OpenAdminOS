@@ -1,6 +1,7 @@
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { ChatRunCard } from "../components/ChatRunCard";
+import { morningIntent } from "../shared/daily-brief";
 import { DailyBrief } from "../components/DailyBrief";
 import { IncidentNotes } from "../components/IncidentNotes";
 import { chatRunStatus } from "../shared/chat-runs";
@@ -295,7 +296,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     setActiveModel,
     dismissProviderAutoSelectNotice,
   } = useAppState();
-  const { requireTenantAndProvider } = useSetupFlow();
+  const { requireTenant, requireTenantAndProvider } = useSetupFlow();
   const shellChrome = useShellChromeOptional();
   const dataBoundaryContext = useDataBoundaryOptional();
   const updateContext = useUpdateStateOptional();
@@ -863,11 +864,14 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     }
     // With a tenant the setup flow gates the send as before. With nothing
     // connected, a question needs only a model unless it spans organizations.
-    const needsTenantSetup =
-      Boolean(activeTenant) || shouldUseMultiTenantFlow(content, scopeMode);
+    const workspaceContext = buildWorkspaceContextInput();
+    const multiTenant = shouldUseMultiTenantFlow(content, scopeMode);
+    const morning = activeTenant && !multiTenant && !workspaceContext && !runEvidence ? morningIntent(content) : undefined;
+    const requireSetup = morning ? requireTenant : requireTenantAndProvider;
+    const needsTenantSetup = Boolean(activeTenant) || multiTenant;
     if (
       needsTenantSetup &&
-      !requireTenantAndProvider(
+      !requireSetup(
         createPendingIntent({
           kind: "chat-send",
           conversationId: targetConversationId,
@@ -890,11 +894,14 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       setNotice(FIRST_RUN_CHAT_COPY.noModelSendNotice);
       return;
     }
-    if (shouldUseMultiTenantFlow(content, scopeMode)) {
+    if (multiTenant) {
       await prepareMultiTenantReview(content);
       return;
     }
-    const workspaceContext = buildWorkspaceContextInput();
+    if (morning) {
+      await executeSend(content, undefined, conversationIdOverride);
+      return;
+    }
     const contextSummary = workspaceContext ? workspaceContextSummary : undefined;
     // With no tenant, a question blocked on the device (it gets the
     // not-connected card) sends nothing, so it needs no confirmation.
@@ -1114,7 +1121,9 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                 } }
               : {}),
           }
-        : { providerId: provider?.id ?? state.activeProviderId, ...(activeModel ? { model: activeModel } : {}) }),
+        : activeTenant && !workspaceContext && !resultSelection && morningIntent(content)
+          ? { localBrief: true }
+          : { providerId: provider?.id ?? state.activeProviderId, ...(activeModel ? { model: activeModel } : {}) }),
     };
 
     sendInFlightRef.current = true;

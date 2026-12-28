@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { providerCatalog, SERVICE_PARTS, type AgentSummary, type GraphRequestInput, type RunGraphApi, type RunRecord } from "@openadminos/agent-sdk";
 import { createTestAppStateStore } from "../../tests/app-state-store-fixture.js";
-import { dailyBriefPrompt, investigateNowPrompt } from "../../src/shared/daily-brief.js";
+import { dailyBriefPrompt, investigateNowPrompt, morningIntent } from "../../src/shared/daily-brief.js";
 import { ChatStepRecorder } from "./chat-steps.js";
-import { morningAnswer, morningIntent } from "./morning.js";
+import { morningAnswer } from "./morning.js";
 import { IntelligenceSqliteStore } from "./sqlite-store.js";
 import type { IntuneChatToolContext } from "./tools.js";
 import type { ChatPersistedState } from "./service.js";
@@ -22,7 +22,7 @@ const at = "2026-12-27T13:00:00Z";
 const now = Date.parse("2026-12-28T10:00:00Z");
 function fixture() {
   const calls: GraphRequestInput[] = [];
-  const grants = new Set(agent.scopes);
+  const grants = new Set([...agent.scopes, "Policy.Read.All"]);
   const responses: Record<string, unknown> = {
     "/auditLogs/signIns": { value: [
       { id: "a", createdDateTime: at, status: { errorCode: 53000 } },
@@ -46,8 +46,8 @@ function fixture() {
   const ctx = { tenantId: tenant.id, grantedScopes: grants,
     graphForScopes: async () => graph,
     getDriftTimeline: async () => ({ tenantId: tenant.id, historyTruncated: true, entries: [
-      { capturedAt: at, resource: "conditionalAccessPolicies" },
-      { capturedAt: at, resource: "conditionalAccessPolicies", timestampOnly: true },
+      { capturedAt: at, resource: "conditionalAccessPolicies", changeKind: "modified", timestampOnly: false },
+      { capturedAt: at, resource: "conditionalAccessPolicies", changeKind: "modified", timestampOnly: true },
     ] }),
   } as unknown as IntuneChatToolContext;
   return { calls, grants, ctx, state, graph, responses,
@@ -75,6 +75,30 @@ test("restricts the morning flow to the declared scope and never queues a change
   const pending = await f.ask();
   assert.deepEqual(pending.agentSuggestions, []);
   assert.match(pending.content, /Needs review · run pending/);
+});
+
+test("only requests configuration history available on admission and never counts a baseline as a change", async () => {
+  const f = fixture();
+  f.state.installedAgents = [{ ...agent, mode: "read", slug: "tenant-change-audit" }];
+  const ask = () => morningAnswer("local", f.state, f.ctx, new ChatStepRecorder(), now, async () => {});
+  const requests: string[][] = [];
+  f.ctx.getDriftTimeline = async input => {
+    requests.push(input.resources ?? []);
+    const baseline = { id: "s:baseline", snapshotId: "s", capturedAt: at, resource: "conditionalAccessPolicies" as const,
+      resourceLabel: "Conditional Access", changeKind: "baseline" as const, fieldChangeCount: 0, timestampOnly: false, rowCount: 7 };
+    return { tenantId: tenant.id, limit: 50, hasMore: false, entries: [baseline,
+      { ...baseline, id: "other", resource: "deviceConfigurations", changeKind: "added" }] };
+  };
+  const result = await ask();
+  assert.ok(requests[0]?.includes("conditionalAccessPolicies"));
+  assert.ok(!requests[0]?.includes("deviceConfigurations"));
+  assert.match(result.content, /0 recorded configuration differences/);
+  assert.doesNotMatch(result.content, /deviceConfigurations/);
+  assert.deepEqual(result.agentSuggestions, []);
+  f.grants.clear();
+  assert.match((await ask()).content, /Local change history unavailable/);
+  assert.equal(requests.length, 1, "an empty resource list would request every resource");
+  assert.equal(f.calls.length, 0);
 });
 
 test("does not suggest cleanup from ambiguous or invalid sign-in dates", async () => {
@@ -113,21 +137,24 @@ test("respects incomplete grants, transport failures, lost authority and cancell
   assert.equal(h.calls.length, 0);
 });
 
-test("desktop Chat saves both morning answers without a model and excludes them from future prompts", async t => {
+for (const providerId of ["openai", "ollama"] as const) {
+test(`desktop Chat briefs without a model, consent or later prompt reuse on ${providerId}`, async t => {
   const dir = await mkdtemp(join(tmpdir(), "oa-morning-"));
   const filePath = join(dir, "state.json");
   const f = fixture();
-  await writeFile(filePath, JSON.stringify({ ...f.state, installedAgents: [], activeModelByProviderId: { ollama: "fixture" },
+  await writeFile(filePath, JSON.stringify({ ...f.state, installedAgents: [], activeProviderId: providerId,
+    providerChosenByUser: true, activeModelByProviderId: { [providerId]: "fixture" },
     retrievalAutoInstall: false, automaticNetworkRequestsEnabled: false }));
   const store = createTestAppStateStore({
     filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => {} },
-    providerListFactory: () => providerCatalog.map(p => p.id === "ollama"
-      ? { ...p, status: "connected", models: ["fixture"], defaultModel: "fixture" } : p),
+    providerListFactory: () => providerCatalog.map(p => p.id === "openai"
+      ? { ...p, status: "connected", models: ["fixture"], defaultModel: "fixture" }
+      : { ...p, status: "not-installed", models: [] }),
     graphFactory: () => f.graph,
     llmFactory: () => assert.fail("A briefing must not use a model."),
   });
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
-  await store.getAppState();
+  assert.equal((await store.getAppState()).activeProviderId, providerId);
   const ask = (id: string, content: string, conversationId?: string) =>
     store.startWindowChat(1, id, { content, conversationId }, () => {}, () => {});
   const brief = await ask("local", dailyBriefPrompt);
@@ -140,5 +167,14 @@ test("desktop Chat saves both morning answers without a model and excludes them 
   try {
     assert.equal(db.listMessages(brief.conversation.id).length, 4);
     assert.deepEqual(db.listMessages(brief.conversation.id, true), []);
+    if (providerId === "openai") {
+      await store.startWindowChat(1, "remembered", { content: dailyBriefPrompt, hostedProviderConsent: {
+        tenantId: tenant.id, providerId, acknowledgedAt: new Date().toISOString(), remember: true,
+      } }, () => {}, () => {});
+      assert.deepEqual(db.listHostedProviderConsentAuditEvents(), []);
+      await assert.rejects(ask("other", "What changed since yesterday in Finance?"), /Hosted provider confirmation is required/);
+      assert.equal(f.calls.length, 3);
+    }
   } finally { db.close(); }
 });
+}
