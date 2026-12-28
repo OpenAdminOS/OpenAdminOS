@@ -1,7 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { MODEL_GIB, type HardwareProfile, type LocalModelSnapshot, type ManagedPolicyStatus } from "@openadminos/agent-sdk";
+import { localModelCatalog, MODEL_GIB, type HardwareProfile, type LocalModelSnapshot, type ManagedPolicyStatus } from "@openadminos/agent-sdk";
 import { createMockAppState, makeMockBridge, mockProviders, renderRoute } from "../test/test-utils";
 import Settings from "./Settings";
 
@@ -31,6 +31,7 @@ function setup(options: {
   const listeners = new Set<(snapshot: LocalModelSnapshot) => void>();
   const snapshot = options.snapshot ?? { revision: 1, hardware, activity: {}, installed: {} };
   const bridge = makeMockBridge({
+    refreshLocalModelCatalog: vi.fn(async () => {}),
     getLocalModelRecommendations: vi.fn(async (_refresh, runtime) => runtime === "lm-studio"
       ? { ...snapshot, runtime } : snapshot),
     startLocalRuntime: vi.fn(async () => ({ started: false, message: "Run lms server start, then try again." })),
@@ -303,5 +304,99 @@ describe("LM Studio recommendations in Settings", () => {
     expect(bridge.startLocalRuntime).toHaveBeenCalledWith("lm-studio");
     expect(view!.getByRole("alert")).toHaveTextContent("Run lms server start");
     expect(bridge.getLocalModelRecommendations).not.toHaveBeenCalledWith(expect.anything(), "lm-studio");
+  });
+});
+
+describe("local model browser", () => {
+  async function openBrowser() {
+    await userEvent.click(await screen.findByRole("button", { name: "Browse local models" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Browse local models" }));
+    await dialog.findByRole("searchbox");
+    return dialog;
+  }
+
+  it("searches all compatible builds locally, explains fit, and starts only the reviewed download", async () => {
+    const { bridge } = setup({ snapshot: {
+      revision: 1, hardware, activity: {}, installed: {}, catalog: { version: 1, canRefresh: false },
+    } });
+    const dialog = await openBrowser();
+    expect(dialog.getByText("28 of 28 builds · 15 models")).toBeVisible();
+    expect(dialog.queryByText("Check for catalog updates")).toBeNull();
+    const search = dialog.getByRole("searchbox");
+    await userEvent.type(search, "llama 3.2 q4_k_m");
+    expect(dialog.getByText("1 of 28 builds · 1 model")).toBeVisible();
+    await userEvent.click(dialog.getByText("Fit details"));
+    expect(dialog.getByText(/32,768 tokens .*KV cache/)).toBeVisible();
+    await userEvent.selectOptions(dialog.getByLabelText("Model filter"), "installed");
+    expect(dialog.getByText(/No matching builds/)).toBeVisible();
+    await userEvent.click(dialog.getByText("Clear filters"));
+    await userEvent.selectOptions(dialog.getByLabelText("Hardware fit"), "no");
+    for (const button of dialog.getAllByRole("button", { name: "Review download" })) expect(button).toBeDisabled();
+    await userEvent.selectOptions(dialog.getByLabelText("Hardware fit"), "fits");
+    await userEvent.type(search, "llama 3.2 q4_k_m");
+    await userEvent.click(dialog.getByText("Review download"));
+    expect(dialog.getByText(/will download .*registry.ollama.ai/)).toBeVisible();
+    expect(bridge.startLocalModelAction).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Download and measure" }));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith("llama3.2:3b-instruct-q4_K_M", "download", "ollama", 1);
+    expect(bridge.refreshLocalModelCatalog).not.toHaveBeenCalled();
+  });
+
+  it("offers to start a stopped Ollama before download and shows the start failure", async () => {
+    const { bridge } = setup({ ollamaInstalled: true, ollamaStatus: "not-installed", snapshot: {
+      revision: 1, hardware, activity: {}, installed: {}, ollamaError: "Ollama is not responding.",
+    } });
+    vi.mocked(bridge.startLocalRuntime!).mockResolvedValue({ started: false, message: "Run ollama serve." });
+    const dialog = await openBrowser();
+    expect(dialog.getAllByRole("button", { name: "Review download" })[0]).toBeDisabled();
+    await userEvent.click(dialog.getByRole("button", { name: "Start Ollama" }));
+    expect(bridge.startLocalRuntime).toHaveBeenCalledWith("ollama");
+    expect(dialog.getByRole("alert")).toHaveTextContent("Run ollama serve.");
+  });
+
+  it("opens on the provider card's runtime and restricts MLX to Apple Silicon", async () => {
+    const { bridge } = setup({ lmStudio: {}, snapshot: {
+      revision: 1, hardware: { ...hardware, appleSilicon: true }, activity: {}, installed: {},
+    } });
+    const cards = await screen.findAllByRole("region", { name: "Recommended for this device" });
+    await userEvent.click(within(cards[1]!).getByRole("button", { name: "Browse all models" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Browse local models" }));
+    expect(dialog.getByRole("button", { name: "LM Studio" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.type(await dialog.findByRole("searchbox"), "mlx phi-4");
+    await userEvent.click(dialog.getByText("Review download"));
+    expect(dialog.getByText(/LM Studio loads the model/)).toBeVisible();
+    await userEvent.click(dialog.getByText("Download and measure"));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith("https://huggingface.co/mlx-community/phi-4-4bit", "download", "lm-studio");
+    await userEvent.click(dialog.getByRole("button", { name: "Ollama" }));
+    await userEvent.type(await dialog.findByRole("searchbox"), "mlx");
+    expect(dialog.getByText(/No matching builds/)).toBeVisible();
+  });
+
+  it("refreshes explicitly, replaces the bundle for browsing and preserves the verified catalog on error", async () => {
+    const snapshot: LocalModelSnapshot = {
+      revision: 1, hardware, installed: {}, activity: {}, catalog: { version: 1, canRefresh: true },
+    };
+    const { bridge, publish } = setup({ snapshot });
+    const dialog = await openBrowser();
+    expect(bridge.refreshLocalModelCatalog).not.toHaveBeenCalled();
+    const check = dialog.getByText("Check for catalog updates");
+    const model = { ...localModelCatalog[0]!, displayName: "Signed fixture" };
+    vi.mocked(bridge.getLocalModelRecommendations!).mockResolvedValue({
+      ...snapshot, revision: 2, catalog: {
+        version: 4, canRefresh: true, signed: { models: [model], expiresAt: Date.now() + 86_400_000 },
+      },
+    });
+    await userEvent.click(check);
+    expect(await dialog.findByText(/Signed catalog v4/)).toBeVisible();
+    expect(dialog.queryByText("OpenAdmin 8B")).toBeNull();
+    publish({ revision: 3, activity: {}, catalog: undefined });
+    expect(dialog.getByText("Signed fixture")).toBeVisible();
+    vi.mocked(bridge.refreshLocalModelCatalog!).mockRejectedValue(new Error("Signature refused. Try again."));
+    await userEvent.click(check);
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Signature refused");
+    expect(dialog.getByText("Signed fixture")).toBeVisible();
+    await userEvent.click(dialog.getByText("Review download"));
+    await userEvent.click(dialog.getByText("Download and measure"));
+    expect(bridge.startLocalModelAction).toHaveBeenCalledWith(openAdmin, "download", "ollama", 4);
   });
 });
