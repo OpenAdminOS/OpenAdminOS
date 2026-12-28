@@ -332,10 +332,11 @@ follow. The confirmation phrase beside them matches the shipped Offboarding
 manifest for two devices.
 The registry combines read and write filters with browser-local search across
 names, descriptions, services and all Graph permissions. All search terms
-must match, in any order. Match word beginnings in text, any part of
-a permission name and common spellings of sign-in. Clearing filters restores
-the list and returns focus to the search field. Native disclosures keep every
-agent description and full Graph permissions available without JavaScript.
+must match, in any order. Support full Microsoft service names, comma-separated
+terms, word beginnings, common spellings of sign-in and partial permission
+names. Clearing filters restores the list and returns focus to the search
+field. Native disclosures keep every agent description and full Graph
+permissions available without JavaScript.
 The authoring link opens the guide to building a YAML agent. The build call,
 benchmarks, open source stats, latest stable releases, attributed quote,
 memberships, FAQ and closing download follow. The changelog excludes nightlies

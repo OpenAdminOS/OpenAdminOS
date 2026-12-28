@@ -1,12 +1,18 @@
 import type { RegistryAgent } from "./agents";
 
+const serviceNames: Record<string, string> = {
+  intune: "Microsoft Intune",
+  entra: "Microsoft Entra ID",
+  defender: "Microsoft Defender",
+};
+
 // Treat the three common spellings as one task, so "sign in" can't match
 // unrelated words like "signals" and "Intune".
 function searchTerms(text: string) {
   return text
     .toLowerCase()
     .replace(/\bsign[\s-]*ins?\b/g, "signin")
-    .split(/[\s-]+/)
+    .split(/[\s,-]+/)
     .filter(Boolean);
 }
 
@@ -20,10 +26,14 @@ export function searchRegistry(
   return agents.filter((agent) => {
     if (access !== "all" && agent.mode !== access) return false;
     if (!words.length) return true;
-    const terms = searchTerms([agent.name, agent.description, ...agent.services].join(" "));
+    const services = agent.services.map((service) => serviceNames[service] ?? service);
+    const terms = searchTerms([agent.name, agent.description, ...services].join(" "));
     const scopes = agent.scopes.map((scope) => scope.toLowerCase());
+    if (scopes.length) terms.push("microsoft", "graph");
     return words.every(
-      (word) => terms.some((term) => term.startsWith(word)) || scopes.some((scope) => scope.includes(word)),
+      (word) =>
+        terms.some((term) => term.startsWith(word) || word === `${term}s`) ||
+        scopes.some((scope) => scope.includes(word)),
     );
   });
 }

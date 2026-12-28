@@ -43,6 +43,23 @@ test("sign-in spellings find the same tasks without matching inventory signals",
   for (const query of ["sign-in", "signins", "SIGN   IN"]) {
     assert.deepEqual(searchRegistry(REGISTRY_AGENTS, "all", query), matches);
   }
+  assert.deepEqual(
+    searchRegistry(REGISTRY_AGENTS, "read", "sign-in failures").map((agent) => agent.name),
+    ["Sign-in failure explainer"],
+  );
+});
+
+test("full service names and comma-separated terms retain access and permission filters", () => {
+  assert.deepEqual(searchRegistry(agents, "read", "Microsoft Intune"), [reader]);
+  assert.deepEqual(searchRegistry(agents, "write", "Microsoft Entra ID"), [writer]);
+  assert.deepEqual(searchRegistry(agents, "all", "Microsoft Graph, AuditLog.Read.All"), [reader]);
+  assert.deepEqual(
+    searchRegistry(REGISTRY_AGENTS, "all", "Microsoft Graph"),
+    REGISTRY_AGENTS.filter((agent) => agent.scopes.length > 0),
+  );
+  const both = searchRegistry(REGISTRY_AGENTS, "all", "Intune, Entra");
+  assert.ok(both.length > 0);
+  assert.deepEqual(both, searchRegistry(REGISTRY_AGENTS, "all", "Intune Entra"));
 });
 
 test("service searches include agents that only declare the service in the registry", () => {
@@ -50,6 +67,7 @@ test("service searches include agents that only declare the service in the regis
   assert.ok(matches.some((agent) => agent.name === "Sign-in failure explainer"));
   for (const service of ["intune", "entra", "defender"]) {
     const results = searchRegistry(REGISTRY_AGENTS, "all", service);
+    assert.deepEqual(searchRegistry(REGISTRY_AGENTS, "all", `Microsoft ${service}`), results);
     for (const agent of REGISTRY_AGENTS) {
       if (agent.services.includes(service)) assert.ok(results.includes(agent), agent.name);
     }
