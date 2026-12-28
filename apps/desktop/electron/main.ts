@@ -677,7 +677,6 @@ function seedIntuneChatSmokeState(userDataDir: string): void {
         activeProviderId: "ollama",
         activeModelByProviderId: { ollama: smokeModelName },
         automaticNetworkRequestsEnabled: false,
-        retrievalAutoInstall: false,
         installedAgents: isAdminThreadsSmoke ? agents : [
           ...(agents ?? []),
           {

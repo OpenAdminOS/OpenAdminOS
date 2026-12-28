@@ -1237,7 +1237,7 @@ export class RunService {
           tenant: runTenant.id, account: runTenant.homeAccountId, connection: runTenant.connectionId,
           conversation: source.conversationId, message: source.messageId, parentId, agentSlug, rbacAuditRunId: queuedRun.rbacAuditRunId,
           ...(undoFromRuns ? { undoFromRuns: true } : {}),
-          version: agent.version, manifest: agent.provenance?.manifestSha256, mode: agent.mode,
+          version: agent.version, manifest: agent.provenance?.skillSha256 ?? agent.provenance?.manifestSha256, mode: agent.mode,
           settings: agent.settings, dryRun: Boolean(options.dryRun), providerId, model,
           providerDestination: destination?.destination, cloud: queuedRun.ollamaCloud,
           requireOnDevice: options.requireOnDeviceModel, endpointBound: options.bindProviderEndpoint,

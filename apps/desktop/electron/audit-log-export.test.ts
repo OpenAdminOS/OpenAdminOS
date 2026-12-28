@@ -49,7 +49,7 @@ describe("audit log export", () => {
     assert.equal(reviews[0]?.actor?.homeAccountId, tenant.homeAccountId);
     assert.equal(reviews[0]?.details.localOnly, true);
     assert.equal(events.some(event => event.type === "graph.write.attempted"), false);
-    const reopened = new AppStateStore({ filePath: join(fixture.dir, "state.json"), tokenStore, userDataPath: fixture.dir, statsApiUrl: "" });
+    const reopened = createTestAppStateStore({ filePath: join(fixture.dir, "state.json"), tokenStore, userDataPath: fixture.dir, statsApiUrl: "" });
     try {
       assert.deepEqual((await reopened.getRun(partial.id))?.writeReview, saved.writeReview);
       assert.equal((await reopened.exportAuditLog({ format: "json" })).eventCount, events.length);
