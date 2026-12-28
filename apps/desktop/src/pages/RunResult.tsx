@@ -806,7 +806,7 @@ function RunPage({
                 : hardenerOutcome
                   ? <HardenerOutcome result={hardenerOutcome} run={run} activeTenantId={activeTenantId}
                       organizationName={organizationName} onStartUndo={onStartUndo} />
-                  : <ResultPanel run={run} />}
+                  : <ResultPanel run={run} activeTenant={activeTenant} />}
             </div>
           ) : null}
 

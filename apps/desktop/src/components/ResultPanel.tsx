@@ -1,17 +1,27 @@
 import { useState } from "react";
 import { OutputJsonBlock, OutputPane, OutputStructuredContent } from "./OutputPane";
 import { IconChevronDown, IconShield } from "./icons";
-import type { RunRecord } from "../shared/openAdminOS";
+import type { RunRecord, TenantRecord } from "../shared/openAdminOS";
+import { incidentScope } from "../shared/incidents";
+import { mfaGapId, mfaNameAccess } from "../shared/mfa-gap";
+import { MfaGapAccounts } from "./MfaGapAccounts";
 
 /**
  * Renders the `run.result` payload as something more useful than raw
  * JSON when we can detect a shape, and falls back to a JSON `<pre>`
  * otherwise. Empty results get an info callout regardless of status.
  */
-export function ResultPanel({ run }: { run: RunRecord }) {
+export function ResultPanel({ run, activeTenant }: { run: RunRecord; activeTenant?: TenantRecord }) {
   const [rawOpen, setRawOpen] = useState(false);
   const result = run.result;
   const emptyContextMessage = describeEmpty(run);
+  const renderTable = (name: string, rows: Record<string, unknown>[]) => {
+    if (name !== "usersWithoutUsableMfa" || !rows.some(mfaGapId)) return null;
+    const access = mfaNameAccess(run, activeTenant);
+    // Drop even a pending reveal when the run, account, connection or grants change.
+    const key = JSON.stringify([run.id, run.finishedAt, activeTenant && incidentScope(activeTenant), access]);
+    return <MfaGapAccounts key={key} runId={run.id} rows={rows} access={access} />;
+  };
 
   return (
     <OutputPane
@@ -51,7 +61,10 @@ export function ResultPanel({ run }: { run: RunRecord }) {
         )}
 
         {!emptyContextMessage && (
-          <OutputStructuredContent value={result} />
+          <OutputStructuredContent
+            value={result}
+            renderTable={run.agentSlug === "mfa-gap-audit" ? renderTable : undefined}
+          />
         )}
 
         {rawOpen && result !== undefined && result !== null && (

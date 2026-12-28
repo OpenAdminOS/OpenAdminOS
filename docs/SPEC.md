@@ -4832,6 +4832,18 @@ The report uses object IDs to identify accounts and policies. Account names,
 addresses and policy text stay out of the report and the model prompt.
 The review cannot establish effective access for an individual sign-in.
 
+In the desktop result, **Users without usable MFA** shows eight rows per
+page, admins first. **Show account names** reads the current filtered
+registration report with existing Entra sign-in logs access
+(`AuditLog.Read.All`). The host accepts only the completed desktop audit's
+run ID and checks its original tenant, account, connection and application
+against the active organization. It matches by object ID on the device.
+Only affected rows from that run can show a display name or, if absent,
+a username beside the ID. An account missing from the current gap report
+shows **Unavailable**. **Hide account names**, leaving the result or
+switching organizations discards the lookup. Names stay out of storage,
+logs, raw JSON, copied reports, exports, delivery and all model prompts.
+
 ### Reports still appear as agents
 
 Single-source LLM-narrated report entries (`compliance-overview`, `os-update-posture`, `tenant-health-report`, `user-license-overview`) are less powerful than investigator-style agents, but the product does not split them into a separate top-level Agent Hub surface. Users should not have to understand internal taxonomy before installing something useful. Agent Hub renders one catalog and relies on badges, descriptions, and mode/category filters to explain what each entry does. Posture agents must not invent lifecycle or support status from version strings alone; they can identify concentrations, outliers, stale inventory, and review targets, but claims like "unsupported" need explicit supplied evidence.
