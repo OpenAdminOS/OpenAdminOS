@@ -13,7 +13,7 @@ Open **New chat** with one organization selected. **Morning brief** shows recent
 
 **Monitoring** in the sidebar highlights increases in reported problems, failed checks and local schedules that need attention. Use **Manage schedules** to change what runs. A new connection needs its own reports before there is a trend. Opening the brief makes no live requests.
 
-Choose **Brief me in Chat** or ask “What changed since yesterday?” to add recorded configuration differences and outstanding decisions. A first snapshot sets a baseline. Only later differences count, and timestamp-only updates are excluded. The app records when it observed a difference. The actual change may have happened earlier.
+Choose **Brief me in Chat** or ask “What changed since yesterday?” to add recorded configuration differences and outstanding decisions. A first snapshot sets a baseline. Only later differences count, and timestamp-only updates are excluded. If the local history is truncated, Chat flags the count as a minimum or tells you it could not establish a count. The app records when it observed a difference. The actual change may have happened earlier.
 
 Choose **Investigate now** for live checks. Chat samples up to 50 sign-ins and 50 directory events from the past 24 hours, plus up to 50 enabled guests. Guest activity uses the last recorded sign-in attempt and the cleanup agent's inactivity threshold, normally 90 days. Missing dates do not establish inactivity. Review any gaps before acting. Both briefing options work without setting up a model or approving a hosted send. Starting a suggested agent is a separate decision.
 
@@ -21,7 +21,7 @@ Choose **Investigate now** for live checks. Chat samples up to 50 sign-ins and 5
 
 If Chat suggests **Stale guest cleanup**, choose **Prepare changes**. The agent checks eligibility again and can find guests outside the sample. Review the settings, each target and the diff. Reject the plan or type the confirmation shown on the review page. A dry run changes nothing.
 
-After an approved disable, the desktop reads the affected guest back from Entra. If Entra still shows the account as enabled, the desktop checks once more to allow for replication. It never repeats the disable during verification. Check the result for each account. Copied and Markdown reports show both the apply result and what Entra returned. If an account is still enabled or could not be verified, inspect it in Entra before retrying. **Mark reviewed** clears the local reminder and preserves the recorded outcome. Return to the conversation from the run page.
+After an approved disable, the desktop reads the affected guest back from Entra. If Entra still shows the account as enabled, the desktop checks once more to allow for replication. It does not repeat the disable, even if Graph throttles the request. An accepted change may still be propagating when both reads finish. Check the result for each account. Copied and Markdown reports show both the apply result and what Entra returned. If an account is still enabled or could not be verified, inspect it in Entra before retrying. **Mark reviewed** clears the local reminder and preserves the recorded outcome. Return to the conversation from the run page.
 
 ### Keep a resolution note
 
