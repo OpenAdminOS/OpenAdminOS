@@ -50,7 +50,10 @@ export default function BlogIndexPage() {
         url: `${SITE_URL}/blog`,
         publisher: { "@id": `${SITE_URL}/#organization` },
         blogPost: BLOG_POSTS.map((post) => ({
+          "@type": "BlogPosting",
           "@id": `${SITE_URL}${blogPostPath(post)}#blogposting`,
+          headline: post.title,
+          url: `${SITE_URL}${blogPostPath(post)}`,
         })),
       },
       {

@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { MarketingShell, PageIntro, TextCard } from "../MarketingShell";
+import { DataTable } from "../DataTable";
+import { MarketingShell, PageIntro } from "../MarketingShell";
 import {
   JsonLd,
   breadcrumbSchema,
@@ -12,9 +13,9 @@ import {
   websiteSchema,
 } from "../seo";
 
-const TITLE = "Local and hosted LLM providers";
+const TITLE = "Local and hosted LLM providers for IT admin work";
 const DESCRIPTION =
-  "OpenAdminOS supports local LLM providers for private admin work and labels hosted provider egress before prompts are sent.";
+  "Compare local and hosted LLM providers for IT admin work. See where each model processes tenant data and which credentials OpenAdminOS stores.";
 
 export const metadata: Metadata = pageMetadata({
   title: TITLE,
@@ -22,19 +23,17 @@ export const metadata: Metadata = pageMetadata({
   path: "/llm-providers",
 });
 
+const cliSignIn = "No API key. Uses your existing CLI sign-in.";
 const PROVIDERS = [
-  {
-    title: "Local: Ollama, LM Studio, Lemonade, Apple Foundation",
-    text: "Run open-source models locally. Tenant data and prompts stay on this machine.",
-  },
-  {
-    title: "Hosted through a vendor CLI",
-    text: "Anthropic through Claude Code, OpenAI Codex, GitHub Copilot, and Google Gemini use the CLI you already signed in to. Tenant prompts are sent to that vendor's service while the provider is active.",
-  },
-  {
-    title: "Azure OpenAI",
-    text: "Uses your own Azure OpenAI deployment. Tenant prompts are sent to your Azure resource's endpoint.",
-  },
+  ["Ollama", "On this device when you select an on-device model", "No API key"],
+  ["LM Studio", "Local LM Studio server", "No API key"],
+  ["Lemonade", "Local Lemonade server with a downloaded chat model", "No API key"],
+  ["Apple Foundation Models", "On a compatible Mac", "No API key"],
+  ["OpenAI through Codex CLI", "OpenAI", cliSignIn],
+  ["Anthropic through Claude Code CLI", "Anthropic", cliSignIn],
+  ["GitHub Copilot CLI", "Selected model service through GitHub Copilot", cliSignIn],
+  ["Google Gemini CLI", "Google", cliSignIn],
+  ["Azure OpenAI", "Your Azure OpenAI deployment", "One encrypted key stored locally"],
 ];
 
 export default function LlmProvidersPage() {
@@ -48,7 +47,7 @@ export default function LlmProvidersPage() {
         path: "/llm-providers",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-06-02",
+        dateModified: "2026-12-28",
       }),
       breadcrumbSchema([
         { name: "Home", path: "/" },
@@ -63,17 +62,17 @@ export default function LlmProvidersPage() {
       <PageIntro
         tone="clay"
         eyebrow="Provider model"
-        title="Local models by default, hosted models by choice."
-        description={DESCRIPTION}
+        title={TITLE}
+        description="OpenAdminOS is local-first, with Ollama, LM Studio, Lemonade and Apple Foundation Models for on-device use. Hosted options include OpenAI, Anthropic, GitHub Copilot, Google Gemini and Azure OpenAI."
       />
 
-      <section className="mt-12 grid gap-4 md:grid-cols-3">
-        {PROVIDERS.map((provider) => (
-          <TextCard key={provider.title} title={provider.title}>
-            <p>{provider.text}</p>
-          </TextCard>
-        ))}
-      </section>
+      <div className="mt-12">
+        <DataTable
+          wide
+          headers={["Provider", "Where it runs", "Stored credential"]}
+          rows={PROVIDERS}
+        />
+      </div>
 
       <section className="mt-12 grid gap-5 border-t border-brand-line pt-12 md:grid-cols-[0.9fr_1.1fr]">
         <div>
@@ -86,14 +85,20 @@ export default function LlmProvidersPage() {
         </div>
         <div className="space-y-5 text-sm leading-6 text-brand-muted">
           <p>
-            With a local provider selected, the desktop app sends agent prompts
-            to the local model host and keeps tenant context on the device. With
-            a hosted provider selected, prompts that include tenant data are
-            sent over TLS to that provider under the admin's account.
+            Choose a model that runs on this device to process prompts and tenant
+            data here. Check the model as well as the provider. Ollama can also
+            offer cloud models. OpenAdminOS excludes models that Lemonade routes
+            to a cloud API.
           </p>
           <p>
-            OpenAdminOS does not treat those two modes as equivalent. The app
-            copy changes because the trust boundary changes.
+            With a hosted provider, the app identifies the destination before
+            sending prompts and relevant tenant context. With Copilot Fusion,
+            GitHub can send a prompt to several model services.
+          </p>
+          <p>
+            Sign-in and Graph calls still go to Microsoft. Public references you
+            enable can receive words from a question, and delivery rules or
+            connector steps you configure can send run reports.
           </p>
           <Link
             href="/trust-model"

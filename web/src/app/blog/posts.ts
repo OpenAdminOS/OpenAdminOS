@@ -32,6 +32,7 @@ export type MarkdownBlock =
   | {
       type: "unordered-list" | "ordered-list";
       items: string[];
+      sourceList: boolean;
     }
   | {
       type: "table";
@@ -311,13 +312,18 @@ function readBlogPost(filePath: string): BlogPost {
       .filter((block): block is Extract<MarkdownBlock, { type: "heading" }> => block.type === "heading" && block.level === 2)
       .map((block) => ({ id: block.id, text: block.text })),
     blocks,
-    relatedLinks: RELATED_LINKS_BY_SLUG[slug] ?? [],
+    relatedLinks: RELATED_LINKS_BY_SLUG[slug] ?? [
+      { href: "/compare", label: "Compare IT admin tools" },
+      { href: "/registry", label: "Agent registry" },
+      { href: "/trust-model", label: "Trust model" },
+    ],
   };
 }
 
 function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[] {
   const lines = markdown.split("\n");
   const blocks: MarkdownBlock[] = [];
+  let sourceList = false;
   let index = 0;
 
   while (index < lines.length) {
@@ -331,6 +337,7 @@ function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[
     const headingMatch = line.match(/^(##|###)\s+(.+)$/);
     if (headingMatch?.[1] && headingMatch[2]) {
       const text = headingMatch[2].trim();
+      sourceList = text === "Related guides and sources";
       blocks.push({
         type: "heading",
         level: headingMatch[1] === "##" ? 2 : 3,
@@ -358,7 +365,7 @@ function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[
         items.push((lines[index] ?? "").trim().replace(/^- /, ""));
         index += 1;
       }
-      blocks.push({ type: "unordered-list", items });
+      blocks.push({ type: "unordered-list", items, sourceList });
       continue;
     }
 
@@ -368,7 +375,7 @@ function parseMarkdownBlocks(markdown: string, filePath: string): MarkdownBlock[
         items.push((lines[index] ?? "").trim().replace(/^\d+\.\s+/, ""));
         index += 1;
       }
-      blocks.push({ type: "ordered-list", items });
+      blocks.push({ type: "ordered-list", items, sourceList });
       continue;
     }
 

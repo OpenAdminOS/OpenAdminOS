@@ -51,6 +51,7 @@ const FOOTER_GROUPS: readonly {
     links: [
       { href: DOCS_URL, label: "Documentation", external: true },
       { href: "/blog", label: "Blog" },
+      { href: "/compare", label: "Compare" },
       { href: "/examples", label: "Examples" },
       { href: "/use-cases/intune", label: "Intune use cases" },
     ],
