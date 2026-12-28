@@ -16,6 +16,7 @@ import { useModelFitChoices } from "../state/use-model-fit-choices";
 import { RunProgressBar, RunStepTimeline } from "../components/RunProgress";
 import { RunSection } from "../components/RunSection";
 import { RoleVerification } from "../components/RoleVerification";
+import { IncidentNotes } from "../components/IncidentNotes";
 import { useToast } from "../components/Toast";
 import { TenantTile } from "../components/TenantTile";
 import { WritePlanRiskSummary } from "../components/WritePlanRiskSummary";
@@ -725,6 +726,7 @@ function RunPage({
               <p className="text-[var(--color-text-muted)]">This checks the account setting only. Existing sessions may remain active.</p>
             </RunSection>
           )}
+          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <IncidentNotes run={run} />}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />

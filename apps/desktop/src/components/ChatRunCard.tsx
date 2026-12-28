@@ -7,6 +7,7 @@ import { changeCounts, chatRunStatus, runNeedsDecision } from "../shared/chat-ru
 import { useAppState } from "../state";
 import { RunProgressBar } from "./RunProgress";
 import { Button } from "./Button";
+import { IncidentNotes } from "./IncidentNotes";
 
 export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: RunRecord; children?: ReactNode }) {
   const { state } = useAppState();
@@ -44,6 +45,7 @@ export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: 
             {review ? "Review changes" : "Open run"}
           </Button>
           {!link.missingReceipt ? children : null}
+          <IncidentNotes run={run} />
         </div>
       ) : null}
     </section>

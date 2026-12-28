@@ -607,6 +607,9 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:confirm-run", runId, phrase),
   rejectRun: (runId: string) => ipcRenderer.invoke("openadminos:reject-run", runId),
   markRunReviewed: (runId: string) => ipcRenderer.invoke("openadminos:mark-run-reviewed", runId),
+  listIncidentNotes: (scope: string) => ipcRenderer.invoke("openadminos:list-incident-notes", scope),
+  saveIncidentNote: (scope: string, runId: string, note: string | null, revision?: string) =>
+    ipcRenderer.invoke("openadminos:save-incident-note", scope, runId, note, revision),
   cancelRun: (runId: string) => ipcRenderer.invoke("openadminos:cancel-run", runId),
   listTenants: () => ipcRenderer.invoke("openadminos:list-tenants"),
   getRequestedScopes: () =>

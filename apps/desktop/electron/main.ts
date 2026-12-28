@@ -9802,6 +9802,14 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   ipcMain.handle("openadminos:mark-run-reviewed", handleTrusted((_event, runId: unknown) =>
     store.markRunReviewed(requireBoundedString(runId, "runId", 128)),
   ));
+  ipcMain.handle("openadminos:list-incident-notes", handleTrusted((_event, scope: unknown) =>
+    store.listIncidentNotes(requireBoundedString(scope, "scope", 2048)),
+  ));
+  ipcMain.handle("openadminos:save-incident-note", handleTrusted((_event, scope: unknown, runId: unknown, note: unknown, revision: unknown) =>
+    store.saveIncidentNote(requireBoundedString(scope, "scope", 2048), requireBoundedString(runId, "runId", 128),
+      note === null ? null : requireBoundedString(note, "note", 2000),
+      revision === undefined ? undefined : requireBoundedString(revision, "revision", 64)),
+  ));
   ipcMain.handle("openadminos:cancel-run", handleTrusted((_event, runId: unknown) =>
     store.cancelRun(requireBoundedString(runId, "runId", 128)),
   ),

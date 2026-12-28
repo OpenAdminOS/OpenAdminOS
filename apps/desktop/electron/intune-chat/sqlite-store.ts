@@ -1,4 +1,5 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
+import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -15,6 +16,7 @@ const TENANT_IDENTITY_RESOURCES = [
 ] as const;
 import type {
   ChatRunLink,
+  IncidentNote,
   RunRecord,
   TenantRecord,
   ChatInvestigationMode,
@@ -860,6 +862,55 @@ export class IntelligenceSqliteStore {
     if (!run.tenantId) return undefined;
     return readChatRunLinks(this.db, run.tenantId, [run]).find(link =>
       link.runId === run.id && (!conversationId || link.conversationId === conversationId));
+  }
+
+  // A new connection can read the same account's local history, but only
+  // a run from the current connection may create an incident record.
+  private noteOwner(tenant: TenantRecord) {
+    if (!tenant.id || !tenant.homeAccountId) throw new Error("Reconnect this account to open its resolution notes.");
+    return JSON.stringify([tenant.homeAccountId, tenant.appRegistration?.clientId]);
+  }
+
+  incidentSubjects(tenant: TenantRecord): string[] {
+    if (!tenant.id || !tenant.homeAccountId) return [];
+    return this.db.prepare("SELECT agent_slug FROM incident_notes WHERE tenant_id = ? AND owner = ?")
+      .all(tenant.id, this.noteOwner(tenant)).map(row => String(row.agent_slug));
+  }
+
+  listIncidentNotes(tenant: TenantRecord): IncidentNote[] {
+    return this.db.prepare(`SELECT run_id AS runId, agent_slug AS agentSlug, outcome, note, updated_at AS updatedAt, revision
+      FROM incident_notes WHERE tenant_id = ? AND owner = ? ORDER BY updated_at DESC, run_id`)
+      .all(tenant.id, this.noteOwner(tenant)) as unknown as IncidentNote[];
+  }
+
+  saveIncidentNote(tenant: TenantRecord, runId: string, run: RunRecord | undefined, note: string | null, revision?: string): void {
+    const owner = this.noteOwner(tenant);
+    const key = [tenant.id, owner, runId];
+    const conflict = "This resolution note changed. Reopen the notes and review the latest version.";
+    if (note !== null && (!note.trim() || note.length > 2000 || note.includes("\0"))) {
+      throw new Error("Enter a resolution note between 1 and 2,000 characters.");
+    }
+    if (note !== null && (!run || run.id !== runId || !canDocumentRun(run, tenant))) {
+      throw new Error("Open a finished run from this connection before saving a resolution note.");
+    }
+    if (revision !== undefined) {
+      const where = " WHERE tenant_id = ? AND owner = ? AND run_id = ? AND revision = ?";
+      const updated = note === null
+        ? this.db.prepare("DELETE FROM incident_notes" + where).run(...key, revision)
+        : this.db.prepare("UPDATE incident_notes SET note = ?, updated_at = ?, revision = ?" + where + " AND agent_slug = ?")
+          .run(note.trim(), new Date().toISOString(), randomUUID(), ...key, revision, run!.agentSlug);
+      if (!updated.changes) throw new Error(conflict);
+      return;
+    }
+    if (!note || !run) throw new Error(conflict);
+    if (this.incidentSubjects(tenant).length >= 200) {
+      throw new Error("This account has 200 resolution notes. Delete an old note before adding another.");
+    }
+    const result = this.db.prepare(`INSERT INTO incident_notes
+      (tenant_id, owner, run_id, agent_slug, outcome, note, updated_at, revision)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+      .run(...key, run.agentSlug, incidentOutcome(run), note.trim(), new Date().toISOString(), randomUUID());
+    if (!result.changes) throw new Error(conflict);
   }
 
   listChatRunLinks(tenant: TenantRecord, runs: readonly RunRecord[]): ChatRunLink[] {
@@ -2352,6 +2403,7 @@ export class IntelligenceSqliteStore {
         "drift_snapshots",
         "drift_baseline_pins",
         "chat_run_requests",
+        "incident_notes",
         "drift_baselines",
         "learning_events",
         "audit_events",
@@ -4288,6 +4340,14 @@ export class IntelligenceSqliteStore {
         ON chat_tool_calls(conversation_id, message_id) WHERE type = 'agent-run';
     `);
     this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (5, 'chat-run-receipts', ?)")
+      .run(new Date().toISOString());
+    this.db.exec(`CREATE TABLE IF NOT EXISTS incident_notes (
+      tenant_id TEXT NOT NULL, owner TEXT NOT NULL, run_id TEXT NOT NULL,
+      agent_slug TEXT NOT NULL, outcome TEXT NOT NULL, note TEXT NOT NULL,
+      updated_at TEXT NOT NULL, revision TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, owner, run_id)
+    )`);
+    this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (6, 'incident-notes', ?)")
       .run(new Date().toISOString());
     this.dropLegacyLogSnapshots();
     this.ensureDefaultSavedQueries(new Date().toISOString());

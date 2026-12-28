@@ -4941,6 +4941,8 @@ export class AppStateStore {
     const state: AppState = {
       snapshotRevision,
       localScheduleIds: this.localScheduleIds(persisted),
+      incidentSubjects: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
+        ? this.intelligenceStore?.incidentSubjects(activeTenant) ?? [] : [],
       chatRunLinks: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
         ? this.intelligenceStore?.listChatRunLinks(activeTenant, persisted.runs) ?? []
         : [],
@@ -10624,6 +10626,34 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
 
   async rejectRun(runId: string, boundary: { activeOrganizationOnly?: boolean } = {}): Promise<RunRecord> {
     return this.runService.rejectRun(runId, boundary);
+  }
+
+  private async incidentContext(scope: string) {
+    const persisted = await this.read();
+    if (this.localResetStarted) throw new LocalResetInProgressError();
+    const tenant = persisted.tenants.find(t => t.id === persisted.activeTenantId);
+    if (!tenant?.homeAccountId || scope !== incidentScope(tenant) || !this.tenantLifecycle.isWritable(tenant.id)) {
+      throw new Error("The organization or account changed. Reopen resolution notes in the original organization.");
+    }
+    return { tenant, persisted, store: this.requireIntelligenceStore() };
+  }
+
+  async listIncidentNotes(scope: string) {
+    return this.serialize(async () => {
+      const { tenant, store } = await this.incidentContext(scope);
+      return store.listIncidentNotes(tenant);
+    });
+  }
+
+  async saveIncidentNote(scope: string, runId: string, note: string | null, revision?: string) {
+    const notes = await this.serialize(async () => {
+      const { tenant, persisted, store } = await this.incidentContext(scope);
+      const run = persisted.runs.find(entry => entry.id === runId);
+      store.saveIncidentNote(tenant, runId, run, note, revision);
+      return store.listIncidentNotes(tenant);
+    });
+    this.emitStateChanged("incident-notes-changed");
+    return notes;
   }
 
   async markRunReviewed(runId: string): Promise<void> {
