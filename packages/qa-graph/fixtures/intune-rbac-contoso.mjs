@@ -79,7 +79,7 @@ export function contosoRbacEvidence() {
 export async function contosoRbacEvidenceWithoutPim() {
   const snapshot = contosoRbacEvidence();
   const appRoles = [...new Set(snapshot.apps.flatMap(app => app.permissions))]
-    .map(value => ({ id: value, value }));
+    .map((value, index) => ({ id: `graph-role-${index}`, value }));
   const graphApp = { id: "contoso-graph", appRoles };
   const collections = {
     ...snapshot,
@@ -87,8 +87,9 @@ export async function contosoRbacEvidenceWithoutPim() {
     roleAssignments: snapshot.roleAssignments.map(assignment => ({ ...assignment, roleDefinition: null })),
     scopeTags: snapshot.scopeTags.map(tag => ({ ...tag, assignments: [] })),
     devices: snapshot.devices.map(device => ({ ...device, roleScopeTagIds: [] })),
-    entraAssignments: snapshot.entraAssignments.map(assignment => ({
+    entraAssignments: snapshot.entraAssignments.map((assignment, index) => ({
       ...assignment,
+      id: `assignment-${index}`,
       principal: {
         id: assignment.principalId,
         "@odata.type": snapshot.groups.some(group => group.id === assignment.principalId)
@@ -114,18 +115,19 @@ export async function contosoRbacEvidenceWithoutPim() {
     }
     const group = snapshot.groups.find(entry => entry.id === id);
     if (path === SOURCES.group[0].replace("{id}", id)) return group;
-    if (path === SOURCES.groupMembers[0].replace("{id}", id)) return { value: group.members };
-    if (path === SOURCES.groupOwners[0].replace("{id}", id)) return { value: group.owners };
+    const typed = entry => ({ "@odata.type": "#microsoft.graph.user", ...entry });
+    if (path === SOURCES.groupMembers[0].replace("{id}", id)) return { value: group.members.map(typed) };
+    if (path === SOURCES.groupOwners[0].replace("{id}", id)) return { value: group.owners.map(typed) };
     if (path === SOURCES.intuneGrants[0].replace("{id}", graphApp.id)) {
       return { value: snapshot.apps.flatMap(app => app.permissions.map(permission => ({
-        appRoleId: permission, principalId: app.id, principalType: "ServicePrincipal",
+        appRoleId: appRoles.find(role => role.value === permission).id, principalId: app.id, principalType: "ServicePrincipal",
       }))) };
     }
     const app = snapshot.apps.find(entry => entry.id === id);
-    if (path === SOURCES.app[0].replace("{id}", id)) return app;
-    if (path === SOURCES.appOwners[0].replace("{id}", id)) return { value: app.owners };
+    if (path === SOURCES.app[0].replace("{id}", id)) return { ...app, accountEnabled: true };
+    if (path === SOURCES.appOwners[0].replace("{id}", id)) return { value: app.owners.map(typed) };
     if (path === SOURCES.users[0]) {
-      return { value: query.$select === SOURCES.signIns[2].$select ? collections.signIns : snapshot.users };
+      return { value: query.$select === SOURCES.signIns[2].$select ? collections.signIns : snapshot.users.map(user => ({ ...user, accountEnabled: true })) };
     }
     const source = Object.keys(SOURCES).find(key => SOURCES[key][0] === path);
     return { value: collections[source] ?? [] };
