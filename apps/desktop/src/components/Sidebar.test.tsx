@@ -52,6 +52,7 @@ describe("Sidebar", () => {
 
     const runs = [
       createAwaitingConfirmationRun({ id: "run-standard" }),
+      createAwaitingConfirmationRun({ id: "other-active", tenantId: "tenant-2", status: "running" }),
       createAwaitingConfirmationRun({
         id: "run-team",
         office: { missionId: "mission-1", personaId: "persona-1", step: 1 },
@@ -77,6 +78,7 @@ describe("Sidebar", () => {
     });
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Runs/ })).toHaveTextContent("3");
+    expect(screen.queryByText(/run in progress/)).toBeNull();
   });
 
   it("persists the fully collapsed sidebar and defaults to it below 1000px", async () => {
