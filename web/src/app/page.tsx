@@ -412,7 +412,7 @@ export default async function HomePage() {
         <div className="mt-12">
           <ProductTour items={TOUR} />
         </div>
-        <h3 className="font-display mt-14 border-t border-brand-line pt-8 text-[1.65rem] leading-tight text-balance">
+        <h3 className="font-display mt-14 border-t border-brand-line pt-8 text-[min(1.65rem,11vw)] leading-tight text-balance">
           What OpenAdminOS connects to
         </h3>
         <dl className="mt-6 grid gap-8 md:grid-cols-3">

@@ -138,7 +138,7 @@
   }
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 64rem) {
   .registryRow {
     grid-template-columns: 1fr 16% minmax(0, 38%) 1rem;
   }
