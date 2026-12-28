@@ -20,9 +20,25 @@ try {
         & $signTool.FullName verify /pa $package
         if ($LASTEXITCODE) { throw "Cannot verify $package" }
     }
+    $os = Get-CimInstance Win32_OperatingSystem
+    Write-Host "Windows AI runner $($os.Caption) $($os.Version), product type $($os.ProductType)"
+    $env:OAOS_CI_WINDOWS_PRODUCT_TYPE = $os.ProductType
     node --import tsx scripts/smoke-windows-ai.mjs
-    if ($LASTEXITCODE) { throw 'Windows AI helper smoke failed.' }
+    $probeExitCode = $LASTEXITCODE
+    # Check what was installed, not just the package template in the tree.
+    $installed = Get-AppxPackage -Name OpenAdminOS.WindowsAI -Publisher $subject
+    if (-not $installed) { throw 'Signed Windows AI package missing after setup.' }
+    $manifest = Get-AppxPackageManifest -Package $installed.PackageFullName
+    Write-Host "Registered package $($installed.PackageFullName) $($manifest.Package.Capabilities.OuterXml)"
+    $ns = New-Object System.Xml.XmlNamespaceManager($manifest.NameTable)
+    $ns.AddNamespace('appx', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+    $ns.AddNamespace('ai', 'http://schemas.microsoft.com/appx/manifest/systemai/windows10')
+    if (-not $manifest.SelectSingleNode('/appx:Package/appx:Capabilities/ai:Capability[@Name="systemAIModels"]', $ns)) {
+        throw 'Installed Windows AI package is missing its systemAIModels declaration.'
+    }
+    if ($probeExitCode) { throw 'Windows AI helper smoke failed.' }
 } finally {
+    Remove-Item Env:\OAOS_CI_WINDOWS_PRODUCT_TYPE -ErrorAction SilentlyContinue
     try {
         Get-AppxPackage -Name OpenAdminOS.WindowsAI -Publisher $subject | Remove-AppxPackage
     } finally {

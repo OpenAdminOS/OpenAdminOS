@@ -1,7 +1,7 @@
 // Isolated Windows CI runner. Exercises the same lookup, installation and
 // GetReadyState path as the desktop. Never request a model download.
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { providerCatalog } from "@openadminos/agent-sdk";
 import { createWindowsAiLlm } from "@openadminos/runtime";
@@ -24,8 +24,22 @@ const run = input => JSON.parse(execFileSync(helper, [], { input, encoding: "utf
 assert.equal(run("bad input").state, "InvalidRequest");
 assert.equal(run('{"command":"unknown"}').state, "InvalidRequest");
 const probe = run('{"command":"probe"}');
-assert.ok(["Ready", "NotReady", "NotSupportedOnCurrentSystem", "NotCompatibleWithSystemHardware",
-  "OSUpdateNeeded", "DisabledByUser", "BlockedByPolicy"].includes(probe.state), probe.state);
+assert.equal(probe.packageFullName, basename(dirname(helper)), "The model probe must run with the installed package identity");
+console.log("Windows AI packaged probe", process.arch, probe.state, probe.activated ? "activated" : "direct", probe.access);
+assert.match(probe.packageFullName, new RegExp(`_${process.arch}__`, "i"));
+if (probe.state === "CapabilityMissing") {
+  // Windows Server 2025 reports this from GetReadyState even with a declared
+  // capability. Require a server SKU and independently verify the installed
+  // manifest in the PowerShell harness. A client PC must still fail here.
+  assert.equal(process.env.OAOS_CI_WINDOWS_PRODUCT_TYPE, "3", "Missing Windows AI capability on a client");
+  assert.equal(checked.status, "error");
+  assert.deepEqual(checked.models, []);
+  assert.equal(checked.windowsAiSetup, undefined);
+  assert.match(checked.detail, /system AI models/);
+} else {
+  assert.ok(["Ready", "NotReady", "NotSupportedOnCurrentSystem", "NotCompatibleWithSystemHardware",
+    "OSUpdateNeeded", "DisabledByUser", "BlockedByPolicy"].includes(probe.state), probe.state);
+}
 assert.equal(checked.status === "connected", probe.state === "Ready");
 assert.equal(checked.windowsAiSetup === "prepare", probe.state === "NotReady");
 if (checked.windowsAiSetup === "prepare") {
@@ -47,4 +61,3 @@ if (probe.state === "Ready") {
   assert.equal(rejected.state, probe.state);
   assert.equal(rejected.text, null);
 }
-console.log("Windows AI packaged probe", probe.state);

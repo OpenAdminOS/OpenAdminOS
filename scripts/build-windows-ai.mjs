@@ -11,7 +11,7 @@ const required = process.env.OPENADMINOS_REQUIRE_WINDOWS_AI === "1";
 const check = process.argv.includes("--check");
 const signed = !check && Boolean(process.env.AZURE_CLIENT_SECRET);
 // Independent of Electron. Increment for any change to the installed helper or SDK.
-const version = "1.0.1.0";
+const version = "1.0.2.0";
 
 rmSync(output, { recursive: true, force: true });
 if (process.platform !== "win32" || (!required && !signed && !check)) {

@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Windows.AI;
 using Microsoft.Windows.AI.Text;
 using Windows.ApplicationModel;
+using Windows.Security.Authorization.AppCapabilityAccess;
 
 // One request per process. Never put prompts, intermediate tokens or exception
 // text in logs. Windows can still block a response at the end of generation.
@@ -36,9 +37,18 @@ static async Task<Reply> Run(Request request, bool activated)
         return activated ? new("PackageIdentityMissing") : await PackageActivation.Forward(request);
     }
 
-    try { return await InvokeModel(request); }
-    catch (UnauthorizedAccessException) { return new("BlockedByPolicy"); }
+    Reply result;
+    try { result = await InvokeModel(request); }
+    catch (UnauthorizedAccessException) { result = new("BlockedByPolicy"); }
     catch (Exception) { return new("Failed"); }
+    if (request.Command != "probe") return result;
+
+    // Diagnostics only. CheckAccess never requests permission. Only the
+    // model's own GetReadyState determines availability.
+    string access;
+    try { access = AppCapability.Create("systemAIModels").CheckAccess().ToString(); }
+    catch (Exception) { access = "CheckUnavailable"; }
+    return result with { PackageFullName = Package.Current.Id.FullName, Activated = activated, Access = access };
 }
 
 static async Task<Reply> InvokeModel(Request request)
@@ -68,7 +78,8 @@ static async Task<Reply> InvokeModel(Request request)
 }
 
 internal record Request(string Command, string? Prompt, string? System, float? Temperature);
-internal record Reply(string State, string? Text = null);
+internal record Reply(string State, string? Text = null, string? PackageFullName = null,
+    bool? Activated = null, string? Access = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Request))]

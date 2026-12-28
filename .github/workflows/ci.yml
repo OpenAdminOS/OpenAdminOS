@@ -129,14 +129,23 @@ jobs:
         run: xvfb-run -a node scripts/smoke-report-issue.mjs
 
   windows-ai:
-    name: Windows AI package and readiness
-    runs-on: windows-2025
+    name: Windows AI package and readiness (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          architecture: ${{ matrix.arch }}
           cache: npm
       - uses: actions/setup-dotnet@v5
         with:
