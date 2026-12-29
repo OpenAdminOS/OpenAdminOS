@@ -53,6 +53,7 @@ License: MIT
 - Does an AI admin app need a client secret or application permissions in your tenant?: https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions
 - How do I make an AI agent show a diff and ask for confirmation before it changes my tenant?: https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant
 - Microsoft MCP Server for IT Admins vs Lokka vs OpenAdminOS: https://www.openadminos.com/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos
+- How to set up Microsoft MCP Server for IT Admins and fix sign-in errors: https://www.openadminos.com/blog/set-up-microsoft-mcp-server-for-it-admins
 
 ## Product facts
 
