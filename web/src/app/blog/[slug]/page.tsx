@@ -19,6 +19,7 @@ import { renderInline } from "../inline";
 import {
   BLOG_POSTS,
   type MarkdownBlock,
+  blogFaqSchema,
   blogPostPath,
   blogPostingSchema,
   getBlogPost,
@@ -82,6 +83,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
   const post = getBlogPost(slug);
   if (!post) notFound();
 
+  const faq = blogFaqSchema(post);
   const structuredData = {
     "@context": "https://schema.org",
     "@graph": [
@@ -100,6 +102,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
         { name: post.title, path: blogPostPath(post) },
       ]),
       blogPostingSchema(post),
+      ...(faq ? [faq] : []),
     ],
   };
 

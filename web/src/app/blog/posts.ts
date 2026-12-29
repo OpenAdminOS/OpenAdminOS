@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { load as parseYaml } from "js-yaml";
+import { Lexer, type Token } from "marked";
 
 import { SITE_URL, SOCIAL_IMAGE_PATH, absoluteUrl } from "../seo";
 
@@ -189,6 +190,54 @@ export function blogPostPath(post: Pick<BlogPost, "slug">) {
 
 export function blogPostUrl(post: Pick<BlogPost, "slug">) {
   return absoluteUrl(blogPostPath(post));
+}
+
+export function blogFaqSchema(post: BlogPost) {
+  const start = post.blocks.findIndex(
+    (block) => block.type === "heading" && block.level === 2 && block.text === "FAQ",
+  );
+  if (start === -1) return;
+
+  const questions: Array<{ name: string; parts: string[] }> = [];
+  for (const block of post.blocks.slice(start + 1)) {
+    if (block.type === "heading") {
+      if (block.level === 2) break;
+      questions.push({ name: block.text, parts: [] });
+    } else if (block.type === "paragraph") {
+      questions.at(-1)?.parts.push(plainInlineText(block.text));
+    } else if (block.type === "unordered-list" || block.type === "ordered-list") {
+      questions.at(-1)?.parts.push(...block.items.map(plainInlineText));
+    }
+  }
+
+  const mainEntity = questions
+    .map(({ name, parts }) => ({
+      "@type": "Question",
+      name,
+      acceptedAnswer: { "@type": "Answer", text: parts.join(" ").trim() },
+    }))
+    .filter((question) => question.name.trim() && question.acceptedAnswer.text);
+  if (mainEntity.length === 0) return;
+
+  return { "@type": "FAQPage", "@id": `${blogPostUrl(post)}#faq`, mainEntity };
+}
+
+function plainInlineText(text: string): string {
+  function render(tokens: Token[]): string {
+    return tokens.map((token) => {
+      switch (token.type) {
+        case "strong":
+        case "link":
+          return token.tokens === undefined ? token.raw : render(token.tokens);
+        case "codespan":
+          return token.text;
+        default:
+          return token.raw;
+      }
+    }).join("");
+  }
+
+  return render(Lexer.lexInline(text, { gfm: false }));
 }
 
 export function blogPostingSchema(post: BlogPost) {
