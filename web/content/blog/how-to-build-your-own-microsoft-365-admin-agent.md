@@ -253,6 +253,7 @@ If the admin later wants cleanup automation, that should become a second write a
 - Trust model: `/trust-model`
 - Microsoft Graph agent model: `/blog/microsoft-graph-and-ai-agents`
 - LLM providers: `/llm-providers`
+- Build, connect or install: [three ways to get an Intune agent](/blog/build-your-own-intune-agent-vs-mcp-client-vs-desktop-app)
 
 ## LinkedIn draft
 
