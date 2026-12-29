@@ -19,6 +19,8 @@ To build a useful Microsoft 365 admin agent, start with the operational question
 
 The hard part is not writing a prompt. The hard part is making the agent safe and specific enough for tenant administration.
 
+Not sure that you need to build one? Compare [building an Intune agent, connecting an MCP client and installing a desktop app](/blog/build-your-own-intune-agent-vs-mcp-client-vs-desktop-app).
+
 ## Start with a real admin question
 
 Good agents start with a narrow question.

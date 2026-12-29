@@ -93,6 +93,7 @@ Whichever you pick, start in a test tenant with read permissions only. Add a wri
 
 - Read access and write access: `/blog/give-ai-agent-read-only-tenant-access-keep-write-separate`
 - Local models: `/blog/use-local-llm-ollama-with-microsoft-graph`
+- Building your own agent instead: `/blog/build-your-own-intune-agent-vs-mcp-client-vs-desktop-app`
 - Installers: `/download`
 
 Sources checked on 2026-12-28:
