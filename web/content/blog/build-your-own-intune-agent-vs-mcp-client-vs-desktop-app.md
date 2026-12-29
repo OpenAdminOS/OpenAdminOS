@@ -27,11 +27,14 @@ We make OpenAdminOS, so check our claims as you would check anyone's. The facts 
 | --- | --- | --- | --- |
 | What you get | An orchestration runtime. You build the rest. | An AI client plus Microsoft's hosted MCP server for Entra and Intune | A desktop app with ready agents, chat and an agent builder |
 | Intune changes | Whatever your code calls and your Graph permissions allow | None. Intune is read-only, without the Intune reporting APIs. | Through write agents, such as the offboarding agent |
-| Unattended runs | Possible if you build the sign-in. Graph also offers application permissions for some Intune calls. | No. Delegated permissions only, so a signed-in user is needed. | Schedules exist, but delegated sign-in only. Scheduled writes still wait for a person. |
+| Runs with no signed-in identity (app-only) | Possible if you build the sign-in. Graph offers application permissions for some Intune calls. | No. Delegated permissions only. | No. Delegated permissions only. |
+| Scheduled runs | You build the scheduler | Depends on your client. Scheduled reads need a valid existing sign-in and permissions. Entra writes need a person to confirm. | Built in, with an existing sign-in. Scheduled writes wait for a person. |
 | Approval before a write | You write it, using interrupts and a checkpointer | The server asks the user to confirm each write | A diff on every write. Destructive operations need a typed phrase. |
 | Where prompts go | Wherever your model call goes | To the model your client uses | On-device model, or a hosted model you choose |
 | What you maintain | Everything except the LangGraph runtime | Client setup, consent and permission rules | Agent manifests you author yourself, if any |
 | License and cost | LangGraph is MIT licensed. Model and hosting costs are yours. | No extra cost or separate license for the server. Limit of 100 requests per minute per user. | Free, open source under MIT. Public preview. |
+
+All three options need the Microsoft licenses for the data they access. AI clients, hosted models and provider subscriptions can have their own costs.
 
 ## When to build your own agent
 
@@ -56,14 +59,14 @@ Microsoft MCP Server for IT Admins lets an AI client read and manage Entra data 
 
 `claude mcp add --transport http it-admin-mcp https://mcp.svc.cloud.microsoft/admin`
 
-Then run `/mcp` in Claude Code, select `it-admin-mcp` and sign in. In each tenant, an administrator signs in first to grant admin consent. Claude Code supports Client ID Metadata Documents, so it needs no app registration.
+Then run `/mcp` in Claude Code, select `it-admin-mcp` and sign in. In each tenant, an administrator signs in first to grant admin consent. Claude Code supports Client ID Metadata Documents, so it needs no app registration. The first sign-in covers only `MCP.Server.Access` and `User.Read`. Reading Intune or changing Entra needs more delegated Graph permissions, for example through step-up consent.
 
 Know the limits:
 
 - Intune is read-only, and the Intune reporting APIs are excluded.
 - Only delegated permissions are supported. Every request runs with the signed-in user's roles.
 - Each user can make up to 100 requests per minute, and Graph throttling also applies.
-- Writes to Entra are confirmed by the user. The server denies writes from a client that lacks elicitation, the MCP confirmation step, on protocol version 2026-07-28.
+- The user confirms each Entra write through elicitation, the MCP confirmation step, on protocol version 2026-07-28. The server denies writes if the client lacks that support or the connection falls back to an earlier version.
 - Microsoft 365 APIs such as mail, files and Teams are not supported.
 
 Claude Code permission rules can deny or ask per MCP tool. To block deletes, deny `mcp__it-admin-mcp__microsoft_graph_delete`. The same form works in an ask rule.
@@ -72,9 +75,9 @@ Your client decides where prompts go. Microsoft says the client might store prom
 
 ## When to install OpenAdminOS
 
-OpenAdminOS is a desktop app for Windows, macOS and Linux. It ships ready agents for Intune, Entra and Defender. Agents are YAML manifests that declare their Graph scopes, read or write mode and model needs. You can draft your own agent inside the app without code. The app asks the active model to draft a manifest, validates it, and opens it for review before you save.
+OpenAdminOS is a desktop app for Windows, macOS and Linux. It ships ready agents for Intune, Entra and Defender. Agents use YAML manifests to declare their Graph scopes, read or write mode and model needs. Most use YAML alone, and three also include script files. You can draft your own agent inside the app without code. The app asks the active model to draft a manifest, validates it, and opens it for review before you save.
 
-You choose the model. Ollama and LM Studio keep prompts and tenant data on the device. Hosted options include Anthropic through Claude Code CLI, where your Claude Code login can be the model provider and the app stores no Anthropic API key.
+You choose the model. Choose an on-device model in Ollama or LM Studio to process prompts and tenant data on your computer. Ollama also offers cloud models, so check which one you select. Sign-in and Graph calls still go to Microsoft. Public references that you enable can receive words from your question, and delivery rules that you configure can send run reports. Hosted options include Anthropic through Claude Code CLI, where your Claude Code login can be the model provider and the app stores no Anthropic API key.
 
 Write safety is built in:
 
@@ -86,7 +89,7 @@ Write safety is built in:
 The limits are real:
 
 - OpenAdminOS is in public preview.
-- It uses delegated sign-in only, so it cannot do app-only runs.
+- It uses delegated sign-in only, so it cannot do app-only runs. Schedules need an existing sign-in.
 - Exchange, SharePoint and Teams as services are not available.
 - Scheduled writes still wait for a person.
 - On Linux, schedules run only while the app is open.
@@ -97,7 +100,7 @@ Yes. OpenAdminOS has an optional local MCP gateway, off by default. When you tur
 
 ## How to choose
 
-1. Must the agent run without a signed-in admin? If yes, build your own. The other two options use delegated sign-in only.
+1. Must the agent run as an app, with no signed-in admin? If yes, build your own. The other two options use delegated sign-in only.
 2. Do you need to change Intune settings? Microsoft's server cannot. A custom agent or OpenAdminOS can.
 3. Do you have your own approval rules, or systems no tool covers? If yes, build your own. If the standard diff and typed confirmation are enough, use a ready app.
 4. Do you want to write and maintain code? If not, choose between the MCP client for interactive Entra work and the desktop app for reviewed agents.
