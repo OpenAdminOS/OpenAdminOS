@@ -27,7 +27,7 @@ We make OpenAdminOS, so check our claims as you would check anyone's. The facts 
 | --- | --- | --- | --- |
 | What you get | An orchestration runtime. You build the rest. | An AI client plus Microsoft's hosted MCP server for Entra and Intune | A desktop app with ready agents, chat and an agent builder |
 | Intune changes | Whatever your code calls and your Graph permissions allow | None. Intune is read-only, without the Intune reporting APIs. | Through write agents, such as the offboarding agent |
-| Runs with no signed-in identity (app-only) | Possible if you build the sign-in. Graph offers application permissions for some Intune calls. | No. Delegated permissions only. | No. Delegated permissions only. |
+| Runs without a signed-in user (app-only) | Possible if you build app authentication. Graph offers application permissions for some Intune calls. | No. Delegated permissions only. | No. Delegated permissions only. |
 | Scheduled runs | You build the scheduler | Depends on your client. Scheduled reads need a valid existing sign-in and permissions. Entra writes need a person to confirm. | Built in, with an existing sign-in. Scheduled writes wait for a person. |
 | Approval before a write | You write it, using interrupts and a checkpointer | The server asks the user to confirm each write | A diff on every write. Destructive operations need a typed phrase. |
 | Where prompts go | Wherever your model call goes | To the model your client uses | On-device model, or a hosted model you choose |
@@ -77,7 +77,7 @@ Your client decides where prompts go. Microsoft says the client might store prom
 
 OpenAdminOS is a desktop app for Windows, macOS and Linux. It ships ready agents for Intune, Entra and Defender. Agents use YAML manifests to declare their Graph scopes, read or write mode and model needs. Most use YAML alone, and three also include script files. You can draft your own agent inside the app without code. The app asks the active model to draft a manifest, validates it, and opens it for review before you save.
 
-You choose the model. Choose an on-device model in Ollama or LM Studio to process prompts and tenant data on your computer. Ollama also offers cloud models, so check which one you select. Sign-in and Graph calls still go to Microsoft. Public references that you enable can receive words from your question, and delivery rules that you configure can send run reports. Hosted options include Anthropic through Claude Code CLI, where your Claude Code login can be the model provider and the app stores no Anthropic API key.
+You choose the model. Choose an on-device model in Ollama or LM Studio to process prompts and tenant data on your computer. Ollama also offers cloud models, so check which one you select. Sign-in and Graph calls still go to Microsoft. Public references that you enable can receive words from your question, and delivery rules that you configure can send run reports. Hosted options include Anthropic through the Claude Code CLI. The app reuses your Claude Code login and stores no Anthropic API key.
 
 Write safety is built in:
 
@@ -142,4 +142,4 @@ It can, if you build it that way. Graph offers application permissions for some 
 
 ### Does OpenAdminOS replace a custom agent?
 
-Not always. It covers ready agents and no-code drafts for Intune, Entra and Defender. It does not offer app-only runs, and Exchange, SharePoint and Teams are not available. If you need either, a custom agent still fits.
+Not always. It covers ready agents and no-code drafts for Intune, Entra and Defender. It does not offer app-only runs, and Exchange, SharePoint and Teams are not available as managed services. If you need either, a custom agent still fits.
