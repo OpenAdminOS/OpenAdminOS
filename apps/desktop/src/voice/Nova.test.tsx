@@ -1014,6 +1014,8 @@ it("plays queued audio before handing just the unsynthesized remainder to the sy
 async function startHandsFreeFixture(options: {
   bubble?: boolean;
   hold?: boolean;
+  hostedReasoning?: boolean;
+  systemVoice?: boolean;
   transcribe?: () => Promise<{ text: string }>;
 } = {}) {
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -1043,15 +1045,17 @@ async function startHandsFreeFixture(options: {
   const bridge = makeMockBridge({
     nova: vi.fn(async (request, _activity, onAudio) => {
       if (request.action === "speech-status") return { speech: {
-        source: "builtin", model: "small", selectedModel: "small", gpuAccelerated: false,
-        available: true, ready: true, totalBytes: 0,
+        source: "builtin", model: "tinyasr", language: "auto", gpuAccelerated: false,
+        available: true, ready: true, unusedBytes: 0, packs: [],
+        voice: { installed: true, bytes: 0, repairNeeded: false }, turbo: { installed: false, bytes: 0, repairNeeded: false },
         preferences: { interaction: options.hold ? "hold-to-talk" : "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false },
-      } as const };
+      } satisfies import("@openadminos/agent-sdk").NovaSpeechStatus };
       if (request.action === "vad") return { speechProbabilities: request.frames.map((frame: Float32Array) => frame[0] ?? 0) };
       if (request.action === "start") return { sessionId: "hands-free" };
       if (request.action === "transcribe") return options.transcribe ? options.transcribe() : { text: "What can you do?" };
       if (request.action === "answer") return { text: "I can help." };
       if (request.action === "speak") {
+        if (options.systemVoice) return { speechLanguage: "en", systemVoice: true };
         onAudio?.(new Uint8Array([1, 2, 3]));
         return {};
       }
@@ -1060,12 +1064,35 @@ async function startHandsFreeFixture(options: {
   });
   const { effective } = await bridge.novaProfile({ action: "get" });
   const fixtureState = createMockAppState({ novaProfile: { ...effective, voiceMode: "local" } });
+  if (options.hostedReasoning) fixtureState.providers = fixtureState.providers.map(provider =>
+    provider.id === fixtureState.activeProviderId ? { ...provider, isLocal: false } : provider);
   vi.mocked(bridge.getAppState).mockResolvedValue(fixtureState);
   renderRoute(<Nova bubble={options.bubble} />, { bridge, route: "/cache", path: "/cache" });
   if (!options.bubble) await openNovaForTest();
-  await screen.findByText("Models are installed on this device.");
+  await screen.findByText("Speech recognition is ready");
   return { bridge, track, getUserMedia, send, play, pause };
 }
+
+it("asks before on-device speech uses a hosted reasoning provider", async () => {
+  const { bridge, getUserMedia } = await startHandsFreeFixture({ hostedReasoning: true });
+  expect(screen.getByRole("button", { name: "Start Nova" })).toBeDisabled();
+  const consent = screen.getByRole("checkbox", { name: /for this session.*Audio stays on this device/ });
+  await act(async () => consent.click());
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  await screen.findByText("Microphone live");
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  expect(bridge.nova).toHaveBeenCalledWith(expect.objectContaining({ action: "start", mode: "local", consent: true }));
+});
+
+it("shows the answer and says how to hear it when the device has no voice", async () => {
+  vi.stubGlobal("speechSynthesis", { getVoices: () => [], cancel: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const { send } = await startHandsFreeFixture({ systemVoice: true });
+  await act(async () => screen.getByRole("button", { name: "Start Nova" }).click());
+  await send(0.95, 8);
+  await send(0, 25);
+  expect(await screen.findByText(/no English system voice/, {}, { timeout: 4000 })).toBeVisible();
+  expect(screen.getAllByText("I can help.")[0]).toBeVisible();
+});
 
 it("releases the hands-free microphone after two minutes without speech", async () => {
   const { track } = await startHandsFreeFixture();

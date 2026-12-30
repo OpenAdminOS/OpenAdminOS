@@ -44,9 +44,3 @@ export function prepareRecording(audio: Uint8Array): { wav: Uint8Array; seconds?
   wav.writeUInt32LE(wav.length - headerBytes, 40);
   return { wav, seconds: (end - start) / sampleRate };
 }
-
-/** The Small model uses 50 encoder frames per second. Leave about two seconds of headroom. */
-export function shortWhisperContext(seconds: number | undefined): number {
-  if (!seconds || seconds > 20) return 0;
-  return Math.max(256, Math.ceil((seconds * 50 + 100) / 64) * 64);
-}

@@ -219,9 +219,11 @@ export function Nova({
   const consentDisclosure = state.activeTenantId
     ? `Allow audio, relevant tenant context and public web research queries to the selected hosted providers for this session. Your Nova instructions and this organization's confirmed notes, when set, go to OpenAI too. ${reasoningDisclosure}`.trim()
     : `Allow hosted processing for this session. ${publicHostedDisclosure}`;
-  const reasoningReady =
-    reasoning?.status === "connected" &&
-    (mode !== "local" || reasoning.isLocal);
+  const reasoningReady = reasoning?.status === "connected";
+  // On-device speech can still feed a hosted reasoning provider.
+  const hostedSession = mode === "openai" || reasoning?.isLocal === false;
+  const sessionBlocked = (mode === "openai" && !hasKey) || (hostedSession && !consent);
+  const localConsentDisclosure = `Allow ${reasoning?.name ?? "the reasoning provider"} for this session. ${reasoningDisclosure} Your Nova instructions${state.activeTenantId ? " and this organization's confirmed notes" : ""}, when set, go there too. Audio stays on this device.`;
   const [expanded, setExpanded] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -754,9 +756,9 @@ export function Nova({
     }
     if (!api || phaseRef.current !== "idle" || (!typed && waitingForLocalSpeech)) return;
     const useTypedLocal = Boolean(typed && reasoning?.isLocal && allowedModes.includes("local") && (!bubble || mode === "local" || elementHistory.current.length > 0));
-    if (!reasoningReady || voiceOff || (!useTypedLocal && mode === "openai" && (!hasKey || !consent))) {
+    if (!reasoningReady || voiceOff || (!useTypedLocal && sessionBlocked)) {
       if (bubble) {
-        const needsConsent = reasoningReady && !voiceOff && mode === "openai" && hasKey && !consent;
+        const needsConsent = reasoningReady && !voiceOff && hostedSession && (mode !== "openai" || hasKey) && !consent;
         setError(needsConsent ? "Confirm hosted sharing for this session, then select Talk or Ask." :
           "Review voice and provider setup in OpenAdminOS.");
         if (needsConsent) bubbleConsent.current?.focus();
@@ -868,7 +870,7 @@ export function Nova({
         stop();
         if (answer.links?.length) setLinks(answer.links);
       };
-      const speakWithSystem = async (text: string, language?: string) => {
+      const speakWithSystem = async (text: string, language?: string, voiceMissing = false) => {
         const synth = window.speechSynthesis;
         const requested = language || "en";
         const label = language ? new Intl.DisplayNames(["en"], { type: "language" }).of(language) : undefined;
@@ -879,6 +881,10 @@ export function Nova({
         if (!voice || !synth || !text) {
           finish();
           if (label) setError(`Install a system voice for ${label} to hear this answer, or read it in the conversation.`);
+          else if (voiceMissing) {
+            toggleConversation(true);
+            setError("This device has no English system voice. Download Nova's voice in Settings > Nova to hear answers, or read them in the conversation.");
+          }
           return;
         }
         setDeviceVoice(label ? `Speaking with the system voice for ${label}` : "Speaking with your device's voice");
@@ -942,7 +948,7 @@ export function Nova({
           action: "speak", sessionId: sessionId.current, text: (answer.text || "").slice(0, 5000), languageHint,
         }, undefined, enqueue);
         if (!current()) return;
-        if (speech.speechLanguage) { await speakWithSystem(answer.text || "", speech.speechLanguage); return; }
+        if (speech.speechLanguage) { await speakWithSystem(answer.text || "", speech.systemVoice ? undefined : speech.speechLanguage, speech.systemVoice); return; }
         if (speech.audio?.length) enqueue(new Uint8Array(speech.audio));
         finished = true;
         playNext();
@@ -1061,7 +1067,7 @@ export function Nova({
           action: "start",
           mode,
           tenantId: state.activeTenantId,
-          consent: false,
+          consent: hostedSession && consent,
           name,
         });
         if (token !== generation.current) return;
@@ -1786,7 +1792,7 @@ export function Nova({
         {microphoneStatus}
         {timingRow}
         {error && <div className="nova-bubble-error" role="alert">{error} {microphoneHelp}</div>}
-        {!active && mode === "openai" && hasKey &&
+        {!active && hostedSession && (mode !== "openai" || hasKey) &&
           <label className="nova-bubble-consent">
             <input ref={bubbleConsent} aria-describedby={bubbleTrustId} type="checkbox" checked={consent} onChange={event => {
               setConsent(event.target.checked);
@@ -1817,7 +1823,7 @@ export function Nova({
               return;
             }
             const localFollowUp = elementHistory.current.length > 0 && reasoning?.isLocal && allowedModes.includes("local");
-            if (!active && (!reasoningReady || voiceOff || (!localFollowUp && mode === "openai" && (!hasKey || !consent)))) {
+            if (!active && (!reasoningReady || voiceOff || (!localFollowUp && sessionBlocked))) {
               void start(text);
               return;
             }
@@ -1989,7 +1995,7 @@ export function Nova({
             {deviceVoice && <p role="status">{deviceVoice}</p>}
           </form>
           {mode === "local" && allowedModes.includes("local") && !active && <LocalSpeechSetup onChange={setLocalSpeech} />}
-          {holdMode && <Button {...talkPress} disabled={!reasoningReady || waitingForLocalSpeech} onClick={event => {
+          {holdMode && <Button {...talkPress} disabled={!reasoningReady || waitingForLocalSpeech || sessionBlocked} onClick={event => {
             if (event.detail !== 0) return;
             if (active) releaseTalk();
             else void start();
@@ -2009,7 +2015,7 @@ export function Nova({
                 checking ||
                 savingKey ||
                 waitingForLocalSpeech ||
-                (mode === "openai" && (!hasKey || !consent)))
+                sessionBlocked)
             }
             aria-label={active ? "Stop Nova" : "Start Nova"}
           >
@@ -2020,7 +2026,7 @@ export function Nova({
           </button>
           <div role="status" className="nova-status text-center text-sm">
             {phase === "idle"
-              ? waitingForLocalSpeech ? "Download the models to start a voice conversation." : "Start a conversation. Say “Hey Nova”."
+              ? waitingForLocalSpeech ? "Finish speech setup to start a voice conversation." : "Start a conversation. Say “Hey Nova”."
               : phase === "connecting"
                 ? "Checking setup and connecting microphone…"
                 : phase === "listening"
@@ -2207,14 +2213,14 @@ export function Nova({
               {connectionCheck && <p role="status">{connectionCheck}</p>}
             </div>
           )}
-          {!active && mode === "openai" && hasKey && (
+          {!active && hostedSession && (mode !== "openai" || hasKey) && (
             <label className="text-xs">
               <input
                 type="checkbox"
                 checked={consent}
                 onChange={(e) => setConsent(e.target.checked)}
               />{" "}
-              {consentDisclosure}
+              {mode === "openai" ? consentDisclosure : localConsentDisclosure}
             </label>
           )}
           {!active && (settings || (mode === "openai" && !hasKey)) && (
@@ -2277,12 +2283,10 @@ export function Nova({
                 </>
               ) : (
                 <p className="text-xs text-[var(--color-text-muted)]">
-                  Local voice needs three components: a reasoning model, speech
-                  recognition and speech output. Run whisper-server at
-                  127.0.0.1:8080 and Kokoro-FastAPI at 127.0.0.1:8880, with
-                  models downloaded. Select a local agent provider such as
-                  Ollama. Click Finish speaking to submit. No cloud fallback.
-                  Maximum recording: one minute.
+                  Nova recognizes speech on this device. Answers come from the
+                  reasoning provider above. Choose languages, Nova&apos;s voice or
+                  your own speech servers in Settings &gt; Nova. Maximum
+                  recording: one minute.
                 </p>
               )}
               <p className="text-xs text-[var(--color-text-muted)]">

@@ -268,14 +268,15 @@ export class NovaService {
     if (!input || typeof input !== "object")
       throw new Error("Nova request is missing.");
     if (input.action === "speech-status" || input.action === "speech-install" ||
-        input.action === "speech-cancel" || input.action === "speech-configure" || input.action === "speech-preferences") {
+        input.action === "speech-remove" || input.action === "speech-cancel" || input.action === "speech-configure" || input.action === "speech-preferences") {
       if (!this.speech) return {};
       if (input.action !== "speech-status")
         requireVoiceModeAllowed(await this.state(), "local");
-      if (input.action === "speech-install") await this.speech.install();
+      if (input.action === "speech-install") await this.speech.install(input.item);
+      if (input.action === "speech-remove") await this.speech.remove(input.item);
       if (input.action === "speech-cancel") this.speech.cancel();
       if (input.action === "speech-configure") {
-        this.speech.configure(input.source, input.model);
+        this.speech.configure(input.source, input.model, input.language);
         if (this.session?.mode === "local") this.invalidate();
       }
       if (input.action === "speech-preferences") this.speech.configurePreferences(input.preferences);
@@ -335,8 +336,9 @@ export class NovaService {
     if (input.action === "check" || input.action === "start") requireVoiceModeAllowed(state, input.mode);
     if (input.action === "check") {
       this.requireReasoningProvider(state, input.mode);
-      if (input.connectivity !== false || input.mode === "local")
-        await this.checkVoice(input.mode, input.connectivity !== false);
+      if (input.connectivity !== false)
+        await this.checkVoice(input.mode);
+      else if (input.mode === "local") this.requireRecognition();
       else if (!(await this.secrets.get("api-key")))
         throw new Error("Add an OpenAI API key in Nova settings.");
       return {
@@ -357,10 +359,6 @@ export class NovaService {
         throw new Error("The active organization changed. Start Nova again.");
       this.requireReasoningProvider(state, input.mode);
       const provider = novaReasoningProvider(state);
-      if (input.mode === "local" && !provider?.isLocal)
-        throw new Error(
-          "Choose a local agent provider before using local voice.",
-        );
       if (input.mode === "openai" && input.consent !== true)
         throw new Error(
           state.activeTenantId ? "Confirm that audio and shared tenant context will be sent to OpenAI."
@@ -966,6 +964,8 @@ export class NovaService {
         throw new Error("Voice response is too long.");
       const language = this.speech ? speechLanguage(input.text, input.languageHint) : "en";
       if (language && language !== "en") return { speechLanguage: language };
+      // Without the downloaded voice, the window reads the answer with a system voice.
+      if (this.speech && !this.speech.advanced && !this.speech.voiceInstalled) return { speechLanguage: "en", systemVoice: true };
       if (this.speech && !this.speech.advanced)
         return { audio: Array.from(await this.speech.speak(input.text, audioSignal, onAudio)) };
       const response = await this.localAudioRequest(
@@ -1184,16 +1184,19 @@ export class NovaService {
     if (mode !== "openai" && mode !== "local")
       throw new Error("Choose an available voice provider.");
     const provider = novaReasoningProvider(state);
-    if (mode === "local" && !provider?.isLocal)
-      throw new Error(
-        "Choose a local agent provider in Settings before using local voice.",
-      );
     if (!provider || provider.status !== "connected")
       throw new Error(
         `Nova needs a connected reasoning provider. Open Settings and connect ${provider?.name || "an agent provider"}. The voice API key does not configure tenant reasoning.`,
       );
   }
-  private async checkVoice(mode: "openai" | "local", full = true) {
+  /** Starting a session loads no model; the first recording does. */
+  private requireRecognition() {
+    if (!this.speech || this.speech.advanced) return;
+    const status = this.speech.status();
+    if (!status.available) throw new Error("This build is missing the speech recognizer. Install a desktop release, or type your question.");
+    if (!status.ready) throw new Error("Download Whisper Turbo in Settings > Nova, or select TinyASR.");
+  }
+  private async checkVoice(mode: "openai" | "local") {
     if (mode === "openai") {
       const key = await this.secrets.get("api-key");
       if (!key)
@@ -1221,7 +1224,7 @@ export class NovaService {
         );
       return;
     }
-    if (this.speech && !this.speech.advanced) return this.speech.check(full);
+    if (this.speech && !this.speech.advanced) return this.speech.check();
     for (const [label, url] of [
       ["Whisper", "http://127.0.0.1:8080/health"],
       ["Kokoro", "http://127.0.0.1:8880/v1/models"],

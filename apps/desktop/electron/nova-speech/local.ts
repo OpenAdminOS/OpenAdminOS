@@ -6,6 +6,10 @@ import type { UtilityProcess, utilityProcess } from "electron";
 import type { NovaLocalVoicePreferences, NovaSpeechStatus } from "@openadminos/agent-sdk";
 import { DataFolderSealedError, dataFolderSealed } from "../data-folder-seal.js";
 import { installSpeechModels, kokoroModels, SpeechModelIntegrity, whisperModels, type ModelFile } from "./models.js";
+import { correctAdminTerms } from "./admin-terms.js";
+import { AsrRuntime, type AsrPack } from "./asr.js";
+import { bundledPackId, detectorFile, speechPacks } from "./packs.js";
+import { prepareRecording } from "./recording.js";
 import { WhisperRuntime, whisperUsesMetal } from "./whisper.js";
 import { directFetch } from "../retrieval/direct-fetch.js";
 
@@ -26,12 +30,30 @@ export const novaVoiceFetch: typeof fetch = async (input, options = {}) => {
 };
 
 const kokoroError = "Built-in Kokoro could not speak. Retry local voice or use your device's voice.";
+const asrBinary = process.platform === "win32" ? "openadminos-asr.exe" : "openadminos-asr";
+/** Below this the detector's guess is too weak to refuse a recording. */
+const otherLanguageConfidence = 0.8;
+
+type RecognitionModel = NovaSpeechStatus["model"];
+type Selection = { source: NovaSpeechStatus["source"]; model: RecognitionModel; language: string };
+
+/** One download. Earlier releases kept Whisper and Kokoro together, so a file set can live in an older directory. */
+interface SpeechItem { files: readonly ModelFile[]; directories: readonly string[] }
+
+export interface LocalSpeechPaths {
+  /** User data for downloads and settings. */
+  directory: string;
+  whisper: string;
+  /** The recognizer, its bundled pack and the language detector. */
+  asr: string;
+  vad: string;
+}
 
 export class LocalSpeech {
-  private download?: AbortController;
-  private progress?: number;
-  private failure?: string;
+  private download?: { item: string; controller: AbortController; received: number; total: number };
+  private failure?: { item: string; message: string };
   private whisper?: WhisperRuntime;
+  private asr?: AsrRuntime;
   private worker?: UtilityProcess;
   private requestId = 0;
   private readonly integrity = new SpeechModelIntegrity();
@@ -39,56 +61,93 @@ export class LocalSpeech {
   private workerIdle?: ReturnType<typeof setTimeout>;
   private speechQueue = Promise.resolve();
   private readonly gpuAccelerated = whisperUsesMetal;
-  private selection: { source: "builtin" | "servers"; model: "auto" | "small" | "turbo" } = { source: "builtin", model: "auto" };
+  private selection: Selection = { source: "builtin", model: "tinyasr", language: "auto" };
 
   private preferences: NovaLocalVoicePreferences = { interaction: "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false };
 
-  constructor(private readonly directory: string, private readonly binary: string, private readonly dependencies: {
+  constructor(private readonly paths: LocalSpeechPaths, private readonly dependencies: {
     fork?: typeof utilityProcess.fork;
     fetch?: typeof fetch;
-    files?: (model: "small" | "turbo") => readonly ModelFile[];
+    files?: (item: string) => readonly ModelFile[];
+    recognizer?: Pick<AsrRuntime, "transcribe" | "stop">;
   } = {}) {
     try {
-      const saved = JSON.parse(readFileSync(join(directory, "settings.json"), "utf8"));
+      const saved = JSON.parse(readFileSync(join(paths.directory, "settings.json"), "utf8"));
       if (validVoicePreferences(saved.preferences)) this.preferences = saved.preferences;
       if (saved.source === "builtin" || saved.source === "servers") this.selection.source = saved.source;
-      if (saved.model === "auto" || saved.model === "small" || saved.model === "turbo") this.selection.model = saved.model;
+      // Whisper Small and Automatic from earlier releases both move to TinyASR.
+      if (saved.model === "turbo") this.selection.model = "turbo";
+      if (this.knownLanguage(saved.language)) this.selection.language = saved.language;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[nova-speech] Could not read local speech settings.");
     }
   }
 
-  private get model() { return this.selection.model === "auto" ? (this.gpuAccelerated ? "turbo" : "small") : this.selection.model; }
-  private get files() { return this.filesFor(this.model); }
-  private get target() { return this.targetFor(this.model); }
-  private targetFor(model: "small" | "turbo") { return join(this.directory, "models-v1-" + model); }
-  private filesFor(model: "small" | "turbo") { return this.dependencies.files?.(model) ?? [whisperModels[model], ...kokoroModels]; }
-
-  private installedBytes(model: "small" | "turbo"): number {
-    return this.filesFor(model).reduce((total, file) =>
-      total + (statSync(join(this.targetFor(model), file.path), { throwIfNoEntry: false })?.size ?? 0), 0);
-  }
   get advanced() { return this.selection.source === "servers"; }
 
+  private item(id: string): SpeechItem {
+    const at = (name: string) => join(this.paths.directory, name);
+    const pack = speechPacks.find(candidate => candidate.id === id && id !== bundledPackId);
+    const item = id === "voice" ? { files: kokoroModels, directories: [at("voice-v1"), at("models-v1-small"), at("models-v1-turbo")] }
+      : id === "turbo" ? { files: [whisperModels.turbo], directories: [at("turbo-v1"), at("models-v1-turbo")] }
+      : pack ? { files: [pack.file], directories: [at("pack-v1-" + pack.id)] }
+      : undefined;
+    if (!item) throw new Error("Choose a speech download from the list.");
+    return { ...item, files: this.dependencies.files?.(id) ?? item.files };
+  }
+
+  /** The directory that holds every file of an item at its expected size. */
+  private installed(id: string): string | undefined {
+    if (this.repair.has(id)) return undefined;
+    const { files, directories } = this.item(id);
+    return directories.find(directory =>
+      files.every(file => statSync(join(directory, file.path), { throwIfNoEntry: false })?.size === file.bytes));
+  }
+
+  private knownLanguage(value: unknown): value is string {
+    return value === "auto" || speechPacks.some(pack => pack.languages.includes(value as string));
+  }
+
+  private installedPacks(): AsrPack[] {
+    return speechPacks.flatMap(pack => {
+      const directory = pack.id === bundledPackId ? this.paths.asr : this.installed(pack.id);
+      return directory ? [{ path: join(directory, pack.file.path), languages: pack.languages }] : [];
+    });
+  }
+
+  private get recognizerAvailable() {
+    return Boolean(this.dependencies.recognizer) || [asrBinary, detectorFile, bundledPackId + ".tzf.gz"].every(file => existsSync(join(this.paths.asr, file)));
+  }
+
+  private get whisperSmall() { return join(this.paths.directory, "models-v1-small", whisperModels.small.path); }
+
   status(): NovaSpeechStatus {
+    const bytes = (id: string) => this.item(id).files.reduce((total, file) => total + file.bytes, 0);
+    const turbo = this.installed("turbo") !== undefined;
     return {
-      ...this.selection, preferences: this.preferences, selectedModel: this.model, gpuAccelerated: this.gpuAccelerated,
-      available: existsSync(this.binary),
-      repairNeeded: this.repair.has(this.target),
-      unusedBytes: this.installedBytes(this.model === "small" ? "turbo" : "small"),
-      ready: !this.repair.has(this.target) && this.files.every(file => statSync(join(this.target, file.path), { throwIfNoEntry: false })?.size === file.bytes),
-      totalBytes: this.files.reduce((total, item) => total + item.bytes, 0),
-      receivedBytes: this.progress,
-      error: this.failure ?? this.repair.get(this.target),
+      ...this.selection, preferences: this.preferences, gpuAccelerated: this.gpuAccelerated,
+      available: this.selection.model === "turbo" ? existsSync(this.paths.whisper) : this.recognizerAvailable,
+      ready: this.selection.model === "turbo" ? turbo : this.recognizerAvailable,
+      voice: { installed: this.installed("voice") !== undefined, bytes: bytes("voice"), repairNeeded: this.repair.has("voice") },
+      turbo: { installed: turbo, bytes: bytes("turbo"), repairNeeded: this.repair.has("turbo") },
+      packs: speechPacks.map(pack => ({
+        id: pack.id, languages: [...pack.languages], bytes: pack.file.bytes,
+        bundled: pack.id === bundledPackId,
+        installed: pack.id === bundledPackId ? this.recognizerAvailable : this.installed(pack.id) !== undefined,
+      })),
+      unusedBytes: statSync(this.whisperSmall, { throwIfNoEntry: false })?.size ?? 0,
+      ...(this.download ? { download: { item: this.download.item, receivedBytes: this.download.received, totalBytes: this.download.total } } : {}),
+      ...(this.failure ? { failure: this.failure } : {}),
     };
   }
 
-  configure(source: unknown, model: unknown) {
-    if ((source !== "builtin" && source !== "servers") || (model !== "auto" && model !== "small" && model !== "turbo"))
+  configure(source: unknown, model: unknown, language: unknown = this.selection.language) {
+    if ((source !== "builtin" && source !== "servers") || (model !== "tinyasr" && model !== "turbo"))
       throw new Error("Choose a supported local voice source and model.");
-    const next = { source, model } as const;
+    if (!this.knownLanguage(language)) throw new Error("Choose a spoken language from the list.");
+    const next: Selection = { source, model, language };
     this.saveSettings(next, this.preferences);
-    this.stop();
+    this.stopRuntimes();
     this.selection = next;
     this.failure = undefined;
   }
@@ -101,73 +160,99 @@ export class LocalSpeech {
     this.preferences = next;
   }
 
-  private saveSettings(selection: typeof this.selection, preferences: NovaLocalVoicePreferences) {
+  private saveSettings(selection: Selection, preferences: NovaLocalVoicePreferences) {
     if (dataFolderSealed()) throw new DataFolderSealedError();
-    mkdirSync(this.directory, { recursive: true });
-    const settings = join(this.directory, "settings.json");
+    mkdirSync(this.paths.directory, { recursive: true });
+    const settings = join(this.paths.directory, "settings.json");
     writeFileSync(settings + ".tmp", JSON.stringify({ ...selection, preferences }));
     renameSync(settings + ".tmp", settings);
   }
 
-  async install() {
-    if (this.download) return;
-    if (this.advanced || !this.status().available) throw new Error("Built-in local voice is unavailable in this build.");
-    const controller = this.download = new AbortController();
-    this.progress = 0;
+  async install(id: string) {
+    const { files, directories } = this.item(id);
+    if (this.download) throw new Error("Wait for the current speech download to finish, then try again.");
+    const controller = new AbortController();
+    this.download = { item: id, controller, received: 0, total: files.reduce((total, file) => total + file.bytes, 0) };
     this.failure = undefined;
-    const target = this.target;
-    const files = this.files;
+    const target = directories[0]!;
     try {
-      if (dataFolderSealed()) throw new DataFolderSealedError();
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]);
-      const entries = await readdir(this.directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-      });
-      for (const entry of entries) {
-        if (entry.isDirectory() && /^models-v1-(small|turbo)\.staging-[A-Za-z0-9]+$/.test(entry.name)) {
-          signal.throwIfAborted();
-          if (dataFolderSealed()) throw new DataFolderSealedError();
-          await rm(join(this.directory, entry.name), { recursive: true, force: true });
-        }
-      }
-      if (!this.repair.has(target) && await this.integrity.check(target, files, signal)) return;
+      await this.sweepStaging(signal);
+      const current = this.installed(id);
+      if (current && await this.integrity.check(current, files, signal)) return;
       signal.throwIfAborted();
       if (dataFolderSealed()) throw new DataFolderSealedError();
-      this.whisper?.stop();
-      this.whisper = undefined;
-      this.stopWorker();
-      // A previously installed set can be missing files after manual removal.
-      await rm(target, { recursive: true, force: true });
+      this.stopRuntimes();
+      // A set can be damaged or miss files after manual removal.
+      await this.removeFiles(id);
       await installSpeechModels({
-        target, files,
-        signal, fetchImpl: this.dependencies.fetch,
-        onProgress: received => { this.progress = received; },
+        target, files, signal, fetchImpl: this.dependencies.fetch,
+        onProgress: received => { if (this.download) this.download.received = received; },
       });
-      this.repair.delete(target);
+      this.repair.delete(id);
     } catch (error) {
       if (!controller.signal.aborted) {
         const code = (error as NodeJS.ErrnoException).code;
-        this.failure = code === "ENOSPC"
+        this.failure = { item: id, message: code === "ENOSPC"
           ? "The app data folder is out of space. Free up space and retry the download."
           : error instanceof DataFolderSealedError
             ? error.message
             : error instanceof Error && error.message.includes("Retry setup.")
               ? error.message
-              : "Local voice models could not be downloaded or saved. Check your network and free disk space, then retry.";
+              : "The speech download could not be completed or saved. Check your network and free disk space, then retry." };
       }
     } finally {
       this.download = undefined;
-      this.progress = undefined;
     }
   }
 
-  cancel() { this.download?.abort(); }
+  /** Remove one download, or the Whisper Small model that earlier releases used. */
+  async remove(id: string) {
+    if (this.download) throw new Error("Wait for the current speech download to finish, then try again.");
+    if (dataFolderSealed()) throw new DataFolderSealedError();
+    if (id === "whisper-small") {
+      await rm(this.whisperSmall, { force: true });
+      return;
+    }
+    this.stopRuntimes();
+    await this.removeFiles(id);
+    this.repair.delete(id);
+    if (this.failure?.item === id) this.failure = undefined;
+  }
+
+  /** Older directories can also hold another item, so only this item's files go there. */
+  private async removeFiles(id: string) {
+    const { files, directories: [own, ...shared] } = this.item(id);
+    await rm(own!, { recursive: true, force: true });
+    for (const directory of shared) for (const file of files) await rm(join(directory, file.path), { force: true });
+  }
+
+  private async sweepStaging(signal: AbortSignal) {
+    if (dataFolderSealed()) throw new DataFolderSealedError();
+    const entries = await readdir(this.paths.directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^(?:models-v1-(?:small|turbo)|voice-v1|turbo-v1|pack-v1-[a-z-]+)\.staging-[A-Za-z0-9]+$/.test(entry.name)) continue;
+      signal.throwIfAborted();
+      if (dataFolderSealed()) throw new DataFolderSealedError();
+      await rm(join(this.paths.directory, entry.name), { recursive: true, force: true });
+    }
+  }
+
+  cancel() { this.download?.controller.abort(); }
 
   stop() {
     this.cancel();
+    this.stopRuntimes();
+  }
+
+  private stopRuntimes() {
     this.whisper?.stop();
     this.whisper = undefined;
+    (this.dependencies.recognizer ?? this.asr)?.stop();
+    this.asr = undefined;
     this.stopWorker();
   }
 
@@ -178,44 +263,70 @@ export class LocalSpeech {
     child?.kill();
   }
 
-  private async requireModels(signal: AbortSignal) {
-    if (!existsSync(this.binary)) throw new Error("Built-in Whisper is unavailable in this build. Install a desktop release or use your own servers.");
-    const target = this.target;
-    if (this.download) throw new Error("Wait for the local voice download to finish, or type your question.");
-    if (this.files.some(file => !existsSync(join(target, file.path)))) {
-      throw new Error("Set up local voice to use the microphone, or type your question.");
-    }
-    if (!await this.integrity.check(target, this.files, signal)) {
-      const message = "Local voice models failed verification. Choose Download again to repair them.";
-      this.repair.set(target, message);
+  /** The verified directory of a download, or an error that says how to get it. */
+  private async requireItem(id: string, missing: string, signal: AbortSignal): Promise<string> {
+    if (this.download?.item === id) throw new Error("Wait for the speech download to finish, or type your question.");
+    const directory = this.installed(id);
+    if (!directory) throw new Error(this.repair.get(id) ?? missing);
+    if (!await this.integrity.check(directory, this.item(id).files, signal)) {
+      signal.throwIfAborted();
+      const message = "A speech download failed verification. Choose Download again in Settings > Nova to repair it.";
+      this.repair.set(id, message);
       throw new Error(message);
     }
-    if (this.download || target !== this.target || this.advanced) throw new Error("Local voice settings changed. Try again.");
+    return directory;
+  }
+
+  get voiceInstalled() { return this.installed("voice") !== undefined; }
+
+  async check() {
+    const signal = AbortSignal.timeout(60_000);
+    // Half a second of silence loads the recognizer without needing speech.
+    if (this.selection.model === "turbo") await (await this.whisperRuntime(signal)).check(signal);
+    else await this.recognize(new Uint8Array(16_000), signal);
+    if (this.voiceInstalled) await this.speak("Nova is ready.", signal);
   }
 
   private async whisperRuntime(signal: AbortSignal) {
-    await this.requireModels(signal);
-    return this.whisper ??= new WhisperRuntime(this.binary, join(this.target, whisperModels[this.model].path));
+    if (!existsSync(this.paths.whisper)) throw new Error("Built-in Whisper is unavailable in this build. Select TinyASR in Settings > Nova.");
+    const directory = await this.requireItem("turbo", "Download Whisper Turbo in Settings > Nova, or select TinyASR.", signal);
+    return this.whisper ??= new WhisperRuntime(this.paths.whisper, join(directory, whisperModels.turbo.path));
   }
 
-  async check(full = true) {
-    const signal = AbortSignal.timeout(60_000);
-    const target = this.target;
-    const runtime = await this.whisperRuntime(signal);
-    try {
-      await runtime.check(signal);
-      if (full) await this.speak("Nova is ready.", signal);
-      else if (this.repair.get(target)?.startsWith("Built-in Whisper")) this.repair.delete(target);
-    } catch (error) {
-      if (target === this.target) this.repair.set(target, (error as Error).message);
-      throw error;
+  private async recognize(pcm: Uint8Array, signal: AbortSignal) {
+    if (!this.recognizerAvailable) throw new Error("This build is missing the speech recognizer. Install a desktop release, or type instead.");
+    for (const pack of speechPacks) {
+      if (pack.id !== bundledPackId && this.installed(pack.id)) await this.requireItem(pack.id, "", signal);
     }
+    const runtime = this.dependencies.recognizer ??
+      (this.asr ??= AsrRuntime.forModels(join(this.paths.asr, asrBinary), this.paths.vad, join(this.paths.asr, detectorFile)));
+    const packs = this.installedPacks();
+    const { language } = this.selection;
+    if (language !== "auto" && !packs.some(pack => pack.languages.includes(language)))
+      throw new Error(`Download the ${languageName(language)} pack in Settings > Nova, or set the spoken language to Automatic.`);
+    const result = await runtime.transcribe(pcm, packs, language === "auto" ? undefined : language, signal);
+    if (language === "auto" && result.detected && (result.confidence ?? 0) >= otherLanguageConfidence) {
+      const missing = missingPack(result.detected, packs);
+      if (missing) throw new Error(`This sounds like ${languageName(result.detected)}. Download that language in Settings > Nova, then try again.`);
+    }
+    return { text: correctAdminTerms(result.text), ...(result.language ? { language: result.language.split(/[-_]/)[0]! } : {}) };
   }
 
-  async transcribe(audio: Uint8Array, signal: AbortSignal) {
+  /** Recognize a 16 kHz mono WAV on this device. */
+  async transcribe(audio: Uint8Array, signal: AbortSignal): Promise<{ text: string; language?: string }> {
     const budget = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
-    const runtime = await this.whisperRuntime(budget);
-    return runtime.transcribe(audio, budget);
+    if (this.selection.model === "turbo") return (await this.whisperRuntime(budget)).transcribe(audio, budget);
+    return this.dictate(audio, budget);
+  }
+
+  /** Dictation always uses the bundled recognizer, whatever Nova is set to. */
+  async dictate(audio: Uint8Array, signal: AbortSignal): Promise<{ text: string; language?: string }> {
+    const { wav, seconds } = prepareRecording(audio);
+    if (seconds === undefined) throw new Error("The recording is not in a supported format. Try again.");
+    const started = performance.now();
+    const result = await this.recognize(wav.subarray(44), AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+    console.info("[nova-speech] transcribe ms", Math.round(performance.now() - started));
+    return result;
   }
 
   speak(text: string, signal: AbortSignal, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<Uint8Array> {
@@ -225,14 +336,13 @@ export class LocalSpeech {
   }
 
   private async speakOnce(text: string, signal: AbortSignal, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<Uint8Array> {
-    await this.requireModels(signal);
+    const target = await this.requireItem("voice", "Download Nova's voice in Settings > Nova to hear answers.", signal);
     signal.throwIfAborted();
     clearTimeout(this.workerIdle);
-    const target = this.target;
     const fresh = !this.worker;
     const fork = this.dependencies.fork ?? (await import("electron")).utilityProcess.fork;
     signal.throwIfAborted();
-    if (target !== this.target || this.download || this.advanced) throw new Error("Local voice settings changed. Try again.");
+    if (this.installed("voice") !== target || this.download?.item === "voice" || this.advanced) throw new Error("Local voice settings changed. Try again.");
     const id = ++this.requestId;
     const child = this.worker ??= fork(fileURLToPath(new URL("./kokoro-worker.js", import.meta.url)), [
       target,
@@ -248,7 +358,6 @@ export class LocalSpeech {
         budget.removeEventListener("abort", onAbort);
       }
       const onExit = () => {
-        if (this.worker === child) this.repair.set(target, kokoroError);
         cleanup();
         if (this.worker === child) this.worker = undefined;
         child.kill();
@@ -278,7 +387,6 @@ export class LocalSpeech {
           this.workerIdle.unref();
           if (message.failed || !message.done) reject(new Error(kokoroError));
           else {
-            if (this.repair.get(target) === kokoroError) this.repair.delete(target);
             console.info("[nova-speech] TTS WAV ready ms", message.wavReadyMs);
             if (waveParts.length === 0) resolve(new Uint8Array());
             else {
@@ -298,6 +406,17 @@ export class LocalSpeech {
       else child.postMessage({ id, text });
     });
   }
+}
+
+function languageName(code: string): string {
+  return new Intl.DisplayNames(["en"], { type: "language" }).of(code.split(/[-_]/)[0]!) ?? code;
+}
+
+/** Whether a detected language needs a pack that is available but not installed. */
+function missingPack(detected: string, packs: readonly AsrPack[]): boolean {
+  const base = (code: string) => code.split(/[-_]/)[0]!;
+  const has = (languages: readonly string[]) => languages.some(code => base(code) === base(detected));
+  return !packs.some(pack => has(pack.languages)) && speechPacks.some(pack => has(pack.languages));
 }
 
 function validVoicePreferences(value: unknown): value is NovaLocalVoicePreferences {

@@ -19,5 +19,6 @@ const npm = process.env.npm_execpath;
 if (!npm) throw new Error("Run this script through npm run dist.");
 const run = (args) => execFileSync(process.execPath, [npm, ...args], { stdio: "inherit" });
 run(["run", "build:nova-speech", "--", process.arch]);
+run(["run", "build:nova-asr", "--", process.arch]);
 run(["run", "build"]);
 run(["exec", "--no", "--", "electron-builder", ...args]);

@@ -2772,25 +2772,51 @@ export interface NovaLocalVoicePreferences {
 export interface NovaSpeechStatus {
   preferences?: NovaLocalVoicePreferences;
   source: "builtin" | "servers";
-  model: "auto" | "small" | "turbo";
-  selectedModel: "small" | "turbo";
+  /** TinyASR ships with the app. Whisper Turbo is an optional download. */
+  model: "tinyasr" | "turbo";
+  /** A language code of a pack, or "auto" to detect it for each recording. */
+  language: string;
   gpuAccelerated: boolean;
-  repairNeeded?: boolean;
-  unusedBytes?: number;
+  /** The selected recognizer is part of this build. */
   available: boolean;
+  /** Speech recognition can start. Spoken answers do not depend on it. */
   ready: boolean;
-  totalBytes: number;
-  receivedBytes?: number;
-  error?: string;
+  voice: NovaSpeechDownload;
+  turbo: NovaSpeechDownload;
+  packs: NovaSpeechPack[];
+  /** Size of the Whisper Small model that earlier releases downloaded. */
+  unusedBytes: number;
+  download?: { item: string; receivedBytes: number; totalBytes: number };
+  failure?: { item: string; message: string };
+}
+
+export interface NovaSpeechDownload {
+  installed: boolean;
+  bytes: number;
+  repairNeeded: boolean;
+}
+
+export interface NovaSpeechPack {
+  id: string;
+  languages: string[];
+  bytes: number;
+  bundled: boolean;
+  installed: boolean;
+}
+
+/** Turn a recording into text on this device. Nothing is stored or sent. */
+export interface DictationResult {
+  text: string;
 }
 
 export type NovaRequest =
   | { action: "speech-status" }
   | { action: "speech-preferences"; preferences: NovaLocalVoicePreferences }
   | { action: "vad"; sessionId: string; frames: Float32Array[] }
-  | { action: "speech-install" }
+  | { action: "speech-install"; item: string }
+  | { action: "speech-remove"; item: string }
   | { action: "speech-cancel" }
-  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"] }
+  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"]; language?: string }
   | { action: "check"; mode: "openai" | "local"; connectivity?: boolean }
   | { action: "status" }
   | { action: "stop" }
@@ -2812,6 +2838,8 @@ export interface NovaResponse {
   screenQuestion?: string;
   speech?: NovaSpeechStatus;
   speechProbabilities?: number[];
+  /** No voice is downloaded, so the window speaks this English answer itself. */
+  systemVoice?: boolean;
   /** Full local result for visual review; never sent to the speech model automatically. */
   displayText?: string;
   pendingAction?: NovaActionPreview;
@@ -4281,6 +4309,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   getMultiTenantAgentBatch(id: string): Promise<MultiTenantAgentBatch | undefined>;
   nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
+  /** Recognize a 16 kHz mono WAV of at most one minute with the bundled model. */
+  dictate(audio: Uint8Array): Promise<DictationResult>;
   novaWindow(
     action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,

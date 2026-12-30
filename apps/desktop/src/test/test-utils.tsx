@@ -659,6 +659,7 @@ export function makeMockBridge(
     })),
     onConnectorConfirmRequest: vi.fn(() => () => undefined),
     onRegistryRefreshed: vi.fn(() => () => undefined),
+    dictate: vi.fn(async () => ({ text: "" })),
     novaScreen: vi.fn(async () => ({ status: "cancelled" as const })),
     novaWindow: vi.fn(async () => undefined),
     onAppStateChanged: vi.fn(() => () => undefined),

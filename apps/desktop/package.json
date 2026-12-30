@@ -31,7 +31,8 @@
     "pretest:renderer": "npm run build -w @openadminos/agent-sdk && npm run build -w @openadminos/enterprise",
     "test:renderer": "vitest run --config vitest.config.ts",
     "typecheck": "npm run build:packages && npm run build:test-packages && tsc -b --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.electron.test.json --noEmit",
-    "build:nova-speech": "node scripts/build-whisper.mjs"
+    "build:nova-speech": "node scripts/build-whisper.mjs",
+    "build:nova-asr": "node scripts/build-asr.mjs"
   },
   "dependencies": {
     "@azure/msal-node": "^5.3.1",
@@ -130,6 +131,10 @@
       {
         "from": "build/nova-speech",
         "to": "native/nova-speech"
+      },
+      {
+        "from": "build/nova-asr",
+        "to": "native/nova-asr"
       }
     ],
     "publish": [
@@ -149,7 +154,8 @@
         "Contents/Resources/native/macos-mcp/oaos-macos-mcp",
         "Contents/Resources/native/mxc-sdk/bin/arm64/mxc-exec-mac",
         "Contents/Library/LoginItems/OpenAdminOS Menu Bar Helper.app/Contents/MacOS/OpenAdminOS Menu Bar Helper",
-        "Contents/Resources/native/nova-speech/whisper-server"
+        "Contents/Resources/native/nova-speech/whisper-server",
+        "Contents/Resources/native/nova-asr/openadminos-asr"
       ],
       "extraResources": [
         {
@@ -185,7 +191,7 @@
         }
       ],
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Nova uses the microphone when you start a voice conversation."
+        "NSMicrophoneUsageDescription": "OpenAdminOS uses the microphone when you talk to Nova or dictate a message."
       },
       "entitlements": "build/entitlements.nova.plist",
       "entitlementsInherit": "build/entitlements.nova.plist"

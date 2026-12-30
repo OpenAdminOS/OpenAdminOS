@@ -12,37 +12,72 @@ import { SpeechModelIntegrity } from "./models.js";
 const good = "good model";
 const file = { path: "model.bin", url: "https://example.invalid/model.bin", bytes: good.length, sha256: createHash("sha256").update(good).digest("hex") };
 
-async function fixture(t: TestContext, dependencies: ConstructorParameters<typeof LocalSpeech>[2] = {}) {
+async function fixture(t: TestContext, dependencies: ConstructorParameters<typeof LocalSpeech>[1] = {}) {
   const root = await mkdtemp(join(tmpdir(), "nova-local-"));
-  const binary = join(root, "whisper");
-  const target = join(root, "models-v1-small");
+  const target = join(root, "voice-v1");
   await mkdir(target);
-  await writeFile(binary, "");
   await writeFile(join(target, file.path), good);
-  const speech = new LocalSpeech(root, binary, { ...dependencies, files: () => [file] });
-  speech.configure("builtin", "small");
+  const paths = { directory: root, whisper: join(root, "whisper"), asr: join(root, "asr"), vad: join(root, "vad.onnx") };
+  const recognizer = { transcribe: async () => ({ text: "devices in tune", language: "en" }), stop() {} };
+  const open = () => new LocalSpeech(paths, { recognizer, ...dependencies, files: () => [file] });
+  const speech = open();
   t.after(async () => { speech.stop(); await rm(root, { recursive: true, force: true }); });
-  return { speech, root, target };
+  return { speech, root, target, open };
 }
 
-test("detects a same-size model corruption after verifying the earlier revision and repairs it", async t => {
+const wav = () => {
+  const audio = Buffer.alloc(44 + 32_000, 1);
+  audio.write("RIFF", 0); audio.writeUInt32LE(audio.length - 8, 4); audio.write("WAVEfmt ", 8); audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20); audio.writeUInt16LE(1, 22); audio.writeUInt32LE(16000, 24); audio.writeUInt32LE(32000, 28);
+  audio.writeUInt16LE(2, 32); audio.writeUInt16LE(16, 34); audio.write("data", 36); audio.writeUInt32LE(32_000, 40);
+  return audio;
+};
+const soon = () => AbortSignal.timeout(5000);
+
+test("recognizes speech without any download and restores product names", async t => {
+  const { speech, target } = await fixture(t);
+  await rm(target, { recursive: true });
+  assert.equal(speech.status().ready, true);
+  assert.equal(speech.voiceInstalled, false);
+  assert.deepEqual(await speech.dictate(wav(), soon()), { text: "devices in Intune", language: "en" });
+  await assert.rejects(speech.speak("Hello", soon()), /Download Nova's voice/);
+});
+
+test("asks for a language pack instead of returning text in the wrong language", async t => {
+  let heard = { text: "noise", language: "en", detected: "de", confidence: 0.95 };
+  const packs: string[][] = [];
+  const { speech, root } = await fixture(t, { recognizer: { stop() {}, transcribe: async (_pcm, installed) => {
+    packs.push(installed.map(pack => pack.languages[0]!));
+    return heard;
+  } } });
+  await assert.rejects(speech.dictate(wav(), soon()), /sounds like German.*Settings > Nova/);
+  await mkdir(join(root, "pack-v1-fr-de"));
+  await writeFile(join(root, "pack-v1-fr-de", file.path), good);
+  heard = { ...heard, text: "Guten Tag", language: "de" };
+  assert.deepEqual(await speech.dictate(wav(), soon()), { text: "Guten Tag", language: "de" });
+  assert.deepEqual(packs, [["en"], ["en", "fr"]]);
+  heard = { ...heard, text: "short", language: "en", detected: "pl", confidence: 0.4 };
+  assert.equal((await speech.dictate(wav(), soon())).text, "short");
+  assert.throws(() => speech.configure("builtin", "tinyasr", "xx"), /spoken language/);
+  speech.configure("builtin", "tinyasr", "tr");
+  await assert.rejects(speech.dictate(wav(), soon()), /Download the Turkish pack/);
+});
+
+test("detects a same-size corruption after verifying the earlier revision and repairs it", async t => {
   const { speech, target } = await fixture(t, { fetch: async () => new Response(good) });
   const integrity = new SpeechModelIntegrity();
-  const signal = AbortSignal.timeout(5000);
-  assert.equal(await integrity.check(target, [file], signal), true);
+  assert.equal(await integrity.check(target, [file], soon()), true);
   await writeFile(join(target, file.path), "bad! model");
   const modified = new Date(Date.now() - 5000);
   await utimes(join(target, file.path), modified, modified);
-  assert.equal(await integrity.check(target, [file], signal), false);
-  await assert.rejects(speech.check(), /failed verification/);
-  assert.equal(speech.status().ready, false);
-  assert.equal(speech.status().repairNeeded, true);
-  await speech.install();
-  assert.equal(speech.status().ready, true);
-  assert.equal(speech.status().repairNeeded, false);
+  assert.equal(await integrity.check(target, [file], soon()), false);
+  await assert.rejects(speech.speak("Hello", soon()), /failed verification/);
+  assert.deepEqual(speech.status().voice, { installed: false, bytes: file.bytes, repairNeeded: true });
+  await speech.install("voice");
+  assert.deepEqual(speech.status().voice, { installed: true, bytes: file.bytes, repairNeeded: false });
 });
 
-test("sweeps orphaned staging, cancels an active download and validates configuration", async t => {
+test("sweeps orphaned staging, cancels an active download and validates its input", async t => {
   let started!: () => void;
   const fetching = new Promise<void>(resolve => { started = resolve; });
   const { speech, root, target } = await fixture(t, { fetch: async (_url, options) => {
@@ -52,18 +87,39 @@ test("sweeps orphaned staging, cancels an active download and validates configur
       started();
     });
   } });
-  assert.throws(() => speech.configure("external", "small"), /supported local voice/);
-  assert.throws(() => speech.configure("builtin", "other"), /supported local voice/);
-  speech.configure("builtin", "small");
+  assert.throws(() => speech.configure("external", "tinyasr"), /supported local voice/);
+  assert.throws(() => speech.configure("builtin", "small"), /supported local voice/);
+  await assert.rejects(speech.install("../elsewhere"), /from the list/);
+  await assert.rejects(speech.install("en-es-it-pt"), /from the list/);
   await mkdir(join(root, "models-v1-turbo.staging-dead"));
+  await mkdir(join(root, "pack-v1-fr-de.staging-dead"));
   await mkdir(join(root, "unrelated.staging-live"));
   await rm(target, { recursive: true });
-  const installing = speech.install();
+  const installing = speech.install("voice");
   await fetching;
+  assert.equal(speech.status().download?.item, "voice");
   speech.cancel();
   await installing;
-  assert.equal(speech.status().ready, false);
-  assert.deepEqual((await readdir(root)).sort(), ["settings.json", "unrelated.staging-live", "whisper"]);
+  assert.equal(speech.status().voice.installed, false);
+  assert.equal(speech.status().failure, undefined);
+  assert.deepEqual(await readdir(root), ["unrelated.staging-live"]);
+});
+
+test("keeps using downloads from an earlier release and removes only Whisper Small", async t => {
+  const { speech, root, target, open } = await fixture(t);
+  const earlier = join(root, "models-v1-small");
+  await rm(target, { recursive: true });
+  await mkdir(earlier);
+  await writeFile(join(earlier, file.path), good);
+  await writeFile(join(earlier, "ggml-small-q5_1.bin"), "whisper");
+  await writeFile(join(root, "settings.json"), JSON.stringify({ source: "builtin", model: "small" }));
+  const reopened = open();
+  assert.equal(reopened.status().model, "tinyasr");
+  assert.equal(reopened.status().voice.installed, true);
+  assert.equal(reopened.status().unusedBytes, 7);
+  await speech.remove("whisper-small");
+  assert.deepEqual(await readdir(earlier), [file.path]);
+  assert.equal(reopened.status().unusedBytes, 0);
 });
 
 test("aborting queued speech kills its worker, and a crashed worker can be re-forked", async t => {
@@ -97,7 +153,8 @@ test("aborting queued speech kills its worker, and a crashed worker can be re-fo
   assert.equal(forks, 1);
   assert.equal(kills, 1);
   await assert.rejects(speech.speak("crash", AbortSignal.timeout(3000)), /Built-in Kokoro/);
-  assert.equal(speech.status().repairNeeded, true);
+  // A crash does not mean that the files are damaged.
+  assert.equal(speech.status().voice.repairNeeded, false);
   const chunks: number[] = [];
   await speech.speak("next", AbortSignal.timeout(3000), (wav, remaining) => {
     chunks.push(...wav);
@@ -105,18 +162,17 @@ test("aborting queued speech kills its worker, and a crashed worker can be re-fo
   });
   assert.deepEqual(chunks, [2]);
   assert.equal(forks, 3);
-  assert.equal(speech.status().ready, true);
 });
 
 test("persists local voice mode, thresholds and timing preferences across source changes", async t => {
-  const { speech, root } = await fixture(t);
+  const { speech, open } = await fixture(t);
   assert.deepEqual(speech.status().preferences, {
     interaction: "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false,
   });
   const preferences = { interaction: "hold-to-talk", silenceMs: 900, idleSeconds: 180, showTimings: true };
   speech.configurePreferences(preferences);
   speech.configure("servers", "turbo");
-  const reopened = new LocalSpeech(root, join(root, "whisper"));
+  const reopened = open();
   assert.deepEqual(reopened.status().preferences, preferences);
   assert.throws(() => reopened.configurePreferences({ ...preferences, idleSeconds: 0 }), /supported local voice mode and timeout/);
 });

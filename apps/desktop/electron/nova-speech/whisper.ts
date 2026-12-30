@@ -1,10 +1,9 @@
-import { whisperModels } from "./models.js";
-import { prepareRecording, shortWhisperContext } from "./recording.js";
+import { prepareRecording } from "./recording.js";
 import { speechThreads } from "./threads.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { Agent, request } from "node:http";
-import { basename, dirname } from "node:path";
+import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 class UnsupportedWhisperProcessor extends Error {
@@ -44,14 +43,10 @@ export class WhisperRuntime {
   async transcribe(audio: Uint8Array, signal: AbortSignal): Promise<{ text: string; language?: string }> {
     const started = performance.now();
     const transcript = await this.use(signal, async (url) => {
-      const { wav, seconds } = prepareRecording(audio);
+      const { wav } = prepareRecording(audio);
       const form = new FormData();
       form.set("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "speech.wav");
       form.set("response_format", "json");
-      if (!whisperUsesMetal && basename(this.model) === whisperModels.small.path) {
-        const context = shortWhisperContext(seconds);
-        if (context) form.set("audio_ctx", String(context));
-      }
       const body = new Response(form);
       const result = await localJson(url + "/inference", signal, Buffer.from(await body.arrayBuffer()), body.headers.get("content-type")!);
       if (typeof result.text !== "string") throw new Error("Whisper did not return a transcript. Retry or type your question.");
