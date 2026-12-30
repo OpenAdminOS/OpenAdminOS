@@ -17,7 +17,7 @@ secondary_keywords:
 
 # How to use a local LLM such as Ollama with Microsoft Graph
 
-Ollama only runs the model. Another program has to sign in to Microsoft, call Microsoft Graph and pass the results to the model. You can supply that program in three ways: write your own script, use an MCP client with a Graph MCP server, or install a desktop app such as OpenAdminOS. The choice decides who controls sign-in, permissions, prompt data and tenant changes.
+Ollama serves the model. A separate program has to sign in to Microsoft, call Microsoft Graph and pass the results to the model. You can supply that program in three ways: write your own script, use an MCP client with a Graph MCP server, or install a desktop app such as OpenAdminOS. The choice decides who controls sign-in, permissions, prompt data and tenant changes.
 
 We make OpenAdminOS. The Ollama and Microsoft documentation used in this post was checked on 2026-12-30.
 
@@ -28,7 +28,7 @@ We make OpenAdminOS. The Ollama and Microsoft documentation used in this post wa
 | Who signs in and calls Graph | Your code | The client and server. With Microsoft's server, you sign in from the client and the server calls Graph | The app |
 | What the model does | Reads the data you pass, and requests the tools you define | Picks tools and reads their results | Reads reduced data in agents, and uses bounded read-only tools in Chat |
 | What you set up | App registration, sign-in, Graph calls and tool definitions | A client, a local model, a server and the sign-in that server requires | Ollama, a model, the app, browser sign-in and scope approval |
-| Changes to the tenant | What your code and granted permissions allow | Depends on the server and permissions. Microsoft's server asks you to confirm each change | Write agents stop at a diff before applying changes |
+| Changes to the tenant | What your code and granted permissions allow | Depends on the server, client and permissions. Microsoft's server asks you to confirm each change, and denies writes if the connection lacks MCP elicitation on protocol version 2026-07-28 | Write agents stop at a diff before applying changes |
 | When it fits | A narrow task where you want to define every operation | Open questions from an MCP client | You want a ready app instead of writing code |
 
 ### Your own script
@@ -51,19 +51,19 @@ Ollama documents running GitHub Copilot CLI with a local model through `ollama l
 | Call Graph and shape the data | The application | Reads are plain HTTP requests, such as `GET /identity/conditionalAccess/policies`, which Microsoft documents with `Policy.Read.All` as the least privileged permission |
 | Read, summarize, explain | The model | This is the only part that needs a language model, and the only part that can run on a local one |
 
-Keeping these apart matters for two reasons. The model cannot read your tenant unless the application hands it data, so the application decides what the prompt contains. And a small local model does not have to be good at calling APIs, only at reading evidence it is given.
+Keeping these apart matters for two reasons. The model cannot read your tenant unless the application hands it data, so the application decides what the prompt contains. And when the application decides the Graph calls in advance, a small local model only has to read the evidence it is given. In tool-calling setups, the model also has to pick tools and supply valid arguments.
 
 ## Delegated or application permissions
 
-Microsoft Graph has two permission types, and the choice shapes the risk. With delegated permissions, the app acts as the signed-in user, and Microsoft grants a request only when both the consented scopes and the user's own roles allow it. With application permissions, the app acts as itself, with no signed-in user.
+Microsoft Graph has two permission types, and the choice shapes the risk. With delegated permissions, the app acts on behalf of the signed-in user. Both the permissions granted to the app and the user's own permissions, including any required admin roles, must allow the request. With application permissions, the app acts as itself, with no signed-in user.
 
-OpenAdminOS uses delegated permissions only. It signs in with MSAL through the system browser, using the authorization code flow with PKCE, and it has no client secret. A read agent needs only read scopes, and a write agent requests its own write scope when it runs. If your admin account cannot read something in the Entra admin center, the agent cannot read it either.
+OpenAdminOS uses delegated permissions only. It signs in with MSAL through the system browser, using the authorization code flow with PKCE, and it has no client secret. With the default OpenAdminOS app registration, a read agent needs only read scopes, and a write agent requests its write scopes when it runs. If you use your own app registration, the sign-in token carries the delegated Graph permissions already granted to it. In both cases the agent cannot read what your account is not authorized to read through Graph, and writes still need your confirmation.
 
 ## The context window is the real limit
 
 Prompts built from tenant data get long. Ollama sets its default context length from the memory of your GPU: for less than 24 GiB of VRAM the default is 4k tokens, for 24 to 48 GiB it is 32k, and for 48 GiB or more it is 256k. Ollama's documentation says tasks that need large context, such as agents, should be set to at least 64,000 tokens, and warns that a larger context length needs more memory. You can change it in the Ollama app settings or by starting the server with the `OLLAMA_CONTEXT_LENGTH` environment variable, and `ollama ps` shows the allocated context.
 
-This is why dumping raw Graph JSON into a local model often fails. A Conditional Access policy object alone has many nested fields. OpenAdminOS agents reduce the data before the model sees it. For example, the Conditional Access explainer turns each policy into one compact record, and a typical set of about 100 policies fits a 16k context local model with room for the answer. If a set is too large for the selected model, the run stops before anything is sent and says how much context it needs. For Ollama, that limit is the `num_ctx` set in the model's Modelfile, which is 16,384 for OpenAdmin 8B, or the model's maximum when none is set.
+This is why dumping raw Graph JSON into a local model often fails. A Conditional Access policy object alone has many nested fields. OpenAdminOS agents reduce the data before the model sees it. For example, the Conditional Access explainer turns each policy into one compact record, and in the project's synthetic test 100 policies needed about 14,100 estimated tokens including the answer, which fits a 16k context. Real policies vary. When OpenAdminOS knows the model's context window and estimates that the prompt and answer will not fit, it stops the run before sending the prompt to the model and says how much context it needs. If the window is unknown, this check does not block the run. For agent runs through Ollama, OpenAdminOS uses the `num_ctx` pinned in the model's Modelfile, which is 16,384 for OpenAdmin 8B. For a model without one, it can request more context, up to the model's reported maximum.
 
 ## Tool calling, and where it stops
 
@@ -76,8 +76,8 @@ In OpenAdminOS, Tenant Chat uses a small set of bounded, read-only tools, not fr
 1. Install Ollama and start it. OpenAdminOS can start an installed Ollama for you when the first-run scan finds it stopped.
 2. Pull a model. The project's own fine-tuned model is `openadminos/openadmin-8b`: run `ollama run openadminos/openadmin-8b`. Open models through Ollama, LM Studio or Lemonade work too, within the context limit above.
 3. Open OpenAdminOS. The first-run scan checks Ollama, LM Studio and Lemonade on this device and the Apple Foundation helper, and runs version and sign-in status commands for installed vendor CLIs where supported, which may check the sign-in with their provider. It sends no prompt to any model. Models on this device are listed first, and a hosted tool is never selected for you.
-4. Connect your tenant through the browser sign-in and approve the read scopes for the services you use. Connecting all Intune parts requests 10 delegated Graph read scopes, plus the four sign-in scopes.
-5. Ask a question in Chat, or install and run a read agent. Check the **What ran** trace to see what was called.
+4. Connect your tenant through the browser sign-in and approve the read scopes for the services you use. With the default app registration, connecting all Intune parts requests 10 delegated Graph read scopes, plus the four sign-in scopes.
+5. Ask a question in Chat and open **What ran** to see which tools were called. Or install and run a read agent, then open its report in **Runs**.
 
 The first-run scan does not contact an Ollama or LM Studio endpoint on another machine. If you run a model on a different machine, anything sent to it travels over your network, so apply your own controls there and do not assume the local-only message covers it.
 
@@ -91,7 +91,7 @@ OpenAdminOS lists Ollama Cloud, including cloud aliases, as a hosted provider. H
 
 ## What stays local, and what does not
 
-With a local model, the prompt, tenant data and model responses stay on this device. The Graph calls still go to Microsoft, because that is where the data lives. Optional delivery connectors and enabled public references also contact their configured hosts, and the app makes a few automatic requests that carry no tenant content, such as update checks and the agent registry refresh, which you can turn off. The full list is in [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
+With a model that runs on this device in OpenAdminOS, the model processes prompts and tenant data here. The Graph calls still go to Microsoft, because that is where the data lives. Enabled public references can receive words from your question, delivery connectors you configure can send reports, and an AI client you pair with the optional local MCP gateway can pass tenant results to its own model provider. The app makes a few automatic requests that carry no tenant content, such as update checks and the agent registry refresh, which you can turn off. The full list is in [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
 
 A local model is also not a substitute for review. Any model can misread evidence, so treat its output as a lead to verify. OpenAdminOS write agents pause for a diff and a typed confirmation for destructive changes, whichever model drafted the plan. For the reasoning behind running locally, see [Why run Microsoft 365 AI agents on your own device?](https://www.openadminos.com/blog/why-run-microsoft-365-ai-agents-on-your-own-device). For how Graph, permissions and agents fit together, see [Microsoft Graph and AI agents](https://www.openadminos.com/blog/microsoft-graph-and-ai-agents).
 
@@ -113,7 +113,7 @@ Not on its own. Ollama serves the model. A separate application has to sign in t
 
 ### Can I use Ollama with Microsoft MCP Server for IT Admins?
 
-Yes on paper, through an MCP client. Ollama runs the model and does not replace the client. Ollama documents GitHub Copilot CLI with local models, and Microsoft lists Copilot CLI as a supported client of its server, including for write actions. You need an app registration, delegated Graph permissions and admin consent where required. We have not tested this combination.
+Yes on paper, through an MCP client. Ollama serves the model and does not replace the client. Ollama documents GitHub Copilot CLI with local models, and Microsoft lists Copilot CLI as a supported client of its server. Entra writes also need a connection that supports MCP elicitation on protocol version 2026-07-28, or the server denies them. You need an app registration, delegated Graph permissions and admin consent where required. We have not tested this combination.
 
 ### Is Ollama always local?
 
@@ -129,7 +129,7 @@ The prompt may be longer than the context window. Ollama's default context depen
 
 ### Does my tenant data leave the device with Ollama?
 
-With a local Ollama model, the prompt and the model's answer do not leave your device. Graph requests still go to Microsoft, enabled public references receive filtered queries from your question, and optional connectors you configure send their reports to the services you choose.
+With an on-device Ollama model, the model processes the prompt on your computer. Graph requests still go to Microsoft. In OpenAdminOS, enabled public references can receive filtered queries, connectors you configure can send reports, and a client paired with the local MCP gateway can pass results to its own provider. Other programs that use Ollama have their own data handling, so check theirs.
 
 ### Does it need an internet connection?
 
