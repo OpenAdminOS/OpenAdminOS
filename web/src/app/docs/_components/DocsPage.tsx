@@ -16,7 +16,6 @@ import {
   slugFromRoute,
 } from "~/lib/docs/site";
 
-import { Stage } from "../../home/Stage";
 import {
   JsonLd,
   SOCIAL_IMAGE_PATH,
@@ -179,9 +178,6 @@ export async function DocsRoutePage({
             {page.description}
           </p>
         ) : null}
-        {page.route === "" ? (
-          <Stage tone="sand" className="mt-8 h-24 rounded-[16px] sm:h-32" />
-        ) : null}
 
         {page.headings.length > 0 ? (
           <details className="group mt-8 rounded-[12px] border border-brand-line xl:hidden">
@@ -218,7 +214,7 @@ export async function DocsRoutePage({
         ) : null}
 
         <div className="mt-8">
-          <DocsArticle html={page.html} />
+          <DocsArticle key={page.route} html={page.html} />
         </div>
 
         <div className="mt-14 flex flex-wrap items-center justify-between gap-3 border-t border-brand-line-soft pt-6 text-[13px] text-brand-faint">

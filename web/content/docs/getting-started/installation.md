@@ -7,6 +7,8 @@ description: "Install OpenAdminOS on a supported desktop."
 
 OpenAdminOS ships as a desktop app. The project does not publish an end-user CLI.
 
+After installing, follow [First run](first-run.md) to choose a model, connect services and review a report.
+
 ## macOS
 
 Download the signed Apple Silicon `.dmg` from the [latest GitHub release](https://github.com/OpenAdminOS/OpenAdminOS/releases/latest), drag OpenAdminOS to Applications, and launch it from Applications.
@@ -88,6 +90,6 @@ and include the build details from **Settings → About**.
 
 ## Requirements
 
-- A Microsoft 365 tenant where you can approve the required Graph permissions.
-- An LLM provider: a local option (Ollama, LM Studio, Lemonade, Apple Foundation on compatible Macs, or Windows AI on compatible Copilot+ PCs) or a hosted option (OpenAI through the Codex CLI, Anthropic through the Claude Code CLI, GitHub Copilot CLI, Gemini CLI, or Azure OpenAI). See the LLM provider matrix for data-flow details.
+- For tenant checks, use a Microsoft 365 account with the required [roles](../guides/roles.md) and delegated permissions. You can [start without a tenant](first-run.md#chat-without-an-organization) for general Chat questions.
+- For questions and agents that use a model, choose an [on-device model](../features/local-models.md), [paired machines](../features/machines.md) or a [hosted provider](../trust/hosted-providers.md). The [provider matrix](../generated/reference/llm-provider-matrix.md) shows where each option processes prompts.
 - Network access to Microsoft Graph and the GitHub-hosted agent registry.

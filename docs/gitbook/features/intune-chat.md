@@ -5,7 +5,7 @@ description: "Ask read-only questions about a connected tenant and see exactly w
 
 # Tenant Chat
 
-Tenant Chat is the front door for investigating a connected tenant in plain language. It answers read-only questions about Intune and Entra by making bounded Microsoft Graph calls against the active tenant, then explaining the result.
+Select an organization and ask about a device, user or policy. Chat can use the local cache and make read-only requests to connected services. Open **What ran** to check which sources it used. For a question that spans organizations, use [Multi-tenant Chat](multi-tenant-intune-chat.md).
 
 If you start a chat without an organization, you can continue it after connecting. If an earlier answer used tenant data and the app cannot verify which organization it belongs to, start a new conversation. The app keeps the original chat on the device under **Organization unverified**. Its original title and messages stay out of search.
 
@@ -13,7 +13,9 @@ If you start a chat without an organization, you can continue it after connectin
 
 Open **New chat** with one organization selected. **Morning brief** shows recent checks and alerts from this desktop. Click a count to open its report. **Baseline run** opens the earlier report with matching settings. The comparison uses the most recent check before the 24-hour window when available, otherwise the earliest comparable check inside it. Both reports can cover samples.
 
-**Monitoring** in the sidebar highlights increases in reported problems, failed checks and local schedules that need attention. Use **Manage schedules** to change what runs. A new connection needs its own reports before there is a trend. Opening the brief makes no live requests.
+![Morning brief for Contoso showing one completed check and one noncompliant device](/screenshots/brief.webp "Open a count for the saved report. Investigate now makes fresh requests.")
+
+**Monitoring** in the sidebar highlights increases in reported problems, failed checks and local schedules that need attention. Use **Manage schedules** to [change what runs](schedules.md). A new connection needs its own reports before there is a trend. Opening the brief makes no live requests.
 
 Choose **Brief me in Chat** or ask “What changed since yesterday?” to add recorded configuration differences and outstanding decisions. A first snapshot sets a baseline. Only later differences count, and timestamp-only updates are excluded. If the local history is truncated, Chat flags the count as a minimum or tells you it could not establish a count. The app records when it observed a difference. The actual change may have happened earlier.
 
@@ -63,7 +65,7 @@ When a question maps to an installed agent, Chat surfaces a conservative, locall
 
 ## Follow a run
 
-**Runs** opens on the active organization. With **No organization** selected you see only runs without an organization. Choose **Filter** to view another organization or all organizations. **Show all reviews** lists pending decisions across organizations. Switch to the owning organization before approving a change.
+[Runs](runs.md) opens on the active organization. With **No organization** selected you see only runs without an organization. Choose **Filter** to view another organization or all organizations. **Show all reviews** lists pending decisions across organizations. Switch to the owning organization before approving a change.
 
 Start an agent from a suggestion or its slash command in an existing organization conversation. Check the settings on the review screen. For example, asking about 45 days of inactivity does not change the agent's thresholds. A shortcut in a new, unsaved chat opens the run in **Runs**.
 
@@ -107,6 +109,6 @@ A sample can miss events. Current membership, cached device posture and recorded
 
 ## Providers And Data Flow
 
-Chat uses the active LLM provider. With a local provider, tenant data and prompts stay on the device. With a hosted provider, OpenAdminOS shows the hosted-provider data-flow message before tenant context is sent. See [Hosted providers](../trust/hosted-providers.md) and the LLM provider matrix.
+For questions that use a model, check the selected destination. **On this device** keeps model processing here. [Paired machines](machines.md) share processing over an encrypted link. For a [hosted model](../trust/hosted-providers.md), check the confirmation and your [redaction settings](../trust/redaction.md). Public references have [separate query rules](marketplace.md#what-leaves-the-device).
 
 For read-only investigations that span more than one connected tenant, see [Multi-tenant Chat](multi-tenant-intune-chat.md).

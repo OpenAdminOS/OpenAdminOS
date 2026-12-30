@@ -35,6 +35,6 @@ Multi-tenant results can also be split into Workspaces. This creates or links se
 
 ## Hosted providers
 
-With a local provider, tenant data, prompts, answer packs, and exports stay on the device. With a hosted provider, OpenAdminOS requires a fresh batch confirmation naming the selected tenants and provider before retrieved tenant context is sent to that provider.
+Answer packs and exports are saved locally. Check whether model processing uses this computer or [paired machines](machines.md). With a hosted provider, OpenAdminOS requires a fresh batch confirmation naming the selected tenants and provider before retrieved tenant context is sent to that provider.
 
 Multi-tenant chat never performs Graph writes or connector delivery. Cross-tenant agent batches queue one normal tenant-pinned run per ready tenant. Write agents still require per-run plan review and typed confirmation; there is no confirm-all-tenants shortcut.

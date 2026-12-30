@@ -5,11 +5,11 @@ description: "Which hosts OpenAdminOS contacts automatically, what it sends, and
 
 # Network calls
 
-The desktop app can contact the hosts below even when you use a local model. Local model processing keeps tenant data and prompts on your computer. The requests in this table carry no tenant content, prompts, or run results.
+The desktop app can contact the hosts below even when you use a local model. The requests in this table carry no tenant content, prompts, or run results.
 
 ## Network calls the app makes on its own
 
-Each remote host receives your IP address and standard request headers. **Settings > Privacy > Automatic network requests** controls all four activities below. An IT team can manage the same setting and registry install counts separately using a [policy file](../getting-started/managed-configuration.md).
+Each remote host receives your IP address and standard request headers. **Settings > Privacy > Automatic network requests** controls the four activities below and the software downloads needed to start a new model pool. An IT team can manage the same setting and registry install counts separately using a [policy file](../getting-started/managed-configuration.md).
 
 | Activity | Host | When | What is sent | How to turn it off |
 | --- | --- | --- | --- | --- |
@@ -24,10 +24,12 @@ Our processor, Supabase (Supabase Pte. Ltd.), hosts the website's database in Fr
 
 ## Requests enabled by your choices
 
+- **[Local MCP gateway](../features/gateway.md).** The gateway listens on loopback. A paired client can request tenant data, including live Graph reads, and pass results to its own model provider. Check the client's data handling before pairing.
 - **Local models.** When you [browse local models](../features/local-models.md), search and fit calculations stay on your device. Downloading asks local Ollama to fetch the selected model from `registry.ollama.ai` or LM Studio to fetch it from Hugging Face. Speed tests use sample text locally. A build with a pinned catalog signing key offers **Check for catalog updates**. This manual check requests one public file from `raw.githubusercontent.com` without sending search terms, hardware readings or installed model names. There are no automatic catalog checks.
+- **[Paired machines](../features/machines.md).** A coordinator connects to the selected worker on TCP port 8093. Both computers authenticate the encrypted link. A worker running the whole model receives the prompt and context. A worker in a pool receives intermediate values. The pool can require each computer to download a verified llama.cpp build from GitHub Releases. A cached verified copy works with automatic requests turned off.
 - **Public references.** After you install and enable a reference, the app can contact `learn.microsoft.com`, `www.kqlsearch.com`, `www.intuneautomation.com`, `mcp.windowsforum.com`, `mcp.endoflife.ai`, `support-splashtopbusiness.splashtop.com`, `support-splashtopagenticpackr.splashtop.com`, or `www.microsoft.com`, depending on the reference. An enabled reference can receive a filtered query based on your current question. Disable the reference in Marketplace or use the `allowedPublicReferences` policy key to restrict the list. See [Marketplace](../features/marketplace.md) for query filtering and each operator.
 - **Connected services and delivery.** Microsoft 365, Sophos Central, Splashtop, and delivery connectors such as Teams, Slack, and WhatsApp contact their services after you connect them. This includes background activity you enable, such as scheduled runs, cache refreshes for connected organizations, and saved delivery rules. The WhatsApp connector also requests a version file from `raw.githubusercontent.com` as part of connecting. Disconnect a service or disable its schedules and delivery rules to stop that activity.
-- **Hosted models and tools.** Selecting a hosted provider or using a hosted CLI for a model request sends the prompt and its context to the configured destination. The app names the destination. A local model keeps model processing on this device. See [Hosted providers](hosted-providers.md).
+- **Hosted models and tools.** Selecting a hosted provider or using a hosted CLI for a model request sends the prompt and its context to the configured destination. The app names the destination. Ollama Cloud models and aliases send requests to `ollama.com` through the local server. See [Hosted providers](hosted-providers.md).
 - **Windows AI.** After you approve **Prepare model**, Windows Update may download the optional language model. Prompts and responses stay on this device.
 - **Manual actions.** You can still use **Check for updates** on supported builds, refresh the registry, install an agent, or install the docs index when **Automatic network requests** is off. These actions can contact the corresponding hosts. Support reports and agent submissions reach the OpenAdminOS website only when you submit them. GitHub receives the issue content for public publication. See the [privacy policy](https://openadminos.com/privacy) for the data and retention details.
 

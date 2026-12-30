@@ -1,15 +1,15 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
-/**
- * Renders the prebuilt page HTML and adds the two interactive bits it needs:
- * copy buttons on code blocks and client-side navigation for docs links.
- */
+import { DocsScreenshot, moveLens } from "./DocsScreenshot";
+
+/** Enhance the prebuilt Markdown without replacing its links or images. */
 export function DocsArticle({ html }: { html: string }) {
   const router = useRouter();
   const ref = useRef<HTMLDivElement>(null);
+  const [screenshot, setScreenshot] = useState<HTMLImageElement | null>(null);
 
   useEffect(() => {
     const root = ref.current;
@@ -43,7 +43,7 @@ export function DocsArticle({ html }: { html: string }) {
         return;
       }
 
-      const link = target?.closest<HTMLAnchorElement>("a[data-docs-link]");
+      const link = target?.closest<HTMLAnchorElement>("a[data-docs-link], a.docs-shot");
       if (
         link &&
         event.button === 0 &&
@@ -52,23 +52,47 @@ export function DocsArticle({ html }: { html: string }) {
         !event.shiftKey &&
         !event.altKey
       ) {
+        const image = link.querySelector("img");
+        if (image) {
+          if (!image.naturalWidth) return;
+          event.preventDefault();
+          setScreenshot(image);
+          return;
+        }
         event.preventDefault();
         router.push(link.getAttribute("href") ?? "/");
       }
     }
 
+    // Scrolling can move the screenshot under a stationary mouse pointer.
+    const lenses = root.querySelectorAll(".docs-lens");
+    function hideLenses() {
+      lenses.forEach((lens) => lens.removeAttribute("style"));
+    }
+
     root.addEventListener("click", onClick);
+    if (lenses.length) {
+      root.addEventListener("pointermove", moveLens);
+      window.addEventListener("scroll", hideLenses);
+    }
     return () => {
       root.removeEventListener("click", onClick);
+      root.removeEventListener("pointermove", moveLens);
+      window.removeEventListener("scroll", hideLenses);
       for (const timer of timers) clearTimeout(timer);
     };
   }, [router]);
 
   return (
-    <div
-      ref={ref}
-      className="docs-prose"
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <>
+      <div
+        ref={ref}
+        className="docs-prose"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      {screenshot && (
+        <DocsScreenshot image={screenshot} onClose={() => setScreenshot(null)} />
+      )}
+    </>
   );
 }

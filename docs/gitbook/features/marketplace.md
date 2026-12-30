@@ -5,7 +5,23 @@ description: "Registry agents and public, read-only MCP servers that Chat can ca
 
 # Marketplace
 
-The Marketplace lists registry agents and remote MCP servers. MCP servers are public reference sources: they need no sign-in, never connect to your tenant and cannot propose changes. Once a server is installed and on, Chat can call its tools with any provider, as long as the model is large enough for tool use.
+Open **Marketplace** in the sidebar. Use **Agents** to find workflows you can install and **MCP tools** to find public references for Chat. Check each listing before installing. The [agent catalog](../generated/agent-catalog.md) lists the permissions and actions for every registry agent.
+
+## Install an agent
+
+1. Select **Agents** and search by name, publisher or permission. Choose **Details** to inspect a listing. Check whether it is **Read-only** or **Makes changes** and which services it requires.
+2. Select **Install** to open **Review install**. Expand **Exact permissions** and compare the requested access with your intended task. Check **Changes** and **Model and where prompts go**.
+3. Choose **Confirm install** to save the agent on this device. To start it, open **Agents → Installed** and [review the run](runs.md). Installation alone never runs the agent.
+
+![Review install for Conditional Access explainer showing Policy.Read.All and no proposed changes](/screenshots/market-review.webp "Exact permissions shows what the agent can read. The model section tells you where prompts go.")
+
+If a listing already says **Installed**, use **Open**. If an update asks for another review, check [what changed in the agent](../trust/registry-trust.md#update-review) before accepting.
+
+## Add a public reference
+
+Under **MCP tools**, open the reference and check its operator, address and tools. Review the installation before enabling it. Public references need no tenant sign-in. Chat can query an enabled reference in any organization when the selected model supports tool use.
+
+To give a client on this computer access to a connected tenant, use the [local MCP gateway](gateway.md). Check what that client can send to its provider before pairing.
 
 ## What leaves the device
 

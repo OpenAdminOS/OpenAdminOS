@@ -26,13 +26,17 @@
 ## Features
 
 - [Tenant Chat](features/intune-chat.md)
+- [Run an agent and review results](features/runs.md)
+- [Agent schedules](features/schedules.md)
 - [Local models](features/local-models.md)
+- [Paired machines](features/machines.md)
 - [Cache and Nova](features/cache-and-nova.md)
 - [Multi-tenant Chat](features/multi-tenant-intune-chat.md)
 - [Workspaces](features/workspaces.md)
 - [Changes and drift](features/changes.md)
 - [Agent Team](features/office.md)
 - [Marketplace](features/marketplace.md)
+- [Local MCP gateway](features/gateway.md)
 
 ## Trust model
 
@@ -40,7 +44,9 @@
 - [Network calls](trust/network-calls.md)
 - [Authentication and permissions](trust/authentication.md)
 - [Hosted providers](trust/hosted-providers.md)
+- [Model request redaction](trust/redaction.md)
 - [Write confirmation](trust/write-confirmation.md)
+- [Audit log export](trust/audit.md)
 - [Registry trust](trust/registry-trust.md)
 - [Sandboxed code](trust/sandboxed-code.md)
 - [EU AI Act](trust/eu-ai-act.md)
@@ -48,6 +54,7 @@
 ## Troubleshooting
 
 - [Consent and sign-in errors](troubleshooting/consent-errors.md)
+- [Models and documentation search](troubleshooting/models-and-search.md)
 
 ## Connectors
 

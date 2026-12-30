@@ -9,6 +9,8 @@ Open **Settings → Local models → Browse local models**. You can also open **
 
 Choose **Ollama** or **LM Studio** in the browser. This changes which builds you see. Your Chat model stays selected while you browse.
 
+To use a model on another computer or split a larger model across several computers, see [Paired machines](machines.md). For a stopped server or a failed search, see [Models and documentation search](../troubleshooting/models-and-search.md).
+
 ## Set up the runtime
 
 Use a server on this computer. You can check hardware fit before installing Ollama. LM Studio appears once OpenAdminOS detects the installation or its running server.
@@ -22,6 +24,8 @@ The bundled catalog contains 15 models. Each row represents a build for the sele
 1. Search by name, family, runtime reference, license, format or quantization. For example, try `llama 3.2 q4_k_m` with **All ratings** and **All builds** selected.
 2. Combine **Fits this device** with **Recommended** for a shortlist. Use **Installed** to find models you already have, **Native tools** for builds with a tool-calling template, or **Downloads and tests** to see activity. If nothing matches, choose **Clear filters** or switch runtimes.
 3. Open **Fit details** to check the download size and context limit. Compare the memory budget with the estimates for model weights, cached context (KV cache) and runtime overhead. Longer conversations need more memory.
+
+![Fit details for an Ollama build showing model size, context, memory estimate and download size](/screenshots/fit.webp "Compare the estimated memory use with the available budget before reviewing the download.")
 
 | Rating | What to check |
 | --- | --- |

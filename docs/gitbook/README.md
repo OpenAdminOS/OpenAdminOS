@@ -1,26 +1,36 @@
 ---
 title: "OpenAdminOS documentation"
-description: "Open-source, local-first agents for IT admins."
+description: "Connect an organization, investigate a question and run your first read-only check."
 ---
 
 # OpenAdminOS
 
-OpenAdminOS is an open-source desktop app for IT administrators who run reviewed agents on their own machine. It starts with Microsoft 365: Intune and Entra tenants.
+OpenAdminOS is an open-source desktop app for IT administrators. Use Chat to ask a question about a device or account. Use an agent to repeat a check, save a report or propose a change for review.
 
-The app is local-first by default. Tenant data and prompts stay on the device when a local provider such as Ollama is selected. Hosted providers are available only with explicit provider selection and visible data-flow messaging.
+![Contoso Chat showing a question about devices that have stopped syncing and a suggested Find inactive devices agent](/app/chat-transcript-light.webp "Chat shows the source of the answer. Starting the suggested agent is a separate step.")
 
-## What OpenAdminOS Does
+## Get your first report
 
-- Connects to a Microsoft 365 tenant through Microsoft sign-in and Graph consent.
-- Runs manifest-declared agents from the OpenAdminOS registry.
-- Uses a configured LLM provider for each agent run.
-- Blocks every write operation behind a confirmation step.
-- Keeps run history and configuration on the local machine.
+1. [Install OpenAdminOS](getting-started/installation.md) and [choose a model](getting-started/first-run.md). Check where it processes prompts before sending tenant data.
+2. [Connect a tenant](getting-started/connect-tenant.md). Select the services you need and review their read permissions. You can use Chat for general questions without connecting an organization.
+3. Choose [Compliance overview](generated/agents/compliance-overview.md) for Intune or [User license overview](generated/agents/user-license-overview.md) for Entra. Review the organization and permissions, then start the report.
+4. Open [Runs](features/runs.md) to inspect the result. To repeat the check, [schedule the agent](features/schedules.md).
 
-## Current Scope
+## Find a workflow
 
-OpenAdminOS focuses on Intune and Entra administrators. The agent catalog includes investigators, advisors, dashboards, and cleanup agents built on Microsoft Graph.
+| I want to… | Start here |
+| --- | --- |
+| Review overnight checks or investigate a device | [Morning brief](features/intune-chat.md#start-with-the-morning-brief) and [device compliance](features/intune-chat.md#investigate-a-noncompliant-device) |
+| Track configuration changes | [Changes and drift](features/changes.md) and [Workspaces](features/workspaces.md) |
+| Trace a write back to its approval | [Audit log export](trust/audit.md) |
+| Give another AI client access to a tenant | [Local MCP gateway](features/gateway.md) |
+| Manage more than one organization | [Connections](getting-started/organizations.md) and [Multi-tenant Chat](features/multi-tenant-intune-chat.md) |
+| Check a service's access requirements | [Permissions by service](generated/reference/permissions-by-service.md) and [Roles](guides/roles.md) |
+| Find another agent | [Marketplace](features/marketplace.md) and [Agent catalog](generated/agent-catalog.md) |
+| Send reports to a channel or mailbox | [Connector setup](connectors/README.md) and [Delivery rules](connectors/delivery-rules.md) |
 
-Alongside agents, the preview includes read-only Tenant Chat (single and multi-tenant), a tenant drift timeline on the Changes page, local Workspaces for investigation evidence, and outbound connectors for delivering agent reports. It also includes Build your own Agent, a reviewed community sharing path, and registry trust checks for public agent updates.
+## Check where data goes
 
-Use the agent catalog when you need the authoritative list of agents, scopes, and write behavior.
+An [on-device model](features/local-models.md) processes prompts on this computer. You can also use [paired machines](features/machines.md) over an encrypted link or choose a [hosted provider](trust/hosted-providers.md), including Ollama Cloud. Check the destination in the status strip. Review [redaction](trust/redaction.md) before sending sensitive text.
+
+[Connections](getting-started/organizations.md#connections) shows which services the active organization can read, which public references can receive search terms and where reports can go. A write agent always stops for [confirmation](trust/write-confirmation.md) before changing anything.

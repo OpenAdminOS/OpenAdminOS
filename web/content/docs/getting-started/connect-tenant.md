@@ -5,9 +5,9 @@ description: "Choose how OpenAdminOS signs in to a Microsoft 365 tenant: the sha
 
 # Connect A Tenant
 
-OpenAdminOS connects to a Microsoft 365 tenant with Microsoft sign-in and delegated Microsoft Graph permissions. You connect services one at a time, starting with Intune, Entra and Defender. The active tenant is part of every run, and no agent can start without it.
+OpenAdminOS connects to a Microsoft 365 tenant with Microsoft sign-in and delegated Microsoft Graph permissions. Choose one or more services from Intune, Entra and Defender. You can add access later from **Connections**. An agent that needs Microsoft 365 can run only when its required services are connected in the active organization. Agents marked **No service needed** can run without an organization.
 
-The connect dialog starts with two equal choices. Neither is selected for you.
+The connect dialog offers two ways to sign in. On [first run](first-run.md#connect-microsoft-365), **Sign in with Microsoft** selects the OpenAdminOS app and **Use your own app registration** selects the tenant-owned option.
 
 | Choice | Use it when | Guide |
 | --- | --- | --- |

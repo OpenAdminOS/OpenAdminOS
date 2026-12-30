@@ -5,7 +5,7 @@ description: "How OpenAdminOS treats public agent registry updates."
 
 # Registry Trust
 
-The public Agent Hub, reached by selecting **Hub** in the Agents Library, is backed by the OpenAdminOS repository. Public agents are reviewed manifests, not arbitrary TypeScript from an untrusted source.
+The [Marketplace](../features/marketplace.md#install-an-agent) lists agents from the OpenAdminOS repository by default. Public agents are reviewed manifests, not arbitrary TypeScript from an untrusted source.
 
 ## Catalog Source
 
@@ -35,7 +35,7 @@ Registry updates are not silently applied when the trust boundary changes. OpenA
 - Adds connector egress.
 - Raises the required OpenAdminOS version.
 
-If an agent requires a newer OpenAdminOS version, Agent Hub still shows it but blocks install, run, and update application with Update OpenAdminOS copy.
+If an agent requires a newer OpenAdminOS version, the Marketplace still shows it. Select **Update OpenAdminOS** before installing, running or updating that agent.
 
 ## Accepted Purposes
 

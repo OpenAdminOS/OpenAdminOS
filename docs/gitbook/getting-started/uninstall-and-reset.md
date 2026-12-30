@@ -19,6 +19,8 @@ Microsoft Entra until you revoke them there. See
 
 ## Reset OpenAdminOS in the app
 
+If you need to keep an [audit log export](../trust/audit.md), save it outside the app data folder before resetting.
+
 Open **Settings > Data** and choose **Reset OpenAdminOS**. The dialog shows the
 data folder and what is removed. Type `RESET OPENADMINOS` exactly and choose
 **Reset and restart**.

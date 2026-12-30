@@ -34,7 +34,7 @@ These features exist for their own reasons. They also line up with what the Act 
 | Human oversight | Write agents always stop at a diff confirmation, and the change applies only after the confirmation phrase is typed exactly. There is no bypass. See [Write confirmation](write-confirmation.md). |
 | Disclosure of AI use | The top bar always shows the current tenant, provider, and data boundary: no model, a local model, or the hosted provider and model that prompts go to. See [Hosted providers](hosted-providers.md). |
 | Records | Run history is stored locally, subject to the retention setting in Settings. **Copy report** on a run result includes the status, start time, provider, model, tenant, steps, and logs, and ends with the AI-generated note. |
-| Data location | With a local provider, prompts and tenant data stay on the device. With a hosted provider, the UI names where they go. See [Local-first guarantee](local-first.md). |
+| Data location | Model processing stays on this device unless you choose paired machines or a hosted model. The app names the destination. See [Local-first guarantee](local-first.md). |
 | Documentation | Every registry agent declares its Graph scopes, read or write mode, and write actions in its manifest. The [Graph scope matrix](../generated/reference/graph-scope-matrix.md) and [Write safety matrix](../generated/reference/write-safety-matrix.md) are generated from those manifests. |
 
 ## Registry rules
