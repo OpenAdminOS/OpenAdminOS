@@ -76,7 +76,7 @@ In OpenAdminOS, Tenant Chat uses a small set of bounded, read-only tools, not fr
 1. Install Ollama and start it. OpenAdminOS can start an installed Ollama for you when the first-run scan finds it stopped.
 2. Pull a model. The project's own fine-tuned model is `openadminos/openadmin-8b`: run `ollama run openadminos/openadmin-8b`. Open models through Ollama, LM Studio or Lemonade work too, within the context limit above.
 3. Open OpenAdminOS. The first-run scan checks Ollama, LM Studio and Lemonade on this device and the Apple Foundation helper, and runs version and sign-in status commands for installed vendor CLIs where supported, which may check the sign-in with their provider. It sends no prompt to any model. Models on this device are listed first, and a hosted tool is never selected for you.
-4. Connect your tenant through the browser sign-in and approve the read scopes for the services you use. With the default app registration, connecting all Intune parts requests 10 delegated Graph read scopes, plus the four sign-in scopes.
+4. Connect your tenant through the browser sign-in. With the default app registration, the first sign-in in a tenant needs tenant-wide admin consent for the read scopes of the services you select. If you cannot grant it, choose **Ask an admin to approve**. With the default app registration, connecting all Intune parts requests 10 delegated Graph read scopes, plus the four sign-in scopes.
 5. Ask a question in Chat and open **What ran** to see which tools were called. Or install and run a read agent, then open its report in **Runs**.
 
 The first-run scan does not contact an Ollama or LM Studio endpoint on another machine. If you run a model on a different machine, anything sent to it travels over your network, so apply your own controls there and do not assume the local-only message covers it.
@@ -113,7 +113,7 @@ Not on its own. Ollama serves the model. A separate application has to sign in t
 
 ### Can I use Ollama with Microsoft MCP Server for IT Admins?
 
-Yes on paper, through an MCP client. Ollama serves the model and does not replace the client. Ollama documents GitHub Copilot CLI with local models, and Microsoft lists Copilot CLI as a supported client of its server. Entra writes also need a connection that supports MCP elicitation on protocol version 2026-07-28, or the server denies them. You need an app registration, delegated Graph permissions and admin consent where required. We have not tested this combination.
+Yes on paper, through an MCP client. Ollama serves the model and does not replace the client. Ollama documents GitHub Copilot CLI with local models, and Microsoft lists Copilot CLI as a supported client of its server. Entra writes also need a connection that supports MCP elicitation on protocol version 2026-07-28, or the server denies them. Choose an Ollama model that supports tool calling and streaming, which Copilot CLI requires. You need an app registration, delegated Graph permissions and admin consent where required. We have not tested this combination.
 
 ### Is Ollama always local?
 
@@ -125,7 +125,7 @@ OpenAdminOS publishes a fine-tuned model for Microsoft 365 administration, OpenA
 
 ### Why does my local model cut off or ignore part of the data?
 
-The prompt may be longer than the context window. Ollama's default context depends on your GPU memory and can be as low as 4k tokens. Raise it with `OLLAMA_CONTEXT_LENGTH` or the app setting, or reduce the data before it reaches the model.
+The prompt may be longer than the context window. Ollama's default context depends on your GPU memory and can be as low as 4k tokens. For a model that uses the default, raise it with `OLLAMA_CONTEXT_LENGTH` or the Ollama app setting. OpenAdminOS agent runs keep to a model's pinned `num_ctx`, such as 16,384 for OpenAdmin 8B. In that case, reduce the data or choose a model with a larger context.
 
 ### Does my tenant data leave the device with Ollama?
 
