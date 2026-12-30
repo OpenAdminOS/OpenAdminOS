@@ -36,6 +36,7 @@ import {
   IconLayers,
   IconLock,
   IconMicrophone,
+  IconWaveform,
   IconMore,
   IconPencil,
   IconPlus,
@@ -123,6 +124,7 @@ import { DeviceControlIntro, DeviceControlReviews } from "../components/chat/Dev
 import { AnswerBody, FollowUpChip, SourceList, StepSkeleton, StepSummary, StepTimeline } from "../components/chat/ChatSteps";
 import { MultiTenantTile, TenantTile } from "../components/TenantTile";
 import { openNovaPanel } from "../shared/nova-panel";
+import { useDictation } from "../voice/useDictation";
 import { CHAT_PROMPT_GROUPS } from "../shared/chat-prompts";
 import { connectedStarters } from "../setup/connected-starters";
 import Workspaces from "./Workspaces";
@@ -2903,6 +2905,11 @@ function ChatComposer({
   onDismissSuggestion?: () => void;
 }) {
   const novaShortcut = useAppState().state.novaRegisteredShortcut;
+  const dictation = useDictation(text => {
+    onValueChange(value.trim() ? `${value.trimEnd()} ${text}` : text);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  });
+  const dictating = dictation.phase === "starting" || dictation.phase === "recording";
   const [pickerOpen, setPickerOpen] = useState(false);
   const showSuggestion = Boolean(suggestion) && value === "" && !disabled && !sending;
   const suggestionHintId = `chat-suggestion-${placement}`;
@@ -3080,6 +3087,11 @@ function ChatComposer({
           }}
           onKeyDown={(event) => {
             if (event.defaultPrevented) return;
+            if (dictation.phase !== "idle" && event.key === "Escape") {
+              event.preventDefault();
+              dictation.cancel();
+              return;
+            }
             if (pickerOpen && pickerEntries.length > 0) {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
@@ -3111,7 +3123,9 @@ function ChatComposer({
             }
             if (shouldSubmitComposerKey(event.nativeEvent)) {
               event.preventDefault();
-              onSend();
+              // Enter ends a dictation first, so the text can be checked before it is sent.
+              if (dictating) void dictation.finish();
+              else if (dictation.phase === "idle") onSend();
             }
           }}
           placeholder={showSuggestion ? suggestion : placeholder}
@@ -3153,10 +3167,19 @@ function ChatComposer({
           />
           <IconButton
             size="sm"
+            label={dictating ? "Stop dictating" : dictation.phase === "transcribing" ? "Recognizing speech" : "Dictate"}
+            tooltip={dictating ? "Stop dictating" : "Dictate · recognized on this device"}
+            icon={dictating ? <IconStop size={12} /> : <IconMicrophone size={14} />}
+            aria-pressed={dictating}
+            disabled={disabled || dictation.phase === "transcribing"}
+            onClick={() => void (dictating ? dictation.finish() : dictation.start())}
+          />
+          <IconButton
+            size="sm"
             label="Voice"
             tooltip="Voice"
             shortcut={novaHint(novaShortcut)}
-            icon={<IconMicrophone size={14} />}
+            icon={<IconWaveform size={14} />}
             disabled={disabled}
             onClick={openNovaPanel}
           />
@@ -3164,7 +3187,7 @@ function ChatComposer({
             type="button"
             aria-label={sending ? (stopping ? "Stopping" : "Stop") : "Send"}
             title={sending ? (stopping ? "Stopping" : "Stop") : "Send"}
-            disabled={sending ? stopping : disabled || value.trim().length === 0}
+            disabled={sending ? stopping : disabled || dictation.phase !== "idle" || value.trim().length === 0}
             onClick={sending ? onStop : onSend}
             className="ml-1 inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-[var(--color-accent)] text-[var(--color-on-accent)] transition-colors hover:bg-[var(--color-accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] disabled:bg-[var(--color-active)] disabled:text-[var(--color-text-muted)]"
           >
@@ -3173,6 +3196,13 @@ function ChatComposer({
         </div>
       </div>
 
+      {dictation.phase !== "idle" ? (
+        <p role="status" className="mt-2 text-center text-sm text-[var(--color-text-muted)]">
+          {dictation.phase === "transcribing" ? "Recognizing speech on this device." : dictation.phase === "starting" ? "Opening the microphone." : "Listening. Press Enter to finish or Escape to cancel."}
+        </p>
+      ) : dictation.error ? (
+        <p role="alert" className="mt-2 text-center text-sm text-[var(--color-warning)]">{dictation.error}</p>
+      ) : null}
       {dataBoundary.kind === "none" ? (
         <div className={`mt-2.5 flex items-center gap-2 text-sm text-[var(--color-warning)] ${placement === "home" ? "justify-start pl-1" : "justify-center"}`}>
           <IconSettings size={13} />
