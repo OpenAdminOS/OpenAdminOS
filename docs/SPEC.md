@@ -148,6 +148,8 @@ Routing: `web/next.config.js` rewrites requests whose host is `docs.openadminos.
 
 The docs header carries the website's System, Light, and Dark theme toggle. The preference lives in `localStorage`, which is per host, so docs.openadminos.com and www.openadminos.com keep separate choices.
 
+Public guides use screenshots of the desktop with synthetic data. Store WebP files in `web/public/screenshots` or reuse images in `web/public/app`. Put each Markdown image in its own paragraph with descriptive alt text and a title for the visible caption. The reader offers a hover magnifier and a keyboard- and touch-accessible viewer with Fit, 2× and 4× zoom. Without JavaScript the image link opens the original file.
+
 Docs search is local: a static index (`/docs/search-index.json`) is built with the site and searched in the browser. No hosted search service, and queries never leave the browser. The docs pages make no third-party requests and do not load website analytics; adding analytics to the docs would need a privacy page update first.
 
 Agent documentation is deterministic. `npm run docs:generate` refreshes `agents/index.json` and regenerates GitBook pages under `docs/gitbook/generated` from `agents/*/manifest.yaml` plus the registry index. Generated pages include the agent catalog, per-agent pages, the Microsoft Graph scope matrix, the write safety matrix, and the LLM provider matrix. Generated pages should not be edited manually; update the manifest or generator instead. CI jobs that verify generated docs must check out full Git history because the generated `Last changed` fields use path-specific commit metadata.

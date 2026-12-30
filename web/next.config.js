@@ -54,8 +54,10 @@ function docsRedirects() {
 /** @type {import("next").NextConfig} */
 const config = {
   outputFileTracingRoot: webRoot,
-  // The blog loader reads embedded WebP files to determine their dimensions.
+  // Markdown loaders read embedded WebP files to determine their dimensions.
   outputFileTracingIncludes: {
+    "/docs/**": ["./public/screenshots/*.webp", "./public/app/*.webp"],
+    "/docs-host/**": ["./public/screenshots/*.webp", "./public/app/*.webp"],
     "/blog": ["./public/blog/images/**/*"],
     "/blog/\\[slug\\]": ["./public/blog/images/**/*"],
     "/sitemap.xml": ["./public/blog/images/**/*"],

@@ -15,6 +15,7 @@ import {
 } from "marked";
 
 import manifest from "../../../content/docs/manifest.json";
+import { readWebpDimensions } from "../webp";
 import { DOCS_ORIGIN, type DocsBase, docsHref } from "./paths";
 
 export * from "./paths";
@@ -169,7 +170,7 @@ const ENTITIES: Record<string, string> = {
 export function htmlToText(html: string) {
   return html
     .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<\/(p|li|tr|h\d|pre|div)>/gi, " ")
+    .replace(/<\/(p|li|tr|h\d|pre|div|figcaption)>/gi, " ")
     .replace(/<[^>]+>/g, "")
     .replace(/&(amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity] ?? entity)
     .replace(/\s+/g, " ")
@@ -192,6 +193,37 @@ type HeadingToken = Tokens.Heading & { docsId?: string };
  */
 function docsRenderer(source: string, base: DocsBase): RendererObject {
   return {
+    paragraph(this: Renderer, token: Tokens.Paragraph) {
+      const [image] = token.tokens;
+      if (token.tokens.length !== 1 || image?.type !== "image") {
+        return Renderer.prototype.paragraph.call(this, token);
+      }
+
+      const { href, title, text } = image;
+      if (!/^\/(app|screenshots)\/[a-z0-9-]+\.webp$/.test(href) || !text.trim() || !title?.trim()) {
+        throw new Error(`Expected a local WebP screenshot with alt text and a caption in ${source}: ${href}`);
+      }
+      const file = path.resolve(contentRoot(), "../../public", href.slice(1));
+      const size = readWebpDimensions(fs.readFileSync(file));
+      if (!size?.width || !size.height) throw new Error(`Invalid WebP screenshot in ${source}: ${href}`);
+
+      // The image link also works before hydration and with JavaScript disabled.
+      const alt = escapeHtml(text);
+      return `<a class="docs-shot" href="${href}" aria-haspopup="dialog" aria-label="Enlarge screenshot of ${alt}"${size.height > size.width ? " data-portrait" : ""}>
+        <figure>
+          <span class="docs-shot-image">
+            <img src="${href}" alt="${alt}" width="${size.width}" height="${size.height}" loading="lazy" decoding="async">
+            <span class="docs-lens" aria-hidden="true"></span>
+          </span>
+          <figcaption>${escapeHtml(title)}<span aria-hidden="true"></span></figcaption>
+        </figure>
+      </a>\n`;
+    },
+
+    image() {
+      throw new Error(`Put screenshots in their own paragraph in ${source}.`);
+    },
+
     heading(this: Renderer, token: HeadingToken) {
       const inner = this.parser.parseInline(token.tokens);
       const id = token.docsId ?? headingId(inlineText(token.tokens));
