@@ -47,7 +47,7 @@ export default function LlmProvidersPage() {
         path: "/llm-providers",
         name: TITLE,
         description: DESCRIPTION,
-        dateModified: "2026-12-28",
+        dateModified: "2026-12-30",
       }),
       breadcrumbSchema([
         { name: "Home", path: "/" },
@@ -99,6 +99,17 @@ export default function LlmProvidersPage() {
             Sign-in and Graph calls still go to Microsoft. Public references you
             enable can receive words from a question, and delivery rules or
             connector steps you configure can send run reports.
+          </p>
+          <p>
+            Ollama runs the model, and another program has to sign in and call
+            Graph. See{" "}
+            <Link
+              href="/blog/use-local-llm-ollama-with-microsoft-graph"
+              className="font-medium text-link"
+            >
+              how to use Ollama with Microsoft Graph
+            </Link>
+            .
           </p>
           <Link
             href="/trust-model"
