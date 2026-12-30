@@ -13,6 +13,8 @@ that are missing, partial or failed. **Cancel refresh** stops new requests and k
 previous complete snapshots for unfinished collections. Resources that already
 finished remain updated.
 
+![Tenant cache showing the latest refresh time, selected resource progress and Retry incomplete](/screenshots/cache.webp "Check the last refresh and how many selected resources finished before relying on the counts.")
+
 “All” means the app's supported resource catalogue. It does not include every
 Microsoft Graph endpoint, property, relationship or action. Microsoft retention,
 licensing and permissions determine what is available. Collection limits and

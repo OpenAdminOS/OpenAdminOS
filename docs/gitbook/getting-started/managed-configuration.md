@@ -99,11 +99,11 @@ Public reference ids: `microsoft-learn`, `kql-search`, `intuneautomation`, `rele
 
 `allowedProviders`, `allowedPublicReferences`, `novaVoiceModes`, `novaMemory` and every `false` in `novaCapabilities` are always enforced, locked or not. The first-run scan checks only allowed providers, and with a `defaultProvider` it keeps that provider selected.
 
-Including `ollama` in `allowedProviders` also allows Ollama Cloud models and aliases listed by a signed-in Ollama. Each Chat send to one requires the usual hosted confirmation. When no model is pinned, OpenAdminOS prefers an installed local model.
+Including `ollama` in `allowedProviders` also allows Ollama Cloud models and aliases listed by a signed-in Ollama. Chat applies the usual [hosted consent rules](../trust/hosted-providers.md#review-a-hosted-send) to these models. When no model is pinned, OpenAdminOS prefers an installed local model.
 
 To keep Ollama and exclude its cloud models, set `defaultProvider` to `ollama` and lock `defaultModel` to an installed model that runs on the device. Include `defaultModel` in `lock` if you set that list. The lock pins the model name, so keep that name backed by a local model. To exclude Ollama entirely, leave `ollama` out of `allowedProviders`.
 
-Leave `machines` out of `allowedProviders` to block inference on paired machines. Set `allowMachineSharing` to `false` to block this device from serving as a worker.
+Leave `machines` out of `allowedProviders` to block inference on [paired machines](../features/machines.md). Set `allowMachineSharing` to `false` to block this device from serving as a worker.
 
 ### Privacy
 
@@ -226,8 +226,9 @@ Write the file to `/etc/openadminos/policy.json` with your configuration managem
 
 Open OpenAdminOS on a target device, then Settings, **Providers**. The **IT policy** panel lists the files it read (**Read** or **Not present**), each setting with **Locked** or **Default, can be changed** and the file it came from, and any problem with its line.
 
-
 ### Redaction for model requests
+
+See [Model request redaction](../trust/redaction.md) for the controls in Privacy and how to inspect a Chat request.
 
 Use the `redaction` object to control which values leave the device in hosted
 text requests. A managed switch replaces the matching choice under Settings >

@@ -52,7 +52,7 @@ The connection shows the host, the Splashtop team and the account the token belo
 
 - The token is stored in this device's secure storage (macOS Keychain, Windows DPAPI or the Linux secret service) under this organization only. It is never shown again and never sent to the app's window.
 - It is sent only to the region's host, over HTTPS, as a Bearer token to paths under `/api/open/v1/`. OpenAdminOS never follows a redirect with it and no MCP server or other third party sees it.
-- Splashtop data that Chat reads is organization data, like your tenant data: it stays on this device, and it goes to the model you use. With a local model it does not leave the device; with a hosted model it goes to that provider, as the status strip says. Values from Splashtop results are never put in a public reference query.
+- Chat handles Splashtop results as organization data. The status strip identifies the [model destination](../trust/local-first.md) for any results used in a prompt. Values from Splashtop results are never put in a public reference query.
 
 ### Manage
 

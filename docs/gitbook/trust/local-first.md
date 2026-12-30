@@ -5,7 +5,9 @@ description: "What stays on the device when OpenAdminOS runs locally."
 
 # Local-First Guarantee
 
-With a local model, OpenAdminOS processes tenant data, prompts, and model responses on your computer. It stores run history and error details locally. A public reference you enable can receive words from your question, and a delivery rule or connector step you configure can send run reports.
+Selecting **On this device** keeps model processing on this computer. If you choose [Your machines](../features/machines.md), the status strip names the paired computers that take part over an encrypted link.
+
+Check other destinations separately in [Connections](../getting-started/organizations.md#connections). A [public reference](../features/marketplace.md) can receive words from your question. A [delivery rule](../connectors/delivery-rules.md) can send reports. A client you pair with the [local MCP gateway](../features/gateway.md) can send its results to its own provider.
 
 The app sends no tenant-content, prompt, run-result, or crash-report telemetry. Registry install counts are on by default in packaged builds and can be turned off in **Settings > Privacy**. A count sends the public agent slug, app version, and platform. See [Network calls](network-calls.md) for hosts, timing, and controls.
 
@@ -13,12 +15,12 @@ The app sends no tenant-content, prompt, run-result, or crash-report telemetry. 
 
 Names, descriptions, records, connector responses, and saved evidence can contain instructions written by someone in the tenant. OpenAdminOS marks this content as untrusted data when sending it to a model. The model is told to ignore those instructions, keep the admin's task and tools, and report embedded instructions as a finding. These markers are hidden from answers and do not change the records shown in the app.
 
-This reduces prompt-injection risk; it is not a guarantee. Write confirmation remains the control over tenant changes, including typed confirmation for destructive actions. Local providers continue to keep prompts and tenant data on this device.
+These markers reduce prompt-injection risk. Check every proposed action during [write confirmation](write-confirmation.md), particularly destructive actions that require a typed phrase.
 
 ## Local Storage
 
-Run history, tenant configuration, installed agents, and app state are stored locally. Secrets are stored through the operating system keychain.
+OpenAdminOS stores run history, error details, tenant configuration, installed agents and app state locally. Secrets are stored through the operating system keychain.
 
 ## Local Providers
 
-Ollama, LM Studio, Lemonade, Apple Foundation (on compatible Macs), and Windows AI (on compatible Copilot+ PCs) are the local providers. Each processes prompts and responses on this device when you select a model that runs locally. See the LLM provider matrix for the full lineup and data-flow messaging.
+Ollama, LM Studio and Lemonade can run models on this computer. Apple Intelligence and Windows AI use supported on-device hardware. Check the model as well as the runtime. **Ollama Cloud** uses hosted processing even when the Ollama server is local. See the [provider matrix](../generated/reference/llm-provider-matrix.md) and [model request redaction](redaction.md).

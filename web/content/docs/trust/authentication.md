@@ -32,7 +32,7 @@ An Intune administrator whose role is limited by scope tags sees the same limite
 
 ## Which Application Signs In
 
-There are two options, offered as equal choices at the top of the connect dialog. Neither is preselected, and the admin must choose one before Approve is enabled. Connections and the organization menu show which one each tenant uses.
+The connect dialog offers two applications. When you [choose how to sign in](../getting-started/connect-tenant.md) during setup or from Chat, the dialog can open with that choice already selected. Check the application before approving. Connections and the organization menu show which one each tenant uses.
 
 ### The OpenAdminOS application (default)
 
@@ -56,7 +56,7 @@ After a successful connect, the client ID, directory ID, and an optional label a
 
 OpenAdminOS connects Microsoft 365 by service: Intune, Entra and Defender today, with Exchange, Teams and SharePoint [planned](../services/planned.md). Each service is split into parts, and a part is the smallest set of scopes that can be granted on its own, for example Entra **Sign-in logs** (`AuditLog.Read.All`, `IdentityRiskyUser.Read.All`). One registry in the code defines every service, part, scope and the reason for it; the [Permissions by service](../generated/reference/permissions-by-service.md) reference is generated from it.
 
-With the OpenAdminOS app, the connect dialog requires at least one service and nothing is preselected. Microsoft's consent screen lists the four sign-in scopes plus the scopes of the selected parts. Services share some scopes, such as `User.Read.All`; each is requested once. `Directory.Read.All` is not part of any service and is requested only when an agent that declares it runs.
+With the OpenAdminOS app, select at least one service. The dialog can carry over your choices from first run or select the part a Chat question needs. Microsoft's consent screen lists the four sign-in scopes plus the scopes of the selected parts. Services share some scopes, such as `User.Read.All`; each is requested once. `Directory.Read.All` is not part of any service and is requested only when an agent that declares it runs.
 
 OpenAdminOS records the scopes Microsoft returned in a token for each tenant, qualified with their audience (for example `graph:User.Read.All`), and nothing else. A part is on only when all of its scopes are granted. A service is connected when all its parts are on, partial when some are, and not connected when none are.
 
@@ -66,7 +66,7 @@ Chat and cache refreshes may ask you to sign in again when a session has expired
 
 ## Disconnecting And Revoking
 
-Disconnecting an organization in OpenAdminOS removes it at once and starts nothing new for it. Everything still working for it (running agents, cache refreshes, Chat, report deliveries, Nova and its Agent Team) is stopped, and nothing it was doing can still reach Microsoft or a connector, or save data, after that moment. OpenAdminOS then waits for that work to stop, removes the organization's account and tokens from the local cache and deletes its local data: the Graph cache and change history, run history and queued report deliveries, chats, workspaces and learning records, and Agent Team data. Multi-tenant chats and jobs that include the organization are deleted whole, including the results for the other organizations in them. Configuration audit entries are kept. The confirmation asks for an explicit check before anything is deleted.
+Disconnecting an organization in OpenAdminOS removes it at once and starts nothing new for it. Everything still working for it (running agents, cache refreshes, Chat, report deliveries, Nova and its Agent Team) is stopped, and nothing it was doing can still reach Microsoft or a connector, or save data, after that moment. OpenAdminOS then waits for that work to stop, removes the organization's account and tokens from the local cache and deletes its local data: the Graph cache and change history, run history and queued report deliveries, chats, workspaces and learning records, and Agent Team data. Multi-tenant chats and jobs that include the organization are deleted whole, including the results for the other organizations in them. The [audit log](audit.md#retention-and-recovery) keeps its events, including the disconnect. Desktop schedules stay on their agents as **Unassigned**. The confirmation asks for an explicit check before anything is deleted.
 
 If part of that cleanup cannot finish, for example because the sign-in or a local database cannot be changed, the organization stays removed and Connections shows **Disconnect cleanup pending** with the reason. Cleanup resumes the next time OpenAdminOS starts, before any background work, or when you choose **Retry cleanup**. The same organization can be connected again once its cleanup has finished.
 

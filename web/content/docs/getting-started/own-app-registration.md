@@ -29,6 +29,8 @@ Microsoft documents the desktop platform settings in [Desktop app that calls web
 4. Optionally add a label so you recognise the registration later.
 5. Choose **Sign in with your app registration**.
 
+![Application ID, directory ID and optional label fields in the registration form](/screenshots/own-app.webp "Use the client ID from the app registration overview. Leave the directory ID empty for a multi-tenant registration.")
+
 After a successful connect, OpenAdminOS remembers the registration on this device: client ID, directory ID and label, never a secret. The next time you choose **Your own app registration**, the most recently used one is selected. Remove saved registrations in Connections; tenants already connected with one are not affected.
 
 ## Permissions By Service

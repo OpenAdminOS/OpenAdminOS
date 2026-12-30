@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Add zoomable screenshots to the public docs and guides for runs, schedules, paired machines, the local MCP gateway, redaction, audit exports and model troubleshooting.
+
 - Keep public guides independent of app releases and distinguish agent versions from app compatibility requirements.
 
 - Document how to show and hide MFA audit account names and how to find, download, measure and select local models for Chat.

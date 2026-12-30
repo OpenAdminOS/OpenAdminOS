@@ -10,4 +10,4 @@ Chat reads endpoints, alerts, SIEM events and alerts, firewall inventory and gro
 
 Use **Plan a change** to find endpoints and review their exact IDs, hostnames and proposed change. You can isolate or release endpoints with a reason, or request a scan. Applying a plan always requires the displayed typed phrase. Sophos Central reports whether it accepted each request. Check Sophos Central for the resulting endpoint status.
 
-Credentials are encrypted in this device's secure storage. The app exchanges them at Sophos ID and uses the resulting token to identify the tenant and call its Sophos regional API. Chat results stay on this device with a local model and go to the selected model provider with a hosted model.
+Credentials are encrypted in this device's secure storage. The app exchanges them at Sophos ID and uses the resulting token to identify the tenant and call its Sophos regional API. When Chat uses the results in a prompt, the selected [model destination](../trust/local-first.md) determines where they are processed.
