@@ -3,9 +3,9 @@ status: published
 title: "How to use a local LLM such as Ollama with Microsoft Graph"
 seo_title: "Use a local LLM (Ollama) with Microsoft Graph"
 slug: "use-local-llm-ollama-with-microsoft-graph"
-description: "How a local model such as Ollama fits with Microsoft Graph: who makes the Graph calls, how sign-in works, why context length matters, and how OpenAdminOS wires it up."
+description: "Ollama cannot call Microsoft Graph by itself. Compare a script, an MCP client with a Graph server and a desktop app, plus context and data limits."
 published_at: "2026-12-25"
-updated_at: "2026-12-25"
+updated_at: "2026-12-30"
 primary_keyword: "local LLM Microsoft Graph"
 secondary_keywords:
   - "Ollama Microsoft Graph"
@@ -17,9 +17,31 @@ secondary_keywords:
 
 # How to use a local LLM such as Ollama with Microsoft Graph
 
-A local model running in Ollama does not talk to Microsoft Graph by itself. The model reads text and writes text. A separate program has to sign in to Microsoft, call Graph, and put the result into the prompt. The practical way to use Ollama with Graph is to let an application own the sign-in and the Graph calls, keep the model's job to reading and explaining, and make sure the prompt fits the model's context window. OpenAdminOS is a desktop app built that way, with Ollama, LM Studio, Lemonade or Apple Foundation Models as local providers.
+Ollama only runs the model. Another program has to sign in to Microsoft, call Microsoft Graph and pass the results to the model. You can supply that program in three ways: write your own script, use an MCP client with a Graph MCP server, or install a desktop app such as OpenAdminOS. The choice decides who controls sign-in, permissions, prompt data and tenant changes.
 
-The Ollama and Microsoft behavior in this guide was checked against their documentation on 2026-12-25. Both change, so re-check before you build on them.
+We make OpenAdminOS. The Ollama and Microsoft documentation used in this post was checked on 2026-12-30.
+
+## Three ways to connect Ollama to Microsoft Graph
+
+| Question | Your own script | MCP client and Graph MCP server | OpenAdminOS |
+| --- | --- | --- | --- |
+| Who signs in and calls Graph | Your code | The client and server. With Microsoft's server, you sign in from the client and the server calls Graph | The app |
+| What the model does | Reads the data you pass, and requests the tools you define | Picks tools and reads their results | Reads reduced data in agents, and uses bounded read-only tools in Chat |
+| What you set up | App registration, sign-in, Graph calls and tool definitions | A client, a local model, a server and the sign-in that server requires | Ollama, a model, the app, browser sign-in and scope approval |
+| Changes to the tenant | What your code and granted permissions allow | Depends on the server and permissions. Microsoft's server asks you to confirm each change | Write agents stop at a diff before applying changes |
+| When it fits | A narrow task where you want to define every operation | Open questions from an MCP client | You want a ready app instead of writing code |
+
+### Your own script
+
+Send a chat request to Ollama with a `tools` field. Give each tool a name, a description and parameters. When the model returns a tool call, your code runs it and sends the result back in a follow-up message. For sign-in, register a desktop public client, which needs no client secret. Microsoft's [desktop app configuration guide](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-configuration) covers the redirect URI. Your code decides which Graph operations are allowed.
+
+### MCP client and Graph MCP server
+
+Ollama documents running GitHub Copilot CLI with a local model through `ollama launch copilot`, and recommends at least 64k tokens of context. Copilot CLI is in the supported client table for [Microsoft MCP Server for IT Admins](https://learn.microsoft.com/en-us/graph/mcp-server/get-started). It needs an app registration with the redirect URI from that table. The server reads and writes Entra data, reads Intune data without the reporting APIs, and does not cover mail, files or Teams. [Lokka](https://lokka.dev) is another MCP server for Graph. This Copilot CLI, Ollama and Microsoft server combination is assembled from two vendors' documentation. We have not tested it.
+
+### OpenAdminOS
+
+[OpenAdminOS](https://www.openadminos.com/download) is a desktop app that does the Microsoft sign-in and the Graph calls itself. You select an Ollama model as the provider. Agents reduce the Graph data before passing it to the model. Write agents stop at a diff of the proposed actions, and destructive operations also require a typed phrase. There is no setting that skips this confirmation.
 
 ## Three jobs, three owners
 
@@ -59,6 +81,14 @@ In OpenAdminOS, Tenant Chat uses a small set of bounded, read-only tools, not fr
 
 The first-run scan does not contact an Ollama or LM Studio endpoint on another machine. If you run a model on a different machine, anything sent to it travels over your network, so apply your own controls there and do not assume the local-only message covers it.
 
+## Check that the Ollama model is really local
+
+Ollama can also run cloud models. You can call them through the local server, but Ollama's cloud service processes the prompt. Ollama's examples mark these models with a `:cloud` tag, so check the model name before you send tenant data. Aliases can also point to cloud models.
+
+To turn cloud features off, set `OLLAMA_NO_CLOUD=1`, or set `disable_ollama_cloud` to `true` in `~/.ollama/server.json`. Restart Ollama. This also removes Ollama's web search.
+
+OpenAdminOS lists Ollama Cloud, including cloud aliases, as a hosted provider. Hosted Chat consent applies.
+
 ## What stays local, and what does not
 
 With a local model, the prompt, tenant data and model responses stay on this device. The Graph calls still go to Microsoft, because that is where the data lives. Optional delivery connectors and enabled public references also contact their configured hosts, and the app makes a few automatic requests that carry no tenant content, such as update checks and the agent registry refresh, which you can turn off. The full list is in [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
@@ -75,11 +105,19 @@ A local model is also not a substitute for review. Any model can misread evidenc
 - Does a failure say what is missing, for example not enough context, instead of returning a weaker answer silently?
 - Is a hosted model ever selected without your choice?
 
-## Frequently asked questions
+## FAQ
 
 ### Can Ollama call Microsoft Graph directly?
 
 Not on its own. Ollama serves the model. A separate application has to sign in to Microsoft, call Graph and put the data in the prompt. In OpenAdminOS the app makes the Graph calls and the model reads the result.
+
+### Can I use Ollama with Microsoft MCP Server for IT Admins?
+
+Yes on paper, through an MCP client. Ollama runs the model and does not replace the client. Ollama documents GitHub Copilot CLI with local models, and Microsoft lists Copilot CLI as a supported client of its server, including for write actions. You need an app registration, delegated Graph permissions and admin consent where required. We have not tested this combination.
+
+### Is Ollama always local?
+
+No. Ollama runs local models on your hardware, but it also offers cloud models that run on Ollama's cloud service. A request to the local server can still be forwarded there. Check the selected model, or disable Ollama's cloud features and restart Ollama. Local inference also does not make Graph local: Graph requests still go to Microsoft.
 
 ### Which Ollama model should I use for Intune and Entra questions?
 
