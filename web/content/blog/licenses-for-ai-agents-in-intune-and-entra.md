@@ -58,7 +58,7 @@ The inclusion does not cover everything. Some agents need products outside E5 an
 | --- | --- | --- | --- |
 | Which devices are non-compliant or stale? | Intune managed devices | An active Intune license for the tenant. Users and devices that benefit from Intune must also be licensed, including access through an API. Entra tier: free. | Compliance overview, Find inactive devices |
 | Why do sign-ins fail? | Sign-in logs through Graph | Entra ID P1 or P2 | Sign-in failure explainer |
-| Which Conditional Access policies exist? | Conditional Access policies | Entra ID P1. Microsoft 365 Business Premium also includes Conditional Access features. | Conditional Access explainer |
+| Which Conditional Access policies exist? | Conditional Access policies | Entra ID P1. Microsoft 365 Business Premium also includes Conditional Access features. After a license expires, Microsoft still lets you view and delete existing policies. | Conditional Access explainer |
 | Which guests have not signed in? | The `signInActivity` user property | Entra ID P1 or P2 | Stale guest cleanup |
 | Which users are risky? | Risky users through Graph | Entra ID P2 | Risky user triage |
 | Which Secure Score actions matter most? | Secure Score | No separate Secure Score license, per our Defender docs. Microsoft shows recommendations for the supported products you license. | Secure Score prioritizer |
@@ -67,7 +67,7 @@ There is a trap in the sign-in row. The Entra admin center shows sign-in logs on
 
 ## Does the admin need an Intune license?
 
-Not always. Microsoft says administrators can sign in to and manage Intune without an Intune license. This is on by default for tenants created after July 2021. Older tenants must turn on **Allow access to unlicensed admins**, and Microsoft says that setting can't be undone.
+Not always. Microsoft says administrators can sign in to and manage Intune without an Intune license. This is on by default for tenants created after July 2021. Older tenants must turn on **Allow access to unlicensed admins**, and Microsoft says that setting can't be undone. Admins who get their role through a nested security group still need an Intune license.
 
 It covers the Intune admin center and does not replace licenses for other features. We did not test it with OpenAdminOS, and Microsoft's page does not say that it applies to Graph apps.
 
@@ -100,7 +100,7 @@ Microsoft sources, checked on 2026-12-30:
 - [Security Copilot for Microsoft 365 E5 and E7](https://learn.microsoft.com/en-us/copilot/security/security-copilot-inclusion)
 - [Security Compute Units and capacity](https://learn.microsoft.com/en-us/copilot/security/security-compute-units-capacity)
 - [Manage SCU usage](https://learn.microsoft.com/en-us/copilot/security/manage-usage)
-- [Security Copilot pricing](https://www.microsoft.com/security/pricing/microsoft-security-copilot/)
+- [Security Copilot pricing](https://www.microsoft.com/en-us/security/pricing/microsoft-security-copilot)
 - [Vulnerability Remediation Agent](https://learn.microsoft.com/en-us/intune/copilot/agents/vulnerability-remediation-agent)
 - [Conditional Access Optimization Agent](https://learn.microsoft.com/en-us/entra/security-copilot/conditional-access-agent-optimization)
 - [Identity Risk Management Agent](https://learn.microsoft.com/en-us/entra/id-protection/identity-risk-management-agent-get-started)
