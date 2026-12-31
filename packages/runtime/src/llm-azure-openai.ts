@@ -6,6 +6,8 @@ import type {
   RunLlmApi,
 } from "@openadminos/agent-sdk";
 
+import { LlmCancelledError, LlmTimeoutError, readTextUntilAborted } from "./llm-errors.js";
+
 export interface AzureOpenAiProviderOptions {
   endpoint: string;
   deployment: string;
@@ -49,14 +51,17 @@ interface AzureOpenAiChatResponse {
 
 const DEFAULT_AZURE_OPENAI_TIMEOUT_MS = 180_000;
 
-const VISION_MODELS = [
+// The probe budget includes hidden reasoning tokens as well as the visible reply.
+const REASONING_PROBE_TOKENS = 256;
+
+const MODEL_CAPABILITIES = [
   { names: /^gpt-(?:4o(?:-mini)?|4\.1(?:-mini|-nano)?)$/, reasoning: false },
   { names: /^(?:gpt-5(?:-mini|-nano)?|o3|o4-mini)$/, reasoning: true },
 ];
 
-function visionModel(model: string) {
+function modelCapabilities(model: string) {
   const name = model.trim().toLowerCase().replace(/-\d{4}-\d{2}-\d{2}$/, "");
-  return VISION_MODELS.find((family) => family.names.test(name));
+  return MODEL_CAPABILITIES.find((family) => family.names.test(name));
 }
 
 export function createAzureOpenAiLlm(
@@ -69,16 +74,11 @@ export function createAzureOpenAiLlm(
   const defaultModel = options.defaultModel ?? deployment;
   const available = Boolean(endpoint && deployment && apiVersion && apiKey);
   let responseModel: string | undefined;
-  const getVisionModel = (model: string) =>
-    available && (model === defaultModel || model === deployment)
-      ? visionModel(responseModel ?? defaultModel)
-      : undefined;
-  const imageModel = (opts: LlmOptions) => {
-    if (!opts.images?.length) return undefined;
-    const model = getVisionModel(opts.model ?? defaultModel);
-    if (!model) throw new Error("Image input is unavailable for this Azure OpenAI deployment. Select a supported deployment or remove the image.");
-    return model;
-  };
+  const deploymentCapabilities = () => responseModel
+    ? modelCapabilities(responseModel)
+    : modelCapabilities(defaultModel) ?? modelCapabilities(deployment);
+  const acceptsImages = (model: string) =>
+    available && (model === defaultModel || model === deployment) && Boolean(deploymentCapabilities());
   const timeoutMs =
     options.timeoutMs ??
     Number.parseInt(
@@ -87,119 +87,122 @@ export function createAzureOpenAiLlm(
       10,
     );
 
+  // The URL always targets the configured deployment. Its reasoning parameters
+  // apply to every request, even if the caller did not supply an image.
+  async function* request(opts: LlmOptions, stream: boolean) {
+    assertConfigured({ endpoint, deployment, apiVersion, apiKey });
+    if (opts.images?.length && !acceptsImages(opts.model ?? defaultModel)) {
+      throw new Error("Image input is unavailable for this Azure OpenAI deployment. Select a supported deployment or remove the image.");
+    }
+    const url = buildChatCompletionsUrl({ endpoint, deployment, apiVersion });
+    const body = createChatRequestBody({ ...opts, stream }, deploymentCapabilities()?.reasoning ?? false);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(new LlmTimeoutError(
+      `Azure OpenAI timed out after ${timeoutMs}ms at ${hostFromUrl(url)}.`,
+    )), timeoutMs);
+    const stop = () => controller.abort(new LlmCancelledError("Azure OpenAI request stopped by user."));
+    if (opts.signal?.aborted) stop();
+    else opts.signal?.addEventListener("abort", stop, { once: true });
+
+    let response: Response | undefined;
+    try {
+      signal.throwIfAborted();
+      response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "api-key": apiKey },
+        body: JSON.stringify(body),
+        ...(opts.images?.length ? { redirect: "error" as const } : {}),
+        signal,
+      });
+      if (!response.ok) throw new Error(await azureOpenAiHttpError(response, signal));
+      if (stream) {
+        yield* readStream(response, signal);
+      } else {
+        yield JSON.parse(await readTextUntilAborted(response, signal)) as AzureOpenAiChatResponse;
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!response) throw new Error(`Could not reach ${hostFromUrl(url)}.`);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", stop);
+      // Also close an unread error body or a stream the consumer left early.
+      if (response?.body && !response.body.locked) void response.body.cancel().catch(() => undefined);
+    }
+  }
+
   return {
     available,
     defaultModel,
     streamsIncrementally: true,
-    acceptsImages: async (model = defaultModel) => Boolean(getVisionModel(model)),
+    acceptsImages: async (model = defaultModel) => acceptsImages(model),
     async complete(opts: LlmOptions): Promise<LlmCompletion> {
-      assertConfigured({ endpoint, deployment, apiVersion, apiKey });
-      const url = buildChatCompletionsUrl({ endpoint, deployment, apiVersion });
-      const response = await postAzureChatCompletion({
-        url,
-        apiKey,
-        timeoutMs,
-        opts,
-        stream: false,
-        imageModel: imageModel(opts),
-      });
-      const payload = (await response.json()) as AzureOpenAiChatResponse;
-      if (payload.error?.message) {
-        throw new Error(`Azure OpenAI error: ${payload.error.message}`);
+      for await (const payload of request(opts, false)) {
+        if (payload.error?.message) throw new Error(`Azure OpenAI error: ${payload.error.message}`);
+        if (typeof payload.model === "string" && payload.model) responseModel = payload.model;
+        const text = payload.choices?.[0]?.message?.content;
+        if (!text?.trim()) break;
+        const tokenUsage = tokenUsageFromAzureOpenAi(payload);
+        return { text, model: deployment, ...(tokenUsage ? { tokenUsage } : {}) };
       }
-      const text = payload.choices?.[0]?.message?.content;
-      if (!text) {
-        throw new Error("Azure OpenAI returned no content.");
-      }
-      if (typeof payload.model === "string" && payload.model) responseModel = payload.model;
-      const tokenUsage = tokenUsageFromAzureOpenAi(payload);
-      return {
-        text,
-        model: deployment,
-        ...(tokenUsage ? { tokenUsage } : {}),
-      };
+      throw new Error("Azure OpenAI returned no content.");
     },
     async *stream(opts: LlmOptions): AsyncIterable<LlmStreamChunk> {
-      assertConfigured({ endpoint, deployment, apiVersion, apiKey });
-      const url = buildChatCompletionsUrl({ endpoint, deployment, apiVersion });
-      const response = await postAzureChatCompletion({
-        url,
-        apiKey,
-        timeoutMs,
-        opts,
-        stream: true,
-        imageModel: imageModel(opts),
-      });
-
-      if (!response.body) {
-        throw new Error("Azure OpenAI response had no body to stream.");
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
       let accumulated = "";
       let finalTokenUsage: LlmTokenUsage | undefined;
-
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith("data:")) continue;
-            const data = trimmed.slice("data:".length).trim();
-            if (data === "[DONE]") {
-              yield {
-                delta: "",
-                accumulated,
-                done: true,
-                model: deployment,
-                ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
-              };
-              return;
-            }
-            let payload: AzureOpenAiChatResponse;
-            try {
-              payload = JSON.parse(data) as AzureOpenAiChatResponse;
-            } catch {
-              continue;
-            }
-            if (payload.error?.message) {
-              throw new Error(`Azure OpenAI error: ${payload.error.message}`);
-            }
-            if (typeof payload.model === "string" && payload.model) responseModel = payload.model;
-            const tokenUsage = tokenUsageFromAzureOpenAi(payload);
-            if (tokenUsage) finalTokenUsage = tokenUsage;
-            const delta = payload.choices?.[0]?.delta?.content ?? "";
-            if (delta.length === 0) continue;
-            accumulated += delta;
-            yield {
-              delta,
-              accumulated,
-              done: false,
-              model: deployment,
-              ...(tokenUsage ? { tokenUsage } : {}),
-            };
-          }
-        }
-
-        yield {
-          delta: "",
-          accumulated,
-          done: true,
-          model: deployment,
-          ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
-        };
-      } finally {
-        reader.releaseLock();
+      for await (const payload of request(opts, true)) {
+        if (payload.error?.message) throw new Error(`Azure OpenAI error: ${payload.error.message}`);
+        if (typeof payload.model === "string" && payload.model) responseModel = payload.model;
+        const tokenUsage = tokenUsageFromAzureOpenAi(payload);
+        if (tokenUsage) finalTokenUsage = tokenUsage;
+        const delta = payload.choices?.[0]?.delta?.content ?? "";
+        if (delta.length === 0) continue;
+        accumulated += delta;
+        yield { delta, accumulated, done: false, model: deployment, ...(tokenUsage ? { tokenUsage } : {}) };
       }
+      yield { delta: "", accumulated, done: true, model: deployment, ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}) };
     },
   };
+}
+
+async function* readStream(response: Response, signal: AbortSignal): AsyncGenerator<AzureOpenAiChatResponse> {
+  if (!response.body) throw new Error("Azure OpenAI response had no body to stream.");
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        // Several events can arrive together before the caller presses Stop.
+        signal.throwIfAborted();
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const data = trimmed.slice("data:".length).trim();
+        if (data === "[DONE]") return;
+        let payload: AzureOpenAiChatResponse;
+        try {
+          payload = JSON.parse(data) as AzureOpenAiChatResponse;
+        } catch {
+          continue;
+        }
+        yield payload;
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 export async function probeAzureOpenAi(
@@ -210,7 +213,8 @@ export async function probeAzureOpenAi(
   try {
     const completion = await createAzureOpenAiLlm(options).complete({
       prompt: "Reply with exactly: OK",
-      maxTokens: 1,
+      maxTokens: (modelCapabilities(model) ?? modelCapabilities(options.deployment))?.reasoning
+        ? REASONING_PROBE_TOKENS : 1,
     });
     return {
       ready: true,
@@ -276,68 +280,16 @@ function buildChatCompletionsUrl(input: {
   return base.toString();
 }
 
-async function postAzureChatCompletion(input: {
-  url: string;
-  apiKey: string;
-  timeoutMs: number;
-  opts: LlmOptions;
-  stream: boolean;
-  imageModel: ReturnType<typeof visionModel>;
-}): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), input.timeoutMs);
-  const abortFromCaller = () => controller.abort();
-  if (input.opts.signal?.aborted) {
-    controller.abort();
-  } else {
-    input.opts.signal?.addEventListener("abort", abortFromCaller, { once: true });
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(input.url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "api-key": input.apiKey,
-      },
-      body: JSON.stringify(
-        createChatRequestBody({ ...input.opts, stream: input.stream }, input.imageModel),
-      ),
-      ...(input.imageModel ? { redirect: "error" as const } : {}),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      if (input.opts.signal?.aborted) {
-        throw new Error("Azure OpenAI request stopped by user.");
-      }
-      throw new Error(
-        `Azure OpenAI timed out after ${input.timeoutMs}ms at ${hostFromUrl(input.url)}.`,
-      );
-    }
-    throw new Error(`Could not reach ${hostFromUrl(input.url)}.`);
-  } finally {
-    clearTimeout(timer);
-    input.opts.signal?.removeEventListener("abort", abortFromCaller);
-  }
-
-  if (!response.ok) {
-    throw new Error(await azureOpenAiHttpError(response));
-  }
-  return response;
-}
-
 function createChatRequestBody(
   opts: LlmOptions & { stream: boolean },
-  imageModel: ReturnType<typeof visionModel>,
+  reasoning: boolean,
 ): Record<string, unknown> {
   type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
   const messages: { role: string; content: string | ContentPart[] }[] = [];
   if (opts.system) {
     messages.push({ role: "system", content: opts.system });
   }
-  const content: string | ContentPart[] = imageModel && opts.images?.length ? [
+  const content: string | ContentPart[] = opts.images?.length ? [
     { type: "text", text: opts.prompt },
     ...opts.images.map((image): ContentPart => ({
       type: "image_url",
@@ -350,23 +302,23 @@ function createChatRequestBody(
     messages,
     stream: opts.stream,
   };
-  if (!imageModel?.reasoning && typeof opts.temperature === "number") {
+  if (!reasoning && typeof opts.temperature === "number") {
     body.temperature = opts.temperature;
   }
   if (typeof opts.maxTokens === "number") {
-    body[imageModel?.reasoning ? "max_completion_tokens" : "max_tokens"] = opts.maxTokens;
+    body[reasoning ? "max_completion_tokens" : "max_tokens"] = opts.maxTokens;
   }
   return body;
 }
 
-async function azureOpenAiHttpError(response: Response): Promise<string> {
+async function azureOpenAiHttpError(response: Response, signal: AbortSignal): Promise<string> {
   if (response.status === 401) {
     return "Azure OpenAI rejected the key.";
   }
   if (response.status === 404) {
     return "Deployment not found — check the deployment name and endpoint.";
   }
-  const detail = await response.text().catch(() => "");
+  const detail = await readTextUntilAborted(response, signal);
   return `Azure OpenAI responded with HTTP ${response.status}: ${truncate(detail, 200)}`;
 }
 

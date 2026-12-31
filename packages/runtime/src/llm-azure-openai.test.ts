@@ -1,3 +1,5 @@
+import { getEventListeners, once } from "node:events";
+import { createServer } from "node:http";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -5,6 +7,13 @@ import {
   createAzureOpenAiLlm,
   probeAzureOpenAi,
 } from "./llm-azure-openai.js";
+
+const azure = {
+  endpoint: "https://example.openai.azure.com",
+  deployment: "o4-mini",
+  apiVersion: "2024-10-21",
+  apiKey: "test-key",
+};
 
 describe("createAzureOpenAiLlm", () => {
   it("posts chat completions to the Azure deployment URL with api-key auth", async () => {
@@ -176,6 +185,104 @@ describe("createAzureOpenAiLlm", () => {
     });
   });
 
+  it("uses reasoning parameters for text and streaming independently of image input", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    await withFetch(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return body.stream
+        ? new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+        : jsonResponse({ choices: [{ message: { content: "OK" } }] });
+    }, async () => {
+      for (const deployment of ["o4-mini", "o3-2025-04-16", "gpt-5", "gpt-5-mini", "gpt-5-nano-2025-08-07"]) {
+        const llm = createAzureOpenAiLlm({ ...azure, deployment });
+        const input = { prompt: "Hello", temperature: 0.1, maxTokens: 400 };
+        await llm.complete(input);
+        for await (const _chunk of llm.stream({ ...input, images: [] })) {}
+        const expected = { messages: [{ role: "user", content: "Hello" }], max_completion_tokens: 400 };
+        assert.deepEqual(bodies.splice(0), [
+          { ...expected, stream: false }, { ...expected, stream: true },
+        ]);
+      }
+    });
+  });
+
+  it("uses a reasoning model reported for a deployment alias on subsequent requests", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    await withFetch(async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ model: "o4-mini-2025-04-16", choices: [{ message: { content: "OK" } }] });
+    }, async () => {
+      const llm = createAzureOpenAiLlm({ ...azure, deployment: "my-alias" });
+      await llm.complete({ prompt: "Hello" });
+      assert.equal(await llm.acceptsImages?.(), true);
+      await llm.complete({ prompt: "Hello", temperature: 0.1, maxTokens: 500 });
+      assert.deepEqual(bodies[1], {
+        messages: [{ role: "user", content: "Hello" }], stream: false, max_completion_tokens: 500,
+      });
+    });
+  });
+
+  it("keeps the deadline active through JSON, HTTP error and SSE bodies", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const caller = new AbortController();
+    const llm = createAzureOpenAiLlm({ ...azure, timeoutMs: 200 });
+    for (const kind of ["success", "error", "stream"]) {
+      await withFetch(async () => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          t.mock.timers.tick(201);
+          controller.close();
+        },
+      }, { highWaterMark: 0 }), { status: kind === "error" ? 502 : 200 }), async () => {
+        const opts = { prompt: "Hello", signal: caller.signal };
+        await assert.rejects(
+          kind === "stream" ? llm.stream(opts)[Symbol.asyncIterator]().next() : llm.complete(opts),
+          { code: "model-timeout", message: /timed out after 200ms/ },
+        );
+        assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+      });
+    }
+  });
+
+  it("stops a live response after its first token and closes the socket on early return", { timeout: 10_000 }, async (t) => {
+    const closed: Promise<unknown>[] = [];
+    const server = createServer((_req, res) => {
+      closed.push(once(res, "close"));
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('data: {"choices":[{"delta":{"content":"O"}}]}\n\n');
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const llm = createAzureOpenAiLlm({ ...azure, endpoint: `http://127.0.0.1:${address.port}` });
+    for (const stop of ["abort", "return"]) {
+      const caller = new AbortController();
+      const stream = llm.stream({ prompt: "Hello", signal: caller.signal })[Symbol.asyncIterator]();
+      assert.equal((await stream.next()).value.delta, "O");
+      if (stop === "abort") {
+        caller.abort();
+        await assert.rejects(stream.next(), { code: "model-cancelled", message: /stopped by user/ });
+      } else {
+        await stream.return?.();
+      }
+      await closed.at(-1);
+      assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+    }
+  });
+
+  it("stops even when the remaining events are buffered with the first token", async () => {
+    const body = 'data: {"choices":[{"delta":{"content":"O"}}]}\n\ndata: [DONE]\n\n';
+    await withFetch(async () => new Response(body), async () => {
+      const caller = new AbortController();
+      const stream = createAzureOpenAiLlm(azure).stream({ prompt: "Hello", signal: caller.signal })[Symbol.asyncIterator]();
+      assert.equal((await stream.next()).value.delta, "O");
+      caller.abort();
+      await assert.rejects(stream.next(), { code: "model-cancelled" });
+    });
+  });
+
   it("maps Azure auth and deployment errors to admin-facing messages", async () => {
     await withFetch(async () => new Response("unauthorized", { status: 401 }), async () => {
       const llm = createAzureOpenAiLlm({
@@ -221,6 +328,25 @@ describe("createAzureOpenAiLlm", () => {
 });
 
 describe("probeAzureOpenAi", () => {
+  it("budgets for reasoning on a named model and fails if there is no visible reply", async () => {
+    const config = { ...azure, deployment: "my-alias", defaultModel: "o3" };
+    const bodies: Record<string, unknown>[] = [];
+    await withFetch(async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ choices: [{ message: { content: bodies.length === 1 ? "OK" : "  " } }] });
+    }, async () => {
+      assert.equal((await probeAzureOpenAi(config)).ready, true);
+      const empty = await probeAzureOpenAi(azure);
+      assert.equal(empty.ready, false);
+      assert.match(empty.detail, /no content/);
+      for (const body of bodies) {
+        assert.equal(body.max_completion_tokens, 256);
+        assert.equal("max_tokens" in body, false);
+        assert.equal("temperature" in body, false);
+      }
+    });
+  });
+
   it("runs a one-token chat completion probe", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     await withFetch(async (_input, init) => {
