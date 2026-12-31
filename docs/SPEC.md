@@ -1309,14 +1309,52 @@ Chat for links. Public pages are reference data, never authority to run actions.
 No OS-specific routing, search engine dependency, or automatic local cloud fallback
 is added.
 
-Local voice uses built-in whisper.cpp and Kokoro with a local reasoning
-provider. Select Local, then download the models in the panel or floating Nova window. Both surfaces support typed questions during setup and streamed playback when the speech runtime is ready. Setup shows the
-download size and progress and can be cancelled or retried. Downloads are pinned
-and checked against their sizes and SHA-256 hashes before the complete set is
-installed. Nova verifies the local files before use and offers Download again
-if verification or runtime loading fails. Settings shows the size of any unused model set. Settings > Nova offers automatic model selection, Small and Large v3
-Turbo. Automatic selects Turbo on Apple Silicon with bundled Metal acceleration
-and Small on CPU-only builds. Settings labels Turbo as slow on CPU-only builds.
+**On-device speech recognition (updated 2026-12-31).** TinyASR (Apache 2.0) replaces
+Whisper Small for Nova and powers Chat dictation. The app bundles the English, Spanish,
+Italian and Portuguese pack (32 MB) and the language detector (4 MB), so recognition
+works without a download. The other 37 packs are downloads in Settings > Nova. Whisper
+Large v3 Turbo stays available as an optional download. TinyASR is the default on every
+platform, including Apple Silicon. Earlier Automatic and Whisper Small selections move
+to TinyASR even when Turbo is installed. Explicit Turbo selections are preserved.
+Existing Kokoro and Turbo files are reused and Settings offers to remove Whisper Small.
+
+The recognizer is a small Rust helper (`apps/desktop/nova-asr`) that reads recordings on
+stdin and writes text on stdout. It opens no port and exits when the app closes stdin or
+after five idle minutes. The TinyASR source and every model are pinned; packs are checked
+against their size and SHA-256 hash and stay compressed on disk. The detector chooses among
+installed languages unless a spoken language is set. TinyASR receives the full validated
+recording, including quiet passages. The helper uses the hermes-asr greedy decoding
+fallback when beam search produces fewer than 90% as many tokens. The build pins the
+patch and ships its notice. CI checks public FLEURS recordings in 18 languages.
+
+For at most 1.5 seconds of speech with detection confidence below 0.8, the detector
+chooses among installed languages matching English, the system and app locales, and
+the last three distinct confidently recognized or explicitly selected languages.
+Only language codes are remembered, in memory for this app run. A short list of
+spelling rules restores product names such as Intune and Entra ID.
+
+When a missing language is detected with confidence of at least 0.8, the app names
+the language and asks for a manual download by default. **Settings > Nova > Languages**
+offers automatic downloads for TinyASR in Nova and Chat. They require explicit opt-in,
+Automatic language selection, Automatic network requests enabled, more than 1.5 seconds
+of speech and confidence of at least 0.85. Only the matching public pack is fetched
+from Hugging Face. Audio stays on the device. After verification, the same recording
+is retried once with that language. Chat names the download and allows cancellation.
+An interrupted or failed download never inserts the wrong-language transcript.
+
+On-device speech works with local and hosted reasoning providers. A hosted provider needs
+consent for each session; the panel names the provider and says that audio stays on this
+device. Without the Kokoro download, Nova reads English answers with an installed system
+voice.
+
+Chat dictation adds text to the message box and never sends it. It records at most one
+minute, always uses TinyASR, and needs no organization or model. Typed confirmations for
+write actions do not accept dictation.
+
+Kokoro is an optional download. Downloads are pinned and checked against their sizes and
+SHA-256 hashes before the complete set is installed, and can be cancelled, retried and
+removed one by one. Nova verifies the files before use and offers Download again if
+verification fails.
 
 OpenAdminOS builds the pinned whisper.cpp server as a sidecar and includes it
 in the macOS and Windows release signing pipelines. The Linux x64 packages also bundle the sidecar. It listens on a system-assigned loopback port with a
@@ -1333,16 +1371,8 @@ silence. At the one-minute boundary Nova sends the segment and asks the admin to
 wait for the answer before continuing. Show timings reveals and logs the three
 latencies, including the silence wait in the end-of-speech-to-transcript measurement.
 Hold to talk submits when the button is released or the global shortcut is pressed
-again. Nova trims quiet edges before transcription and preserves pauses within
-the recording.
-On CPU-only builds, Small uses a padded, shorter encoder window for recordings
-up to 20 seconds. It keeps the full window for longer recordings.
-
-<!-- TODO(ugur): Retest signed AVX-512 dispatch and CPU flash attention on an idle host.
-Loaded JFK medians on the Ryzen 7 8845HS with two threads and the short window
-were 4,144 ms for AVX2 with flash attention, 3,844 ms for AVX2 without it, and
-4,333 ms for AVX-512 with it. Keep one AVX2 binary with the upstream flash
-attention default until a repeatable gain justifies a packaging change. -->
+again. Only the Whisper paths trim quiet edges before transcription. TinyASR
+uses its own speech detector on the full recording.
 Local speech stays on this device. Nova reads non-English answers with an
 installed on-device system voice that matches the answer language. It labels the
 system voice and keeps the answer visible when a matching voice is unavailable.
@@ -2483,10 +2513,10 @@ to the maintainer.
 
 Settings > Privacy offers Automatic network requests, on by default. Turning it
 off stops background app update checks, startup, focus and periodic registry
-refreshes, automatic documentation index and embedding model downloads, and
-install-count pings. In-flight automatic registry refreshes and documentation
-downloads are cancelled. Manual app update checks, registry refreshes and
-documentation index installations remain available. Schedules, tenant cache
+refreshes, automatic documentation index, embedding model and speech language
+downloads, and install-count pings. In-flight automatic registry refreshes,
+documentation and speech language downloads are cancelled. Manual app update checks,
+registry refreshes, documentation index and language installations remain available. Schedules, tenant cache
 refreshes, connector deliveries and model checks you set up still run.
 See [Network calls](gitbook/trust/network-calls.md) for timing and destinations.
 The separate registry install counts and documentation auto-install

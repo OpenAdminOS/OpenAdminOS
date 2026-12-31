@@ -312,6 +312,13 @@ const api: OpenAdminOSApi = {
     return ipcRenderer.invoke("openadminos:nova", input, streamId)
       .finally(() => ipcRenderer.removeListener("openadminos:nova-activity", handler));
   },
+  dictate: (audio, onDownload) => {
+    const notify = (_event: unknown, language: string) => onDownload?.(language);
+    ipcRenderer.on("openadminos:dictation-download", notify);
+    return ipcRenderer.invoke("openadminos:dictate", audio)
+      .finally(() => ipcRenderer.removeListener("openadminos:dictation-download", notify));
+  },
+  cancelDictation: () => ipcRenderer.invoke("openadminos:cancel-dictation"),
   novaScreen: request => ipcRenderer.invoke("openadminos:nova-screen", request),
   novaWindow: (action, conversation) => ipcRenderer.invoke("openadminos:nova-window", action, conversation),
   novaProfile: (request) => ipcRenderer.invoke("openadminos:nova-profile", request),

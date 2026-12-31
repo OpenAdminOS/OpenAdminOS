@@ -8494,6 +8494,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
         throw new Error("Automatic network requests enabled must be a boolean.");
       }
       await store.setAutomaticNetworkRequestsEnabled(enabled);
+      if (!enabled) localSpeech.cancelAutomaticDownload();
       setUpdateChecksEnabled(await store.getAutomaticNetworkRequestsEnabled());
       return store.getAppState();
     }),
@@ -8866,9 +8867,16 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     ),
   );
   const whisperBinary = process.platform === "win32" ? "whisper-server.exe" : "whisper-server";
-  const localSpeech = new LocalSpeech(join(app.getPath("userData"), "nova-speech"), app.isPackaged
-    ? join(process.resourcesPath, "native", "nova-speech", whisperBinary)
-    : join(app.getAppPath(), "build", "nova-speech", whisperBinary));
+  const builtSpeech = (name: string) => app.isPackaged
+    ? join(process.resourcesPath, "native", name) : join(app.getAppPath(), "build", name);
+  const vadModel = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx");
+  const localSpeech = new LocalSpeech({
+    locales: [app.getSystemLocale(), app.getLocale()],
+    directory: join(app.getPath("userData"), "nova-speech"),
+    whisper: join(builtSpeech("nova-speech"), whisperBinary),
+    asr: builtSpeech("nova-asr"),
+    vad: vadModel,
+  }, { automaticNetworkRequests: () => store.getAutomaticNetworkRequestsEnabled() });
   app.once("will-quit", () => localSpeech.stop());
   process.once("exit", () => localSpeech.stop());
   const nova = novaService = new NovaService(
@@ -8884,7 +8892,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       model: (...args) => store.novaPublicModel(...args),
     },
     localSpeech,
-    join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx"),
+    vadModel,
   );
   const screenWindows = () => [mainWindow, novaBubble];
   const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
@@ -8993,9 +9001,31 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
+  let dictation: AbortController | undefined;
+  ipcMain.handle("openadminos:cancel-dictation", handleTrusted(event => {
+    if (event.sender === mainWindow?.webContents) dictation?.abort();
+  }));
+  ipcMain.handle("openadminos:dictate", handleTrusted(async (event, audio: unknown): Promise<import("@openadminos/agent-sdk").DictationResult> => {
+    if (event.sender !== mainWindow?.webContents) throw new Error("Open the main OpenAdminOS window to dictate.");
+    // One minute of 16-bit mono at 16 kHz, plus the WAV header and one capture batch.
+    if (!(audio instanceof Uint8Array) || audio.byteLength > 44 + 32_000 * 61) throw new Error("The recording is too long. Dictate at most one minute at a time.");
+    dictation?.abort();
+    const current = dictation = new AbortController();
+    const cancel = () => current.abort();
+    event.sender.once("destroyed", cancel);
+    try {
+      const { text } = await localSpeech.dictate(audio, current.signal, language => {
+        if (!current.signal.aborted) event.sender.send("openadminos:dictation-download", language);
+      });
+      return { text };
+    } finally {
+      event.sender.removeListener("destroyed", cancel);
+      if (dictation === current) dictation = undefined;
+    }
+  }));
   ipcMain.handle("openadminos:nova", handleTrusted((event, input: import("@openadminos/agent-sdk").NovaRequest, streamId?: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Nova request is missing.");
-    if (event.sender === novaBubble?.webContents && ["configure", "decide-action", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action))
+    if (event.sender === novaBubble?.webContents && ["configure", "decide-action", "speech-remove", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action))
       throw new Error("Open the main OpenAdminOS window to manage voice settings, cancel a model download or review a proposed action.");
     const safeStreamId = streamId === undefined ? undefined : requireBoundedString(streamId, "Nova streamId", 128);
     const id = event.sender.id;
@@ -9003,7 +9033,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       novaWindowSession.release(id, () => { void nova.handle(input); });
       return {};
     }
-    if (!["status", "check", "configure", "speech-status", "speech-install", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action) && novaWindowSession.owner !== id)
+    if (!["status", "check", "configure", "speech-status", "speech-install", "speech-remove", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action) && novaWindowSession.owner !== id)
       throw new Error("Start Nova in this window before continuing.");
     return nova.handle(input, activity => {
       if (safeStreamId && !event.sender.isDestroyed()) event.sender.send("openadminos:nova-activity", { streamId: safeStreamId, activity });

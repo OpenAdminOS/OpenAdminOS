@@ -1,0 +1,39 @@
+diff --git a/src/model.rs b/src/model.rs
+index d9b2588..2d6eb3d 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -2427,10 +2427,14 @@ impl Model {
+     /// The decoding of an encoder output (`te` frames): beam search, or greedy for `beam` 1.
+     pub fn search(&self, enc: &[f32], te: usize, lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
+         let search = || {
+-            if beam > 1 {
+-                if let Some(dur) = &self.dur {
+-                    return self.beam_tdt(dur, enc, te, lang, beam, ctx);
+-                }
++            let mut dec = Decoding::new(self, lang);
++            let greedy = self.greedy(enc, te, lang, &mut dec, 0);
++            if beam <= 1 {
++                return greedy;
++            }
++            let best = if let Some(dur) = &self.dur {
++                self.beam_tdt(dur, enc, te, lang, beam, ctx)
++            } else {
+                 let mut hyps = self.start_beam(lang);
+                 self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
+                 if let Some(cg) = ctx {
+@@ -2438,10 +2442,11 @@ impl Model {
+                         h.logp += cg.finalize(h.ctx);
+                     }
+                 }
+-                return Model::best(&hyps);
+-            }
+-            let mut dec = Decoding::new(self, lang);
+-            self.greedy(enc, te, lang, &mut dec, 0)
++                Model::best(&hyps)
++            };
++            // Both beams can settle on a hypothesis that skips whole phrases (up to everything) of a long piece, which
++            // greedy hears. Greedy is cheap: keep it when the beam came out clearly shorter.
++            if best.len() * 100 < greedy.len() * 90 { greedy } else { best }
+         };
+         if serial_dec { crate::par::serial(search) } else { search() }
+     }

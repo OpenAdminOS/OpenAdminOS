@@ -21,7 +21,7 @@ const graphemes: Record<string, string> = {
   oi: "Y", oy: "Y", au: "ɔ", aw: "ɔ", er: "ɜɹ", ir: "ɜɹ", ur: "ɜɹ",
   ar: "ɑɹ", or: "ɔɹ", kn: "n", wr: "ɹ",
   a: "æ", e: "ɛ", i: "ɪ", o: "ɑ", u: "ʌ", y: "i",
-  c: "k", g: "g", j: "ʤ", r: "ɹ", x: "ks",
+  c: "k", g: "ɡ", j: "ʤ", r: "ɹ", x: "ks",
 };
 const longVowels: Record<string, string> = { a: "A", e: "i", i: "I", o: "O", u: "u" };
 
@@ -55,6 +55,19 @@ function guessPhonemes(word: string): string {
   return result.replace(/[æɛɪɑʌiəuɔAIOWYɜ]/, vowel => "ˈ" + vowel);
 }
 
+/** Pronounce a plural, possessive, past or -ing form of a word the lexicon knows. */
+function inflect(word: string, lookup: (word: string) => string | undefined): string | undefined {
+  const stems = (suffix: string, ...endings: string[]) => word.endsWith(suffix)
+    ? endings.map(ending => lookup(word.slice(0, -suffix.length) + ending)).find(Boolean)
+    : undefined;
+  const plural = stems("ies", "y") ?? stems("'s", "") ?? stems("s", "") ?? stems("es", "");
+  if (plural) return plural + (/[szʃʒʧʤ]$/.test(plural) ? "ᵻz" : /[ptkfθ]$/.test(plural) ? "s" : "z");
+  const past = stems("ied", "y") ?? stems("ed", "", "e");
+  if (past) return past + (/[td]$/.test(past) ? "ᵻd" : /[pkfθsʃʧ]$/.test(past) ? "t" : "d");
+  const progressive = stems("ing", "", "e");
+  return progressive && progressive + "ɪŋ";
+}
+
 export function englishPhonemes(text: string, gold: Lexicon, silver: Lexicon): string {
   function lookup(word: string) {
     const domain = adminTerms[word.toLowerCase()];
@@ -70,15 +83,10 @@ export function englishPhonemes(text: string, gold: Lexicon, silver: Lexicon): s
       const lower = word.toLowerCase();
       const known = lookup(word) ?? lookup(lower);
       if (known) return known;
-      for (const [suffix, phones] of [["s", "z"], ["'s", "z"], ["ed", "d"], ["ing", "ɪŋ"]]) {
-        if (!word.endsWith(suffix!)) continue;
-        const stem = lookup(lower.slice(0, -suffix!.length));
-        if (stem) return stem + phones;
-      }
+      const inflected = inflect(lower, lookup);
+      if (inflected) return inflected;
       return lower.split("-").map(part => lookup(part) ?? guessPhonemes(part)).join(" ");
-    })
-    .replaceAll("ɡ", "g")
-    .replaceAll("ᵻ", "ɪ");
+    });
 }
 
 export function withoutAdminTerms(text: string): string {

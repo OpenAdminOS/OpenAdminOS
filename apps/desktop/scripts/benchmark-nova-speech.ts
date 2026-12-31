@@ -7,11 +7,11 @@ import { installSpeechModels, kokoroAssets, kokoroVariants, whisperModels, type 
 import { loadKokoro } from "../electron/nova-speech/kokoro.js";
 import { WhisperRuntime } from "../electron/nova-speech/whisper.js";
 
-const [input, cache, choice] = process.argv.slice(2);
-if (!input || !cache || (choice && choice !== "small" && choice !== "turbo")) {
-  throw new Error("Usage: node --import tsx apps/desktop/scripts/benchmark-nova-speech.ts ten-seconds.wav cache-directory [small|turbo]");
+const [input, cache] = process.argv.slice(2);
+if (!input || !cache) {
+  throw new Error("Usage: node --import tsx apps/desktop/scripts/benchmark-nova-speech.ts ten-seconds.wav cache-directory");
 }
-const model = choice ?? (process.platform === "darwin" && process.arch === "arm64" ? "turbo" : "small");
+const model = "turbo";
 const files = [whisperModels[model], kokoroVariants.q8, ...kokoroAssets];
 const directory = resolve(cache, "nova-benchmark-" + model);
 const signal = AbortSignal.timeout(30 * 60_000);

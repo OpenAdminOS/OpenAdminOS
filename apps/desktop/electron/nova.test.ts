@@ -140,7 +140,7 @@ it("keeps a hosted voice session bound to an Ollama Cloud alias through the answ
   assert.equal(chats.length, 1);
 });
 
-it("stop invalidates a session and local mode refuses hosted reasoning", async () => {
+it("stop invalidates a session and on-device speech asks before using hosted reasoning", async () => {
   const { nova, state } = fixture();
   const { sessionId } = await nova.handle({
     action: "start",
@@ -161,8 +161,10 @@ it("stop invalidates a session and local mode refuses hosted reasoning", async (
       tenantId: "tenant-a",
       consent: false,
     }),
-    /local agent/,
+    /Confirm hosted agent context sharing/,
   );
+  const started = await nova.handle({ action: "start", mode: "local", tenantId: "tenant-a", consent: true });
+  assert.ok(started.sessionId);
 });
 
 it("greetings and navigation are bounded and do not invoke tenant tools", async () => {
