@@ -90,6 +90,7 @@ interface DeliveryAttempt {
   item: RunDeliveryQueueItem;
   stepId?: string;
   accepted?: boolean;
+  retryScheduled?: boolean;
 }
 
 function sameClaim(entry: RunDeliveryQueueItem, item: RunDeliveryQueueItem): boolean {
@@ -425,9 +426,8 @@ export class RunDeliveryService {
       const item = await this.claimDueRunDelivery();
       if (!item) return;
       const result = await this.processRunDeliveryItem(item);
-      if (result.retryable && item.attempts < RUN_DELIVERY_MAX_ATTEMPTS) {
-        await this.rescheduleRunDelivery(item, result.error);
-      } else {
+      // A retryable failure has already restored the schedule saved at claim time.
+      if (!result.retryable || item.attempts >= RUN_DELIVERY_MAX_ATTEMPTS) {
         await this.removeRunDelivery(item);
       }
     }
@@ -537,6 +537,10 @@ export class RunDeliveryService {
           return await this.deliverRunToSignal(run, attempt);
       }
     } catch (error) {
+      if (attempt.retryScheduled) {
+        console.warn("[delivery] Could not append the delivery log. The failed step and next retry are saved.");
+        return { retryable: true };
+      }
       if (attempt.accepted && attempt.stepId) {
         const detail = "The connector accepted the report, but its local record is incomplete. Check the destination before resending.";
         await this.host.finishRunStep(run.id, attempt.stepId, "completed", detail);
@@ -572,26 +576,39 @@ export class RunDeliveryService {
     });
   }
 
-  private async rescheduleRunDelivery(
-    item: RunDeliveryQueueItem,
-    error?: string,
+  private async finishFailedDelivery(
+    attempt: DeliveryAttempt | undefined,
+    runId: string,
+    stepId: string,
+    detail: string,
+    retryable: boolean,
+    message: string,
   ): Promise<void> {
-    await this.host.serialize(async () => {
+    if (!attempt || !retryable || attempt.item.attempts >= RUN_DELIVERY_MAX_ATTEMPTS) {
+      return this.host.finishRunStep(runId, stepId, "failed", detail);
+    }
+    // A confirmed rejection and the decision to retry belong in one save.
+    // A crash or log failure afterwards must not turn it into an unknown send.
+    const save = () => this.host.serialize(async () => {
       const current = await this.host.read();
-      const nextQueue = (current.runDeliveryQueue ?? []).map((queued) =>
-        sameClaim(queued, item)
-          ? {
-              ...queued,
-              sendingStepId: undefined,
-              attempts: item.attempts,
-              nextAttemptAt: item.nextAttemptAt,
-              ...(item.lastAttemptAt ? { lastAttemptAt: item.lastAttemptAt } : {}),
-              ...(error ? { lastError: error } : {}),
-            }
-          : queued,
-      );
-      await this.host.write({ ...current, runDeliveryQueue: nextQueue });
+      const finishedAt = new Date().toISOString();
+      await this.host.write({
+        ...current,
+        runs: current.runs.map(run => run.id !== runId ? run : {
+          ...run,
+          steps: run.steps.map(step => step.id !== stepId ? step : {
+            ...step, status: "failed" as const, detail, finishedAt,
+          }),
+        }),
+        runDeliveryQueue: current.runDeliveryQueue?.map(queued => sameClaim(queued, attempt.item)
+          ? { ...queued, sendingStepId: undefined, lastError: message }
+          : queued),
+      });
     });
+    // Retry just the local transaction after a transient write failure.
+    // If storage remains unavailable, keep the original dispatch marker.
+    await save().catch(save);
+    attempt.retryScheduled = true;
   }
 
   private async removeRunDelivery(item: RunDeliveryQueueItem): Promise<void> {
@@ -816,11 +833,9 @@ export class RunDeliveryService {
         startedAt: Date.now(),
         error,
       });
-      await this.host.finishRunStep(
-        run.id,
-        stepId,
-        "failed",
-        `Microsoft Teams delivery failed: ${message}`,
+      const retryable = !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error, Boolean(attempt?.stepId));
+      await this.finishFailedDelivery(
+        attempt, run.id, stepId, `Microsoft Teams delivery failed: ${message}`, retryable, message,
       );
       await this.host.appendRunLog(
         run.id,
@@ -831,7 +846,7 @@ export class RunDeliveryService {
           connectorAudit: audit as unknown as Record<string, unknown>,
         },
       );
-      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error, Boolean(attempt?.stepId)), error: message };
+      return { retryable, error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
@@ -954,11 +969,9 @@ export class RunDeliveryService {
         startedAt: Date.now(),
         error,
       });
-      await this.host.finishRunStep(
-        run.id,
-        stepId,
-        "failed",
-        `WhatsApp delivery failed: ${message}`,
+      const retryable = true;
+      await this.finishFailedDelivery(
+        attempt, run.id, stepId, `WhatsApp delivery failed: ${message}`, retryable, message,
       );
       await this.host.appendRunLog(
         run.id,
@@ -969,7 +982,7 @@ export class RunDeliveryService {
           connectorAudit: audit as unknown as Record<string, unknown>,
         },
       );
-      return { retryable: true, error: message };
+      return { retryable, error: message };
     }
   }
 
@@ -1183,17 +1196,15 @@ export class RunDeliveryService {
         startedAt: Date.now(),
         error,
       });
-      await this.host.finishRunStep(
-        run.id,
-        stepId,
-        "failed",
-        `Outlook delivery failed: ${message}`,
+      const retryable = !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error, Boolean(attempt?.stepId));
+      await this.finishFailedDelivery(
+        attempt, run.id, stepId, `Outlook delivery failed: ${message}`, retryable, message,
       );
       await this.host.appendRunLog(run.id, "warn", `Outlook delivery failed: ${message}`, {
         connectorId: OUTLOOK_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error, Boolean(attempt?.stepId)), error: message };
+      return { retryable, error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
@@ -1347,17 +1358,15 @@ export class RunDeliveryService {
         startedAt: Date.now(),
         error,
       });
-      await this.host.finishRunStep(
-        run.id,
-        stepId,
-        "failed",
-        `Slack delivery failed: ${message}`,
+      const retryable = isRetryableDeliveryError(error, Boolean(attempt.stepId));
+      await this.finishFailedDelivery(
+        attempt, run.id, stepId, `Slack delivery failed: ${message}`, retryable, message,
       );
       await this.host.appendRunLog(run.id, "warn", `Slack delivery failed: ${message}`, {
         connectorId: SLACK_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: isRetryableDeliveryError(error, Boolean(attempt.stepId)), error: message };
+      return { retryable, error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
@@ -1482,17 +1491,15 @@ export class RunDeliveryService {
         startedAt: Date.now(),
         error,
       });
-      await this.host.finishRunStep(
-        run.id,
-        stepId,
-        "failed",
-        `Discord delivery failed: ${message}`,
+      const retryable = isRetryableDeliveryError(error, Boolean(attempt.stepId));
+      await this.finishFailedDelivery(
+        attempt, run.id, stepId, `Discord delivery failed: ${message}`, retryable, message,
       );
       await this.host.appendRunLog(run.id, "warn", `Discord delivery failed: ${message}`, {
         connectorId: DISCORD_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: isRetryableDeliveryError(error, Boolean(attempt.stepId)), error: message };
+      return { retryable, error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
@@ -1632,17 +1639,15 @@ export class RunDeliveryService {
         startedAt: Date.now(),
         error,
       });
-      await this.host.finishRunStep(
-        run.id,
-        stepId,
-        "failed",
-        `Signal delivery failed: ${message}`,
+      const retryable = isRetryableDeliveryError(error);
+      await this.finishFailedDelivery(
+        attempt, run.id, stepId, `Signal delivery failed: ${message}`, retryable, message,
       );
       await this.host.appendRunLog(run.id, "warn", `Signal delivery failed: ${message}`, {
         connectorId: SIGNAL_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: isRetryableDeliveryError(error), error: message };
+      return { retryable, error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }

@@ -4,7 +4,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
-- Prevent repeat reports after an interrupted send, retry failed connections, support Azure deployment aliases and short answers, and keep Escape and Finder activation working during automatic recording stops and startup.
+- Prevent repeat reports after an interrupted send and keep retries for failed connections even if a log write fails. Support Azure deployment aliases and short answers, keep Escape available when dictation stops automatically, and handle Finder activation during startup.
 
 - Show guest explanations before approval, flag incomplete writes in alerts, preserve rollback and proposal logs, and fix startup recovery, notification clicks, cache scheduling, dictation cancellation, delivery deadlines, Azure reasoning requests, app age counts and website builds.
 

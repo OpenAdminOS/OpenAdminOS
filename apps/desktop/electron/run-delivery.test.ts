@@ -270,7 +270,10 @@ describe("delivery recovery", () => {
     });
   }
 
-  for (const fault of ["connection refused", "rate limited", "save step", "save log"] as const) {
+  for (const fault of [
+    "connection refused", "rate limited", "save step", "save log",
+    "refusal then failed log", "refusal then failed retry save",
+  ] as const) {
     it(`retries only known rejections and continues the queue after ${fault}`, async () => {
       const runs = ["first", "next"].map(id => ({ ...completedRun(id), tenantId: "tenant-1" }));
       let state: RunDeliveryPersistedState = {
@@ -289,7 +292,13 @@ describe("delivery recovery", () => {
         openBrowser: unexpected,
         whatsAppWebClient: unexpected,
         read: async () => structuredClone(state),
-        write: async (next) => { state = structuredClone(next); },
+        write: async (next) => {
+          if (!failed && fault === "refusal then failed retry save" && next.runDeliveryQueue?.[0]?.lastError) {
+            failed = true;
+            throw new Error("Cannot save retry.");
+          }
+          state = structuredClone(next);
+        },
         serialize: async (task) => task(),
         appendRunStep: async (id, step) => {
           const run = state.runs.find(run => run.id === id)!;
@@ -305,7 +314,7 @@ describe("delivery recovery", () => {
           state.runs.find(run => run.id === id)!.steps.find(step => step.id === stepId)!.status = status;
         },
         appendRunLog: async (_id, _level, message) => {
-          if (!failed && fault === "save log") {
+          if (!failed && (fault === "save log" || fault === "refusal then failed log")) {
             failed = true;
             throw new Error("Cannot save log.");
           }
@@ -316,7 +325,7 @@ describe("delivery recovery", () => {
           assertEgress: () => {},
           fetch: async () => {
             requests.push(audit!.runId);
-            if (requests.length === 1 && fault === "connection refused") {
+            if (requests.length === 1 && (fault === "connection refused" || fault.startsWith("refusal"))) {
               throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
             }
             if (requests.length === 1 && fault === "rate limited") return new Response(null, { status: 429 });
@@ -326,11 +335,15 @@ describe("delivery recovery", () => {
       };
       await new RunDeliveryService(host).processPendingRunDeliveries();
       assert.deepEqual(requests, ["first", "next"]);
-      const retry = fault === "connection refused" || fault === "rate limited";
+      const retry = fault !== "save step" && fault !== "save log";
       if (retry) {
+        if (fault.startsWith("refusal")) assert.ok(failed);
+        assert.equal(state.runs[0].steps[0].status, "failed");
+        assert.ok(state.runs[0].steps[0].finishedAt);
         assert.equal(state.runDeliveryQueue?.length, 1);
         const pending = state.runDeliveryQueue![0];
         assert.equal(pending.sendingStepId, undefined);
+        assert.match(pending.lastError ?? "", /could not connect|rate-limited/);
         assert.equal(pending.attempts, 1);
         pending.nextAttemptAt = now;
       } else {
