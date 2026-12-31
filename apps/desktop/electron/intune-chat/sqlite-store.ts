@@ -1,6 +1,7 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
 import { isTenantTool } from "./tools.js";
+import { redactSupportPublicText } from "../support-issue-format.js";
 import { UNVERIFIED_CHAT_ERROR, UNVERIFIED_CHAT_TITLE } from "../../src/shared/chat-ownership.js";
 import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
@@ -505,22 +506,56 @@ export class IntelligenceSqliteStore {
     if (!trimmed) return this.listConversations(tenantId);
     const like = `%${escapeSqlLike(trimmed)}%`;
     const scope = conversationTenantScope(tenantId, "c");
+    // Keep a single anchor per conversation. Resolve it in the same snapshot as
+    // the title, preferring the latest turn, including ties on created_at.
     const rows = this.db
       .prepare(
         `SELECT c.id, c.title, c.tenant_id, c.scope_kind, c.scope_json,
-                c.multi_tenant_job_id, c.created_at, c.updated_at, c.pinned_at
+                c.multi_tenant_job_id, c.created_at, c.updated_at, c.pinned_at,
+                m.id AS message_id, m.created_at AS matched_at, m.role,
+                CASE WHEN length(m.content) <= 32768 THEN m.content END AS content,
+                m.answer_meta_json,
+                CASE WHEN m.role = 'assistant' THEN (
+                  SELECT u.answer_meta_json FROM chat_messages u
+                  WHERE u.conversation_id = c.id AND u.role = 'user'
+                    AND (u.created_at, u.rowid) < (m.created_at, m.rowid)
+                  ORDER BY u.created_at DESC, u.rowid DESC LIMIT 1
+                ) END AS question_meta
          FROM chat_conversations c
-         WHERE (c.title LIKE ? ESCAPE '\\'
-            OR EXISTS (
-              SELECT 1
-              FROM chat_messages m
-              WHERE m.conversation_id = c.id
-                AND m.content LIKE ? ESCAPE '\\'
-            ))${scope.and}
+         LEFT JOIN chat_messages m ON m.id = (
+           SELECT id FROM chat_messages
+           WHERE c.scope_kind IS NOT 'multi-tenant' AND c.multi_tenant_job_id IS NULL
+             AND conversation_id = c.id AND role IN ('user', 'assistant') AND content LIKE ? ESCAPE '\\'
+           ORDER BY created_at DESC, rowid DESC LIMIT 1
+         )
+         WHERE (c.title LIKE ? ESCAPE '\\' OR m.id IS NOT NULL)${scope.and}
          ORDER BY c.pinned_at IS NULL, c.pinned_at DESC, c.updated_at DESC`,
       )
-      .all(like, like, ...scope.params) as unknown as ConversationRow[];
-    return rows.map(readConversation).filter(chat => !this.unverifiedOwner(chat));
+      .iterate(like, like, ...scope.params) as unknown as Iterable<ConversationRow & {
+        message_id: string | null; matched_at: string; role: IntuneChatMessage["role"];
+        content: string | null; answer_meta_json: string | null; question_meta: string | null;
+      }>;
+    const results: IntuneChatConversation[] = [];
+    for (const row of rows) {
+      const chat = readConversation(row);
+      if (this.unverifiedOwner(chat)) continue;
+      // Preserve list-only access for cross-organization and unassigned chats.
+      // Only a verified, single-organization match can supply a preview.
+      if (row.message_id && chat.tenantId && chat.tenantId === tenantId && chat.scopeKind === "single-tenant") {
+        // Earlier profiles marked only the question of a one-use result.
+        const previewable = [row.answer_meta_json, row.question_meta].every(value => {
+          const meta = value ? readJson<AnswerMeta | null>(value, null) : {};
+          return meta && !meta.resultQuestion && !meta.resultRunId && !meta.localBrief;
+        });
+        chat.searchMatch = {
+          messageId: row.message_id, createdAt: row.matched_at, role: row.role,
+          excerpt: previewable && row.content
+            ? searchExcerpt(row.content, trimmed) : "Open the message to view this match.",
+        };
+      }
+      results.push(chat);
+    }
+    return results;
   }
 
   getConversation(id: string): IntuneChatConversation | undefined {
@@ -5121,6 +5156,18 @@ function readJson<T>(value: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+// Redact the complete value before clipping. Slicing first can expose a
+// fragment of an email, URL or secret that no longer matches the filter.
+function searchExcerpt(content: string, query: string): string {
+  const clean = redactSupportPublicText(content).replace(/\s+/gu, " ").trim();
+  const match = clean.toLowerCase().indexOf(query.replace(/\s+/gu, " ").toLowerCase());
+  if (match < 0) return "Open the message to view this match.";
+  const start = Math.max(0, match - 40);
+  const end = start + 140;
+  const excerpt = clean.slice(start, end).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+  return (start ? "…" : "") + excerpt + (end < clean.length ? "…" : "");
 }
 
 function escapeSqlLike(value: string): string {

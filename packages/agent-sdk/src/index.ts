@@ -1719,6 +1719,13 @@ export type IntuneChatMessageStatus =
 export interface IntuneChatConversation {
   id: string;
   title: string;
+  /** Local search result only. Never part of the stored chat or its model history. */
+  searchMatch?: {
+    messageId: string;
+    createdAt: string;
+    role: IntuneChatMessage["role"];
+    excerpt: string;
+  };
   /** List-only marker for a chat whose tenant evidence has no verified owner. */
   unverifiedOwner?: boolean;
   createdAt: string;

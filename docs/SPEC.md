@@ -4544,8 +4544,15 @@ review and Finding history. The decision filter applies only to Needs review,
 and search applies only to findings. A dialog handles Escape as soon as it
 appears. If a menu opened it, keyboard focus settles inside the dialog.
 
-**Updated 2026-10-24:** Shell conversation reloads follow active-tenant changes,
-while conversation search follows only its query. Pin, rename, export, and move
+**Conversation search (2026-12-31).** The shell and command palette reload
+on active organization changes. Local SQLite search returns the latest
+matching message per verified single-organization conversation, with its
+date, a redacted excerpt and an anchor. One-use evidence and other
+protected messages use a generic preview. Opening a match rechecks
+ownership and focuses the exact message. Search results stay out of model
+history. Multi-organization chats have title lookup only.
+
+**Updated 2026-10-24:** Pin, rename, export, and move
 refresh the sidebar in place. Deleting a non-active conversation also stays on
 the current route; deleting the open conversation returns to `/chat`. Workspace
 create requests are one-shot events and cannot reopen the dialog on a later

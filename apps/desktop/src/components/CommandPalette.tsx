@@ -52,7 +52,7 @@ export function CommandPalette({
   onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const { state } = useAppState();
+  const { state, loading } = useAppState();
   const { theme: activeTheme } = useAppearance();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -60,6 +60,7 @@ export function CommandPalette({
   const [recentConversations, setRecentConversations] = useState<IntuneChatConversation[]>([]);
   const [conversationSearchResult, setConversationSearchResult] = useState<{
     query: string;
+    tenantId: string | undefined;
     conversations: IntuneChatConversation[];
   } | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -79,12 +80,12 @@ export function CommandPalette({
     };
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const currentConversationSearch =
-      normalizedQuery && conversationSearchResult?.query === normalizedQuery
+      normalizedQuery && conversationSearchResult?.query === normalizedQuery &&
+      conversationSearchResult.tenantId === state.activeTenantId
         ? conversationSearchResult
         : null;
-    const displayedConversations = currentConversationSearch
-      ? currentConversationSearch.conversations
-      : recentConversations;
+    const displayedConversations = (normalizedQuery ? currentConversationSearch?.conversations ?? [] : recentConversations)
+      .filter(chat => !chat.tenantId || chat.scopeKind === "multi-tenant" || chat.tenantId === state.activeTenantId);
     return [
       ...state.installedAgents.map((a) => ({
         id: `agent-${a.id}`,
@@ -139,15 +140,22 @@ export function CommandPalette({
           onClose();
         },
       })),
-      ...displayedConversations.map((conversation) => ({
-        id: `chat-${conversation.id}`,
-        label: conversation.title,
-        hint: "Recent conversation",
-        group: "Conversations" as const,
-        matchesActiveQuery: Boolean(currentConversationSearch),
-        icon: <IconChat size={13} className="text-[var(--color-text-soft)]" />,
-        action: go(`/chat/${encodeURIComponent(conversation.id)}`),
-      })),
+      ...displayedConversations.map((conversation) => {
+        const match = conversation.searchMatch;
+        const date = match ? new Date(match.createdAt) : null;
+        const when = date && Number.isFinite(date.getTime()) ? date.toLocaleDateString() + " · " : "";
+        return {
+          id: `chat-${conversation.id}`,
+          label: conversation.title,
+          hint: match ? `${when}${match.role === "user" ? "You" : "Answer"} · ${match.excerpt}` :
+            currentConversationSearch ? "Matching conversation" : "Recent conversation",
+          group: "Conversations" as const,
+          matchesActiveQuery: Boolean(currentConversationSearch),
+          icon: <IconChat size={13} className="text-[var(--color-text-soft)]" />,
+          action: go(`/chat/${encodeURIComponent(conversation.id)}` +
+            (match ? `?message=${encodeURIComponent(match.messageId)}` : "")),
+        };
+      }),
       ...workspaces.map((workspace) => ({
         id: `workspace-${workspace.id}`,
         label: workspace.title,
@@ -313,7 +321,7 @@ export function CommandPalette({
           ] as PaletteItem[])
         : []),
     ];
-  }, [activeTheme, conversationSearchResult, navigate, onClose, query, recentConversations, state.installedAgents, state.novaProfile?.shortcuts, state.novaRegisteredShortcut, state.tenants.length, workspaces]);
+  }, [activeTheme, conversationSearchResult, navigate, onClose, query, recentConversations, state.activeTenantId, state.installedAgents, state.novaProfile?.shortcuts, state.novaRegisteredShortcut, state.tenants.length, workspaces]);
 
   const filtered = useMemo(() => {
     if (!query.trim()) return items;
@@ -363,7 +371,7 @@ export function CommandPalette({
 
   useEffect(() => {
     const api = window.openAdminOS;
-    if (!open || !api) return;
+    if (!open || loading || !api) return;
     let cancelled = false;
     setRecentConversations([]);
     setWorkspaces([]);
@@ -380,13 +388,13 @@ export function CommandPalette({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, loading, state.activeTenantId]);
 
   useEffect(() => {
     const api = window.openAdminOS;
     const search = query.trim();
     setConversationSearchResult(null);
-    if (!open || !api || !search) return;
+    if (!open || loading || !api || !search) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void api
@@ -395,6 +403,7 @@ export function CommandPalette({
           if (!cancelled) {
             setConversationSearchResult({
               query: search.toLocaleLowerCase(),
+              tenantId: state.activeTenantId,
               conversations,
             });
           }
@@ -409,7 +418,7 @@ export function CommandPalette({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open, loading, query, state.activeTenantId]);
 
   useEffect(() => {
     setActiveIndex(0);

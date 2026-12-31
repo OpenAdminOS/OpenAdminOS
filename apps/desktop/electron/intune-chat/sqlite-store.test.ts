@@ -23,6 +23,84 @@ import type {
 } from "@openadminos/agent-sdk";
 
 describe("Intune Chat SQLite store", () => {
+  it("anchors the newest literal match in the active organization without exposing unredacted or one-use text", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-"));
+    const store = new IntelligenceSqliteStore(join(dir, "openadminos.db"));
+    const now = "2026-06-01T10:00:00.000Z";
+    try {
+      for (const tenantId of ["first", "second"]) {
+        store.createConversation({ id: tenantId, title: "Device review", tenantId, now });
+        store.insertMessage({ id: tenantId + "-q", conversationId: tenantId, role: "user", status: "completed",
+          createdAt: now, content: "Check LAPTOP_5%." });
+        store.insertMessage({ id: tenantId + "-a", conversationId: tenantId, role: "assistant", status: "completed",
+          createdAt: now, content: "LAPTOP_5% belongs to someone@example.com." });
+      }
+      store.createConversation({ id: "cross", title: "Combined report", tenantId: "first", scopeKind: "multi-tenant", now });
+      store.insertMessage({ id: "cross-message", conversationId: "cross", role: "assistant", status: "completed",
+        createdAt: now, content: "LAPTOP_5% in another organization." });
+      assert.equal(store.searchConversations("Combined report", "first")[0]?.searchMatch, undefined);
+      const before = store.listMessages("first");
+      const [hit, ...others] = store.searchConversations("laptop_5%", "first");
+      assert.deepEqual(others, []);
+      assert.equal(hit?.id, "first");
+      assert.equal(hit?.searchMatch?.messageId, "first-a");
+      assert.equal(hit?.searchMatch?.role, "assistant");
+      assert.equal(hit?.searchMatch?.createdAt, now);
+      assert.match(hit!.searchMatch!.excerpt, /LAPTOP_5%/);
+      assert.doesNotMatch(hit!.searchMatch!.excerpt, /someone|example/);
+      assert.equal(store.searchConversations("someone@example.com", "first")[0]?.searchMatch?.excerpt,
+        "Open the message to view this match.");
+      assert.equal(store.searchConversations("LAPTOP_5%", "second")[0]?.searchMatch?.messageId, "second-a");
+      assert.equal(store.searchConversations("Device review", "first")[0]?.searchMatch, undefined);
+      assert.deepEqual(store.searchConversations("LAPTOP__%", "first"), []);
+      assert.deepEqual(store.searchConversations("LAPTOP_5%%", "first"), []);
+      assert.deepEqual(store.listMessages("first"), before);
+      store.insertMessage({ id: "result", conversationId: "first", role: "assistant", status: "completed",
+        createdAt: now, content: "LAPTOP_5% in a report", resultQuestion: true, resultRunId: "run-1" });
+      assert.equal(store.searchConversations("LAPTOP_5%", "first")[0]?.searchMatch?.excerpt,
+        "Open the message to view this match.");
+      store.insertMessage({ id: "legacy-user", conversationId: "first", role: "user", status: "completed",
+        createdAt: now, content: "Check my selection", resultQuestion: true });
+      store.insertMessage({ id: "legacy-answer", conversationId: "first", role: "assistant", status: "completed",
+        createdAt: now, content: "LAPTOP_5% in an earlier report" });
+      assert.equal(store.searchConversations("LAPTOP_5%", "first")[0]?.searchMatch?.excerpt,
+        "Open the message to view this match.");
+      store.deleteConversation("first");
+      assert.deepEqual(store.searchConversations("LAPTOP_5%", "first"), []);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("records only approved instructions handed off together and rejects a stale prepared prompt atomically", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openadminos-chat-"));
+    const store = new IntelligenceSqliteStore(join(dir, "openadminos.db"));
+    const now = "2026-06-01T10:00:00.000Z";
+    const tenantId = "org";
+    const agentSlug = "report";
+    try {
+      for (const id of ["one", "two"]) {
+        store.createSelfTrainingSuggestion({ id, tenantId, agentSlug, status: "pending", text: id,
+          reason: "Preference", source: "chat", createdAt: now });
+        assert.throws(() => store.decideSelfTrainingSuggestion(id, "accepted", now, "other"), /no longer pending/);
+        store.decideSelfTrainingSuggestion(id, "accepted", now, tenantId);
+        assert.throws(() => store.decideSelfTrainingSuggestion(id, "rejected", now, tenantId), /no longer pending/);
+      }
+      assert.equal(store.listSelfTrainingSuggestions("accepted", "other").length, 0);
+      assert.throws(() => store.resetAcceptedSelfTrainingSuggestions({ tenantId, agentSlug: "other", suggestionId: "one", now }));
+      store.resetAcceptedSelfTrainingSuggestions({ tenantId, agentSlug, suggestionId: "one", now });
+      assert.throws(() => store.recordSelfTrainingDispatch(tenantId, agentSlug, ["one", "two"], now), /changed/);
+      assert.equal(store.listAcceptedSelfTrainingSuggestions({ tenantId, agentSlug })[0]?.lastIncludedAt, undefined);
+      store.recordSelfTrainingDispatch(tenantId, agentSlug, ["two"], now);
+      assert.equal(store.listAcceptedSelfTrainingSuggestions({ tenantId, agentSlug })[0]?.lastIncludedAt, now);
+      assert.equal(store.listSelfTrainingSuggestions("reset")[0]?.lastIncludedAt, undefined);
+    } finally {
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not infer removals from a capped Graph cache window", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openadminos-capped-drift-"));
     try {
