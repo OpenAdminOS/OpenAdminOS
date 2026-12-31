@@ -76,7 +76,7 @@ This choice decides where the prompt goes. When you ask about your tenant, the p
 | Provider | Local or hosted | Where prompts go |
 | --- | --- | --- |
 | Ollama | Local | Stay on this device for local models |
-| LM Studio | Local | Stay on this device, through the local LM Studio server |
+| LM Studio | Local for models on this device | Stay on this device when the selected model runs here. LM Studio's own [LM Link](https://lmstudio.ai/docs/developer/core/lmlink) feature can serve local requests from another computer |
 | Lemonade | Local | Stay on this device. Models Lemonade routes to a cloud API are not offered |
 | Apple Foundation Models (compatible Macs) | Local | Stay on this device through Apple's on-device framework |
 | Ollama Cloud models | Hosted | Forwarded by the local Ollama server to Ollama Cloud. OpenAdminOS labels these models as hosted |
@@ -140,7 +140,7 @@ Some network activity happens only because you set something up:
 
 Run history, tenant configuration, installed agents, the local cache and app state are stored on your device. Errors are stored locally. Nothing in that data is uploaded as product telemetry.
 
-Disconnecting a tenant removes its tokens from the local cache and deletes its local data. Chats and jobs that also cover other tenants are deleted whole. The audit log keeps its events. If part of the cleanup cannot finish, the app shows that it is pending. Disconnecting does not remove the consent granted in the tenant, and tokens already issued stay valid until they expire. Removing the consent of the shared OpenAdminOS app in Microsoft Entra signs out every admin in the tenant who uses it. For the steps, including your own app registration, see [authentication](https://docs.openadminos.com/trust-model/authentication).
+Disconnecting a tenant removes its tokens from the local cache and deletes its local data. Chats and jobs that also cover other tenants are deleted whole. The audit log keeps its events. If part of the cleanup cannot finish, the app shows that it is pending. Disconnecting does not remove the consent granted in the tenant, and tokens already issued stay valid until they expire. Removing tenant-wide consent for the shared OpenAdminOS app in Microsoft Entra affects every admin who relies on it, and access tokens already issued can still work until they expire. For the steps, including your own app registration, see [authentication](https://docs.openadminos.com/trust-model/authentication).
 
 ## What this does not claim
 
@@ -178,7 +178,7 @@ Not to OpenAdminOS. It has no tenant-content, prompt, run-result or crash-report
 
 ### Is it fully offline with a local model?
 
-No. It still signs in to Microsoft, calls Microsoft Graph, and by default checks for updates and refreshes the agent registry. You can turn off the automatic update checks, registry refreshes, documentation index downloads and install counts with **Automatic network requests**. Manual actions and provider checks can still contact outside services. Signing in and Graph calls are required for it to read your tenant.
+No. It still signs in to Microsoft, calls Microsoft Graph, and by default refreshes the agent registry and, in packaged Windows and macOS builds, checks for updates. You can turn off the automatic update checks, registry refreshes, documentation index downloads and install counts with **Automatic network requests**. Manual actions and provider checks can still contact outside services. Signing in and Graph calls are required for it to read your tenant.
 
 ### Which model should I choose if I want prompts processed on my device?
 
