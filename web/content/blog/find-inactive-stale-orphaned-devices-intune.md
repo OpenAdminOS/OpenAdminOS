@@ -80,7 +80,7 @@ Microsoft documents several ways that device inventories can diverge.
 2. Autopilot deregistration. Microsoft says to delete the Intune record before deregistering the device from Autopilot. Follow its guidance for the device's join type and avoid manually deleting its Entra object during standard deregistration. Removing records out of order can leave orphaned records or make devices unrecoverable.
 3. Entra objects left behind. Devices hidden from Intune by a cleanup rule are not removed from Microsoft Entra ID, so the Entra object stays.
 
-The method is a comparison. Intune records carry `azureADDeviceId` and Entra device objects carry `deviceId`, so the two lists can be matched. Review unmatched records against your enrollment and cleanup history. For example, Intune cleanup rules can hide a record while leaving the Entra object in place. Then compare Autopilot registrations by serial number against the devices you plan to clean up; Microsoft's Entra guidance points to the `Get-MgDeviceManagementWindowsAutopilotDeviceIdentity` cmdlet for that list.
+The method is a comparison. Intune records carry `azureADDeviceId` and Entra device objects carry `deviceId`, so the two lists can be matched. Review unmatched records against your enrollment and cleanup history. For example, Intune cleanup rules can hide a record while leaving the Entra object in place. Then compare Autopilot registrations by serial number against the devices you plan to clean up; Microsoft's Entra guidance points to the `Get-MgDeviceManagementWindowsAutopilotDeviceIdentity` cmdlet for that list. Listing Autopilot registrations needs a separate Graph permission. The least privileged one is `DeviceManagementServiceConfig.Read.All`, delegated or application.
 
 One trap on Apple devices: if you delete a device from Intune but it is still assigned to the automated device enrollment token in Apple Business, it reappears in Intune on the next full sync.
 
@@ -183,4 +183,4 @@ No. Microsoft states that cleanup rules hide device records from the Intune port
 
 ### Does my tenant data leave my computer when I run the agent?
 
-For the report summary, tenant data and prompts are processed on your computer when you use a model that runs on this device. With a hosted provider, the context for the summary goes to that provider.
+Sign-in and Graph requests go to Microsoft. With a model that runs on this device, the prompts and tenant data for the report summary are processed on your computer. With a hosted provider, the context for the summary goes to that provider. Delivery rules you configure can also send the finished report to another destination.

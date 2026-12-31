@@ -25,11 +25,11 @@ We make OpenAdminOS, and we checked the facts below on 2026-12-31.
 
 | Option | What starts the run | Identity | Documented limit |
 | --- | --- | --- | --- |
-| Vulnerability Remediation Agent (Intune, preview) | Manual start; Microsoft's pages disagree about scheduling | The agent's own agentic identity | Public cloud only |
+| Vulnerability Remediation Agent (Intune, preview) | Manual start; Microsoft's pages disagree about scheduling | Agentic identity; older instances may still use a human identity | Public cloud only |
 | Custom Security Copilot agent | A trigger with an interval in seconds | Depends on the agent's setup and the authentication its skills declare | Triggers do not prevent concurrent executions |
-| Azure Automation runbook | An Automation schedule | Managed identity | A schedule repeats at most once an hour; 3 hour limit in Azure sandboxes |
-| Logic Apps workflow | Recurrence trigger | Managed identity | Missed recurrences are not processed |
-| Microsoft MCP Server for IT Admins | Your MCP client; the overview lists no scheduler | Signed-in user, delegated permissions only | Read-only for Intune |
+| Azure Automation runbook | An Automation schedule | Managed identity, when configured | One schedule repeats at most once an hour; 3 hour limit in Azure sandboxes |
+| Logic Apps workflow | Recurrence trigger | Managed identity, for actions that support it | Missed recurrences are not processed |
+| Microsoft MCP Server for IT Admins | Your MCP client; the overview lists no scheduler | Signed-in user, delegated permissions only | Read-only for Intune, without the Intune reporting APIs |
 | OpenAdminOS 0.8.1 | An interval schedule in the app | Your sign-in, delegated permissions only | Runs on your computer, for the active organization |
 
 ## Can the built-in Intune agent run on a schedule?
@@ -39,6 +39,8 @@ Check the agent page in your tenant. Microsoft's pages do not give one answer.
 The Vulnerability Remediation Agent is the only agent that Microsoft's Intune agents page lists as available. It is in public preview. Its setup page says that a passed readiness check enables the **Run** button and "the option to schedule runs". The same page says under operational considerations: "An admin must manually start the agent." The usage page documents only a manual run.
 
 The agent needs Intune Plan 1, Security Copilot with enough security compute units (SCUs) and Defender Vulnerability Management. It takes no action on devices.
+
+The agent runs under a Microsoft Entra agentic identity. Instances set up before that identity type was released run under a human user identity. Microsoft says those must be switched, because human user identity authentication expires 90 days after the release.
 
 In Entra, the Conditional Access Optimization Agent has a setting to run automatically every 24 hours. It covers Conditional Access, not Intune devices.
 
@@ -52,9 +54,9 @@ On the agent page, an agent whose trigger is on runs as scheduled. **One time** 
 
 ## Schedule it in Azure
 
-Azure Automation runs a runbook from a linked schedule, which can run once or repeat hourly, daily, weekly or monthly, and it supports daylight saving time. The most frequent interval is one hour. In Azure sandboxes, a job that runs for more than three hours is unloaded or stopped. The runbook can sign in with a managed identity, so you store no secret.
+Azure Automation runs a runbook from a linked schedule, which can run once or repeat hourly, daily, weekly or monthly, and it supports daylight saving time. One schedule can repeat at most once an hour. For more frequent runs, Microsoft describes linking several staggered schedules or calling the runbook from Logic Apps. In Azure sandboxes, a job that runs for more than three hours is unloaded or stopped. The runbook can sign in with a managed identity, so you store no secret.
 
-Logic Apps starts a workflow with the Recurrence trigger. Set a time zone. Without one, the start time can shift when daylight saving time starts or ends. The Recurrence trigger does not process missed recurrences. The Sliding Window trigger does, but it has no advanced schedules such as specific weekdays. In both services, you supply the prompt, the model call and the report.
+Logic Apps starts a workflow with the Recurrence trigger, which is not available for stateless workflows in Standard logic apps. Set a start time and a time zone. Without a time zone, the start time can shift when daylight saving time starts or ends. The Recurrence trigger does not process missed recurrences. The Sliding Window trigger does, but it has no advanced schedules such as specific weekdays. In both services, you supply the prompt, the model call and the report.
 
 Reading Intune devices unattended through Graph uses the application permission `DeviceManagementManagedDevices.Read.All`. Microsoft describes it as reading device properties without a signed-in user. Treat that identity as privileged and limit who can edit the runbook or workflow.
 
@@ -63,8 +65,8 @@ Reading Intune devices unattended through Graph uses the application permission 
 These steps apply to the stable release, 0.8.1.
 
 1. Install a read-only agent from the Marketplace.
-2. Run it once by hand and check the report.
-3. Check the agent's [delivery rules](https://docs.openadminos.com/connectors/delivery-rules). A scheduled run can post its report to Teams, Slack, Discord, Outlook, WhatsApp Web or Signal, and that report leaves your computer.
+2. Check the agent's [delivery rules](https://docs.openadminos.com/connectors/delivery-rules). Manual and scheduled runs can post the report to Teams, Slack, Discord, Outlook, WhatsApp Web or Signal, and that report leaves your computer.
+3. Run the agent once by hand and check the report.
 4. On the agent's schedule card, choose an interval: 15m, 1h, 4h, 24h or a custom number of minutes or hours.
 5. Check the expected usage and the scheduled model, then turn on **Automatic runs**. The first run starts one full interval later.
 6. To run while the app is closed, open Settings, then General, and turn on **OS scheduler**. This works on installed macOS and Windows builds.
