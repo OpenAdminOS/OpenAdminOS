@@ -57,3 +57,29 @@ test("Teams Graph client does not retry message POST after a 5xx response", asyn
   );
   assert.equal(calls, 1);
 });
+
+test("Teams keeps safe read retries and honors explicit throttling for sends", async () => {
+  for (const method of ["GET", "POST"] as const) {
+    let calls = 0;
+    const client = createTeamsGraphClient({
+      tenant: tenant(),
+      fetchImpl: async () => {
+        if (++calls === 1) {
+          return new Response(null, {
+            status: method === "GET" ? 503 : 429,
+            headers: { "retry-after": "0" },
+          });
+        }
+        return Response.json({ id: "result" });
+      },
+    });
+    const result = await client.fetch({
+      method,
+      path: method === "GET" ? "/me/joinedTeams" : "/chats/chat-1/messages",
+      scopes: [method === "GET" ? "Team.ReadBasic.All" : "ChatMessage.Send"],
+      capabilityId: method === "GET" ? "list-teams" : "post-chat-message",
+    });
+    assert.equal(calls, 2);
+    assert.deepEqual(result, { id: "result" });
+  }
+});

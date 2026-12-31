@@ -63,10 +63,19 @@ export function createOutlookGraphClient(
         attempt += 1;
         const token = await acquire(input.scopes, input.capabilityId);
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        let response: Response;
+        // A custom transport may leave the body pending even after its signal aborts.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(controller.signal.reason);
+          }, timeoutMs);
+          timer.unref();
+        });
+        let response: Response | undefined;
+        let body = "";
         try {
-          response = await fetchImpl(`${baseUrl}${input.path}`, {
+          response = await Promise.race([fetchImpl(`${baseUrl}${input.path}`, {
             method: input.method,
             headers: {
               authorization: `Bearer ${token}`,
@@ -75,26 +84,28 @@ export function createOutlookGraphClient(
             },
             body: JSON.stringify(input.body ?? {}),
             signal: controller.signal,
-          });
-        } catch (cause) {
-          clearTimeout(timer);
-          if (cause instanceof Error && cause.name === "AbortError") {
-            throw new ConnectorRemoteError(
-              `Outlook Graph request timed out after ${timeoutMs}ms (${input.path}).`,
-              {
-                connectorId: OUTLOOK_CONNECTOR_ID,
-                capabilityId: input.capabilityId,
-                recovery: "retry",
-                cause,
-              },
-            );
+          }), deadline]);
+          if (response.ok) {
+            await Promise.race([response.text(), deadline]);
+            return;
           }
+          if ([401, 403, 429].includes(response.status)) {
+            // These statuses are actionable from headers alone.
+            void response.body?.cancel().catch(() => undefined);
+          } else {
+            body = await Promise.race([response.text(), deadline]);
+          }
+        } catch (cause) {
+          const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+          const detail = timedOut
+            ? `timed out after ${timeoutMs}ms`
+            : response ? "returned an unreadable response" : `failed: ${describe(cause)}`;
           throw new ConnectorRemoteError(
-            `Outlook Graph request failed (${input.path}): ${describe(cause)}`,
+            `Outlook Graph request ${detail} (${input.path}). Check Outlook before resending. The message may have been sent.`,
             {
               connectorId: OUTLOOK_CONNECTOR_ID,
               capabilityId: input.capabilityId,
-              recovery: "retry",
+              recovery: "fatal",
               cause,
             },
           );
@@ -102,10 +113,6 @@ export function createOutlookGraphClient(
           clearTimeout(timer);
         }
 
-        if (response.ok) {
-          await response.text().catch(() => "");
-          return;
-        }
         if (response.status === 401) {
           throw new ConnectorAuthError(
             "Microsoft Graph rejected the Outlook access token (HTTP 401). Reconnect the tenant.",
@@ -116,7 +123,6 @@ export function createOutlookGraphClient(
           );
         }
         if (response.status === 403) {
-          await response.text().catch(() => "");
           throw new ConnectorScopeError(
             "Microsoft Graph rejected the Outlook request (HTTP 403). The signed-in admin lacks Mail.Send.",
             {
@@ -141,13 +147,12 @@ export function createOutlookGraphClient(
             },
           );
         }
-        const body = await response.text().catch(() => "");
         throw new ConnectorRemoteError(
           `Microsoft Graph responded with HTTP ${response.status} for ${input.path}: ${truncate(body, 200)}`,
           {
             connectorId: OUTLOOK_CONNECTOR_ID,
             capabilityId: input.capabilityId,
-            recovery: response.status >= 500 ? "retry" : "fatal",
+            recovery: "fatal",
             statusCode: response.status,
           },
         );

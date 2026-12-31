@@ -12,6 +12,7 @@ import type {
   WhatsAppWebStatus,
 } from "@openadminos/agent-sdk";
 
+import { RunDeliveryService, type RunDeliveryHost, type RunDeliveryPersistedState } from "./run-delivery.js";
 import type { AppStateStore } from "./state.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
@@ -76,7 +77,7 @@ function queueItem(runId: string, nextAttemptAt = now) {
 
 function connectorQueueItem(
   runId: string,
-  connectorId: "slack",
+  connectorId: "teams" | "outlook" | "slack" | "discord",
   nextAttemptAt = now,
 ) {
   return {
@@ -131,6 +132,89 @@ function createStore(input: {
     }),
   });
 }
+
+describe("delivery response deadlines", () => {
+  for (const connector of ["teams", "outlook", "slack", "discord"] as const) {
+    it(`continues the ${connector} queue without repeating uncertain sends`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const account = { homeAccountId: "home", tenantId: "tenant-1", username: "admin@example.test" };
+      // Outlook only needs HTTP 202. The other send APIs return a message reference.
+      const ids = ["slow-success", "slow-error", "service-error"];
+      if (connector !== "outlook") ids.push("missing-reference");
+      ids.push("next");
+      const runs = ids.map((id) => ({
+        ...completedRun(id), tenantId: account.tenantId,
+      }));
+      let state: RunDeliveryPersistedState = {
+        runs,
+        tenants: [{ ...account, id: account.tenantId, displayName: "Example", addedAt: now }],
+        installedAgents: [deliveryAgentWith({ [connector]: { enabled: true } })],
+        connectors: {
+          teams: { config: { defaultTeamId: "team", defaultChannelId: "channel" } },
+          outlook: { config: { defaultRecipients: "fixture@example.test" } },
+          slack: { config: { defaultChannel: "C123" } },
+          discord: { config: {} },
+        },
+        runDeliveryQueue: runs.map((run) => connectorQueueItem(run.id, connector)),
+      };
+      const outcomes: Array<{ id: string; status: string; detail?: string }> = [];
+      const posted: string[] = [];
+      const host = {
+        read: async () => state,
+        write: async (next: RunDeliveryPersistedState) => { state = next; },
+        serialize: async <T>(task: () => Promise<T>) => task(),
+        appendRunStep: async () => "step",
+        finishRunStep: async (id: string, _step: string, status: string, detail?: string) => {
+          outcomes.push({ id, status, detail });
+        },
+        appendRunLog: async () => undefined,
+        msalClientForTenant: () => ({
+          getTokenCache: () => ({ getAllAccounts: async () => [account] }),
+          acquireTokenSilent: async ({ scopes }: { scopes: string[] }) => ({
+            account, scopes, accessToken: "fixture", tenantId: account.tenantId,
+            expiresOn: new Date(Date.now() + 3_600_000),
+          }),
+        }),
+        connectorSecretsFor: () => ({
+          get: async (key: string) => key === "webhookUrl" ? "https://discord.com/api/webhooks/fixture" : "fixture",
+        }),
+        connectorTransport: (_tenant: string, { runId }: { runId: string }) => ({
+          fetch: async (_url: string, init?: RequestInit) => {
+            posted.push(runId);
+            const payload = { ok: true, id: "message", webUrl: "https://teams.example.test/m", channel: "C123", ts: "1.2" };
+            if (runId === "next") return Response.json(payload);
+            if (runId === "service-error") return new Response("Unavailable", { status: 503 });
+            if (runId === "missing-reference") return Response.json(null);
+            // Advance only once the client starts reading after receiving headers.
+            const body = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                t.mock.timers.tick(30_001);
+                // Simulate an injected fetch whose error body ignores the abort.
+                if (runId === "slow-error") return;
+                if (init?.signal?.aborted) controller.error(init.signal.reason);
+                else {
+                  controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+                  controller.close();
+                }
+              },
+            }, { highWaterMark: 0 });
+            const success = connector === "outlook" ? 202 : 200;
+            return new Response(body, { status: runId === "slow-error" ? 502 : success });
+          },
+        }),
+      };
+      const service = new RunDeliveryService(host as unknown as RunDeliveryHost);
+      await service.processPendingRunDeliveries();
+      assert.deepEqual(posted, ids);
+      assert.deepEqual(outcomes.map((item) => item.status), ids.map((id) => id === "next" ? "completed" : "failed"));
+      assert.match(outcomes[2]?.detail ?? "", /HTTP 503/);
+      for (const outcome of outcomes.slice(0, 2)) {
+        assert.match(outcome.detail ?? "", /timed out.*before resending/);
+      }
+      assert.equal(state.runDeliveryQueue, undefined);
+    });
+  }
+});
 
 describe("post-run WhatsApp delivery", () => {
   it("sends queued run reports and appends activity plus audit metadata", async () => {

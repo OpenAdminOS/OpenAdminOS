@@ -40,8 +40,17 @@ export function createDiscordWebhookClient(
       if (input?.threadId) url.searchParams.set("thread_id", input.threadId);
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let response: Response;
+    // A custom transport may leave the body pending even after its signal aborts.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(controller.signal.reason);
+      }, timeoutMs);
+      timer.unref();
+    });
+    let response: Response | undefined;
+    let text = "";
     try {
       const requestInit: RequestInit = {
         method,
@@ -57,25 +66,27 @@ export function createDiscordWebhookClient(
         if (input?.username) body.username = input.username;
         requestInit.body = JSON.stringify(body);
       }
-      response = await fetchImpl(url.toString(), requestInit);
-    } catch (cause) {
-      if (cause instanceof Error && cause.name === "AbortError") {
-        throw new ConnectorRemoteError(
-          `Discord webhook request timed out after ${timeoutMs}ms.`,
-          {
-            connectorId: DISCORD_CONNECTOR_ID,
-            capabilityId: method === "POST" ? "send-message" : "health-check",
-            recovery: "retry",
-            cause,
-          },
-        );
+      response = await Promise.race([fetchImpl(url.toString(), requestInit), deadline]);
+      if (response.ok) {
+        return (await Promise.race([response.json(), deadline])) as T;
+      } else if ([401, 403, 404, 429].includes(response.status)) {
+        void response.body?.cancel().catch(() => undefined);
+      } else {
+        text = await Promise.race([response.text(), deadline]);
       }
+    } catch (cause) {
+      const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+      const detail = timedOut
+        ? `timed out after ${timeoutMs}ms`
+        : response ? "returned an unreadable response" : `failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+      const sending = method === "POST";
+      const advice = sending ? " Check Discord before resending. The message may have been posted." : "";
       throw new ConnectorRemoteError(
-        `Discord webhook request failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `Discord webhook request ${detail}.${advice}`,
         {
           connectorId: DISCORD_CONNECTOR_ID,
           capabilityId: method === "POST" ? "send-message" : "health-check",
-          recovery: "retry",
+          recovery: sending ? "fatal" : "retry",
           cause,
         },
       );
@@ -99,19 +110,15 @@ export function createDiscordWebhookClient(
         retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
       });
     }
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new ConnectorRemoteError(
-        `Discord webhook responded with HTTP ${response.status}: ${text.slice(0, 200)}`,
-        {
-          connectorId: DISCORD_CONNECTOR_ID,
-          capabilityId: method === "POST" ? "send-message" : "health-check",
-          recovery: response.status >= 500 ? "retry" : "fatal",
-          statusCode: response.status,
-        },
-      );
-    }
-    return (await response.json().catch(() => ({}))) as T;
+    throw new ConnectorRemoteError(
+      `Discord webhook responded with HTTP ${response.status}: ${text.slice(0, 200)}`,
+      {
+        connectorId: DISCORD_CONNECTOR_ID,
+        capabilityId: method === "POST" ? "send-message" : "health-check",
+        recovery: method !== "POST" && response.status >= 500 ? "retry" : "fatal",
+        statusCode: response.status,
+      },
+    );
   }
 
   return {
@@ -120,7 +127,7 @@ export function createDiscordWebhookClient(
     },
     async sendMessage(input): Promise<{ id: string; channelId?: string }> {
       const payload = await request<{ id?: string; channel_id?: string }>("POST", input);
-      if (!payload.id) {
+      if (!payload?.id) {
         throw new ConnectorRemoteError(
           "Discord webhook returned no message id.",
           {

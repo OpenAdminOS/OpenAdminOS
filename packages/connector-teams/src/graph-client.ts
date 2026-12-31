@@ -74,7 +74,6 @@ export function createTeamsGraphClient(
         }
 
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
 
         const headers: Record<string, string> = {
           authorization: `Bearer ${token}`,
@@ -93,40 +92,46 @@ export function createTeamsGraphClient(
           requestInit.body = JSON.stringify(input.body);
         }
 
-        let response: Response;
+        // A custom transport may leave the body pending even after its signal aborts.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(controller.signal.reason);
+          }, timeoutMs);
+          timer.unref();
+        });
+        let response: Response | undefined;
+        let body = "";
         try {
-          response = await fetchImpl(`${baseUrl}${input.path}`, requestInit);
-        } catch (cause) {
-          clearTimeout(timer);
-          if (cause instanceof Error && cause.name === "AbortError") {
-            throw new ConnectorRemoteError(
-              `Teams Graph request timed out after ${timeoutMs}ms (${input.path}).`,
-              {
-                connectorId: TEAMS_CONNECTOR_ID,
-                capabilityId: input.capabilityId,
-                recovery: "retry",
-                cause,
-              },
-            );
+          response = await Promise.race([fetchImpl(`${baseUrl}${input.path}`, requestInit), deadline]);
+          if (response.ok) {
+            if (response.status === 204) return undefined as T;
+            return (await Promise.race([response.json(), deadline])) as T;
           }
+          if ([401, 403, 429].includes(response.status)) {
+            // These statuses are actionable from headers alone.
+            void response.body?.cancel().catch(() => undefined);
+          } else {
+            body = await Promise.race([response.text(), deadline]);
+          }
+        } catch (cause) {
+          const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+          const detail = timedOut
+            ? `timed out after ${timeoutMs}ms`
+            : response ? "returned an unreadable response" : `failed: ${describe(cause)}`;
+          const advice = input.method === "POST" ? " Check Teams before resending. The message may have been posted." : "";
           throw new ConnectorRemoteError(
-            `Teams Graph request failed (${input.path}): ${describe(cause)}`,
+            `Teams Graph request ${detail} (${input.path}).${advice}`,
             {
               connectorId: TEAMS_CONNECTOR_ID,
               capabilityId: input.capabilityId,
-              recovery: "retry",
+              recovery: input.method === "POST" ? "fatal" : "retry",
               cause,
             },
           );
-        }
-        clearTimeout(timer);
-
-        if (response.ok) {
-          if (response.status === 204) {
-            await response.text().catch(() => "");
-            return undefined as T;
-          }
-          return (await response.json()) as T;
+        } finally {
+          clearTimeout(timer);
         }
 
         if (response.status === 401) {
@@ -140,13 +145,12 @@ export function createTeamsGraphClient(
         }
 
         if (response.status === 403) {
-          const missingScopes = await extractMissingScopes(response, input.scopes);
           throw new ConnectorScopeError(
             "Microsoft Graph rejected the request (HTTP 403). The signed-in admin lacks the required Teams scopes.",
             {
               connectorId: TEAMS_CONNECTOR_ID,
               capabilityId: input.capabilityId,
-              missingScopes,
+              missingScopes: input.scopes,
             },
           );
         }
@@ -173,31 +177,18 @@ export function createTeamsGraphClient(
           continue;
         }
 
-        const body = await response.text().catch(() => "");
         throw new ConnectorRemoteError(
           `Microsoft Graph responded with HTTP ${response.status} for ${input.path}: ${truncate(body, 200)}`,
           {
             connectorId: TEAMS_CONNECTOR_ID,
             capabilityId: input.capabilityId,
-            recovery: response.status >= 500 ? "retry" : "fatal",
+            recovery: input.method === "GET" && response.status >= 500 ? "retry" : "fatal",
             statusCode: response.status,
           },
         );
       }
     },
   };
-}
-
-async function extractMissingScopes(
-  response: Response,
-  declaredScopes: string[],
-): Promise<string[]> {
-  // Graph 403 sometimes embeds the missing scope in the JSON error
-  // body's `error.message` ("Required scope ... is missing"). We don't
-  // parse it deeply — the runtime treats the declared capability
-  // scopes as the authoritative re-consent target.
-  await response.text().catch(() => "");
-  return [...declaredScopes];
 }
 
 function parseRetryAfter(value: string | null): number | undefined {

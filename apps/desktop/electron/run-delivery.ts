@@ -774,7 +774,7 @@ export class RunDeliveryService {
           connectorAudit: audit as unknown as Record<string, unknown>,
         },
       );
-      return { retryable: !scheduledAuthRequired && !mismatch, error: message };
+      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error), error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
