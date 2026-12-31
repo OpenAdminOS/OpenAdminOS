@@ -12,12 +12,12 @@ import { SpeechModelIntegrity } from "./models.js";
 const good = "good model";
 const file = { path: "model.bin", url: "https://example.invalid/model.bin", bytes: good.length, sha256: createHash("sha256").update(good).digest("hex") };
 
-async function fixture(t: TestContext, dependencies: ConstructorParameters<typeof LocalSpeech>[1] = {}) {
+async function fixture(t: TestContext, dependencies: ConstructorParameters<typeof LocalSpeech>[1] = {}, locales: string[] = []) {
   const root = await mkdtemp(join(tmpdir(), "nova-local-"));
   const target = join(root, "voice-v1");
   await mkdir(target);
   await writeFile(join(target, file.path), good);
-  const paths = { directory: root, whisper: join(root, "whisper"), asr: join(root, "asr"), vad: join(root, "vad.onnx") };
+  const paths = { directory: root, whisper: join(root, "whisper"), asr: join(root, "asr"), vad: join(root, "vad.onnx"), locales };
   const recognizer = { transcribe: async () => ({ text: "devices in tune", language: "en" }), stop() {} };
   const open = () => new LocalSpeech(paths, { recognizer, ...dependencies, files: () => [file] });
   const speech = open();
@@ -33,6 +33,42 @@ const wav = () => {
   return audio;
 };
 const soon = () => AbortSignal.timeout(5000);
+
+test("short-command hints use installed locales and the last three distinct reliable languages for this app run", async t => {
+  let heard = "es";
+  let confidence = 0.96;
+  let hints: readonly string[] = [];
+  const { speech, open } = await fixture(t, {
+    fetch: async () => new Response(good),
+    recognizer: { stop() {}, async transcribe(_pcm, _packs, language, _signal, preferred) {
+      hints = preferred ?? [];
+      return { text: "ok", language: language ?? heard, confidence, detected: heard };
+    } },
+  }, ["de-DE", "tr-TR"]);
+  await speech.dictate(wav(), soon());
+  assert.deepEqual(hints, ["en"]);
+  await speech.install("fr-de");
+  for (heard of ["it", "fr", "it", "pt"]) await speech.transcribe(wav(), soon());
+  confidence = 0.3;
+  heard = "es";
+  await speech.dictate(wav(), soon());
+  await speech.dictate(wav(), soon());
+  assert.deepEqual(hints, ["en", "it", "pt", "fr", "de"]);
+  await open().dictate(wav(), soon());
+  assert.deepEqual(hints, ["en", "de"]);
+});
+
+test("TinyASR is the default even with a Turbo download, and an explicit Turbo choice survives", async t => {
+  const { root, open } = await fixture(t);
+  await mkdir(join(root, "models-v1-turbo"));
+  await writeFile(join(root, "models-v1-turbo", file.path), good);
+  for (const model of ["auto", "small", "tinyasr", "turbo"]) {
+    await writeFile(join(root, "settings.json"), JSON.stringify({ model }));
+    const status = open().status();
+    assert.equal(status.turbo.installed, true);
+    assert.equal(status.model, model === "turbo" ? "turbo" : "tinyasr");
+  }
+});
 
 test("recognizes speech without any download and restores product names", async t => {
   const { speech, target } = await fixture(t);

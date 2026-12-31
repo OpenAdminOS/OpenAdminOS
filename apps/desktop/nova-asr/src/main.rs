@@ -23,6 +23,9 @@ struct Request {
     samples: usize,
     /// Installed packs. The detector chooses among their languages.
     packs: Vec<Pack>,
+    /// Installed languages to prefer for ambiguous short commands.
+    #[serde(default)]
+    preferred: Vec<String>,
     /// Recognize in this language without detection.
     language: Option<String>,
 }
@@ -45,6 +48,7 @@ struct Reply {
     detected: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     confidence: Option<f32>,
+    short: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -68,18 +72,33 @@ impl Engine {
     }
 
     fn recognize(&mut self, request: &Request, audio: &[f32]) -> Result<Reply, String> {
-        let mut reply = Reply { id: request.id, text: Some(String::new()), language: None, detected: None, confidence: None, error: None };
-        if let Some((code, confidence)) = self.detector.detect(audio, &[]) {
-            reply.detected = Some(code);
-            reply.confidence = Some(confidence);
-        }
-        let installed: Vec<&str> = request.packs.iter().flat_map(|pack| pack.languages.iter().map(String::as_str)).collect();
+        let mut reply = Reply { id: request.id, text: Some(String::new()), language: None, detected: None, confidence: None, short: false, error: None };
         let language = match &request.language {
             Some(language) => language.clone(),
-            None => match self.detector.detect(audio, &installed) {
-                Some((code, _)) => code,
-                None => return Ok(reply), // No speech.
-            },
+            None => {
+                let Some((code, confidence)) = self.detector.detect(audio, &[]) else {
+                    return Ok(reply); // No speech.
+                };
+                reply.detected = Some(code.clone());
+                reply.confidence = Some(confidence);
+                // Count speech, excluding pauses and the silence around a command.
+                let speech = self.detector.speech_ranges(audio).map_or(audio.len(), |ranges| {
+                    ranges.iter().map(|(start, end)| end - start).sum()
+                });
+                reply.short = speech <= 24_000; // 1.5 s at 16 kHz
+                let mut candidates: Vec<&str> = request.packs.iter()
+                    .flat_map(|pack| pack.languages.iter().map(String::as_str)).collect();
+                if reply.short && confidence < 0.8 && !request.preferred.is_empty() {
+                    candidates.retain(|code| request.preferred.iter().any(|hint| hint == code));
+                }
+                if candidates.contains(&code.as_str()) {
+                    code
+                } else if let Some((language, _)) = self.detector.detect(audio, &candidates) {
+                    language
+                } else {
+                    return Ok(reply);
+                }
+            }
         };
         let pack = request.packs.iter().find(|pack| pack.languages.contains(&language))
             .ok_or("no installed pack has this language")?;
@@ -143,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     output.flush()?;
     while let Some((request, audio)) = read_request(&mut input)? {
         let reply = engine.recognize(&request, &audio).unwrap_or_else(|error| Reply {
-            id: request.id, text: None, language: None, detected: None, confidence: None, error: Some(error),
+            id: request.id, text: None, language: None, detected: None, confidence: None, short: false, error: Some(error),
         });
         serde_json::to_writer(&mut output, &reply)?;
         output.write_all(b"\n")?;

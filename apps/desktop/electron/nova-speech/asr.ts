@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { speechThreads } from "./threads.js";
 
 export interface AsrPack { path: string; languages: readonly string[] }
-export interface AsrResult { text: string; language?: string; detected?: string; confidence?: number }
+export interface AsrResult { text: string; language?: string; detected?: string; confidence?: number; short?: boolean }
 
 const recovery = "Speech recognition stopped or could not start. Try again, or type your question.";
 const maxReplyBytes = 1024 * 1024;
@@ -35,13 +35,13 @@ export class AsrRuntime {
     child.kill();
   }
 
-  transcribe(pcm: Uint8Array, packs: readonly AsrPack[], language: string | undefined, signal: AbortSignal): Promise<AsrResult> {
-    const result = this.queue.then(() => this.run(pcm, packs, language, signal));
+  transcribe(pcm: Uint8Array, packs: readonly AsrPack[], language: string | undefined, signal: AbortSignal, preferred: readonly string[] = []): Promise<AsrResult> {
+    const result = this.queue.then(() => this.run(pcm, packs, language, signal, preferred));
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  private async run(pcm: Uint8Array, packs: readonly AsrPack[], language: string | undefined, signal: AbortSignal): Promise<AsrResult> {
+  private async run(pcm: Uint8Array, packs: readonly AsrPack[], language: string | undefined, signal: AbortSignal, preferred: readonly string[]): Promise<AsrResult> {
     signal.throwIfAborted();
     clearTimeout(this.idle);
     // Stopping the process is the only way to interrupt a recognition.
@@ -51,7 +51,7 @@ export class AsrRuntime {
       await (this.starting ??= this.start());
       signal.throwIfAborted();
       const id = ++this.requestId;
-      const header = Buffer.from(JSON.stringify({ id, samples: pcm.byteLength / 2, packs, language: language ?? null }));
+      const header = Buffer.from(JSON.stringify({ id, samples: pcm.byteLength / 2, packs, language: language ?? null, preferred }));
       const length = Buffer.alloc(4);
       length.writeUInt32LE(header.length);
       const reply = this.nextLine();
@@ -63,6 +63,7 @@ export class AsrRuntime {
         ...(typeof value.language === "string" ? { language: value.language } : {}),
         ...(typeof value.detected === "string" ? { detected: value.detected } : {}),
         ...(typeof value.confidence === "number" ? { confidence: value.confidence } : {}),
+        ...(typeof value.short === "boolean" ? { short: value.short } : {}),
       };
     } catch (error) {
       if (signal.aborted) throw signal.reason;

@@ -41,6 +41,7 @@ type Selection = { source: NovaSpeechStatus["source"]; model: RecognitionModel; 
 interface SpeechItem { files: readonly ModelFile[]; directories: readonly string[] }
 
 export interface LocalSpeechPaths {
+  locales?: readonly string[];
   /** User data for downloads and settings. */
   directory: string;
   whisper: string;
@@ -50,6 +51,8 @@ export interface LocalSpeechPaths {
 }
 
 export class LocalSpeech {
+  // Shared by dictation and Nova for this app run only. Never persist speech history.
+  private recentLanguages: string[] = [];
   private download?: { item: string; controller: AbortController; received: number; total: number };
   private failure?: { item: string; message: string };
   private whisper?: WhisperRuntime;
@@ -304,12 +307,18 @@ export class LocalSpeech {
     const { language } = this.selection;
     if (language !== "auto" && !packs.some(pack => pack.languages.includes(language)))
       throw new Error(`Download the ${languageName(language)} pack in Settings > Nova, or set the spoken language to Automatic.`);
-    const result = await runtime.transcribe(pcm, packs, language === "auto" ? undefined : language, signal);
+    const hints = new Set(["en", ...(this.paths.locales ?? []).map(baseLanguage), ...this.recentLanguages]);
+    const preferred = packs.flatMap(pack => pack.languages).filter(code => hints.has(baseLanguage(code)));
+    const result = await runtime.transcribe(pcm, packs, language === "auto" ? undefined : language, signal, preferred);
     if (language === "auto" && result.detected && (result.confidence ?? 0) >= otherLanguageConfidence) {
       const missing = missingPack(result.detected, packs);
       if (missing) throw new Error(`This sounds like ${languageName(result.detected)}. Download that language in Settings > Nova, then try again.`);
     }
-    return { text: correctAdminTerms(result.text), ...(result.language ? { language: result.language.split(/[-_]/)[0]! } : {}) };
+    if (result.text.trim() && result.language && (language !== "auto" || (result.confidence ?? 0) >= otherLanguageConfidence)) {
+      const code = baseLanguage(result.language);
+      this.recentLanguages = [code, ...this.recentLanguages.filter(previous => previous !== code)].slice(0, 3);
+    }
+    return { text: correctAdminTerms(result.text), ...(result.language ? { language: baseLanguage(result.language) } : {}) };
   }
 
   /** Recognize a 16 kHz mono WAV on this device. */
@@ -408,14 +417,17 @@ export class LocalSpeech {
   }
 }
 
+function baseLanguage(code: string): string {
+  return code.split(/[-_]/)[0]!.toLowerCase();
+}
+
 function languageName(code: string): string {
-  return new Intl.DisplayNames(["en"], { type: "language" }).of(code.split(/[-_]/)[0]!) ?? code;
+  return new Intl.DisplayNames(["en"], { type: "language" }).of(baseLanguage(code)) ?? code;
 }
 
 /** Whether a detected language needs a pack that is available but not installed. */
 function missingPack(detected: string, packs: readonly AsrPack[]): boolean {
-  const base = (code: string) => code.split(/[-_]/)[0]!;
-  const has = (languages: readonly string[]) => languages.some(code => base(code) === base(detected));
+  const has = (languages: readonly string[]) => languages.some(code => baseLanguage(code) === baseLanguage(detected));
   return !packs.some(pack => has(pack.languages)) && speechPacks.some(pack => has(pack.languages));
 }
 

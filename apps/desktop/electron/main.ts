@@ -8870,6 +8870,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     ? join(process.resourcesPath, "native", name) : join(app.getAppPath(), "build", name);
   const vadModel = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"), "native", "nova-vad", "silero_vad.onnx");
   const localSpeech = new LocalSpeech({
+    locales: [app.getSystemLocale(), app.getLocale()],
     directory: join(app.getPath("userData"), "nova-speech"),
     whisper: join(builtSpeech("nova-speech"), whisperBinary),
     asr: builtSpeech("nova-asr"),
