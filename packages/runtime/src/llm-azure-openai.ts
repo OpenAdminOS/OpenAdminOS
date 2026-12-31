@@ -51,7 +51,9 @@ interface AzureOpenAiChatResponse {
 
 const DEFAULT_AZURE_OPENAI_TIMEOUT_MS = 180_000;
 
-// The probe budget includes hidden reasoning tokens as well as the visible reply.
+// Azure counts hidden reasoning against the same limit as the visible answer.
+// Keep the Settings probe's total cap separate from ordinary answer budgets.
+const REASONING_ALLOWANCE = 1_024;
 const REASONING_PROBE_TOKENS = 256;
 
 const MODEL_CAPABILITIES = [
@@ -67,6 +69,10 @@ function modelCapabilities(model: string) {
 export function createAzureOpenAiLlm(
   options: AzureOpenAiProviderOptions,
 ): RunLlmApi {
+  return azureClient(options, REASONING_ALLOWANCE);
+}
+
+function azureClient(options: AzureOpenAiProviderOptions, reasoningAllowance: number): RunLlmApi {
   const endpoint = options.endpoint.trim();
   const deployment = options.deployment.trim();
   const apiVersion = options.apiVersion.trim();
@@ -74,6 +80,9 @@ export function createAzureOpenAiLlm(
   const defaultModel = options.defaultModel ?? deployment;
   const available = Boolean(endpoint && deployment && apiVersion && apiKey);
   let responseModel: string | undefined;
+  // An alias can require reasoning parameters without revealing its base
+  // model. This alone is never evidence that the deployment accepts images.
+  let aliasRequiresReasoning = false;
   const deploymentCapabilities = () => responseModel
     ? modelCapabilities(responseModel)
     : modelCapabilities(defaultModel) ?? modelCapabilities(deployment);
@@ -95,7 +104,8 @@ export function createAzureOpenAiLlm(
       throw new Error("Image input is unavailable for this Azure OpenAI deployment. Select a supported deployment or remove the image.");
     }
     const url = buildChatCompletionsUrl({ endpoint, deployment, apiVersion });
-    const body = createChatRequestBody({ ...opts, stream }, deploymentCapabilities()?.reasoning ?? false);
+    const capabilities = deploymentCapabilities();
+    let reasoning = aliasRequiresReasoning || Boolean(capabilities?.reasoning);
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(() => controller.abort(new LlmTimeoutError(
@@ -107,15 +117,34 @@ export function createAzureOpenAiLlm(
 
     let response: Response | undefined;
     try {
-      signal.throwIfAborted();
-      response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", "api-key": apiKey },
-        body: JSON.stringify(body),
-        ...(opts.images?.length ? { redirect: "error" as const } : {}),
-        signal,
-      });
-      if (!response.ok) throw new Error(await azureOpenAiHttpError(response, signal));
+      for (;;) {
+        signal.throwIfAborted();
+        const body = createChatRequestBody({ ...opts, stream }, reasoning, reasoningAllowance);
+        // A transport failure on the retry has no response of its own.
+        response = undefined;
+        response = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json", "api-key": apiKey },
+          body: JSON.stringify(body),
+          ...(opts.images?.length ? { redirect: "error" as const } : {}),
+          signal,
+        });
+        if (response.ok) {
+          if (!capabilities && reasoning) aliasRequiresReasoning = true;
+          break;
+        }
+        if (response.status === 401) throw new Error("Azure OpenAI rejected the key.");
+        if (response.status === 404) throw new Error("Deployment not found — check the deployment name and endpoint.");
+        const detail = await readTextUntilAborted(response, signal);
+        // Only a rejected request can be sent again. The replacement omits
+        // max_tokens, so this path runs at most once under the original deadline.
+        if (!capabilities && !reasoning && response.status === 400 &&
+            "max_tokens" in body && rejectsMaxTokens(detail)) {
+          reasoning = true;
+          continue;
+        }
+        throw new Error(`Azure OpenAI responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
+      }
       if (stream) {
         yield* readStream(response, signal);
       } else {
@@ -211,10 +240,9 @@ export async function probeAzureOpenAi(
   const startedAt = Date.now();
   const model = options.defaultModel ?? options.deployment.trim();
   try {
-    const completion = await createAzureOpenAiLlm(options).complete({
+    const completion = await azureClient(options, REASONING_PROBE_TOKENS - 1).complete({
       prompt: "Reply with exactly: OK",
-      maxTokens: (modelCapabilities(model) ?? modelCapabilities(options.deployment))?.reasoning
-        ? REASONING_PROBE_TOKENS : 1,
+      maxTokens: 1,
     });
     return {
       ready: true,
@@ -283,6 +311,7 @@ function buildChatCompletionsUrl(input: {
 function createChatRequestBody(
   opts: LlmOptions & { stream: boolean },
   reasoning: boolean,
+  reasoningAllowance: number,
 ): Record<string, unknown> {
   type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
   const messages: { role: string; content: string | ContentPart[] }[] = [];
@@ -306,20 +335,27 @@ function createChatRequestBody(
     body.temperature = opts.temperature;
   }
   if (typeof opts.maxTokens === "number") {
-    body[reasoning ? "max_completion_tokens" : "max_tokens"] = opts.maxTokens;
+    body[reasoning ? "max_completion_tokens" : "max_tokens"] =
+      reasoning && opts.maxTokens > 0 ? opts.maxTokens + reasoningAllowance : opts.maxTokens;
   }
   return body;
 }
 
-async function azureOpenAiHttpError(response: Response, signal: AbortSignal): Promise<string> {
-  if (response.status === 401) {
-    return "Azure OpenAI rejected the key.";
+function rejectsMaxTokens(detail: string): boolean {
+  let message: unknown = detail;
+  try {
+    const payload = JSON.parse(detail);
+    const error = payload?.error ?? payload;
+    if (error?.param != null && error.param !== "max_tokens") return false;
+    if (error?.param === "max_tokens" && error.code === "unsupported_parameter") return true;
+    message = typeof error === "string" ? error : error?.message;
+  } catch {
+    // Some deployments return a plain-text parameter error.
   }
-  if (response.status === 404) {
-    return "Deployment not found — check the deployment name and endpoint.";
-  }
-  const detail = await readTextUntilAborted(response, signal);
-  return `Azure OpenAI responded with HTTP ${response.status}: ${truncate(detail, 200)}`;
+  if (typeof message !== "string") return false;
+  const text = message.trim().replace(/['"`]/g, "");
+  return /^unsupported parameter\s*:?\s*max_tokens\b/i.test(text) ||
+    /^(?:the )?(?:parameter )?max_tokens(?: parameter)?:? (?:is )?(?:unsupported|not supported)\b/i.test(text);
 }
 
 function tokenUsageFromAzureOpenAi(
