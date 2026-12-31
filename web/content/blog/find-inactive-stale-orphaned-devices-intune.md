@@ -95,10 +95,11 @@ An unmanaged result is not automatically a problem. The `trustType` value `Workp
 Microsoft's own guidance lists the reasons to slow down:
 
 - A device can look stale while it is not. The owner can be on vacation or on sick leave longer than your timeframe.
-- If you use BitLocker, the recovery keys stored on the device object are deleted with it, and there is no way to recover them afterward.
+- If you use BitLocker, permanently deleting a device also deletes the recovery keys stored on its Entra object, and there is no way to recover them afterward. Back up the keys you need first.
 - Windows Autopilot self-deploying deployments fail when the associated Entra device cannot be found, and Microsoft says not to delete system-managed devices such as Autopilot ones.
 - If a device is under Intune or another MDM control, retire it in the management system before you disable or delete it.
-- Microsoft recommends disabling a device for a grace period before deleting it, because a deletion cannot be undone.
+- Microsoft recommends disabling a device for a grace period before deleting it, because a permanent deletion cannot be undone.
+- Device soft delete, in preview, keeps a deleted Entra joined, hybrid joined or registered device recoverable for up to 30 days, including its BitLocker keys. Other device types are deleted immediately, so do not rely on it as the only safeguard.
 
 ## What Intune cleanup rules do and do not do
 
@@ -154,6 +155,7 @@ Stale accounts need the same care as stale devices. For guest users, see [how to
 - [Graph: list devices](https://learn.microsoft.com/en-us/graph/api/device-list?view=graph-rest-1.0)
 - [Graph: device resource](https://learn.microsoft.com/en-us/graph/api/resources/device?view=graph-rest-1.0)
 - [Manage stale devices in Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/devices/manage-stale-devices)
+- [Device soft delete in Microsoft Entra ID (preview)](https://learn.microsoft.com/en-us/entra/identity/devices/concept-soft-delete-devices)
 - [Intune device cleanup rules](https://learn.microsoft.com/en-us/intune/governance/configure-cleanup-rules)
 - [Windows Autopilot registration overview](https://learn.microsoft.com/en-us/autopilot/registration-overview)
 

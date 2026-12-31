@@ -25,7 +25,7 @@ We make OpenAdminOS, and we checked the facts below on 2026-12-31.
 
 | Option | What starts the run | Identity | Documented limit |
 | --- | --- | --- | --- |
-| Vulnerability Remediation Agent (Intune, preview) | Manual start; Microsoft's pages disagree about scheduling | Agentic identity; older instances may still use a human identity | Public cloud only |
+| Vulnerability Remediation Agent (Intune, preview) | Manual start; Microsoft's pages disagree about scheduling | The agent's own agentic identity; instances set up with a human identity must be switched first | Public cloud only |
 | Custom Security Copilot agent | A trigger with an interval in seconds | Depends on the agent's setup and the authentication its skills declare | Triggers do not prevent concurrent executions |
 | Azure Automation runbook | An Automation schedule | Managed identity, when configured | One schedule repeats at most once an hour; 3 hour limit in Azure sandboxes |
 | Logic Apps workflow | Recurrence trigger | Managed identity, for actions that support it | Missed recurrences are not processed |
@@ -40,7 +40,7 @@ The Vulnerability Remediation Agent is the only agent that Microsoft's Intune ag
 
 The agent needs Intune Plan 1, Security Copilot with enough security compute units (SCUs) and Defender Vulnerability Management. It takes no action on devices.
 
-The agent runs under a Microsoft Entra agentic identity. Instances set up before that identity type was released run under a human user identity. Microsoft says those must be switched, because human user identity authentication expires 90 days after the release.
+The agent runs under a Microsoft Entra agentic identity. Older instances were set up with a human user identity. Microsoft announced the agentic identity in June 2026 and says human user identity authentication expires 90 days after its release. After that date, an instance that was not switched cannot run.
 
 In Entra, the Conditional Access Optimization Agent has a setting to run automatically every 24 hours. It covers Conditional Access, not Intune devices.
 
@@ -138,7 +138,7 @@ Custom agents can, through a trigger interval. For the Vulnerability Remediation
 
 ### How do I schedule an AI agent without a signed-in user?
 
-Use an Azure Automation runbook or a Logic Apps workflow with a managed identity. For Intune device data, it needs the application permission `DeviceManagementManagedDevices.Read.All`.
+Use an Azure Automation runbook or a Logic Apps workflow with a managed identity. To list Intune managed devices, the least privileged application permission is `DeviceManagementManagedDevices.Read.All`.
 
 ### Can Microsoft MCP Server for IT Admins run on a schedule?
 
@@ -150,4 +150,4 @@ On installed macOS and Windows builds, yes, after you turn on the OS scheduler i
 
 ### Can a scheduled agent change devices by itself?
 
-Not in OpenAdminOS, where a person confirms every write. Microsoft says the Vulnerability Remediation Agent takes no action on devices. Your own runbook can change whatever its identity permits, so give it read permissions only.
+Not in OpenAdminOS, where a person confirms every write. Microsoft says the Vulnerability Remediation Agent takes no action on devices. Your own runbook can change what its identity permits, unless an Intune policy such as Multi Admin Approval requires a person to approve. Give it read permissions only.
