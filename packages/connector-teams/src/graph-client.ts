@@ -3,6 +3,7 @@ import {
   ConnectorRateLimitError,
   ConnectorRemoteError,
   ConnectorScopeError,
+  connectorFailedToConnect,
   type TenantSession,
 } from "@openadminos/agent-sdk";
 
@@ -85,6 +86,7 @@ export function createTeamsGraphClient(
 
         const requestInit: RequestInit = {
           method: input.method,
+          redirect: input.method === "POST" ? "error" : "follow",
           headers,
           signal: controller.signal,
         };
@@ -117,16 +119,19 @@ export function createTeamsGraphClient(
           }
         } catch (cause) {
           const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+          const notSent = !response && !timedOut && connectorFailedToConnect(cause);
           const detail = timedOut
             ? `timed out after ${timeoutMs}ms`
+            : notSent ? "could not connect"
             : response ? "returned an unreadable response" : `failed: ${describe(cause)}`;
-          const advice = input.method === "POST" ? " Check Teams before resending. The message may have been posted." : "";
+          const uncertain = input.method === "POST" && !notSent;
+          const advice = uncertain ? " Check Teams before resending. The message may have been posted." : "";
           throw new ConnectorRemoteError(
             `Teams Graph request ${detail} (${input.path}).${advice}`,
             {
               connectorId: TEAMS_CONNECTOR_ID,
               capabilityId: input.capabilityId,
-              recovery: input.method === "POST" ? "fatal" : "retry",
+              recovery: uncertain ? "fatal" : "retry",
               cause,
             },
           );

@@ -2,6 +2,7 @@ import {
   ConnectorAuthError,
   ConnectorRateLimitError,
   ConnectorRemoteError,
+  connectorFailedToConnect,
 } from "@openadminos/agent-sdk";
 
 import { DISCORD_CONNECTOR_ID } from "./descriptor.js";
@@ -57,6 +58,7 @@ export function createDiscordWebhookClient(
         signal: controller.signal,
       };
       if (method === "POST") {
+        requestInit.redirect = "error";
         requestInit.headers = { "content-type": "application/json" };
         const body: Record<string, unknown> = {
           content: input?.text ?? "",
@@ -76,17 +78,19 @@ export function createDiscordWebhookClient(
       }
     } catch (cause) {
       const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+      const notSent = !response && !timedOut && connectorFailedToConnect(cause);
       const detail = timedOut
         ? `timed out after ${timeoutMs}ms`
+        : notSent ? "could not connect"
         : response ? "returned an unreadable response" : `failed: ${cause instanceof Error ? cause.message : String(cause)}`;
-      const sending = method === "POST";
-      const advice = sending ? " Check Discord before resending. The message may have been posted." : "";
+      const uncertain = method === "POST" && !notSent;
+      const advice = uncertain ? " Check Discord before resending. The message may have been posted." : "";
       throw new ConnectorRemoteError(
         `Discord webhook request ${detail}.${advice}`,
         {
           connectorId: DISCORD_CONNECTOR_ID,
           capabilityId: method === "POST" ? "send-message" : "health-check",
-          recovery: sending ? "fatal" : "retry",
+          recovery: uncertain ? "fatal" : "retry",
           cause,
         },
       );

@@ -3,6 +3,7 @@ import {
   ConnectorRateLimitError,
   ConnectorRemoteError,
   ConnectorScopeError,
+  connectorFailedToConnect,
   type TenantSession,
 } from "@openadminos/agent-sdk";
 
@@ -77,6 +78,7 @@ export function createOutlookGraphClient(
         try {
           response = await Promise.race([fetchImpl(`${baseUrl}${input.path}`, {
             method: input.method,
+            redirect: "error",
             headers: {
               authorization: `Bearer ${token}`,
               accept: "application/json",
@@ -97,15 +99,18 @@ export function createOutlookGraphClient(
           }
         } catch (cause) {
           const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+          const notSent = !response && !timedOut && connectorFailedToConnect(cause);
           const detail = timedOut
             ? `timed out after ${timeoutMs}ms`
+            : notSent ? "could not connect"
             : response ? "returned an unreadable response" : `failed: ${describe(cause)}`;
+          const advice = notSent ? "" : " Check Outlook before resending. The message may have been sent.";
           throw new ConnectorRemoteError(
-            `Outlook Graph request ${detail} (${input.path}). Check Outlook before resending. The message may have been sent.`,
+            `Outlook Graph request ${detail} (${input.path}).${advice}`,
             {
               connectorId: OUTLOOK_CONNECTOR_ID,
               capabilityId: input.capabilityId,
-              recovery: "fatal",
+              recovery: notSent ? "retry" : "fatal",
               cause,
             },
           );

@@ -3,6 +3,7 @@ import {
   ConnectorRateLimitError,
   ConnectorRemoteError,
   ConnectorScopeError,
+  connectorFailedToConnect,
 } from "@openadminos/agent-sdk";
 
 import { SLACK_CONNECTOR_ID } from "./descriptor.js";
@@ -44,6 +45,7 @@ export function createSlackClient(options: CreateSlackClientOptions): SlackClien
     try {
       response = await Promise.race([fetchImpl(`${baseUrl}/${method}`, {
         method: "POST",
+        redirect: method === "chat.postMessage" ? "error" : "follow",
         headers: {
           authorization: `Bearer ${options.botToken}`,
           "content-type": "application/json",
@@ -61,17 +63,19 @@ export function createSlackClient(options: CreateSlackClientOptions): SlackClien
       }
     } catch (cause) {
       const timedOut = controller.signal.aborted || (cause instanceof Error && cause.name === "AbortError");
+      const notSent = !response && !timedOut && connectorFailedToConnect(cause);
       const detail = timedOut
         ? `timed out after ${timeoutMs}ms`
+        : notSent ? "could not connect"
         : response ? "returned an unreadable response" : `failed: ${cause instanceof Error ? cause.message : String(cause)}`;
-      const sending = method === "chat.postMessage";
-      const advice = sending ? " Check Slack before resending. The message may have been posted." : "";
+      const uncertain = method === "chat.postMessage" && !notSent;
+      const advice = uncertain ? " Check Slack before resending. The message may have been posted." : "";
       throw new ConnectorRemoteError(
         `Slack request ${detail} (${method}).${advice}`,
         {
           connectorId: SLACK_CONNECTOR_ID,
           capabilityId: method,
-          recovery: sending ? "fatal" : "retry",
+          recovery: uncertain ? "fatal" : "retry",
           cause,
         },
       );

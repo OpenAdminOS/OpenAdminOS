@@ -58,6 +58,25 @@ test("Teams Graph client does not retry message POST after a 5xx response", asyn
   assert.equal(calls, 1);
 });
 
+test("Teams marks only explicit connect timeouts as retryable when sending", async () => {
+  for (const code of ["UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT"]) {
+    const client = createTeamsGraphClient({
+      tenant: tenant(),
+      fetchImpl: async (_url, init) => {
+        assert.equal(init?.redirect, "error");
+        throw new TypeError("fetch failed", { cause: { code } });
+      },
+    });
+    await assert.rejects(client.fetch({
+      method: "POST", path: "/chats/chat-1/messages", scopes: ["ChatMessage.Send"],
+      capabilityId: "post-chat-message", body: { body: { content: "hello" } },
+    }), {
+      recovery: code === "UND_ERR_CONNECT_TIMEOUT" ? "retry" : "fatal",
+      message: code === "UND_ERR_CONNECT_TIMEOUT" ? /could not connect \(.*\)\.$/ : /before resending/,
+    });
+  }
+});
+
 test("Teams keeps safe read retries and honors explicit throttling for sends", async () => {
   for (const method of ["GET", "POST"] as const) {
     let calls = 0;
