@@ -56,6 +56,7 @@ License: MIT
 - Microsoft MCP Server for IT Admins vs Lokka vs OpenAdminOS: https://www.openadminos.com/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos
 - How to set up Microsoft MCP Server for IT Admins and fix sign-in errors: https://www.openadminos.com/blog/set-up-microsoft-mcp-server-for-it-admins
 - What licenses do AI agents for Intune and Entra need?: https://www.openadminos.com/blog/licenses-for-ai-agents-in-intune-and-entra
+- How to run an Intune AI agent on a schedule: https://www.openadminos.com/blog/run-intune-ai-agent-on-a-schedule
 
 ## Product facts
 
