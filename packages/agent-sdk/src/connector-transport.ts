@@ -15,8 +15,12 @@ export function connectorFailedToConnect(error: unknown): boolean {
     const { name, code, syscall, cause, errors } = value as Record<string, unknown>;
     if (name === "AbortError" || name === "TimeoutError") return false;
     if (syscall !== undefined && syscall !== "connect" && syscall !== "getaddrinfo") return false;
-    if (code !== undefined && !(typeof code === "string" && CONNECTION_FAILURES.has(code)) &&
-        !(code === "ETIMEDOUT" && syscall === "connect")) return false;
+    // Node copies ETIMEDOUT from the first address without its syscall.
+    // In that case the nonempty list of child errors must prove the failure.
+    const connectTimeout = code === "ETIMEDOUT" &&
+      (syscall === "connect" || (syscall === undefined && Array.isArray(errors)));
+    if (code !== undefined && !connectTimeout &&
+        !(typeof code === "string" && CONNECTION_FAILURES.has(code))) return false;
     if (cause !== undefined && !check(cause, depth + 1)) return false;
     if (errors !== undefined) {
       if (!Array.isArray(errors) || !errors.length) return false;
