@@ -33,7 +33,8 @@ import { LLAMA_BUILD } from "./machines/llama-release.js";
 import { inspectMachineGguf } from "./machines/gguf.js";
 import { createMachinesCapture } from "./machines/capture.js";
 import { pairingQrDataUrl } from "./pairing-qr.js";
-import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
+import { tokenCachePartition } from "./state-helpers.js";
+import { notificationBodyForRun, runNotificationTitle, shouldNotifyScheduledRun } from "./run-outcome.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
 import { supportedChatLocale, type ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { NovaService } from "./nova.js";
@@ -5402,35 +5403,10 @@ function showRunNotification(run: RunRecord): void {
 async function maybeShowRunNotification(run: RunRecord): Promise<void> {
   if (run.trigger === "schedule") {
     const schedule = await store.getAgentSchedule(run.agentSlug);
-    const isFailure = run.status === "failed" || run.status === "cancelled" || run.status === "rejected";
-    const successAllowed = schedule?.notifyOnSuccess ?? true;
-    const failureAllowed = schedule?.notifyOnFailure ?? true;
-    const changeOnly = schedule?.notifyOnChangeOnly ?? false;
-    if (isFailure && !failureAllowed) return;
-    if (!isFailure && !successAllowed) return;
-    if (!isFailure && changeOnly && run.changeState === "unchanged") return;
+    if (!shouldNotifyScheduledRun(run, schedule)) return;
   }
 
   showRunNotification(run);
-}
-
-function notificationBodyForRun(run: RunRecord): string {
-  const statusSuffix =
-    run.changeState === "new"
-      ? "new finding"
-      : run.changeState === "changed"
-        ? "findings changed"
-        : run.changeState === "unchanged"
-          ? "no change"
-          : run.status === "planned" ? "Dry run: not applied" : run.status;
-  const raw = run.error ?? run.summary ?? "";
-  const cleaned = raw
-    .replace(/[`*_#>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const excerpt =
-    cleaned.length > 120 ? `${cleaned.slice(0, 117).trim()}...` : cleaned;
-  return excerpt ? `${run.agentSlug} · ${statusSuffix} · ${excerpt}` : `${run.agentSlug} · ${statusSuffix}`;
 }
 
 /**
