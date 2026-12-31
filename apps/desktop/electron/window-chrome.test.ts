@@ -26,6 +26,12 @@ describe("Linux window startup", () => {
     assert.match(secondInstance, /await waitForStartup\(background\)[\s\S]*requestMainWindow\(\);/);
     assert.match(main, /const waitForStartup = desktopStartup\(initializing,/);
   });
+
+  it("listens for Finder activation before recovery and uses the visible launch path", () => {
+    const early = main.split("const initializing = readyForWindows.then")[0];
+    assert.match(early, /app\.on\("activate", \(\) => void handleLaunchRequest\(false, false\)\)/);
+    assert.match(early, /async function handleLaunchRequest[\s\S]*await waitForStartup\(background\)[\s\S]*requestMainWindow\(\);/);
+  });
 });
 
 /**

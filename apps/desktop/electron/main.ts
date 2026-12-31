@@ -10516,10 +10516,15 @@ if (!gotLock) {
       }
     }
     if (!localResetYielding) installSecurityGuards();
+    // Finder can reactivate an existing scheduler process without launching
+    // a second instance. Listen as soon as Electron is ready, before recovery.
+    app.on("activate", () => void handleLaunchRequest(false, false));
   });
 
-  app.on("second-instance", async (_event, argv) => {
-    const background = argv.includes(BACKGROUND_SCHEDULER_ARG);
+  app.on("second-instance", (_event, argv) =>
+    void handleLaunchRequest(argv.includes(BACKGROUND_SCHEDULER_ARG), argv.includes(MENU_BAR_ARG)));
+
+  async function handleLaunchRequest(background: boolean, menuBar: boolean): Promise<void> {
     if (!await waitForStartup(background) || localResetYielding) return;
     if (localResetReport?.status === "incomplete") {
       if (background) return;
@@ -10538,14 +10543,14 @@ if (!gotLock) {
       void store?.refreshDueGraphCaches();
       return;
     }
-    if (argv.includes(MENU_BAR_ARG)) {
+    if (menuBar) {
       createMenuBarCompanion();
       void toggleCompanionWindow();
       return;
     }
 
     requestMainWindow();
-  });
+  }
 
   let startupFile: StartupFile | undefined;
   const initializing = readyForWindows.then(async () => {
@@ -10771,8 +10776,6 @@ if (!gotLock) {
       console.error("[enterprise] team features could not be checked, they stay off", error);
     });
     void store.processPendingRunDeliveries();
-    debugStartupLog("registered ipc handlers");
-    void store.processPendingRunDeliveries();
     void store.machinesService.start().catch(() => {
       console.error("[machines] Could not load the saved machine settings. Open Machine Settings to retry.");
     });
@@ -10900,8 +10903,6 @@ if (!gotLock) {
       if (elapsed < FOCUS_REFRESH_THRESHOLD_MS) return;
       void refreshRegistryInBackground("focus");
     });
-
-    app.on("activate", () => requestMainWindow());
   });
 
   const waitForStartup = desktopStartup(initializing, !isBackgroundSchedulerLaunch, (error, interactive) => {
