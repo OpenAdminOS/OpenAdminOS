@@ -2776,6 +2776,8 @@ export interface NovaSpeechStatus {
   model: "tinyasr" | "turbo";
   /** A language code of a pack, or "auto" to detect it for each recording. */
   language: string;
+  /** Opt in to fetching a missing TinyASR pack for a confidently detected language. */
+  autoDownloadLanguages: boolean;
   gpuAccelerated: boolean;
   /** The selected recognizer is part of this build. */
   available: boolean;
@@ -2816,7 +2818,7 @@ export type NovaRequest =
   | { action: "speech-install"; item: string }
   | { action: "speech-remove"; item: string }
   | { action: "speech-cancel" }
-  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"]; language?: string }
+  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"]; language?: string; autoDownloadLanguages?: boolean }
   | { action: "check"; mode: "openai" | "local"; connectivity?: boolean }
   | { action: "status" }
   | { action: "stop" }

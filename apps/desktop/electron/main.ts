@@ -8494,6 +8494,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
         throw new Error("Automatic network requests enabled must be a boolean.");
       }
       await store.setAutomaticNetworkRequestsEnabled(enabled);
+      if (!enabled) localSpeech.cancelAutomaticDownload();
       setUpdateChecksEnabled(await store.getAutomaticNetworkRequestsEnabled());
       return store.getAppState();
     }),
@@ -8875,7 +8876,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     whisper: join(builtSpeech("nova-speech"), whisperBinary),
     asr: builtSpeech("nova-asr"),
     vad: vadModel,
-  });
+  }, { automaticNetworkRequests: () => store.getAutomaticNetworkRequestsEnabled() });
   app.once("will-quit", () => localSpeech.stop());
   process.once("exit", () => localSpeech.stop());
   const nova = novaService = new NovaService(

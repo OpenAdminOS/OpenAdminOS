@@ -9,7 +9,7 @@ import { installSpeechModels, kokoroModels, SpeechModelIntegrity, whisperModels,
 import { correctAdminTerms } from "./admin-terms.js";
 import { AsrRuntime, type AsrPack } from "./asr.js";
 import { bundledPackId, detectorFile, speechPacks } from "./packs.js";
-import { prepareRecording } from "./recording.js";
+import { recordingPcm } from "./recording.js";
 import { WhisperRuntime, whisperUsesMetal } from "./whisper.js";
 import { directFetch } from "../retrieval/direct-fetch.js";
 
@@ -33,9 +33,9 @@ const kokoroError = "Built-in Kokoro could not speak. Retry local voice or use y
 const asrBinary = process.platform === "win32" ? "openadminos-asr.exe" : "openadminos-asr";
 /** Below this the detector's guess is too weak to refuse a recording. */
 const otherLanguageConfidence = 0.8;
+const downloadConfidence = 0.85;
 
-type RecognitionModel = NovaSpeechStatus["model"];
-type Selection = { source: NovaSpeechStatus["source"]; model: RecognitionModel; language: string };
+type Selection = Pick<NovaSpeechStatus, "source" | "model" | "language" | "autoDownloadLanguages">;
 
 /** One download. Earlier releases kept Whisper and Kokoro together, so a file set can live in an older directory. */
 interface SpeechItem { files: readonly ModelFile[]; directories: readonly string[] }
@@ -53,7 +53,7 @@ export interface LocalSpeechPaths {
 export class LocalSpeech {
   // Shared by dictation and Nova for this app run only. Never persist speech history.
   private recentLanguages: string[] = [];
-  private download?: { item: string; controller: AbortController; received: number; total: number };
+  private download?: { item: string; controller: AbortController; received: number; total: number; automatic: boolean };
   private failure?: { item: string; message: string };
   private whisper?: WhisperRuntime;
   private asr?: AsrRuntime;
@@ -64,13 +64,14 @@ export class LocalSpeech {
   private workerIdle?: ReturnType<typeof setTimeout>;
   private speechQueue = Promise.resolve();
   private readonly gpuAccelerated = whisperUsesMetal;
-  private selection: Selection = { source: "builtin", model: "tinyasr", language: "auto" };
+  private selection: Selection = { source: "builtin", model: "tinyasr", language: "auto", autoDownloadLanguages: false };
 
   private preferences: NovaLocalVoicePreferences = { interaction: "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false };
 
   constructor(private readonly paths: LocalSpeechPaths, private readonly dependencies: {
     fork?: typeof utilityProcess.fork;
     fetch?: typeof fetch;
+    automaticNetworkRequests?: () => Promise<boolean>;
     files?: (item: string) => readonly ModelFile[];
     recognizer?: Pick<AsrRuntime, "transcribe" | "stop">;
   } = {}) {
@@ -80,6 +81,7 @@ export class LocalSpeech {
       if (saved.source === "builtin" || saved.source === "servers") this.selection.source = saved.source;
       // Whisper Small and Automatic from earlier releases both move to TinyASR.
       if (saved.model === "turbo") this.selection.model = "turbo";
+      this.selection.autoDownloadLanguages = saved.autoDownloadLanguages === true;
       if (this.knownLanguage(saved.language)) this.selection.language = saved.language;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[nova-speech] Could not read local speech settings.");
@@ -144,12 +146,15 @@ export class LocalSpeech {
     };
   }
 
-  configure(source: unknown, model: unknown, language: unknown = this.selection.language) {
+  configure(source: unknown, model: unknown, language: unknown = this.selection.language,
+    autoDownloadLanguages: unknown = this.selection.autoDownloadLanguages) {
     if ((source !== "builtin" && source !== "servers") || (model !== "tinyasr" && model !== "turbo"))
       throw new Error("Choose a supported local voice source and model.");
     if (!this.knownLanguage(language)) throw new Error("Choose a spoken language from the list.");
-    const next: Selection = { source, model, language };
+    if (typeof autoDownloadLanguages !== "boolean") throw new Error("Choose whether to download languages automatically.");
+    const next: Selection = { source, model, language, autoDownloadLanguages };
     this.saveSettings(next, this.preferences);
+    this.cancelAutomaticDownload();
     this.stopRuntimes();
     this.selection = next;
     this.failure = undefined;
@@ -171,21 +176,22 @@ export class LocalSpeech {
     renameSync(settings + ".tmp", settings);
   }
 
-  async install(id: string) {
+  async install(id: string, recording?: AbortSignal) {
     const { files, directories } = this.item(id);
     if (this.download) throw new Error("Wait for the current speech download to finish, then try again.");
     const controller = new AbortController();
-    this.download = { item: id, controller, received: 0, total: files.reduce((total, file) => total + file.bytes, 0) };
+    this.download = { item: id, controller, received: 0, total: files.reduce((total, file) => total + file.bytes, 0), automatic: !!recording };
     this.failure = undefined;
     const target = directories[0]!;
     try {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]);
+      const signal = AbortSignal.any([controller.signal, recording ?? AbortSignal.timeout(30 * 60_000)]);
       await this.sweepStaging(signal);
       const current = this.installed(id);
       if (current && await this.integrity.check(current, files, signal)) return;
       signal.throwIfAborted();
       if (dataFolderSealed()) throw new DataFolderSealedError();
-      this.stopRuntimes();
+      // An automatic download adds a missing pack without interrupting other speech.
+      if (!recording) this.stopRuntimes();
       // A set can be damaged or miss files after manual removal.
       await this.removeFiles(id);
       await installSpeechModels({
@@ -194,7 +200,7 @@ export class LocalSpeech {
       });
       this.repair.delete(id);
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !recording?.aborted) {
         const code = (error as NodeJS.ErrnoException).code;
         this.failure = { item: id, message: code === "ENOSPC"
           ? "The app data folder is out of space. Free up space and retry the download."
@@ -245,6 +251,10 @@ export class LocalSpeech {
   }
 
   cancel() { this.download?.controller.abort(); }
+
+  cancelAutomaticDownload() {
+    if (this.download?.automatic) this.cancel();
+  }
 
   stop() {
     this.cancel();
@@ -304,17 +314,41 @@ export class LocalSpeech {
     const runtime = this.dependencies.recognizer ??
       (this.asr ??= AsrRuntime.forModels(join(this.paths.asr, asrBinary), this.paths.vad, join(this.paths.asr, detectorFile)));
     const packs = this.installedPacks();
-    const { language } = this.selection;
+    const selection = this.selection;
+    const { language } = selection;
     if (language !== "auto" && !packs.some(pack => pack.languages.includes(language)))
       throw new Error(`Download the ${languageName(language)} pack in Settings > Nova, or set the spoken language to Automatic.`);
     const hints = new Set(["en", ...(this.paths.locales ?? []).map(baseLanguage), ...this.recentLanguages]);
     const preferred = packs.flatMap(pack => pack.languages).filter(code => hints.has(baseLanguage(code)));
-    const result = await runtime.transcribe(pcm, packs, language === "auto" ? undefined : language, signal, preferred);
-    if (language === "auto" && result.detected && (result.confidence ?? 0) >= otherLanguageConfidence) {
-      const missing = missingPack(result.detected, packs);
-      if (missing) throw new Error(`This sounds like ${languageName(result.detected)}. Download that language in Settings > Nova, then try again.`);
+    const first = await runtime.transcribe(pcm, packs, language === "auto" ? undefined : language, signal, preferred);
+    const confident = (first.confidence ?? 0) >= otherLanguageConfidence;
+    let result = first;
+    if (language === "auto" && first.detected && confident) {
+      const detected = first.detected;
+      const missing = missingPack(detected, packs);
+      if (missing) {
+        const name = languageName(detected);
+        if (!selection.autoDownloadLanguages || first.short !== false || (first.confidence ?? 0) < downloadConfidence ||
+            this.repair.has(missing.id) || this.failure?.item === missing.id) {
+          throw new Error(`This sounds like ${name}. Download that language in Settings > Nova, then try again.`);
+        }
+        if (!(await this.dependencies.automaticNetworkRequests?.())) {
+          throw new Error(`Automatic network requests are off. Download ${name} manually in Settings > Nova, then try again.`);
+        }
+        signal.throwIfAborted();
+        if (selection !== this.selection) throw new Error("Local voice settings changed. Try again.");
+        await this.install(missing.id, signal);
+        if (signal.aborted) throw new Error(`The ${name} download stopped. Download it in Settings > Nova, then try again.`);
+        if (selection !== this.selection) throw new Error("Local voice settings changed. Try again.");
+        const directory = await this.requireItem(missing.id,
+          this.failure?.message ?? `The ${name} download was cancelled. Try again or download it in Settings > Nova.`, signal);
+        // Retry this recording exactly once, in the detected language, using the verified pack.
+        const code = missing.languages.includes(detected) ? detected :
+          missing.languages.find(code => baseLanguage(code) === baseLanguage(detected))!;
+        result = await runtime.transcribe(pcm, [{ path: join(directory, missing.file.path), languages: missing.languages }], code, signal);
+      }
     }
-    if (result.text.trim() && result.language && (language !== "auto" || (result.confidence ?? 0) >= otherLanguageConfidence)) {
+    if (result.text.trim() && result.language && (language !== "auto" || confident)) {
       const code = baseLanguage(result.language);
       this.recentLanguages = [code, ...this.recentLanguages.filter(previous => previous !== code)].slice(0, 3);
     }
@@ -330,10 +364,11 @@ export class LocalSpeech {
 
   /** Dictation always uses the bundled recognizer, whatever Nova is set to. */
   async dictate(audio: Uint8Array, signal: AbortSignal): Promise<{ text: string; language?: string }> {
-    const { wav, seconds } = prepareRecording(audio);
-    if (seconds === undefined) throw new Error("The recording is not in a supported format. Try again.");
+    // TinyASR has its own VAD. An energy threshold can discard entire quiet sentences.
+    const pcm = recordingPcm(audio);
+    if (!pcm) throw new Error("The recording is not in a supported format. Try again.");
     const started = performance.now();
-    const result = await this.recognize(wav.subarray(44), AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+    const result = await this.recognize(pcm, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
     console.info("[nova-speech] transcribe ms", Math.round(performance.now() - started));
     return result;
   }
@@ -425,10 +460,11 @@ function languageName(code: string): string {
   return new Intl.DisplayNames(["en"], { type: "language" }).of(baseLanguage(code)) ?? code;
 }
 
-/** Whether a detected language needs a pack that is available but not installed. */
-function missingPack(detected: string, packs: readonly AsrPack[]): boolean {
+/** Prefer a dedicated pack if a language also appears in a multilingual pack. */
+function missingPack(detected: string, packs: readonly AsrPack[]) {
   const has = (languages: readonly string[]) => languages.some(code => baseLanguage(code) === baseLanguage(detected));
-  return !packs.some(pack => has(pack.languages)) && speechPacks.some(pack => has(pack.languages));
+  if (packs.some(pack => has(pack.languages))) return undefined;
+  return speechPacks.find(pack => pack.id === baseLanguage(detected)) ?? speechPacks.find(pack => has(pack.languages));
 }
 
 function validVoicePreferences(value: unknown): value is NovaLocalVoicePreferences {

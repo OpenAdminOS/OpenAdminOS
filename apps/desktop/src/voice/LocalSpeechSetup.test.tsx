@@ -6,7 +6,7 @@ import { makeMockBridge, renderRoute } from "../test/test-utils";
 import { LocalSpeechSetup } from "./LocalSpeechSetup";
 
 const speechStatus = (change: Partial<NovaSpeechStatus> = {}): NovaSpeechStatus => ({
-  source: "builtin", model: "tinyasr", language: "auto", gpuAccelerated: false, available: true, ready: true, unusedBytes: 0,
+  source: "builtin", model: "tinyasr", language: "auto", autoDownloadLanguages: false, gpuAccelerated: false, available: true, ready: true, unusedBytes: 0,
   voice: { installed: false, bytes: 169_871_549, repairNeeded: false },
   turbo: { installed: false, bytes: 574_041_195, repairNeeded: false },
   packs: [
@@ -24,6 +24,25 @@ it("is ready without a download and explains how answers are spoken", async () =
   expect(await screen.findByText("Speech recognition is ready")).toBeVisible();
   expect(screen.getByText(/reads answers with a system voice/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Download: Nova's voice" })).toBeEnabled();
+});
+
+it("offers an explicit language download opt-in for Chat even with a different Nova source", async () => {
+  let speech = speechStatus({ source: "servers", model: "turbo" });
+  const nova = vi.fn(async (request: NovaRequest) => {
+    if (request.action === "speech-configure") speech = { ...speech, ...request };
+    return { speech };
+  });
+  show(nova);
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Languages (1 installed)"));
+  const toggle = screen.getByRole("checkbox", { name: /Download missing languages/ });
+  expect(toggle).not.toBeChecked();
+  expect(screen.getByText(/Hugging Face sees which pack/)).toBeVisible();
+  await user.click(toggle);
+  expect(nova).toHaveBeenCalledWith({ action: "speech-configure", model: "turbo", source: "servers", language: "auto", autoDownloadLanguages: true });
+  expect(toggle).toBeChecked();
+  await user.click(toggle);
+  expect(toggle).not.toBeChecked();
 });
 
 it("downloads a language, cancels it, and offers it as a spoken language once installed", async () => {

@@ -276,7 +276,7 @@ export class NovaService {
       if (input.action === "speech-remove") await this.speech.remove(input.item);
       if (input.action === "speech-cancel") this.speech.cancel();
       if (input.action === "speech-configure") {
-        this.speech.configure(input.source, input.model, input.language);
+        this.speech.configure(input.source, input.model, input.language, input.autoDownloadLanguages);
         if (this.session?.mode === "local") this.invalidate();
       }
       if (input.action === "speech-preferences") this.speech.configurePreferences(input.preferences);

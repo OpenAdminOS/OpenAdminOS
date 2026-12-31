@@ -407,7 +407,8 @@ export function NovaSettingsSection() {
             </div>
           }
         />
-        {effective.allowedVoiceModes.includes("local") && !blocked && <LocalSpeechSetup showModel />}
+        {effective.allowedVoiceModes.includes("local") && !blocked &&
+          <LocalSpeechSetup showModel automaticNetworkRequests={state.automaticNetworkRequestsEnabled} />}
         <SettingRow
           id="nova-instructions"
           stacked

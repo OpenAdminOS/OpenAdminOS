@@ -1045,7 +1045,7 @@ async function startHandsFreeFixture(options: {
   const bridge = makeMockBridge({
     nova: vi.fn(async (request, _activity, onAudio) => {
       if (request.action === "speech-status") return { speech: {
-        source: "builtin", model: "tinyasr", language: "auto", gpuAccelerated: false,
+        source: "builtin", model: "tinyasr", language: "auto", autoDownloadLanguages: false, gpuAccelerated: false,
         available: true, ready: true, unusedBytes: 0, packs: [],
         voice: { installed: true, bytes: 0, repairNeeded: false }, turbo: { installed: false, bytes: 0, repairNeeded: false },
         preferences: { interaction: options.hold ? "hold-to-talk" : "hands-free", silenceMs: 800, idleSeconds: 120, showTimings: false },
