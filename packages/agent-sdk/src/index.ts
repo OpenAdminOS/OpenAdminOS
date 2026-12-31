@@ -1,3 +1,5 @@
+import type { DeviceCheck, DeviceCheckRequest, DeviceCheckReview } from "./device-check.js";
+export * from "./device-check.js";
 import type { LocalModelRuntime } from "./model-catalog.js";
 import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
@@ -1610,6 +1612,8 @@ export interface IncidentNote {
 }
 
 export interface AppState {
+  /** Latest eligible run per repeated manual check in the active organization. */
+  scheduleSuggestionRunIds?: string[];
   /** Active scope only. Fetch note text separately when the admin opens it. */
   incidentSubjects?: string[];
   /** Enabled schedules assigned to this organization and known to run here. */
@@ -1798,6 +1802,8 @@ export interface ChatDataTable {
 }
 
 export interface IntuneChatMessage {
+  deviceCheck?: { binding: string; check: DeviceCheck };
+  deviceCheckUnsupported?: true;
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
   /** Navigation only. A second question requires a new preview and selection. */
@@ -4838,6 +4844,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * writable user-agents directory. The agent appears in the registry
    * immediately, ready to install.
    */
+  reviewDeviceCheck(request: DeviceCheckRequest): Promise<DeviceCheckReview>;
+  saveDeviceCheck(request: DeviceCheckRequest, fingerprint: string): Promise<void>;
+  dismissScheduleSuggestion(runId: string): Promise<void>;
   saveAgentDraft(yamlSource: string): Promise<AppState>;
   /** Replace the manifest for an existing user-authored agent. */
   updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState>;

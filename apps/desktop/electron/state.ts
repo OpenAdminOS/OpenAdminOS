@@ -1,3 +1,5 @@
+import { isDeviceCheck, type DeviceCheckReview } from "@openadminos/agent-sdk";
+import { compileDeviceCheck, DEVICE_CHECK_SCOPE, deviceCheckBinding, digest, repeatedChecks } from "./intune-chat/device-check.js";
 import { afterScheduledAttempt, savedTiming, sameTiming, scheduleDueAtMs, validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { isPortableSkill, PORTABLE_SKILL_SLUGS, lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
@@ -255,6 +257,7 @@ import {
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
   grantedScopeSet,
+  grantedParts,
   grantsFromTokenScopes,
   invalidAgentManifestCopy,
   mergeGrantedScopes,
@@ -4938,6 +4941,7 @@ export class AppStateStore {
     const state: AppState = {
       snapshotRevision,
       localScheduleIds: this.localScheduleIds(persisted),
+      scheduleSuggestionRunIds: this.scheduleSuggestions(persisted, installedAgents).map(item => item.runId),
       incidentSubjects: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
         ? this.intelligenceStore?.incidentSubjects(activeTenant) ?? [] : [],
       chatRunLinks: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
@@ -7965,6 +7969,79 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     };
   }
 
+  private scheduleSuggestions(state: PersistedState, agents = state.installedAgents) {
+    const tenant = state.tenants.find(t => t.id === state.activeTenantId);
+    if (!tenant || !this.intelligenceStore || !this.tenantLifecycle.isWritable(tenant.id) ||
+        !organizationForTenant(state.organizations ?? [], tenant.id)) return [];
+    const dismissed = this.intelligenceStore.dismissedSchedules(tenant.id);
+    return repeatedChecks(state.runs, agents, tenant, agent => assessmentBinding(agent, tenant).assessmentKey)
+      .filter(({ key }) => !dismissed.has(key));
+  }
+
+  async dismissScheduleSuggestion(runId: string): Promise<void> {
+    return this.serialize(async () => {
+      const state = await this.read();
+      const suggestion = this.scheduleSuggestions(state).find(item => item.runId === runId);
+      if (!suggestion) throw new Error("This schedule suggestion has changed. Reopen the latest report.");
+      this.requireIntelligenceStore().dismissSchedule(this.resolveTenant(state).id, suggestion.key);
+    });
+  }
+
+  private prepareDeviceCheck(state: PersistedState, request: unknown): { review: DeviceCheckReview; source: string } {
+    const parsed = z.object({
+      conversationId: z.string().min(1).max(256), messageId: z.string().min(1).max(256), excludeKioskCategory: z.boolean(),
+    }).strict().safeParse(request);
+    if (!parsed.success) throw new Error("Open a completed Chat answer and review its device filters again.");
+    const { conversationId, messageId, excludeKioskCategory } = parsed.data;
+    const tenant = this.resolveTenant(state);
+    const organization = organizationForTenant(state.organizations ?? [], tenant.id);
+    const stored = this.requireIntelligenceStore().deviceCheckSource(tenant.id, conversationId, messageId);
+    if (!organization || !tenant.homeAccountId || !this.tenantLifecycle.isWritable(tenant.id) ||
+        stored?.binding !== deviceCheckBinding(tenant) || !isDeviceCheck(stored.check) || stored.check.excludeKioskCategory) {
+      throw new Error("This answer is no longer available for the active account. Ask the device question again.");
+    }
+    if (!grantedParts(tenant).some(part => part.id === "intune.devices") || !grantedScopeSet(tenant).has(DEVICE_CHECK_SCOPE)) {
+      throw new Error("Review Intune managed device read access in Connections before saving.");
+    }
+    const check = { ...stored.check, excludeKioskCategory };
+    const { source, ...details } = compileDeviceCheck(check);
+    const validated = validateAgentDraftSource(source);
+    if (validated.manifest?.descriptor.mode !== "read" || validated.validationErrors.length) {
+      throw new Error("This filter cannot be saved as a read-only agent. Ask a new device inventory question.");
+    }
+    const existing = this.listRegistryAgents().find(agent => agent.slug === details.slug);
+    const installed = state.installedAgents.find(agent => agent.slug === details.slug);
+    const candidate = installed ?? existing;
+    if (candidate && (candidate.mode !== "read" || loadAgentManifestPreview(candidate)?.sourceText.trim() !== source ||
+        (existing && loadAgentManifestPreview(existing)?.sourceText.trim() !== source))) {
+      throw new Error("An edited agent already uses this name. Review it in Agents before saving another copy.");
+    }
+    const related = check.sync?.operator === "lt" ? "find-inactive-devices"
+      : check.compliance || check.breakdown.includes("complianceState") ? "compliance-overview" : undefined;
+    const similar = state.installedAgents.find(agent => agent.slug === related && agent.mode === "read" && !agent.manifestError);
+    const match = candidate ?? similar;
+    return { source, review: {
+      ...details, organization: organization.name,
+      fingerprint: digest([stored.binding, organization.id, organization.name, conversationId, messageId, source]),
+      ...(match ? { match: { slug: match.slug, name: match.name, exact: !!candidate, installed: !!installed || !candidate } } : {}),
+    } };
+  }
+
+  async reviewDeviceCheck(request: unknown): Promise<DeviceCheckReview> {
+    return this.prepareDeviceCheck(await this.read(), request).review;
+  }
+
+  async saveDeviceCheck(request: unknown, fingerprint: unknown): Promise<void> {
+    return this.localResetGatedWork(() => this.serialize(async () => {
+      const { source, review } = this.prepareDeviceCheck(await this.read(), request);
+      if (review.fingerprint !== fingerprint || review.match?.exact) {
+        throw new Error("This review is out of date. Reopen the check before saving.");
+      }
+      // Never use renderer-supplied manifest content or probe a provider here.
+      await this.writeNewAgentDraft(source);
+    }));
+  }
+
   /**
    * Persist a user-authored agent under `userAgentsDir/<slug>/`. The
    * slug comes from the manifest's `descriptor.id`. Writes the
@@ -7974,10 +8051,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * agent (the user gets a clear error and can rename their draft).
    */
   async saveAgentDraft(yamlSource: string): Promise<AppState> {
-    return this.localResetGatedWork(() => this.saveAgentDraftNow(yamlSource));
+    return this.localResetGatedWork(async () => {
+      await this.writeNewAgentDraft(yamlSource);
+      return this.getAppState();
+    });
   }
 
-  private async saveAgentDraftNow(yamlSource: string): Promise<AppState> {
+  private async writeNewAgentDraft(yamlSource: string): Promise<void> {
     if (typeof yamlSource !== "string" || yamlSource.trim().length === 0) {
       throw new Error("saveAgentDraft: yamlSource must be a non-empty string.");
     }
@@ -8001,10 +8081,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       );
     }
 
-    await mkdir(agentDir, { recursive: true });
-    await writeFile(join(agentDir, "manifest.yaml"), `${draft.yamlSource.trimEnd()}\n`, "utf8");
-
-    return this.getAppState();
+    await mkdir(this.userAgentsDir, { recursive: true });
+    await mkdir(agentDir);
+    await writeFile(join(agentDir, "manifest.yaml"), `${draft.yamlSource.trimEnd()}\n`, { encoding: "utf8", flag: "wx" });
   }
 
   async updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState> {

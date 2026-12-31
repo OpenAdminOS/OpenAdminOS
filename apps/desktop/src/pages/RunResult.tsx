@@ -1,3 +1,4 @@
+import { ScheduleSuggestion } from "../components/ReusableCheck";
 import { chatRunStatus, hasReviewableWriteOutcome, newChatRequestId, partialSystemApply } from "../shared/chat-runs";
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
 import { isPortableSkill } from "@openadminos/agent-sdk";
@@ -795,7 +796,10 @@ function RunPage({
               <p className="text-[var(--color-text-muted)]">This checks the account setting only. Existing sessions may remain active.</p>
             </RunSection>
           )}
-          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <IncidentNotes run={run} />}
+          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <>
+            <IncidentNotes run={run} />
+            <ScheduleSuggestion run={run} />
+          </>}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />

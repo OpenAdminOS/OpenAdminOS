@@ -704,6 +704,9 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:validate-agent-draft", yamlSource, allowedSlug),
   preflightAgentDraft: (yamlSource: string, allowedSlug?: string) =>
     ipcRenderer.invoke("openadminos:preflight-agent-draft", yamlSource, allowedSlug),
+  reviewDeviceCheck: request => ipcRenderer.invoke("openadminos:review-device-check", request),
+  saveDeviceCheck: (request, fingerprint) => ipcRenderer.invoke("openadminos:save-device-check", request, fingerprint),
+  dismissScheduleSuggestion: runId => ipcRenderer.invoke("openadminos:dismiss-schedule-suggestion", runId),
   saveAgentDraft: (yamlSource: string) =>
     ipcRenderer.invoke("openadminos:save-agent-draft", yamlSource),
   updateUserAgentDraft: (slug: string, yamlSource: string) =>

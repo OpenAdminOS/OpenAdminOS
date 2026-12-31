@@ -83,7 +83,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "failureParts" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "resultRunId" | "localBrief">;
+type AnswerMeta = Pick<IntuneChatMessage, "deviceCheck" | "deviceCheckUnsupported" | "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "failureParts" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "resultRunId" | "localBrief">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -903,6 +903,27 @@ export class IntelligenceSqliteStore {
       )
       .all(conversationId) as unknown as ToolCallRow[];
     return rows.map(readToolCall);
+  }
+
+  deviceCheckSource(tenantId: string, conversationId: string, messageId: string) {
+    if (!this.validRunSource(tenantId, conversationId, messageId)) return;
+    const row = this.db.prepare(`SELECT answer_meta_json FROM chat_messages
+      WHERE conversation_id = ? AND id = ? AND role = 'assistant' AND status = 'completed'`)
+      .get(conversationId, messageId);
+    if (typeof row?.answer_meta_json !== "string") return;
+    const meta = readJson<AnswerMeta>(row.answer_meta_json, {});
+    if (meta.tenantContext && !meta.resultQuestion && !meta.localBrief) return meta.deviceCheck;
+  }
+
+  dismissedSchedules(tenantId: string): Set<string> {
+    return new Set(this.db.prepare("SELECT binding FROM dismissed_schedule_suggestions WHERE tenant_id = ?")
+      .all(tenantId).map(row => String(row.binding)));
+  }
+
+  dismissSchedule(tenantId: string, binding: string): void {
+    this.assertTenantWritable(tenantId, "Dismiss schedule suggestion");
+    this.db.prepare("INSERT OR IGNORE INTO dismissed_schedule_suggestions (tenant_id, binding) VALUES (?, ?)")
+      .run(tenantId, binding);
   }
 
   /** The source message, when supplied, must belong to this exact conversation. */
@@ -2537,6 +2558,7 @@ export class IntelligenceSqliteStore {
         "drift_snapshots",
         "drift_baseline_pins",
         "chat_run_requests",
+        "dismissed_schedule_suggestions",
         "chat_result_conversations",
         "incident_notes",
         "drift_baselines",
@@ -4482,6 +4504,11 @@ export class IntelligenceSqliteStore {
     this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (4, 'chat-attempts', ?)")
       .run(new Date().toISOString());
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS dismissed_schedule_suggestions (
+        tenant_id TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, binding)
+      );
       CREATE TABLE IF NOT EXISTS chat_run_requests (
         id TEXT PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -4848,6 +4875,8 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
+    ...(message.deviceCheck ? { deviceCheck: message.deviceCheck } : {}),
+    ...(message.deviceCheckUnsupported ? { deviceCheckUnsupported: true } : {}),
     ...(message.resultQuestion ? { resultQuestion: true } : {}),
     ...(message.resultQuestion && message.resultRunId ? { resultRunId: message.resultRunId } : {}),
     ...(message.localBrief ? { localBrief: true } : {}),

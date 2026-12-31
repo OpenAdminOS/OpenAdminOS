@@ -1,3 +1,4 @@
+import { SaveAsSkill } from "../components/ReusableCheck";
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { useCompanionDraft } from "../state/useCompanionDraft";
@@ -2683,6 +2684,12 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                           setPinWorkspaceId(attachedWorkspaceId || workspaces[0]?.id || "");
                         }}
                       />
+                      {message.deviceCheckUnsupported && <p className="mb-3 text-xs text-[var(--color-text-muted)]">
+                        This filter cannot be saved as a skill. To save a check, ask for one device list or count using platform, compliance or a rolling number of days.
+                      </p>}
+                      {message.deviceCheck && message.role === "assistant" && message.status === "completed" &&
+                        activeTenant && activeConversation?.scopeKind === "single-tenant" &&
+                        <SaveAsSkill key={message.id + message.deviceCheck.binding} message={message} />}
                       {message.role === "assistant" && message.resultQuestion && message.resultRunId && (linkedRuns.has(message.resultRunId) ? (
                         <div className="mb-3 flex flex-wrap gap-2">
                           <Button variant="secondary" size="sm" disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}

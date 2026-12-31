@@ -10284,6 +10284,12 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       ),
     ),
   );
+  ipcMain.handle("openadminos:review-device-check", handleTrusted((_event, request: unknown) =>
+    store.reviewDeviceCheck(request)));
+  ipcMain.handle("openadminos:save-device-check", handleTrusted((_event, request: unknown, fingerprint: unknown) =>
+    store.saveDeviceCheck(request, fingerprint)));
+  ipcMain.handle("openadminos:dismiss-schedule-suggestion", handleTrusted((_event, runId: unknown) =>
+    store.dismissScheduleSuggestion(requireBoundedString(runId, "runId", 256))));
   ipcMain.handle(
     "openadminos:save-agent-draft",
     handleTrusted((_event, yamlSource: unknown) =>

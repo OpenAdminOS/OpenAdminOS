@@ -2622,6 +2622,30 @@ repeatable, reviewed workflows; chat is where an admin asks broad natural-langua
 questions, inspects tenant state, and routes repeatable work into installed agents
 as skills.
 
+**Save as skill (2026-12-31).** A successful, standalone Intune device
+count, breakdown or list can offer a local read-only agent draft. Chat
+uses the structured query from the completed answer. Supported filters
+cover platform, compliance and a rolling sync window of 1 to 3,650 days.
+The reviewer can additionally exclude the Intune device category `Kiosk`
+by case-insensitive equality. An empty category remains included. Never
+infer category from names or ownership. Recompute the cutoff at execution
+and omit devices without reported sync times from either sync window.
+Partial snapshots, historical subsets, one-use evidence, workspace input
+and unsupported predicates cannot produce a broader draft.
+
+Review shows the source organization, permission, filters and steps. Offer
+an existing exact check first and label related installed agents separately.
+The host checks the original conversation, account, connection and Intune
+access again at save and rebuilds the read-only manifest from allowed
+parameters. Only the recipe is saved. It contains no rows, identifiers,
+transcript, notes or approvals. Saving makes no service or model request.
+Installation, run review in the active organization and scheduling are
+separate. Each run reads current inventory and sends counts to the selected
+model. Two completed manual desktop reads with matching agent version,
+manifest and settings can offer schedule review on the latest report.
+Dismissing that suggestion persists locally for that account, connection
+and configuration.
+
 The chat surface is read-only by default. It can query cached or live Microsoft
 Graph data and ask the active LLM provider to explain the result, but it must not
 perform Graph writes or connector side effects directly. If the user asks for work

@@ -1,3 +1,4 @@
+import { reusableCheck } from "./device-check.js";
 import { investigateSignIns, planSignInInvestigation } from "./investigate.js";
 import { morningAnswer } from "./morning.js";
 import { morningIntent } from "../../src/shared/daily-brief.js";
@@ -2770,6 +2771,8 @@ export class IntuneChatService {
       ...(followUps.length > 0 ? { followUps } : {}),
       ...(tenantFollowUps.length > 0 ? { tenantFollowUps } : {}),
       ...(tenantContext ? { tenantContext: true } : {}),
+      ...(tenantContext && computedShown && !restriction.omitted && !redactionBlocked && !noTenant && !input.workspaceContext && !input.modelOverride
+        ? reusableCheck(computed, tenant, now) : {}),
       ...(answered && provenance.isPrivate ? { privatePrompt: true } : {}),
       sources: buildIntuneChatSources({
         cacheStatus: usedDeterministic
@@ -4090,6 +4093,8 @@ export class IntuneChatService {
       ...(followUps.length > 0 ? { followUps } : {}),
       ...(tenantFollowUps.length > 0 ? { tenantFollowUps } : {}),
       ...(tenantContext ? { tenantContext: true } : {}),
+      ...(tenantContext && computedShown && !restriction.omitted && !redactionBlocked && plainTurn
+        ? reusableCheck(computed, tenant, now) : {}),
       ...(answered && provenance.isPrivate ? { privatePrompt: true } : {}),
       sources: buildIntuneChatSources({
         cacheStatus: usedDeterministic
