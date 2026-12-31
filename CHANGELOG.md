@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Prevent repeat reports after an interrupted send, retry failed connections, support Azure deployment aliases and short answers, and keep Escape and Finder activation working during automatic recording stops and startup.
+
 - Show guest explanations before approval, flag incomplete writes in alerts, preserve rollback and proposal logs, and fix startup recovery, notification clicks, cache scheduling, dictation cancellation, delivery deadlines, Azure reasoning requests, app age counts and website builds.
 
 - Improve short commands and quiet speech in Nova and Chat, keep TinyASR as the default on every platform and offer optional automatic language downloads in Settings > Nova.
