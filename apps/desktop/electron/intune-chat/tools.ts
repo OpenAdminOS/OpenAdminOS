@@ -634,17 +634,16 @@ export const MCP_TOOL_RULES = [
 
 /**
  * The server name and host come from the code catalog and the install
- * record. Only the description and schema come from the server, and they
- * are fenced as third-party content.
+ * record. The answering model picks by name and fenced description. Only
+ * the separate query writer needs the selected tool's parameter schema.
  */
 export function mcpToolDefinitionsForPrompt(tools: readonly McpChatTool[]): string {
   return tools.flatMap((tool) => {
-    const params = cleanMcpSchema(tool.inputSchema);
     // A schema that cannot be passed on is never offered; the Marketplace shows why.
-    if (!params) return [];
+    if (!cleanMcpSchema(tool.inputSchema)) return [];
     return [[
-      `- ${tool.name}: ${tool.serverName} (sends params to ${tool.host}). Description and params schema from the server:`,
-      `  ${fenceTenantData({ description: cleanMcpDescription(tool.description), params }, `third-party:${tool.host}:tool`)}`,
+      `- ${tool.name}: ${tool.serverName} (sends params to ${tool.host}). Description from the server:`,
+      `  ${fenceTenantData({ description: cleanMcpDescription(tool.description) }, `third-party:${tool.host}:tool`)}`,
     ].join("\n")];
   }).join("\n");
 }

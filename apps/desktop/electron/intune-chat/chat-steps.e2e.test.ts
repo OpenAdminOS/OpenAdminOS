@@ -551,7 +551,15 @@ describe("Chat steps, sources and follow-ups end to end", () => {
       const liveMcp = live!.find((step) => step.kind === "mcp")!;
       assert.equal(liveMcp.sent, "Defender for Endpoint on macOS");
       // The query writer saw the admin's question and the tool, never the tenant name or the answering model's prompt.
+      assert.equal(prompts.length, 2, "one tool selection and one answer");
+      assert.match(prompts[0]!.system, /mcp__microsoft-learn__microsoft_docs_search: Microsoft Learn \(sends params to 127\.0\.0\.1\)/);
+      for (const { system } of prompts) {
+        const listings = system.matchAll(/<tenant_data source="third-party:[^"]+:tool" nonce="([a-f0-9]+)">\n([\s\S]*?)\n<\/tenant_data nonce="\1">/g);
+        for (const [, , data] of listings) assert.deepEqual(Object.keys(JSON.parse(data!)), ["description"]);
+      }
       assert.equal(writerPrompts.length, 1);
+      assert.match(writerPrompts[0]!, /"required"\s*:\s*\[\s*"query"/);
+      assert.doesNotMatch(writerPrompts[0]!, /search_kql_queries/);
       assert.ok(writerPrompts[0]!.includes(`\n${DOCS_QUESTION}\n`), "the admin's question, fenced");
       assert.match(writerPrompts[0]!, /Tool: microsoft_docs_search on 127\.0\.0\.1/);
       assert.doesNotMatch(writerPrompts[0]!, /Contoso|contoso\.example|Tenant:|MAC-0/);
