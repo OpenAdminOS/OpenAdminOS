@@ -2661,6 +2661,14 @@ export class RunService {
       // A run deleted with its disconnected tenant never comes back from a
       // late snapshot, and its report is never delivered.
       if (!previous && run.tenantId && this.host.tenantWritable && !this.host.tenantWritable(run.tenantId)) return;
+      // System Graph requests append log entries directly to persisted state
+      // while their step snapshots still carry the original list. Preserve
+      // those entries in append order, including across a cancellation.
+      if (previous && (previous.status === "cancelled" ||
+          run.origin === "baseline-rollback" || run.origin === "external-proposal")) {
+        const saved = new Set(previous.logs.map(log => log.id));
+        run = { ...run, logs: [...previous.logs, ...run.logs.filter(log => !saved.has(log.id))] };
+      }
       if (previous?.status === "cancelled") {
         const steps = previous.steps.map((step) => {
           const incoming = run.steps.find((candidate) => candidate.id === step.id);
@@ -2669,13 +2677,11 @@ export class RunService {
           if (incoming.status === "failed" && /cancelled/i.test(incoming.detail ?? "")) return { ...step, detail: incoming.detail };
           return { ...incoming, thinking: incoming.thinking ? { ...incoming.thinking, streaming: false } : undefined };
         });
-        const logs = [...previous.logs];
-        for (const log of run.logs) if (!logs.some((existing) => existing.id === log.id)) logs.push(log);
         // Model calls made before the run stopped were billed, so a late
         // snapshot that counts more of them keeps its usage.
         const kept = (run.usage?.calls ?? 0) > (previous.usage?.calls ?? 0) ? withUsageOf(previous, run) : previous;
         await this.host.write({ ...persisted, runs: persisted.runs.map((existing) =>
-          existing.id === run.id ? { ...kept, steps, logs } : existing) });
+          existing.id === run.id ? { ...kept, steps, logs: run.logs } : existing) });
         return;
       }
       if (previous && isTerminalRunStatus(previous.status) && !isTerminalRunStatus(run.status)) return;
