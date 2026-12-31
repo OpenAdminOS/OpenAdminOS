@@ -12,6 +12,7 @@ import type {
   WhatsAppWebStatus,
 } from "@openadminos/agent-sdk";
 
+import { RunDeliveryService, type RunDeliveryHost, type RunDeliveryPersistedState } from "./run-delivery.js";
 import type { AppStateStore } from "./state.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
@@ -76,7 +77,7 @@ function queueItem(runId: string, nextAttemptAt = now) {
 
 function connectorQueueItem(
   runId: string,
-  connectorId: "slack",
+  connectorId: "teams" | "outlook" | "slack" | "discord",
   nextAttemptAt = now,
 ) {
   return {
@@ -131,6 +132,238 @@ function createStore(input: {
     }),
   });
 }
+
+describe("delivery response deadlines", () => {
+  for (const connector of ["teams", "outlook", "slack", "discord"] as const) {
+    it(`continues the ${connector} queue without repeating uncertain sends`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const account = { homeAccountId: "home", tenantId: "tenant-1", username: "admin@example.test" };
+      // Outlook only needs HTTP 202. The other send APIs return a message reference.
+      const ids = ["slow-success", "slow-error", "service-error"];
+      if (connector !== "outlook") ids.push("missing-reference");
+      ids.push("next");
+      const runs = ids.map((id) => ({
+        ...completedRun(id), tenantId: account.tenantId,
+      }));
+      let state: RunDeliveryPersistedState = {
+        runs,
+        tenants: [{ ...account, id: account.tenantId, displayName: "Example", addedAt: now }],
+        installedAgents: [deliveryAgentWith({ [connector]: { enabled: true } })],
+        connectors: {
+          teams: { config: { defaultTeamId: "team", defaultChannelId: "channel" } },
+          outlook: { config: { defaultRecipients: "fixture@example.test" } },
+          slack: { config: { defaultChannel: "C123" } },
+          discord: { config: {} },
+        },
+        runDeliveryQueue: runs.map((run) => connectorQueueItem(run.id, connector)),
+      };
+      const outcomes: Array<{ id: string; status: string; detail?: string }> = [];
+      const posted: string[] = [];
+      const host = {
+        read: async () => state,
+        write: async (next: RunDeliveryPersistedState) => { state = next; },
+        serialize: async <T>(task: () => Promise<T>) => task(),
+        appendRunStep: async () => "step",
+        finishRunStep: async (id: string, _step: string, status: string, detail?: string) => {
+          outcomes.push({ id, status, detail });
+        },
+        appendRunLog: async () => undefined,
+        msalClientForTenant: () => ({
+          getTokenCache: () => ({ getAllAccounts: async () => [account] }),
+          acquireTokenSilent: async ({ scopes }: { scopes: string[] }) => ({
+            account, scopes, accessToken: "fixture", tenantId: account.tenantId,
+            expiresOn: new Date(Date.now() + 3_600_000),
+          }),
+        }),
+        connectorSecretsFor: () => ({
+          get: async (key: string) => key === "webhookUrl" ? "https://discord.com/api/webhooks/fixture" : "fixture",
+        }),
+        connectorTransport: (_tenant: string, { runId }: { runId: string }) => ({
+          fetch: async (_url: string, init?: RequestInit) => {
+            posted.push(runId);
+            const payload = { ok: true, id: "message", webUrl: "https://teams.example.test/m", channel: "C123", ts: "1.2" };
+            if (runId === "next") return Response.json(payload);
+            if (runId === "service-error") return new Response("Unavailable", { status: 503 });
+            if (runId === "missing-reference") return Response.json(null);
+            // Advance only once the client starts reading after receiving headers.
+            const body = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                t.mock.timers.tick(30_001);
+                // Simulate an injected fetch whose error body ignores the abort.
+                if (runId === "slow-error") return;
+                if (init?.signal?.aborted) controller.error(init.signal.reason);
+                else {
+                  controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+                  controller.close();
+                }
+              },
+            }, { highWaterMark: 0 });
+            const success = connector === "outlook" ? 202 : 200;
+            return new Response(body, { status: runId === "slow-error" ? 502 : success });
+          },
+        }),
+      };
+      const service = new RunDeliveryService(host as unknown as RunDeliveryHost);
+      await service.processPendingRunDeliveries();
+      assert.deepEqual(posted, ids);
+      assert.deepEqual(outcomes.map((item) => item.status), ids.map((id) => id === "next" ? "completed" : "failed"));
+      assert.match(outcomes[2]?.detail ?? "", /HTTP 503/);
+      for (const outcome of outcomes.slice(0, 2)) {
+        assert.match(outcome.detail ?? "", /timed out.*before resending/);
+      }
+      assert.equal(state.runDeliveryQueue, undefined);
+    });
+  }
+});
+
+describe("delivery recovery", () => {
+  for (const stage of ["dispatch", "completed"] as const) {
+    it(`does not repeat a report after restarting at ${stage}`, async (t) => {
+      const dir = await mkdtemp(join(tmpdir(), "openadminos-delivery-reopen-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const statePath = join(dir, "state.json");
+      await writeJson(statePath, {
+        activeProviderId: "ollama",
+        installedAgents: [deliveryAgent({ enabled: true, useDefaultRecipient: true })],
+        runs: [completedRun("first")],
+        tenants: [],
+        connectors: { "whatsapp-web": { config: {} } },
+        runDeliveryQueue: [{ ...queueItem("first"), attempts: 2 }],
+      });
+      let interrupted!: RunDeliveryPersistedState;
+      let sends = 0;
+      const sendMessage = async () => {
+        sends++;
+        interrupted = JSON.parse(await readFile(statePath, "utf8"));
+        return { messageId: "accepted" };
+      };
+      const store = createStore({ statePath, sendMessage });
+      try {
+        await store.processPendingRunDeliveries();
+      } finally {
+        store.close();
+      }
+      const step = interrupted.runs[0].steps.at(-1)!;
+      assert.equal(interrupted.runDeliveryQueue?.[0].sendingStepId, step.id);
+      assert.equal(interrupted.runDeliveryQueue?.[0].attempts, 3);
+      if (stage === "completed") {
+        step.status = "completed";
+        step.detail = "Report accepted.";
+      }
+      // Reopen the exact file visible during dispatch, before queue removal.
+      await writeJson(statePath, interrupted);
+      const reopened = createStore({ statePath, sendMessage });
+      try {
+        await reopened.recoverInterruptedRuns();
+        await reopened.processPendingRunDeliveries();
+        const state = await readJson(statePath);
+        const run = (state.runs as RunRecord[])[0];
+        assert.equal(sends, 1);
+        assert.equal(state.runDeliveryQueue, undefined);
+        assert.equal(run.steps.length, 1);
+        assert.equal(run.steps[0].status, stage === "completed" ? "completed" : "failed");
+        assert.match(run.steps[0].detail ?? "", stage === "completed" ? /Report accepted/ : /unknown.*before resending/);
+        if (stage === "dispatch") assert.match(run.logs.at(-1)?.message ?? "", /outcome is unknown/);
+      } finally {
+        reopened.close();
+      }
+    });
+  }
+
+  for (const fault of [
+    "connection refused", "rate limited", "save step", "save log",
+    "refusal then failed log", "refusal then failed retry save",
+  ] as const) {
+    it(`retries only known rejections and continues the queue after ${fault}`, async () => {
+      const runs = ["first", "next"].map(id => ({ ...completedRun(id), tenantId: "tenant-1" }));
+      let state: RunDeliveryPersistedState = {
+        runs, tenants: [],
+        installedAgents: [deliveryAgentWith({ slack: { enabled: true } })],
+        connectors: { slack: { config: { defaultChannel: "C123" } } },
+        runDeliveryQueue: runs.map(run => connectorQueueItem(run.id, "slack")),
+      };
+      const requests: string[] = [];
+      const logs: string[] = [];
+      const updates: Array<{ reason: string; id: string; status: string; logCount: number }> = [];
+      let failed = false;
+      const unexpected = () => assert.fail("Slack delivery must only use its connector.");
+      const host: RunDeliveryHost = {
+        getAppState: unexpected,
+        msalClientForTenant: unexpected,
+        openBrowser: unexpected,
+        whatsAppWebClient: unexpected,
+        emitStateChanged: (reason, id) => {
+          updates.push({ reason, id, status: state.runs[0].steps[0].status, logCount: logs.length });
+        },
+        read: async () => structuredClone(state),
+        write: async (next) => {
+          if (!failed && fault === "refusal then failed retry save" && next.runDeliveryQueue?.[0]?.lastError) {
+            failed = true;
+            throw new Error("Cannot save retry.");
+          }
+          state = structuredClone(next);
+        },
+        serialize: async (task) => task(),
+        appendRunStep: async (id, step) => {
+          const run = state.runs.find(run => run.id === id)!;
+          const stepId = `step-${run.steps.length}`;
+          run.steps.push({ ...step, id: stepId, runId: id, startedAt: now });
+          return stepId;
+        },
+        finishRunStep: async (id, stepId, status) => {
+          if (!failed && fault === "save step") {
+            failed = true;
+            throw new Error("Cannot save step.");
+          }
+          state.runs.find(run => run.id === id)!.steps.find(step => step.id === stepId)!.status = status;
+        },
+        appendRunLog: async (_id, _level, message) => {
+          if (!failed && (fault === "save log" || fault === "refusal then failed log")) {
+            failed = true;
+            throw new Error("Cannot save log.");
+          }
+          logs.push(message);
+        },
+        connectorSecretsFor: () => ({ get: async () => "fixture", set: async () => {}, remove: async () => {} }),
+        connectorTransport: (_tenant, audit) => ({
+          assertEgress: () => {},
+          fetch: async () => {
+            requests.push(audit!.runId);
+            if (requests.length === 1 && (fault === "connection refused" || fault.startsWith("refusal"))) {
+              throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
+            }
+            if (requests.length === 1 && fault === "rate limited") return new Response(null, { status: 429 });
+            return Response.json({ ok: true, channel: "C123", ts: "1.2" });
+          },
+        }),
+      };
+      await new RunDeliveryService(host).processPendingRunDeliveries();
+      assert.deepEqual(requests, ["first", "next"]);
+      const retry = fault !== "save step" && fault !== "save log";
+      if (retry) {
+        assert.deepEqual(updates, [{ reason: "run-step-updated", id: "first", status: "failed", logCount: 0 }]);
+        if (fault.startsWith("refusal")) assert.ok(failed);
+        assert.equal(state.runs[0].steps[0].status, "failed");
+        assert.ok(state.runs[0].steps[0].finishedAt);
+        assert.equal(state.runDeliveryQueue?.length, 1);
+        const pending = state.runDeliveryQueue![0];
+        assert.equal(pending.sendingStepId, undefined);
+        assert.match(pending.lastError ?? "", /could not connect|rate-limited/);
+        assert.equal(pending.attempts, 1);
+        pending.nextAttemptAt = now;
+      } else {
+        assert.deepEqual(updates, []);
+        assert.ok(failed);
+        assert.equal(state.runDeliveryQueue, undefined);
+        assert.match(logs[0], /accepted.*incomplete/);
+      }
+      await new RunDeliveryService(host).processPendingRunDeliveries();
+      assert.deepEqual(requests, retry ? ["first", "next", "first"] : ["first", "next"]);
+      assert.equal(state.runDeliveryQueue, undefined);
+      assert.deepEqual(state.runs.map(run => run.steps.at(-1)?.status), ["completed", "completed"]);
+    });
+  }
+});
 
 describe("post-run WhatsApp delivery", () => {
   it("sends queued run reports and appends activity plus audit metadata", async () => {

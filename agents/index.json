@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 26,
+  "revision": 27,
   "agents": [
     {
       "id": "compliance-overview",
@@ -57,7 +57,8 @@
       "slug": "dormant-app-registrations",
       "name": "Dormant app registrations",
       "description": "Reviews app registrations for stale experiments, risky exposure, credentials, and cleanup candidates with evidence-backed recommendations.",
-      "version": "1.2.0",
+      "changes": "The report and its structured data now show separate creation age ranges so each registration counts at most once.",
+      "version": "1.2.1",
       "mode": "read",
       "category": "apps",
       "tier": "agent",
@@ -75,7 +76,7 @@
       ],
       "minAppVersion": "0.6.3",
       "manifestUrl": "https://raw.githubusercontent.com/OpenAdminOS/OpenAdminOS/main/agents/dormant-app-registrations/manifest.yaml",
-      "manifestSha256": "afc91b0ee52f3f2a1ee74220c7c0a24c3c83b02cc795c4ef5f4582aa0ad88ba4"
+      "manifestSha256": "04a781fb77f5b0540b225e83a4bde49af8884ed37d27f63acf1d5bc31c41868e"
     },
     {
       "id": "find-inactive-devices",

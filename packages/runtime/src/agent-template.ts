@@ -722,6 +722,28 @@ export async function runAgentTemplatePlan(
       ? String(renderTemplate(writeStep.settings.summary, planCtx) ?? "")
       : `${manifest.descriptor.name} prepared ${actions.length} action${actions.length === 1 ? "" : "s"}.`;
 
+    // Already-installed guest manifests declare perGuestRationale as the
+    // output of an ordered map. Use it only for display, after rendering the
+    // requests and phrase. Equal lengths alone cannot establish the pairing.
+    if (manifest.descriptor.id === "stale-guest-cleanup" && actions.length > 0) {
+      const rationale = manifest.definition.result?.data?.perGuestRationale;
+      const reasons = typeof rationale === "string" ? renderTemplate(rationale, settingsCtx) : undefined;
+      const sameSource = manifest.skills.some((step) =>
+        step.format === "map" && pipeline[step.id]?.output === reasons &&
+        renderTemplate(step.settings.source, settingsCtx) === sourceArray,
+      );
+      if (!sameSource || !Array.isArray(reasons) || reasons.length !== actions.length) {
+        throw new Error("The explanations could not be matched to the guest accounts. Update the agent and run it again.");
+      }
+      for (const [index, action] of actions.entries()) {
+        const reason = reasons[index]?.text;
+        if (typeof reason !== "string" || !reason.trim()) {
+          throw new Error("A guest explanation is missing. Run the agent again to review all proposed changes.");
+        }
+        action.description = reason.trim();
+      }
+    }
+
     ctx.log(
       "info",
       `Plan ready: ${actions.length} action${actions.length === 1 ? "" : "s"} of kind "${writeStep.settings.kind}".`,

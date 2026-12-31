@@ -6279,6 +6279,8 @@ export interface AgentConnectorRequirement {
 // are wrapped by the runtime in `ConnectorRemoteError` with
 // `recovery: 'fatal'` so every failure has a designed state.
 
+export { connectorFailedToConnect } from "./connector-transport.js";
+
 export type ConnectorRecovery = "retry" | "reauth" | "reconfigure" | "fatal";
 
 export interface ConnectorErrorArgs {

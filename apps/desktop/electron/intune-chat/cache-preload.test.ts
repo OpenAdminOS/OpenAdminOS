@@ -360,3 +360,85 @@ it("refresh skips alerts when only one scope of the Defender part is granted", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("reserves each due tenant once, drains in order and lets a queued preload cancel before its first read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "oaos-refresh-queue-"));
+  const filePath = join(dir, "state.json");
+  const now = "2020-01-01T00:00:00.000Z";
+  const tenants = ["a", "b"].map(id => ({
+    id, displayName: id, username: id + "@example.invalid", homeAccountId: id, addedAt: now,
+  }));
+  await writeFile(filePath, JSON.stringify({ tenants, activeTenantId: "a", activeProviderId: "ollama", installedAgents: [], runs: [] }));
+  const cycles: string[] = [];
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const began = new Promise<void>(resolve => { entered = resolve; });
+  const store = createTestAppStateStore({
+    filePath, userDataPath: dir, statsApiUrl: "", tokenStore: { read: async () => "", write: async () => {} },
+    graphFactory: ({ tenantId }) => {
+      cycles.push(tenantId);
+      return { request: async () => {
+        entered();
+        await gate;
+        return { value: [] };
+      } } as unknown as RunGraphApi;
+    },
+  });
+  const { intelligenceStore: db } = store as unknown as { intelligenceStore: import("./sqlite-store.js").IntelligenceSqliteStore };
+  const makeDue = (tenantId: string) => db.setGraphCacheRefreshSchedule({ tenantId, enabled: true, intervalMinutes: 60, now });
+  makeDue("a");
+  const first = store.refreshDueGraphCaches();
+  const ticks: Promise<void>[] = [first];
+  try {
+    await began;
+    await store.startGraphCachePreload({ tenantId: "a", resources: ["managedDevices"] });
+    await store.cancelGraphCachePreload("a");
+    await new Promise(resolve => setImmediate(resolve));
+    const status = await store.getGraphCacheStatus("a");
+    assert.equal(status.preload?.status, "cancelled");
+    assert.equal(status.preload.completed, 0);
+    makeDue("b");
+    ticks.push(store.refreshDueGraphCaches(), store.refreshDueGraphCaches(), store.refreshDueGraphCaches());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(cycles, ["a"], "cancellation cannot let other work jump the queue");
+    release();
+    await Promise.all(ticks);
+    assert.deepEqual(cycles, ["a", "b"]);
+    for (const { id } of tenants) assert.ok(db.getGraphCacheRefreshSchedule(id).lastRunAt);
+    await store.refreshDueGraphCaches();
+    assert.deepEqual(cycles, ["a", "b"]);
+  } finally {
+    release();
+    await Promise.allSettled(ticks);
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("releases a scheduled reservation after a failure or a closing tenant", async () => {
+  const { IntuneChatService } = await import("./service.js");
+  let writable = true;
+  let attempts = 0;
+  const marks: boolean[] = [];
+  const service = new IntuneChatService({
+    read: async () => ({ tenants: [{ id: "a" }] }),
+    tenantWritable: () => writable,
+    intelligenceStore: {
+      isGraphCacheRefreshDue: () => true,
+      markGraphCacheRefreshScheduleRun: ({ success }: { success: boolean }) => marks.push(success),
+    },
+  } as unknown as import("./service.js").ChatServiceHost);
+  service.refreshGraphCache = async () => {
+    attempts++;
+    if (attempts === 1) throw new Error("fixture unavailable");
+    if (attempts === 2) writable = false;
+    return { tenantId: "a", startedAt: "", finishedAt: "", resources: [] };
+  };
+  await service.refreshDueGraphCaches();
+  await service.refreshDueGraphCaches();
+  writable = true;
+  await service.refreshDueGraphCaches();
+  assert.equal(attempts, 3);
+  assert.deepEqual(marks, [false, true]);
+});

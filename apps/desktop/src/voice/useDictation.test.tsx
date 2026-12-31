@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import IntuneChat from "../pages/IntuneChat";
@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 function microphone(getUserMedia?: () => Promise<unknown>) {
   const port: { onmessage?: (event: { data: { frame: Float32Array }[] }) => void } = {};
   const stop = vi.fn();
-  const track = { stop, onended: null };
+  const track: { stop: typeof stop; onended: (() => void) | null } = { stop, onended: null };
   vi.stubGlobal("AudioContext", class {
     sampleRate = 16000; state = "running";
     audioWorklet = { addModule: async () => {} };
@@ -20,7 +20,11 @@ function microphone(getUserMedia?: () => Promise<unknown>) {
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
     getUserMedia: getUserMedia ?? (async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })),
   } });
-  return { stop, speak: () => act(async () => port.onmessage?.({ data: [{ frame: new Float32Array(512).fill(0.5) }] })) };
+  return {
+    stop,
+    end: () => act(async () => track.onended?.()),
+    speak: () => act(async () => port.onmessage?.({ data: [{ frame: new Float32Array(512).fill(0.5) }] })),
+  };
 }
 
 async function openChat(dictate: (audio: Uint8Array, onDownload?: (language: string) => void) => Promise<{ text: string }>) {
@@ -68,13 +72,14 @@ it("finishes with Enter and discards the recording with Escape", async () => {
   const { bridge, box, user } = await openChat(async () => ({ text: "Show stale devices." }));
   await user.click(screen.getByRole("button", { name: "Dictate" }));
   await screen.findByText(/^Listening/);
-  fireEvent.keyDown(box, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Stop dictating" })).toHaveFocus();
+  await user.keyboard("{Escape}");
   expect(await screen.findByRole("button", { name: "Dictate" })).toBeEnabled();
   expect(mic.stop).toHaveBeenCalled();
   expect(bridge.dictate).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Dictate" }));
   await screen.findByText(/^Listening/);
-  fireEvent.keyDown(box, { key: "Enter" });
+  await user.keyboard("{Enter}");
   await waitFor(() => expect(box).toHaveValue("Show stale devices."));
 });
 
@@ -88,4 +93,47 @@ it("explains a denied microphone and a missing language", async () => {
   await screen.findByText(/^Listening/);
   await user.click(screen.getByRole("button", { name: "Stop dictating" }));
   expect(await screen.findByText(/^This sounds like German/)).toBeVisible();
+});
+
+it.each(["Escape", "Enter"])("discards a microphone granted after %s while opening", async key => {
+  let grant!: (stream: unknown) => void;
+  microphone(() => new Promise(resolve => { grant = resolve; }));
+  const { bridge, box, user } = await openChat(async () => ({ text: "Too late" }));
+  await user.click(screen.getByRole("button", { name: "Dictate" }));
+  await screen.findByText("Opening the microphone.");
+  await user.keyboard(`{${key}}`);
+  const stop = vi.fn();
+  await act(async () => grant({ getTracks: () => [{ stop }] }));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "Dictate" })).toBeEnabled();
+  expect(bridge.dictate).not.toHaveBeenCalled();
+  expect(box).toHaveValue("");
+});
+
+it.each(["click", "track end"])("cancels recognition with Escape after %s and ignores a late result", async how => {
+  const mic = microphone();
+  let resolve!: (value: { text: string }) => void;
+  const { bridge, box, user } = await openChat(() => new Promise(done => { resolve = done; }));
+  await user.type(box, "Keep this.");
+  await user.click(screen.getByRole("button", { name: "Dictate" }));
+  await screen.findByText(/^Listening/);
+  await mic.speak();
+  if (how === "click") {
+    await user.click(screen.getByRole("button", { name: "Stop dictating" }));
+    expect(box).toHaveFocus();
+  } else {
+    await mic.end();
+    const recognizing = screen.getByRole("button", { name: "Recognizing speech" });
+    expect(recognizing).toHaveFocus();
+    expect(recognizing).not.toBeDisabled();
+    expect(recognizing).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(bridge.dictate).toHaveBeenCalledOnce();
+  }
+  await user.keyboard("{Escape}");
+  expect(mic.stop).toHaveBeenCalledOnce();
+  expect(bridge.cancelDictation).toHaveBeenCalledOnce();
+  await act(async () => resolve({ text: "Ignore this." }));
+  expect(box).toHaveValue("Keep this.");
+  expect(bridge.sendIntuneChatMessage).not.toHaveBeenCalled();
 });

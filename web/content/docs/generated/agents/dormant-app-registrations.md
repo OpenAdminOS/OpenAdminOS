@@ -13,14 +13,14 @@ Reviews app registrations for stale experiments, risky exposure, credentials, an
 | Field | Value |
 | --- | --- |
 | Agent ID | `dormant-app-registrations` |
-| Agent version | `1.2.0` |
+| Agent version | `1.2.1` |
 | Mode | `read` |
 | Tier | `agent` |
 | Category | `apps` |
 | Required Entra tier | `free` |
 | Preferred model | `llama3.1:8b` |
 | Author | OpenAdminOS · verified |
-| Last changed | 2026-11-19 · `e7327592` |
+| Last changed | 2026-12-31 · `290da3b4` |
 
 ## Execution
 

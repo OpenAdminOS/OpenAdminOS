@@ -2975,7 +2975,15 @@ function ChatComposer({
   const activeProvider = providerForModel(providers.find((provider) => provider.id === activeProviderId), activeModel);
 
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onKeyDownCapture={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || dictation.phase === "idle") return;
+        event.preventDefault();
+        event.stopPropagation();
+        dictation.cancel();
+      }}
+    >
       {pickerOpen ? (
         <div
           id={`chat-agent-picker-${placement}`}
@@ -3087,11 +3095,6 @@ function ChatComposer({
           }}
           onKeyDown={(event) => {
             if (event.defaultPrevented) return;
-            if (dictation.phase !== "idle" && event.key === "Escape") {
-              event.preventDefault();
-              dictation.cancel();
-              return;
-            }
             if (pickerOpen && pickerEntries.length > 0) {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
@@ -3171,8 +3174,16 @@ function ChatComposer({
             tooltip={dictating ? "Stop dictating" : "Dictate · recognized on this device"}
             icon={dictating ? <IconStop size={12} /> : <IconMicrophone size={14} />}
             aria-pressed={dictating}
-            disabled={disabled || dictation.phase === "transcribing"}
-            onClick={() => void (dictating ? dictation.finish() : dictation.start())}
+            // A timer or the microphone can end recording without a click.
+            // Keep the control focusable so Escape still reaches the composer.
+            disabled={disabled}
+            aria-disabled={dictation.phase === "transcribing" || undefined}
+            onClick={() => {
+              if (dictation.phase === "transcribing") return;
+              if (!dictating) return void dictation.start();
+              textareaRef.current?.focus();
+              void dictation.finish();
+            }}
           />
           <IconButton
             size="sm"

@@ -631,7 +631,8 @@ export class IntuneChatService {
       done: Promise<void>;
     }
   >();
-  private refreshTail: Promise<unknown> = Promise.resolve();
+  private refreshTail: Promise<void> = Promise.resolve();
+  private readonly scheduledRefreshes = new Set<string>();
 
   async startGraphCachePreload(
     options: RefreshGraphCacheOptions = {},
@@ -1948,12 +1949,19 @@ export class IntuneChatService {
     signal?: AbortSignal,
     complete = false,
   ): Promise<GraphCacheRefreshResult> {
-    const operation = this.refreshTail.catch(() => {}).then(() => {
-      signal?.throwIfAborted();
-      return this.collectGraphCache(options, onProgress, signal, complete);
+    signal?.throwIfAborted();
+    return new Promise<GraphCacheRefreshResult>((resolve, reject) => {
+      // Only a waiter may settle early. Keep its slot in the chain so later
+      // writers cannot overtake the active refresh. Once started, wait for
+      // the tenant lease and all writes to drain, even on cancellation.
+      const cancelWait = () => reject(signal?.reason);
+      signal?.addEventListener("abort", cancelWait, { once: true });
+      this.refreshTail = this.refreshTail.then(() => {
+        signal?.removeEventListener("abort", cancelWait);
+        signal?.throwIfAborted();
+        return this.collectGraphCache(options, onProgress, signal, complete);
+      }).then(resolve, reject);
     });
-    this.refreshTail = operation;
-    return operation;
   }
 
   private async collectGraphCache(
@@ -4702,10 +4710,13 @@ export class IntuneChatService {
     for (const tenant of persisted.tenants) {
       // A closing tenant is not refreshed and its refresh schedule is not marked.
       if (this.host.tenantWritable && !this.host.tenantWritable(tenant.id)) continue;
+      if (this.scheduledRefreshes.has(tenant.id)) continue;
       if (!this.host.intelligenceStore.isGraphCacheRefreshDue(tenant.id, nowMs)) continue;
       const startedAt = new Date(nowMs).toISOString();
+      this.scheduledRefreshes.add(tenant.id);
       try {
         const result = await this.refreshGraphCache({ tenantId: tenant.id });
+        if (this.host.tenantWritable && !this.host.tenantWritable(tenant.id)) continue;
         const failures = result.resources.filter((resource) => !resource.ok && !resource.skipped);
         this.host.intelligenceStore.markGraphCacheRefreshScheduleRun({
           tenantId: tenant.id,
@@ -4733,6 +4744,8 @@ export class IntuneChatService {
           `[intune-chat] scheduled Graph cache refresh failed for tenant ${tenant.id}:`,
           error,
         );
+      } finally {
+        this.scheduledRefreshes.delete(tenant.id);
       }
     }
   }

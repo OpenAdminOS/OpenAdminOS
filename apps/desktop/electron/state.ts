@@ -2482,6 +2482,7 @@ export class AppStateStore {
         console.info("[gateway]", message, metadata ?? ""),
     });
     this.runDeliveryService = new RunDeliveryService({
+      emitStateChanged: (reason, runId) => host.emitStateChanged(reason, runId),
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, () => work()),
       connectorTransport: (tenantId, audit) => this.connectorTransport(tenantId, audit),
@@ -11351,6 +11352,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     this.localResetWorkInFlight += 1;
     try {
       return await this.runDeliveryService.processPendingRunDeliveries();
+    } catch {
+      // All entry points run this worker in the background. The next pass
+      // reconciles any interrupted send from its saved step before proceeding.
+      console.warn("[delivery] Could not update the report queue. Check the data folder and available disk space. The next scheduler tick will resume processing.");
     } finally {
       this.localResetWorkInFlight -= 1;
     }
@@ -11820,6 +11825,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
               attempts,
               createdAt: obj.createdAt,
               nextAttemptAt: obj.nextAttemptAt,
+              ...(typeof obj.sendingStepId === "string" && obj.sendingStepId
+                ? { sendingStepId: obj.sendingStepId }
+                : {}),
               ...(typeof obj.lastAttemptAt === "string"
                 ? { lastAttemptAt: obj.lastAttemptAt }
                 : {}),
@@ -12226,7 +12234,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     this.recordConfigurationChanges(state, audit);
     // Every file that holds audit history is flushed, not only the write
     // that added events: a later unflushed replacement could lose them.
-    const durable = (state.configurationAudit?.length ?? 0) > 0;
+    // A report must not reach a connector before its dispatch marker is
+    // flushed. Keep it durable across unrelated writes while sending too.
+    const durable = (state.configurationAudit?.length ?? 0) > 0 ||
+      Boolean(state.runDeliveryQueue?.some((item) => item.sendingStepId));
     await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
     const serialized = `${JSON.stringify(state, null, 2)}\n`;
     const tmpPath = `${this.filePath}.${randomUUID()}.tmp`;

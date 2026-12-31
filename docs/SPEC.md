@@ -535,7 +535,15 @@ desktop OS secure-storage backend and sends it only to the configured Azure
 OpenAI endpoint when Azure OpenAI is the active hosted provider. The provider
 status becomes available after endpoint, deployment, API version, and key are
 present; the Settings test action runs a minimal chat completion before admins
-send tenant context.
+send tenant context. For recognized reasoning deployments the probe allows up to
+256 completion tokens, including reasoning, and requires a visible answer. Text,
+image and streaming calls use `max_completion_tokens` and omit temperature for
+these deployments. A positive answer budget allows 1,024 additional tokens for
+reasoning. Azure counts both reasoning and visible output against that combined
+limit and may bill for both. When an unrecognized deployment alias explicitly
+rejects `max_tokens` with HTTP 400, the provider tries the reasoning parameters
+once and remembers them on success for that client. Stop and the original
+request deadline remain active through the last response event.
 
 Azure OpenAI, Lemonade and GitHub Copilot CLI accept PNG captures when the
 selected model supports image input. Azure OpenAI recognizes GPT-4o, GPT-4o mini, GPT-4.1 (including mini and nano), GPT-5 (including mini and nano), o3 and o4-mini, including dated variants. It also checks the model name returned by the configured deployment. Lemonade requires a
@@ -1159,6 +1167,9 @@ retained log is not possible in large tenants: the Entra reporting API allows fi
 requests per ten seconds per app and tenant, and a month of sign-ins exceeds the
 memory budget. Concurrent resource requests remain bounded; overlapping refreshes
 are serialized to prevent older partial refreshes overwriting newer complete data.
+Overlapping scheduler checks reserve one refresh per due organization. Cancelling
+a queued refresh returns immediately and leaves later writes in order. A refresh
+already writing must drain before the next one starts.
 “All” describes the supported collection catalogue, with logs limited to the recent
 window above, not every Graph property, relationship or action. Device records include
 reported encryption; deterministic aggregates include OS versions and encryption
@@ -1348,7 +1359,9 @@ device. Without the Kokoro download, Nova reads English answers with an installe
 voice.
 
 Chat dictation adds text to the message box and never sends it. It records at most one
-minute, always uses TinyASR, and needs no organization or model. Typed confirmations for
+minute, always uses TinyASR, and needs no organization or model. Escape in the
+composer discards the recording, including during microphone setup and speech
+recognition. Late transcripts never replace or extend the draft. Typed confirmations for
 write actions do not accept dictation.
 
 Kokoro is an optional download. Downloads are pinned and checked against their sizes and
@@ -4435,6 +4448,14 @@ Verified host agents can register a read-only settings check. Configure runs it 
 It lists why each missing, changed, or in-use object was skipped and pauses for destructive review with `DELETE N RBAC OBJECTS`. The host revalidates the plan before any deletion.
 If a removal returns HTTP 202 Accepted or an approval request, the run records **Pending approval in Intune**. If the object is already gone when the removal runs, the outcome is **Already removed**. Undo stops before confirmation when no objects qualify for removal.
 
+An interactive launch, including Finder activation during a scheduler wake,
+waits for startup recovery and IPC registration. Concurrent launches share a
+single main window. On a storage failure, the app identifies
+the affected file, gives recovery steps and exits without resetting the profile.
+An unattended scheduler wake logs the failure and exits without a dialog.
+Clicking a notification opens the saved run, including after a window closes or
+reloads. A deleted run shows the missing-run state.
+
 macOS notification caveat: Electron 42 uses Apple's `UNNotification` framework. Native notifications require a code-signed app bundle on macOS; unsigned `electron .` dev runs can fail to deliver notifications even when `launchd` successfully runs the scheduler. The app must listen for native notification `failed` events so this is visible during development. Production verification must be done from the signed/notarized DMG.
 
 ---
@@ -5018,6 +5039,12 @@ The agents that ship in this repo are the platform's first impression. If they r
 
 3. **Cleanup with judgment** (`tier: agent`, `mode: write`). Multi-criteria reasoning *before* the diff confirmation. The LLM produces per-item rationale that lands in the diff modal so the typed confirmation is something the admin can actually approve in good conscience. Example: `stale-guest-cleanup` filters guests by inactivity, generates a one-line per-guest rationale, and disables on confirmation. Pairs an investigator's selection logic with a write action's deliberate gating.
 
+Guest review uses the same ordered list for explanations and disable requests.
+Planning stops if the explanations are missing or cannot be matched. The full
+explanation is visible before confirmation and cannot change the request or the
+typed phrase. Dormant app registration reports count creation ages in exclusive
+ranges of 90–364, 365–1094 and 1095 or more days.
+
 ### MFA gap audit
 
 The read-only Entra agent `mfa-gap-audit` requires P1 or P2. It reads one
@@ -5096,6 +5123,9 @@ These must exist and work well before any public release.
 - Scheduled runs are available for installed agents. The UI creates the per-agent recurrence; once at least one Microsoft tenant is connected, OpenAdminOS can register a per-user OS scheduler so due runs continue while the UI is closed. macOS uses `~/Library/LaunchAgents/com.openadminos.scheduler.plist`; Windows uses Task Scheduler. Jobs still run as the signed OpenAdminOS app for the logged-in user, use the persisted MSAL token cache, write results to local history, and do not run when the machine is off or no user session exists. The Schedules view prioritizes active schedules, next run, last run, and recent scheduled activity. Schedules paused for model destination review show a notice with a Review schedule action. Scheduled run failures show an error with an Open runs link. OS registration and scheduler errors are shown as compact remediation notices only when the user needs to act. Only installed builds register or remove the OS scheduler: the LaunchAgent label and Windows task name are per user, so a development checkout that registered them would take over the installed app's scheduler and single-instance lock. On launch, an installed app repoints a LaunchAgent or scheduler task that runs a development checkout or a binary that no longer exists, and stops the copy it was running; a registration that launches another installed copy is left alone. On macOS the plist stays on disk only when launchd accepts it, so a failed registration surfaces as an error and is retried rather than reading as enabled.
 - A macOS-only menu bar companion is planned as an optional bundled surface inside the signed OpenAdminOS app package. It shows active tenant, provider trust, cache freshness, scheduler state, upcoming schedules, recent activity when there is actual work to inspect, and a compact read-only Intune Chat prompt entry point. It is not an error center: passive run failures, cache refresh errors, provider failures, and scheduler diagnostics stay in the full desktop app instead of being reported as issue cards in the popover. It must call the same host-owned services as the full app, persist to the same local SQLite store, and route write confirmations, hosted-provider first-use confirmation, tenant setup, provider setup, and long investigations to the full desktop window. The current implementation uses a monochrome template image of the oa mark (`build/menu-bar-iconTemplate.png` plus `@2x`) as the Electron Tray status item, so macOS tints it like other status items, a frameless `#/companion` renderer route with Ask as the primary flow plus compact schedule/activity sections, shared preload IPC, a `--menu-bar` launch mode, Settings -> General launch-at-login controls, and a generated nested Swift helper bundle at `OpenAdminOS.app/Contents/Library/LoginItems/OpenAdminOS Menu Bar Helper.app`. Packaged builds register that helper through Electron's macOS `loginItemService` settings so the helper starts OpenAdminOS in tray-only mode; development builds fall back to the main-app login item path. See `../vision.md`.
 - Notification routing (per-agent: OS notification / email / connector). Built on the Connector abstraction; Teams, WhatsApp Web, Outlook, Slack, Discord, and Signal are wired through this surface. Agents can save delivery rules that post terminal run reports to either the connector default target or a per-agent target where that connector supports one, with manual/scheduled, success/failure, and changed-only controls. Per-agent delivery rules autosave when the admin enables a connector, changes a target, or changes delivery checkboxes; starting a run waits for any in-flight delivery save so the run uses the latest rule. Saved delivery rules are explicit approval to post without another prompt. Connector delivery appends post-run activity steps so the run timeline shows sent, failed, or skipped delivery outcomes after the agent result is created. Connector delivery is queued locally when a run reaches a terminal state, retried with bounded backoff for transient failures, and processed again on app reopen or scheduler ticks. Basic OS run-completion/failure notifications already exist. Each schedule can opt into success notifications, failure notifications, and "only when findings change." Scheduled run records are stamped with `changeState: new | changed | unchanged` by comparing the latest scheduled output to the prior successful scheduled output for the same agent.
+- A completed execution retains its history status. Alerts and connector reports use the confirmed action counts. Failed, partially applied, pending and unknown writes use the failure preference and name the outcome, even when scheduled findings are unchanged. Independent verification remains separate. Rollbacks and gateway proposals retain request logs in order across step and terminal saves.
+- Teams, Outlook, Slack and Discord delivery deadlines include reading the response body. A confirmed failure to connect or an explicit rate-limit rejection can be retried. If several addresses were tried, each must have failed to connect. The queue saves the failed step and retry decision together and refreshes the open run before appending the log. An ambiguous send stops without an automatic retry.
+- The desktop saves the delivery step before dispatch. If the app closes before it records the outcome, the run asks the admin to check the destination before resending. A local save failure after acceptance never triggers another send.
 - Agents should not hard-code routine Teams, WhatsApp, Outlook, Slack, Discord, or Signal posting when per-agent delivery rules can handle it. Connector steps remain appropriate when the connector call is the agent's core behavior; recurring report delivery belongs to the installed-agent delivery settings so admins can route the same result locally, to one connector, or to multiple targets.
 - Manual agent runs from the Agents list, agent drawer, Chat, and command palette open the same preflight review before queueing. After Marketplace installation, the drawer offers **Review and run** for read agents and **Prepare changes** for write agents. The review shows the active organization, services the agent reads, provider and where prompts go, model, mode, and Graph scopes. With no organization it names the needed services and offers Connect or Choose an organization. Only an agent that calls no service API can start without an organization. When the run is ready, its primary action takes focus: **Start run** for reads and **Prepare changes** for writes. The Agents list and run review also offer **Dry run** as a secondary write-agent action. When a service, provider, or setting blocks the run, its fix returns to the pending review with the same agent and run settings, including any settings saved through that fix. Connecting or choosing the required organization from the review returns to it. An external organization change discards the pending review and explains why. Starting requires a separate click after every fix. Agent-only scopes can still prompt for incremental consent at start.
 - Provider trust messaging is scoped to the surface: overview/settings/chat/status surfaces use the current active tenant/provider/default model, while queued run reports use the run's pinned tenant, provider, and model rather than the current global tenant/provider selection.

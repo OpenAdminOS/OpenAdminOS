@@ -23,7 +23,8 @@ import { screenPolicyRefusal } from "./nova-screen-question.js";
 import { DEFAULT_NOVA_KEY, NOVA_PICKER_KEY_CONFLICT } from "../src/shared/nova-keyboard.js";
 import { anchoredNovaBounds, elementCenter } from "./nova-element-position.js";
 import type { DesktopRect } from "./device-control/desktop/protocol.js";
-import { handleNovaWindow, showMainWindow } from "./nova-window-ipc.js";
+import { handleNovaWindow } from "./nova-window-ipc.js";
+import { desktopStartup, mainWindowLauncher, startupFailureMessage, waitForMainFrame, type StartupFile } from "./desktop-startup.js";
 import { NovaWindowSession } from "./nova-window-session.js";
 import { NovaWindowShortcut } from "./nova-window-shortcut.js";
 import { LocalSpeech, novaVoiceFetch } from "./nova-speech/local.js";
@@ -33,7 +34,8 @@ import { LLAMA_BUILD } from "./machines/llama-release.js";
 import { inspectMachineGguf } from "./machines/gguf.js";
 import { createMachinesCapture } from "./machines/capture.js";
 import { pairingQrDataUrl } from "./pairing-qr.js";
-import { runNotificationTitle, tokenCachePartition } from "./state-helpers.js";
+import { tokenCachePartition } from "./state-helpers.js";
+import { notificationBodyForRun, runNotificationTitle, shouldNotifyScheduledRun } from "./run-outcome.js";
 import { saveAuditLogExport } from "./save-audit-log-export.js";
 import { supportedChatLocale, type ChatDateTimeLocale } from "../src/shared/chat-date-time.js";
 import { NovaService } from "./nova.js";
@@ -435,7 +437,6 @@ function chatDateTimeArguments(): string[] {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let mainWindowLoad: Promise<void> | undefined;
 let companionWindow: BrowserWindow | null = null;
 let menuBarTray: Tray | null = null;
 let store: AppStateStore;
@@ -5391,10 +5392,7 @@ function showRunNotification(run: RunRecord): void {
   notification.on("close", release);
   notification.on("click", () => {
     release();
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-    mainWindow.webContents.send("openadminos:focus-run", run.id);
+    requestMainWindow(`/runs/${encodeURIComponent(run.id)}`);
   });
   notification.show();
 }
@@ -5402,35 +5400,10 @@ function showRunNotification(run: RunRecord): void {
 async function maybeShowRunNotification(run: RunRecord): Promise<void> {
   if (run.trigger === "schedule") {
     const schedule = await store.getAgentSchedule(run.agentSlug);
-    const isFailure = run.status === "failed" || run.status === "cancelled" || run.status === "rejected";
-    const successAllowed = schedule?.notifyOnSuccess ?? true;
-    const failureAllowed = schedule?.notifyOnFailure ?? true;
-    const changeOnly = schedule?.notifyOnChangeOnly ?? false;
-    if (isFailure && !failureAllowed) return;
-    if (!isFailure && !successAllowed) return;
-    if (!isFailure && changeOnly && run.changeState === "unchanged") return;
+    if (!shouldNotifyScheduledRun(run, schedule)) return;
   }
 
   showRunNotification(run);
-}
-
-function notificationBodyForRun(run: RunRecord): string {
-  const statusSuffix =
-    run.changeState === "new"
-      ? "new finding"
-      : run.changeState === "changed"
-        ? "findings changed"
-        : run.changeState === "unchanged"
-          ? "no change"
-          : run.status === "planned" ? "Dry run: not applied" : run.status;
-  const raw = run.error ?? run.summary ?? "";
-  const cleaned = raw
-    .replace(/[`*_#>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const excerpt =
-    cleaned.length > 120 ? `${cleaned.slice(0, 117).trim()}...` : cleaned;
-  return excerpt ? `${run.agentSlug} · ${statusSuffix} · ${excerpt}` : `${run.agentSlug} · ${statusSuffix}`;
 }
 
 /**
@@ -7126,19 +7099,23 @@ function navigate(path: string): void {
   mainWindow.webContents.send("openadminos:navigate", path);
 }
 
+const launchMainWindow = mainWindowLauncher({
+  current: () => mainWindow,
+  loading: () => mainWindow ? waitForMainFrame(mainWindow.webContents) : undefined,
+  create: (route, waitForLoad) => createWindow({ show: true, route, waitForLoad }),
+  navigate,
+});
+
 async function openMainWindow(route?: string): Promise<void> {
   showDockForInteractiveSession();
-  const safeRoute = routeHash(route);
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.isLoadingMainFrame()) {
-    try {
-      await mainWindowLoad;
-    } catch {
-      throw new Error("OpenAdminOS could not load its main window. Try again.");
-    }
-  }
-  await showMainWindow(mainWindow,
-    () => createWindow({ show: true, route: safeRoute, waitForLoad: true }),
-    () => { if (safeRoute) navigate(safeRoute); });
+  createMenuBarCompanionForInteractiveLaunch();
+  await launchMainWindow(routeHash(route));
+}
+
+function requestMainWindow(route?: string): void {
+  void openMainWindow(route).catch(() => {
+    dialog.showErrorBox("OpenAdminOS could not open the window", "Try opening OpenAdminOS again. You can find saved runs in Runs.");
+  });
 }
 
 function buildAppMenu(): Menu {
@@ -7418,7 +7395,8 @@ async function createWindow({
   });
 
   officeWindowMode = officeFullscreen(mainWindow);
-  mainWindow.webContents.on("did-start-loading", () => store.repairChatReceiptsOnReload());
+  // The incomplete-reset window runs without an application store.
+  mainWindow.webContents.on("did-start-loading", () => store?.repairChatReceiptsOnReload());
 
   if (!isScreenshotCaptureLaunch && persistState) {
     attachWindowStatePersistence(mainWindow);
@@ -7450,26 +7428,25 @@ async function createWindow({
   const createdWindow = mainWindow;
   createdWindow.once("closed", () => {
     if (mainWindow === createdWindow) {
-      store.cancelMfaAccountNames();
+      store?.cancelMfaAccountNames();
       companionDraft.cancel();
       mainWindow = null;
-      mainWindowLoad = undefined;
     }
   });
   const novaOwnerId = mainWindow.webContents.id;
   const releaseNovaOwner = () => novaWindowSession.release(novaOwnerId, () => { void novaService?.handle({ action: "stop" }); });
   mainWindow.webContents.once("destroyed", releaseNovaOwner);
   mainWindow.webContents.on("render-process-gone", releaseNovaOwner);
-  mainWindow.webContents.on("render-process-gone", () => store.cancelMfaAccountNames());
+  mainWindow.webContents.on("render-process-gone", () => store?.cancelMfaAccountNames());
   mainWindow.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
     if (!isSameDocument && isMainFrame) {
-      store.cancelMfaAccountNames();
+      store?.cancelMfaAccountNames();
       novaMainReadyId = undefined;
       releaseNovaOwner();
     }
   });
   const initialRoute = routeHash(route);
-  const loadPromise = mainWindowLoad = app.isPackaged
+  const loadPromise = app.isPackaged
     ? createdWindow.loadFile(join(app.getAppPath(), "dist/index.html"), initialRoute ? { hash: initialRoute } : {})
     : createdWindow.loadURL(initialRoute ? `${devServerUrl}/#${initialRoute}` : devServerUrl);
   if (isIntuneChatSmokeLaunch) void loadPromise.then(runIntuneChatSmoke).catch(failIntuneChatSmoke);
@@ -10539,50 +10516,44 @@ if (!gotLock) {
       }
     }
     if (!localResetYielding) installSecurityGuards();
+    // Finder can reactivate an existing scheduler process without launching
+    // a second instance. Listen as soon as Electron is ready, before recovery.
+    app.on("activate", () => void handleLaunchRequest(false, false));
   });
 
-  app.on("second-instance", async (_event, argv) => {
-    await readyForWindows;
-    if (localResetYielding) return;
+  app.on("second-instance", (_event, argv) =>
+    void handleLaunchRequest(argv.includes(BACKGROUND_SCHEDULER_ARG), argv.includes(MENU_BAR_ARG)));
+
+  async function handleLaunchRequest(background: boolean, menuBar: boolean): Promise<void> {
+    if (!await waitForStartup(background) || localResetYielding) return;
     if (localResetReport?.status === "incomplete") {
-      if (argv.includes(BACKGROUND_SCHEDULER_ARG)) return;
+      if (background) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         showDockForInteractiveSession();
+        if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
         mainWindow.focus();
       }
       return;
     }
-    if (argv.includes(BACKGROUND_SCHEDULER_ARG)) {
+    if (background) {
       if (localResetRequested) return;
       void store?.fireDueSchedules();
       void store?.fireDueNovaFollowUps();
       void store?.refreshDueGraphCaches();
       return;
     }
-    if (argv.includes(MENU_BAR_ARG)) {
+    if (menuBar) {
       createMenuBarCompanion();
       void toggleCompanionWindow();
       return;
     }
 
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      showDockForInteractiveSession();
-      createMenuBarCompanionForInteractiveLaunch();
-      void createWindow({ show: true });
-      return;
-    }
+    requestMainWindow();
+  }
 
-    showDockForInteractiveSession();
-    createMenuBarCompanionForInteractiveLaunch();
-    if (mainWindow.isMinimized()) {
-      mainWindow.restore();
-    }
-    mainWindow.show();
-    mainWindow.focus();
-  });
-
-  void readyForWindows.then(async () => {
+  let startupFile: StartupFile | undefined;
+  const initializing = readyForWindows.then(async () => {
     debugStartupLog("app ready");
     chatDateTimeLocale.locale = supportedChatLocale(app.getLocale()) ?? "en-US";
     // In dev the app runs from the unsigned `electron` binary, so macOS
@@ -10611,7 +10582,7 @@ if (!gotLock) {
       // Nothing else runs in this mode, so closing the window quits, on macOS too.
       app.on("window-all-closed", () => app.quit());
       // No window state is saved: the temporary profile is removed on the way out.
-      void createWindow({ show: true, route: LOCAL_RESET_INCOMPLETE_ROUTE, persistState: false });
+      await createWindow({ show: true, route: LOCAL_RESET_INCOMPLETE_ROUTE, persistState: false });
       return;
     }
     if (localResetReport?.status === "completed") finishLocalResetAfterReady(localResetReport);
@@ -10685,6 +10656,7 @@ if (!gotLock) {
     });
 
     const settingsCaptureGraph = isRbacCapture && isHardenerSettingsCapture ? await hardenerCaptureGraph() : undefined;
+    startupFile = "openadminos.db";
     store = new AppStateStore({
       filePath: join(userDataDir, "state.json"),
       chatDateTimeLocale,
@@ -10774,33 +10746,35 @@ if (!gotLock) {
     });
     // Installed before any await, so no scheduler signal can fire a schedule kept as running elsewhere.
     installSchedulePlacements(userDataDir);
-    await store.removeLegacyTelemetryState().catch((error) =>
-      console.warn("[upgrade] removing legacy telemetry state failed", error),
+    startupFile = "state.json";
+    await store.removeLegacyTelemetryState().catch(() =>
+      console.warn("[upgrade] removing legacy telemetry state failed"),
     );
     // The policy's provider, model and registration are in state before the window reads it.
-    await store.applyManagedPolicy().catch((error) =>
-      console.error("[policy] applying the IT policy file failed", error),
+    await store.applyManagedPolicy().catch(() =>
+      console.error("[policy] applying the IT policy file failed"),
     );
     // A disconnect whose cleanup did not finish resumes first, before any
     // scheduler, Agent Team tick, gateway or delivery worker starts.
-    await store.resumeTenantCleanups().catch((error) =>
-      console.warn("[tenant-lifecycle] resuming cleanup failed", error),
+    await store.resumeTenantCleanups().catch(() =>
+      console.warn("[tenant-lifecycle] resuming cleanup failed"),
     );
     // Pilot mode was removed: a sample tenant from an earlier version is
     // removed once, with its runs, conversations, cache and organization.
-    await store.removeLegacySampleData().catch((error) =>
-      console.warn("[upgrade] removing the sample data failed", error),
+    await store.removeLegacySampleData().catch(() =>
+      console.warn("[upgrade] removing the sample data failed"),
     );
     await store.recoverInterruptedRuns();
+    startupFile = "openadminos.db";
     store.recoverInterruptedChat();
+    startupFile = "state.json";
     applySandboxedCodeEnabled(await store.getSandboxedCodeEnabled());
+    startupFile = undefined;
     registerIpcHandlers(readDevicePolicy);
     if (!isScreenshotCaptureLaunch) void registerNovaKey(true).catch(error => console.warn("[nova] Could not report shortcut startup status", error));
     void startEnterprise(userDataDir).catch((error: unknown) => {
       console.error("[enterprise] team features could not be checked, they stay off", error);
     });
-    void store.processPendingRunDeliveries();
-    debugStartupLog("registered ipc handlers");
     void store.processPendingRunDeliveries();
     void store.machinesService.start().catch(() => {
       console.error("[machines] Could not load the saved machine settings. Open Machine Settings to retry.");
@@ -10843,10 +10817,7 @@ if (!gotLock) {
           : isReportIssueSmokeLaunch
             ? "/chat"
             : undefined;
-        void createWindow({
-          show: true,
-          ...(smokeRoute ? { route: smokeRoute } : {}),
-        });
+        await launchMainWindow(smokeRoute, "startup");
         debugStartupLog("created main window");
       }
     }
@@ -10932,19 +10903,23 @@ if (!gotLock) {
       if (elapsed < FOCUS_REFRESH_THRESHOLD_MS) return;
       void refreshRegistryInBackground("focus");
     });
+  });
 
-    app.on("activate", () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        showDockForInteractiveSession();
-        createMenuBarCompanionForInteractiveLaunch();
-        void createWindow({ show: true });
-      } else {
-        showDockForInteractiveSession();
-        createMenuBarCompanionForInteractiveLaunch();
-        mainWindow.show();
-        mainWindow.focus();
+  const waitForStartup = desktopStartup(initializing, !isBackgroundSchedulerLaunch, (error, interactive) => {
+    const message = startupFailureMessage(startupFile, error);
+    console.error("[startup]", message);
+    try {
+      // An unattended scheduler wake must never block on a modal dialog.
+      if (interactive) {
+        const title = "OpenAdminOS could not start";
+        const notice = startupFile ? `${message}\n\n${app.getPath("userData")}` : message;
+        if (app.isReady()) dialog.showErrorBox(title, notice);
+        else showNoticeBeforeReady(title, notice);
       }
-    });
+    } finally {
+      app.releaseSingleInstanceLock();
+      app.exit(1);
+    }
   });
 }
 

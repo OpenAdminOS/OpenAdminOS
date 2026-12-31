@@ -14,7 +14,7 @@ export function useDictation(onText: (text: string) => void) {
   const latest = useRef(onText);
   latest.current = onText;
   // Each start gets its own object, so work from a cancelled recording is ignored.
-  const recording = useRef<{ frames: Float32Array[]; release: () => void; transcribing?: boolean }>(undefined);
+  const recording = useRef<{ frames: Float32Array[]; release: () => void; ready: boolean; transcribing?: boolean }>(undefined);
 
   const cancel = useCallback(() => {
     if (recording.current?.transcribing) void window.openAdminOS!.cancelDictation().catch(caught => setError(dictationError(caught)));
@@ -26,6 +26,7 @@ export function useDictation(onText: (text: string) => void) {
   const finish = useCallback(async () => {
     const current = recording.current;
     if (!current || current.transcribing) return;
+    if (!current.ready) return cancel();
     current.transcribing = true;
     current.release();
     setDownload("");
@@ -43,7 +44,7 @@ export function useDictation(onText: (text: string) => void) {
     if (recording.current !== current) return;
     recording.current = undefined;
     setPhase("idle");
-  }, []);
+  }, [cancel]);
 
   const start = useCallback(async () => {
     if (recording.current) return;
@@ -51,11 +52,14 @@ export function useDictation(onText: (text: string) => void) {
     let context: AudioContext | undefined;
     let limit: ReturnType<typeof setTimeout> | undefined;
     const current = {
+      ready: false,
       frames: [] as Float32Array[],
       release: () => {
         clearTimeout(limit);
         stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
         if (context && context.state !== "closed") void context.close();
+        stream = undefined;
+        context = undefined;
       },
     };
     recording.current = current;
@@ -78,6 +82,7 @@ export function useDictation(onText: (text: string) => void) {
       const track = stream.getAudioTracks()[0];
       if (track) track.onended = () => void finish();
       limit = setTimeout(() => void finish(), DICTATION_LIMIT_MS);
+      current.ready = true;
       setPhase("recording");
     } catch (caught) {
       current.release();

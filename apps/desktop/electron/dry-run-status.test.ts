@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AgentSummary, RunRecord, TenantRecord } from "@openadminos/agent-sdk";
-import { isTerminalRunStatus, runNotificationTitle } from "./state-helpers.js";
+import { runNotificationTitle } from "./run-outcome.js";
+import { isTerminalRunStatus } from "./state-helpers.js";
 import {
   evaluateRunDeliveryRule,
   formatTeamsDeliveryMessage,
