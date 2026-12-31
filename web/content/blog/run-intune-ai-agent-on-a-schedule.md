@@ -42,11 +42,11 @@ The agent needs Intune Plan 1, Security Copilot with enough security compute uni
 
 The agent runs under a Microsoft Entra agentic identity. Older instances were set up with a human user identity. Microsoft announced the agentic identity in June 2026 and says human user identity authentication expires 90 days after its release. After that date, an instance that was not switched cannot run.
 
-In Entra, the Conditional Access Optimization Agent has a setting to run automatically every 24 hours. It covers Conditional Access, not Intune devices.
+In Entra, the Conditional Access Optimization Agent has a setting to run automatically every 24 hours. It works on Conditional Access policies, which can include Intune device compliance and app protection. It does not manage Intune devices.
 
 ## Schedule a custom Security Copilot agent
 
-The schedule is part of the agent manifest. Each trigger has a `DefaultPeriodSeconds` value, which is the interval in seconds. The value 0 disables scheduled execution.
+The schedule is part of the agent manifest. To schedule a trigger, set `DefaultPeriodSeconds` to the interval in seconds. The value 0 disables scheduled execution.
 
 Microsoft says triggers do not prevent concurrent executions. Choose an interval that is longer than a run, or two runs can overlap.
 
