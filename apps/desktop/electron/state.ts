@@ -2482,6 +2482,7 @@ export class AppStateStore {
         console.info("[gateway]", message, metadata ?? ""),
     });
     this.runDeliveryService = new RunDeliveryService({
+      emitStateChanged: (reason, runId) => host.emitStateChanged(reason, runId),
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, () => work()),
       connectorTransport: (tenantId, audit) => this.connectorTransport(tenantId, audit),

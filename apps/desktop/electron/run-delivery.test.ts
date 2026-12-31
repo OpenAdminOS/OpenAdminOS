@@ -284,6 +284,7 @@ describe("delivery recovery", () => {
       };
       const requests: string[] = [];
       const logs: string[] = [];
+      const updates: Array<{ reason: string; id: string; status: string; logCount: number }> = [];
       let failed = false;
       const unexpected = () => assert.fail("Slack delivery must only use its connector.");
       const host: RunDeliveryHost = {
@@ -291,6 +292,9 @@ describe("delivery recovery", () => {
         msalClientForTenant: unexpected,
         openBrowser: unexpected,
         whatsAppWebClient: unexpected,
+        emitStateChanged: (reason, id) => {
+          updates.push({ reason, id, status: state.runs[0].steps[0].status, logCount: logs.length });
+        },
         read: async () => structuredClone(state),
         write: async (next) => {
           if (!failed && fault === "refusal then failed retry save" && next.runDeliveryQueue?.[0]?.lastError) {
@@ -337,6 +341,7 @@ describe("delivery recovery", () => {
       assert.deepEqual(requests, ["first", "next"]);
       const retry = fault !== "save step" && fault !== "save log";
       if (retry) {
+        assert.deepEqual(updates, [{ reason: "run-step-updated", id: "first", status: "failed", logCount: 0 }]);
         if (fault.startsWith("refusal")) assert.ok(failed);
         assert.equal(state.runs[0].steps[0].status, "failed");
         assert.ok(state.runs[0].steps[0].finishedAt);
@@ -347,6 +352,7 @@ describe("delivery recovery", () => {
         assert.equal(pending.attempts, 1);
         pending.nextAttemptAt = now;
       } else {
+        assert.deepEqual(updates, []);
         assert.ok(failed);
         assert.equal(state.runDeliveryQueue, undefined);
         assert.match(logs[0], /accepted.*incomplete/);

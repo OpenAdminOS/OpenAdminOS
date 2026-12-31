@@ -115,6 +115,7 @@ export interface RunDeliveryHost {
   read(): Promise<RunDeliveryPersistedState>;
   write(state: RunDeliveryPersistedState): Promise<void>;
   serialize<T>(task: () => Promise<T>): Promise<T>;
+  emitStateChanged(reason: "run-step-updated", runId: string): void;
   getAppState(): Promise<AppState>;
   /** The MSAL client that issued this tenant's tokens. */
   msalClientForTenant(tenant: TenantRecord): PublicClientApplication;
@@ -609,6 +610,8 @@ export class RunDeliveryService {
     // If storage remains unavailable, keep the original dispatch marker.
     await save().catch(save);
     attempt.retryScheduled = true;
+    // Terminal runs no longer poll. Render the saved step even if logging fails.
+    this.host.emitStateChanged("run-step-updated", runId);
   }
 
   private async removeRunDelivery(item: RunDeliveryQueueItem): Promise<void> {
