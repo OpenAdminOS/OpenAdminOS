@@ -4312,7 +4312,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
   /** Recognize a 16 kHz mono WAV of at most one minute with the bundled model. */
-  dictate(audio: Uint8Array): Promise<DictationResult>;
+  dictate(audio: Uint8Array, onDownload?: (language: string) => void): Promise<DictationResult>;
+  cancelDictation(): Promise<void>;
   novaWindow(
     action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,

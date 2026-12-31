@@ -9,13 +9,15 @@ export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
 /** Record the microphone and turn it into text on this device. */
 export function useDictation(onText: (text: string) => void) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
+  const [download, setDownload] = useState("");
   const [error, setError] = useState("");
   const latest = useRef(onText);
   latest.current = onText;
   // Each start gets its own object, so work from a cancelled recording is ignored.
-  const recording = useRef<{ frames: Float32Array[]; release: () => void }>(undefined);
+  const recording = useRef<{ frames: Float32Array[]; release: () => void; transcribing?: boolean }>(undefined);
 
   const cancel = useCallback(() => {
+    if (recording.current?.transcribing) void window.openAdminOS!.cancelDictation().catch(caught => setError(dictationError(caught)));
     recording.current?.release();
     recording.current = undefined;
     setPhase("idle");
@@ -23,11 +25,15 @@ export function useDictation(onText: (text: string) => void) {
 
   const finish = useCallback(async () => {
     const current = recording.current;
-    if (!current) return;
+    if (!current || current.transcribing) return;
+    current.transcribing = true;
     current.release();
+    setDownload("");
     setPhase("transcribing");
     try {
-      const { text } = await window.openAdminOS!.dictate(Uint8Array.from(localPcmWav(current.frames)));
+      const { text } = await window.openAdminOS!.dictate(Uint8Array.from(localPcmWav(current.frames)), language => {
+        if (recording.current === current) setDownload(language);
+      });
       if (recording.current !== current) return;
       if (text.trim()) latest.current(text.trim());
       else setError("No speech was recognized. Try again closer to the microphone.");
@@ -82,12 +88,9 @@ export function useDictation(onText: (text: string) => void) {
     }
   }, [finish]);
 
-  useEffect(() => () => {
-    recording.current?.release();
-    recording.current = undefined;
-  }, []);
+  useEffect(() => cancel, [cancel]);
 
-  return { phase, error, start, finish, cancel };
+  return { phase, error, download, start, finish, cancel };
 }
 
 function dictationError(error: unknown): string {

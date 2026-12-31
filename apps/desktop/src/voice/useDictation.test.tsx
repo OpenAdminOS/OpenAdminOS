@@ -23,12 +23,30 @@ function microphone(getUserMedia?: () => Promise<unknown>) {
   return { stop, speak: () => act(async () => port.onmessage?.({ data: [{ frame: new Float32Array(512).fill(0.5) }] })) };
 }
 
-async function openChat(dictate: (audio: Uint8Array) => Promise<{ text: string }>) {
+async function openChat(dictate: (audio: Uint8Array, onDownload?: (language: string) => void) => Promise<{ text: string }>) {
   const bridge = makeMockBridge({ dictate: vi.fn(dictate) });
   renderRoute(<IntuneChat />, { bridge, route: "/chat", path: "/chat" });
   const box = await screen.findByRole("combobox", { name: "Ask about your Microsoft 365 tenant" });
   return { bridge, box, user: userEvent.setup() };
 }
+
+it("names an automatic download and cancels it without inserting a late transcript", async () => {
+  const mic = microphone();
+  let finish!: (value: { text: string }) => void;
+  const { bridge, box, user } = await openChat(async (_audio, onDownload) => {
+    onDownload?.("German");
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await user.click(screen.getByRole("button", { name: "Dictate" }));
+  await mic.speak();
+  await user.click(screen.getByRole("button", { name: "Stop dictating" }));
+  expect(await screen.findByText(/Downloading the German language pack from Hugging Face/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Cancel dictation" }));
+  expect(bridge.cancelDictation).toHaveBeenCalledOnce();
+  await act(async () => finish({ text: "Guten Tag" }));
+  expect(box).toHaveValue("");
+  expect(bridge.sendIntuneChatMessage).not.toHaveBeenCalled();
+});
 
 it("adds dictated text to the message without sending it and closes the microphone", async () => {
   const mic = microphone();

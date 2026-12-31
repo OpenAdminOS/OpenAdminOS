@@ -306,7 +306,7 @@ export class LocalSpeech {
     return this.whisper ??= new WhisperRuntime(this.paths.whisper, join(directory, whisperModels.turbo.path));
   }
 
-  private async recognize(pcm: Uint8Array, signal: AbortSignal) {
+  private async recognize(pcm: Uint8Array, signal: AbortSignal, onDownload?: (language: string) => void) {
     if (!this.recognizerAvailable) throw new Error("This build is missing the speech recognizer. Install a desktop release, or type instead.");
     for (const pack of speechPacks) {
       if (pack.id !== bundledPackId && this.installed(pack.id)) await this.requireItem(pack.id, "", signal);
@@ -337,6 +337,7 @@ export class LocalSpeech {
         }
         signal.throwIfAborted();
         if (selection !== this.selection) throw new Error("Local voice settings changed. Try again.");
+        onDownload?.(name);
         await this.install(missing.id, signal);
         if (signal.aborted) throw new Error(`The ${name} download stopped. Download it in Settings > Nova, then try again.`);
         if (selection !== this.selection) throw new Error("Local voice settings changed. Try again.");
@@ -363,12 +364,12 @@ export class LocalSpeech {
   }
 
   /** Dictation always uses the bundled recognizer, whatever Nova is set to. */
-  async dictate(audio: Uint8Array, signal: AbortSignal): Promise<{ text: string; language?: string }> {
+  async dictate(audio: Uint8Array, signal: AbortSignal, onDownload?: (language: string) => void): Promise<{ text: string; language?: string }> {
     // TinyASR has its own VAD. An energy threshold can discard entire quiet sentences.
     const pcm = recordingPcm(audio);
     if (!pcm) throw new Error("The recording is not in a supported format. Try again.");
     const started = performance.now();
-    const result = await this.recognize(pcm, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+    const result = await this.recognize(pcm, AbortSignal.any([signal, AbortSignal.timeout(90_000)]), onDownload);
     console.info("[nova-speech] transcribe ms", Math.round(performance.now() - started));
     return result;
   }

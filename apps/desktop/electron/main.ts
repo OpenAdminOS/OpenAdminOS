@@ -9001,12 +9001,27 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   }
   ipcMain.handle("openadminos:nova-screen", handleTrusted((event, request: import("@openadminos/agent-sdk").NovaScreenRequest) =>
     novaScreen(event.sender, request)));
+  let dictation: AbortController | undefined;
+  ipcMain.handle("openadminos:cancel-dictation", handleTrusted(event => {
+    if (event.sender === mainWindow?.webContents) dictation?.abort();
+  }));
   ipcMain.handle("openadminos:dictate", handleTrusted(async (event, audio: unknown): Promise<import("@openadminos/agent-sdk").DictationResult> => {
     if (event.sender !== mainWindow?.webContents) throw new Error("Open the main OpenAdminOS window to dictate.");
     // One minute of 16-bit mono at 16 kHz, plus the WAV header and one capture batch.
     if (!(audio instanceof Uint8Array) || audio.byteLength > 44 + 32_000 * 61) throw new Error("The recording is too long. Dictate at most one minute at a time.");
-    const { text } = await localSpeech.dictate(audio, AbortSignal.timeout(90_000));
-    return { text };
+    dictation?.abort();
+    const current = dictation = new AbortController();
+    const cancel = () => current.abort();
+    event.sender.once("destroyed", cancel);
+    try {
+      const { text } = await localSpeech.dictate(audio, current.signal, language => {
+        if (!current.signal.aborted) event.sender.send("openadminos:dictation-download", language);
+      });
+      return { text };
+    } finally {
+      event.sender.removeListener("destroyed", cancel);
+      if (dictation === current) dictation = undefined;
+    }
   }));
   ipcMain.handle("openadminos:nova", handleTrusted((event, input: import("@openadminos/agent-sdk").NovaRequest, streamId?: unknown) => {
     if (!input || typeof input !== "object") throw new Error("Nova request is missing.");

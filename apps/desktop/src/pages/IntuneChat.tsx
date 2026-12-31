@@ -3198,7 +3198,10 @@ function ChatComposer({
 
       {dictation.phase !== "idle" ? (
         <p role="status" className="mt-2 text-center text-sm text-[var(--color-text-muted)]">
-          {dictation.phase === "transcribing" ? "Recognizing speech on this device." : dictation.phase === "starting" ? "Opening the microphone." : "Listening. Press Enter to finish or Escape to cancel."}
+          {dictation.phase === "transcribing" && dictation.download ? <>
+            Downloading the {dictation.download} language pack from Hugging Face.{" "}
+            <button type="button" className="underline" onClick={dictation.cancel}>Cancel dictation</button>
+          </> : dictation.phase === "transcribing" ? "Recognizing speech on this device." : dictation.phase === "starting" ? "Opening the microphone." : "Listening. Press Enter to finish or Escape to cancel."}
         </p>
       ) : dictation.error ? (
         <p role="alert" className="mt-2 text-center text-sm text-[var(--color-warning)]">{dictation.error}</p>
