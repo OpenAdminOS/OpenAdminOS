@@ -38,7 +38,7 @@ it("scheduled Graph access fails with recovery instructions without opening Micr
 
 // Use the same stored binding and send guard as the queue. Inspect the
 // individual result before the drain consumes it to decide whether to retry.
-async function stagedDelivery(fixture: { read(): Promise<unknown>; write?(state: unknown): Promise<void> }, record: unknown) {
+async function stagedDelivery(fixture: { read(): Promise<unknown>; write?(state: RunDeliveryPersistedState): Promise<void> }, record: unknown) {
   const run = record as RunRecord;
   let state = await fixture.read() as RunDeliveryPersistedState;
   state.runs = [run];
@@ -47,6 +47,12 @@ async function stagedDelivery(fixture: { read(): Promise<unknown>; write?(state:
     ...fixture,
     read: async () => state,
     write: async (next: RunDeliveryPersistedState) => { state = next; await fixture.write?.(state); },
+    appendRunStep: async (runId: string, input: Parameters<RunDeliveryHost["appendRunStep"]>[1]) => {
+      const current = state.runs.find(entry => entry.id === runId)!;
+      const id = `step_delivery_${current.steps.length}`;
+      current.steps.push({ ...input, runId, id, startedAt: new Date().toISOString() });
+      return id;
+    },
     serialize: async <T>(task: () => Promise<T>) => task(),
     notify: () => undefined,
   } as unknown as RunDeliveryHost);
@@ -74,7 +80,7 @@ it("scheduled Teams and Outlook deliveries never open an unattended sign-in", as
     msalClientForTenant: () => ({ getTokenCache: () => ({ getAllAccounts: async () => [] }) }),
     openBrowser: async () => { browserCalls += 1; },
     connectorSecretsFor: () => ({ get: async () => undefined }),
-    appendRunStep: async () => "step", finishRunStep: async () => undefined, appendRunLog: async () => undefined,
+    finishRunStep: async () => undefined, appendRunLog: async () => undefined,
   };
   const deliver = await stagedDelivery(host, run);
   assert.match((await deliver("teams")).error ?? "", /Scheduled notification needs Microsoft sign-in/);
@@ -125,7 +131,7 @@ it("Teams and Outlook deliveries sign in with the tenant's own app registration"
     },
     openBrowser: async () => undefined,
     connectorSecretsFor: () => ({ get: async () => undefined }),
-    appendRunStep: async () => "step", finishRunStep: async () => undefined, appendRunLog: async () => undefined,
+    finishRunStep: async () => undefined, appendRunLog: async () => undefined,
   };
   const deliver = await stagedDelivery(host, run);
   const graphCalls: Array<{ url: string; authorization: string | null }> = [];
@@ -229,7 +235,7 @@ for (const [label, account] of [
     const settings = { enabled: true, notifyOnSuccess: true };
     const tenant = { id: "contoso-tenant-id", displayName: "Contoso", homeAccountId: "home.contoso-tenant-id",
       username: "admin@contoso.example", grantedScopes: ["graph:User.Read"] };
-    const writes: unknown[] = [];
+    const writes: RunDeliveryPersistedState[] = [];
     const signIns: Array<{ loginHint?: string; authority?: string }> = [];
     const host = {
       read: async () => ({ installedAgents: [{ id: "test", slug: "test", name: "Test", delivery: {
@@ -238,7 +244,7 @@ for (const [label, account] of [
       connectors: { teams: { config: { defaultTeamId: "team", defaultChannelId: "channel" } },
         outlook: { config: { defaultRecipients: "test@example.com" } } }, runs: [],
       }),
-      write: async (state: unknown) => { writes.push(state); },
+      write: async (state: RunDeliveryPersistedState) => { writes.push(structuredClone(state)); },
       // No cached profile for this directory, so every token comes from
       // the interactive fallback, which returns the wrong account.
       msalClientForTenant: () => ({
@@ -251,8 +257,9 @@ for (const [label, account] of [
       }),
       openBrowser: async () => undefined,
       connectorSecretsFor: () => ({ get: async () => undefined }),
-      appendRunStep: async () => "step", finishRunStep: async () => undefined, appendRunLog: async () => undefined,
+      finishRunStep: async () => undefined, appendRunLog: async () => undefined,
     };
+    const { runs: _runs, ...original } = structuredClone(await host.read());
     const deliver = await stagedDelivery(host, run);
     const graphCalls: string[] = [];
     const originalFetch = globalThis.fetch;
@@ -278,6 +285,13 @@ for (const [label, account] of [
     assert.ok(signIns.every((entry) => entry.loginHint === "admin@contoso.example"
       && entry.authority === "https://login.microsoftonline.com/contoso-tenant-id"));
     assert.deepEqual(graphCalls, []);
-    assert.deepEqual(writes, []);
+    // Both failures must close their own queue entries. No write can change
+    // the connected tenant, its grants or the configured destinations.
+    assert.deepEqual(writes.map(state => state.runDeliveryQueue?.map(item => item.connectorId) ?? []), [["outlook"], []]);
+    for (const [index, { runs, runDeliveryQueue: _queue, ...configuration }] of writes.entries()) {
+      assert.deepEqual(configuration, original);
+      assert.equal(runs[0].steps.length, index + 1);
+      assert.ok(runs[0].steps.every(step => step.status === "failed" && step.finishedAt && step.detail?.includes("Signed in as")));
+    }
   });
 }
