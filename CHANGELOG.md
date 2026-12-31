@@ -4,6 +4,10 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Review uncertain report sends before resending, reject incomplete model replies, save reviewed Intune checks from Chat, jump to matching messages, shorten MCP tool listings, inspect and withdraw individual instructions, and rehearse duplicate peer delivery locally in development.
+
+- Document [Hermes Agent patterns for OpenAdminOS](docs/research/hermes-agent.md) and reproduce interrupted report delivery and incomplete local model replies with synthetic data.
+
 - Prevent repeat reports after an interrupted send. Show failed connections and keep their retries even if a log write fails. Support Azure deployment aliases and short answers, keep Escape available when dictation stops automatically, and handle Finder activation during startup.
 
 - Show guest explanations before approval, flag incomplete writes in alerts, preserve rollback and proposal logs, and fix startup recovery, notification clicks, cache scheduling, dictation cancellation, delivery deadlines, Azure reasoning requests, app age counts and website builds.
