@@ -5401,6 +5401,17 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 
 **Agent Network proposal (#349).** The feature depends on the team extension point (#153). Live messaging requires separate approval of expanded payload categories, routing metadata, retention and explicit Network consent under the trust rules below and the repository hard constraints. Joining a team alone grants no messaging permission. Until approval, prototypes use synthetic data and a local fake relay.
 
+**Local rehearsal (2026-12-31).** In a development desktop started with
+`OPENADMINOS_AGENT_NETWORK_REHEARSAL=1`, open Agent Team → Review inbox →
+Open example inbox. This isolated SQLite relay uses two fixed synthetic
+profiles. It compares both parties to the relay sessions and binds each
+receipt to the organization, admins, agents, conversation, message ID and
+content. Identical retries reuse the receipt across restarts. Changed
+content for that ID or a revoked peer is refused. Receipt, acknowledgement,
+a local count on fictional data, review of the exact reply and simulated
+delivery are separate. No tenant, model, live relay or Agent Team job is
+invoked. Progress and errors stay local. The packaged app has no relay IPC.
+
 **Trust rules for paid features.**
 - Dormant paid code makes no network calls. Nothing leaves the device for the team service before an explicit team join, which names the service in its trust messaging.
 - Paid code reaches tenant data only through host APIs, never tenant tokens, provider credentials or the keychain. Tenant tokens never reach the team service; Graph calls and LLM prompts run on the admin's device, or in a sandbox the customer runs on their own infrastructure (see below).

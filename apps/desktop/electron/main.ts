@@ -1,3 +1,4 @@
+import { rehearseLocally } from "./network-rehearsal.js";
 import { validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
 import { CompanionDraftHandoff } from "./companion-draft.js";
@@ -290,8 +291,10 @@ const isMenuBarLaunch = process.argv.includes(MENU_BAR_ARG);
 const isMacosLoginItemLaunch = wasOpenedByMacosLoginItem();
 const isIntuneChatSmokeLaunch =
   !app.isPackaged && process.env.OPENADMINOS_INTUNE_CHAT_SMOKE === "1";
+const networkRehearsal = !app.isPackaged && process.env.OPENADMINOS_AGENT_NETWORK_REHEARSAL === "1";
 const isDailySmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_DAILY_SMOKE === "1";
-const isAdminThreadsSmoke = isDailySmoke || (isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1");
+const isCheckSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_REUSABLE_CHECK_SMOKE === "1";
+const isAdminThreadsSmoke = isCheckSmoke || isDailySmoke || (isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ADMIN_THREADS_SMOKE === "1");
 const isChatThreadSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_CHAT_THREAD_SMOKE === "1";
 const isRoleCheckSmoke = isIntuneChatSmokeLaunch && process.env.OPENADMINOS_ROLE_CHECK_SMOKE === "1";
 const intuneChatSmokeUserData = process.env.OPENADMINOS_INTUNE_CHAT_SMOKE_USER_DATA;
@@ -1269,7 +1272,7 @@ function createIntuneChatSmokeGraph(): RunGraphApi {
       }
       if (isAdminThreadsSmoke && input.path === "/deviceManagement/managedDevices") {
         return { value: ["WIN-SELECTED", "WIN-OMITTED", "WIN-UNKNOWN"].map((deviceName, i) => ({
-          id: "smoke-device-" + i, deviceName, lastSyncDateTime: syncDaysAgo(210 - i),
+          id: "smoke-device-" + i, deviceName, ...(isCheckSmoke ? { deviceCategoryDisplayName: i ? null : "KIOSK" } : {}), lastSyncDateTime: syncDaysAgo(210 - i),
           managedDeviceOwnerType: i === 2 ? undefined : "company",
           managementState: "managed", operatingSystem: "Windows", complianceState: "noncompliant",
         })) };
@@ -1351,6 +1354,10 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
     available: true,
     defaultModel: isRedactionCapture ? redactionCaptureModel : smokeModelName,
     async complete(options) {
+      if (isCheckSmoke && options.prompt.includes("Matching devices")) {
+        if (/WIN-SELECTED|WIN-OMITTED|WIN-UNKNOWN/.test(options.prompt)) throw new Error("Device names reached the model.");
+        return { text: "Two devices matched.", model: smokeModelName };
+      }
       if (isDailySmoke && options.prompt.includes("run:counts")) {
         if (options.prompt.includes("Local Name Fixture")) throw new Error("A displayed name entered the model prompt.");
         hostedResultSmokeCalls++;
@@ -1385,6 +1392,11 @@ function createIntuneChatSmokeLlm(): RunLlmApi {
       };
     },
     async *stream(options) {
+      if (isCheckSmoke && options.prompt.includes("Matching devices")) {
+        const { text } = await this.complete(options);
+        yield { delta: text, accumulated: text, done: true, model: smokeModelName };
+        return;
+      }
       if (isAdminThreadsSmoke && options.prompt.includes("He was removed from the Finance group yesterday.")) {
         const answer = "Check Alex’s individual sign-in event.";
         yield { delta: answer, accumulated: answer, done: true, model: smokeModelName };
@@ -1526,7 +1538,7 @@ function failScreenshotCapture(error: unknown): void {
   app.exit(1);
 }
 
-type ChatSmokePhase = "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record" | "names" | "report";
+type ChatSmokePhase = "skill" | "save-skill" | "repeat-skill" | "rehearse" | "retry-peer" | "start" | "resume" | "check" | "read" | "preview" | "evidence" | "plan" | "reject" | "investigate" | "individual" | "role" | "hosted-result" | "unrelated" | "brief" | "daily" | "record" | "names" | "report";
 
 async function runIntuneChatSmoke(): Promise<void> {
   if (!isIntuneChatSmokeLaunch) return;
@@ -1541,6 +1553,30 @@ async function runIntuneChatSmoke(): Promise<void> {
     window.webContents.reload();
     await loaded;
   };
+  if (isCheckSmoke) {
+    await step("skill");
+    const before = smokeGraphCounts.reads;
+    await step("save-skill");
+    const state = await store.getAppState();
+    if (state.installedAgents.some(a => a.slug.startsWith("device-check-")) || state.runs.length ||
+        smokeGraphCounts.writes || before !== smokeGraphCounts.reads) throw new Error("Saving the check caused a side effect.");
+    await step("repeat-skill");
+    const repeated = await store.getAppState();
+    if (repeated.runs.length !== 2 || repeated.runs.some(run => run.status !== "completed" ||
+        (run.result as { count?: number })?.count !== 2) ||
+        repeated.installedAgents.some(a => a.schedule?.enabled) || repeated.scheduleSuggestionRunIds?.length ||
+        smokeGraphCounts.reads !== before + 2 || smokeGraphCounts.writes) throw new Error("The repeated check or dismissal did not match the reviewed filters.");
+    if (networkRehearsal) {
+      await step("rehearse");
+      await reload();
+      await step("retry-peer");
+      if (before + 2 !== smokeGraphCounts.reads || smokeGraphCounts.writes || (await store.getAppState()).runs.length !== 2)
+        throw new Error("The rehearsal used the tenant or started an agent.");
+    }
+    console.log("[intune-chat-smoke] passed", JSON.stringify({ ...smokeGraphCounts, networkRehearsal }));
+    app.exit(0);
+    return;
+  }
   if (isRoleCheckSmoke) {
     const result = await step("role");
     if (smokeGraphCounts.reads !== 5 || smokeGraphCounts.writes) throw new Error("Role checks must issue exactly five reads and no writes.");
@@ -3534,6 +3570,69 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
       await waitFor(() => location.hash.startsWith("#/runs/") && Boolean(findNamedButton("Back to conversation")), "linked run");
     };
     const note = "Checked the guest owner and documented the approval.";
+    if (phase === "skill") {
+      await waitFor(newChatReady, "empty Chat");
+      await setTextarea("Which managed devices have not synced in the last 30 days?");
+      await clickNamedButton("Send");
+      await waitFor(() => Boolean(findNamedButton("Save as skill")), "a reusable device answer");
+      return {};
+    }
+    if (phase === "save-skill") {
+      await clickNamedButton("Save as skill");
+      await waitFor(() => bodyText().includes("Related installed agent") && bodyText().includes("last sync older than 30 days"), "exact scope and related agent");
+      const label = Array.from(document.querySelectorAll("label")).find(node => node.textContent?.includes("Exclude devices in the Intune category"));
+      label?.querySelector("input")?.click();
+      await waitFor(() => bodyText().includes("excluding the Kiosk category"), "updated category filter");
+      await clickNamedButton("Save read-only draft");
+      await clickNamedButton("Review saved agent");
+      await waitFor(() => location.hash.includes("/agents/device-check-") && !!findNamedButton("Install"), "separate install action");
+      await clickNamedButton("Install");
+      await waitFor(() => !!findNamedButton("Confirm install"), "installation review");
+      return {};
+    }
+    if (phase === "repeat-skill") {
+      const agentPath = location.hash;
+      await clickNamedButton("Confirm install");
+      await clickNamedButton("Review and run");
+      for (let i = 0; i < 2; i++) {
+        if (i) location.hash = agentPath + "/confirm";
+        const start = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-autofocus]');
+        await waitFor(() => start()?.textContent?.trim() === "Start run" && !start()!.disabled, "reviewed read action");
+        start()!.click();
+        await waitFor(() => location.hash.startsWith("#/runs/") && bodyText().includes("Two devices matched."), "reviewed read result");
+        if (!i && findNamedButton("Review schedule")) throw Error("The first run offered a schedule.");
+      }
+      const runPath = location.hash;
+      await clickNamedButton("Review schedule");
+      await waitFor(() => !!document.getElementById("agent-schedule") && bodyText().includes("Automatic runs"), "schedule review");
+      location.hash = runPath;
+      await clickNamedButton("Dismiss suggestion");
+      await waitFor(() => !findNamedButton("Review schedule"), "schedule dismissal");
+      await openNewChat("new investigation");
+      await setTextarea("Which managed devices have synced today?");
+      await clickNamedButton("Send");
+      await waitFor(() => bodyText().includes("This filter cannot be saved as a skill"), "unsupported calendar filter");
+      if (findNamedButton("Save as skill")) throw Error("The calendar question produced a broader draft.");
+      return {};
+    }
+    if (phase === "rehearse" || phase === "retry-peer") {
+      location.hash = "#/office?inbox=1";
+      await clickNamedButton("Open example inbox");
+      if (phase === "rehearse") {
+        await clickNamedButton("Simulate lost acknowledgement");
+        await waitFor(() => bodyText().includes("Acknowledgement lost"), "the lost acknowledgement");
+        return {};
+      }
+      await clickNamedButton("Retry delivery");
+      await waitFor(() => bodyText().includes("One inbox item. Acknowledged."), "a single receipt");
+      if (bodyText().includes("Local result") || findNamedButton("Send to example peer")) throw Error("The receipt ran a task or disclosed a reply.");
+      await clickNamedButton("Count example devices locally");
+      await clickNamedButton("Review example reply");
+      await waitFor(() => bodyText().includes("Reply to Alex / Inventory · 2 of 3"), "exact outgoing example");
+      await clickNamedButton("Send to example peer");
+      await waitFor(() => bodyText().includes("Delivered to the example peer"), "example delivery");
+      return {};
+    }
     if (phase === "brief") {
       await waitFor(newChatReady, "empty Chat");
       if ((await api.getAppState()).activeProviderId !== "anthropic") throw Error("Expected the hosted fixture.");
@@ -7386,6 +7485,7 @@ async function createWindow({
       preload: join(currentDir, "preload.cjs"),
       additionalArguments: [
         ...chatDateTimeArguments(),
+        ...(networkRehearsal ? ["--openadminos-network-rehearsal"] : []),
         ...(isDeviceControlCapture ? [captureMacDesktop ? "--openadminos-mac-device-control-capture" : "--openadminos-device-control-capture"] : []),
       ],
       contextIsolation: true,
@@ -10284,6 +10384,10 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       ),
     ),
   );
+  if (networkRehearsal) {
+    ipcMain.handle("openadminos:network-rehearsal", handleTrusted((_event, action: unknown) =>
+      rehearseLocally(join(app.getPath("userData"), "network-rehearsal.sqlite"), action)));
+  }
   ipcMain.handle("openadminos:review-device-check", handleTrusted((_event, request: unknown) =>
     store.reviewDeviceCheck(request)));
   ipcMain.handle("openadminos:save-device-check", handleTrusted((_event, request: unknown, fingerprint: unknown) =>

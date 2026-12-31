@@ -1,5 +1,7 @@
 import type { DeviceCheck, DeviceCheckRequest, DeviceCheckReview } from "./device-check.js";
+import type { RehearsalAction, RehearsalState } from "./network-rehearsal.js";
 export * from "./device-check.js";
+export * from "./network-rehearsal.js";
 import type { LocalModelRuntime } from "./model-catalog.js";
 import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
@@ -4847,6 +4849,7 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   reviewDeviceCheck(request: DeviceCheckRequest): Promise<DeviceCheckReview>;
   saveDeviceCheck(request: DeviceCheckRequest, fingerprint: string): Promise<void>;
   dismissScheduleSuggestion(runId: string): Promise<void>;
+  rehearseAgentNetwork?(action: RehearsalAction): Promise<RehearsalState>;
   saveAgentDraft(yamlSource: string): Promise<AppState>;
   /** Replace the manifest for an existing user-authored agent. */
   updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState>;
