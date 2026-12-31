@@ -700,6 +700,15 @@ run as a private subprocess) was considered and not adopted: it would add
 per-platform binaries to the installer and to signing, and there is no macOS
 x64 or Windows arm64 build.
 
+**LM Studio and Lemonade reply completion (2026-12-31).** Accept a nonempty
+stream only after a normal stop or `[DONE]`. Permit a usage trailer after a
+stop. A standalone JSON reply may omit the finish reason. An explicit
+limit, filter or unknown reason, malformed data or a cut-off stream ends
+the turn before its proposed tool can run. Discard provisional text, show
+the reason and let the admin decide whether to retry. Keep the provider
+and honor cancellation. The [original reproductions](research/hermes-agent.md#2-check-how-a-model-reply-ended-before-using-it)
+are regression cases for both adapters.
+
 A model server on this device never has a redirect followed (decided
 2026-11-18, PR #204 review round 5): every request to an Ollama, LM Studio or
 Lemonade endpoint on loopback is sent with redirects off: the checks and

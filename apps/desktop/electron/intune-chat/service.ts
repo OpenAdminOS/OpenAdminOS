@@ -6,7 +6,7 @@ import { type RunEvidenceSelection } from "@openadminos/agent-sdk";
 import { RunEvidenceOffers, deviceAnswer, previewReport, RESULT_CHANGED, selectReport } from "./run-evidence.js";
 import { pairedInferenceCopy, providerDataLocation } from "../../src/copy/trust.js";
 import type { DeviceControlApproval } from "@openadminos/agent-sdk";
-import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
+import { CodexCliError, HostedRedactionResidueError, IncompleteModelReplyError } from "@openadminos/runtime";
 import type { RedactionScope } from "../hosted-redaction.js";
 import type { RedactionDisclosure } from "@openadminos/agent-sdk";
 import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheTableNotices, cacheListLimitNotice } from "./cache-table.js";
@@ -1860,7 +1860,7 @@ export class IntuneChatService {
       const text = `${deterministic}\n\nThe selected LLM provider failed while summarizing this multi-tenant result. ${message}`;
       if (error instanceof HostedRedactionResidueError) return { text: message, error: message };
       // Other provider failures keep the deterministic summary as the answer.
-      return isReasoningWithoutAnswerError(error) ? { text, error: message } : { text };
+      return isReasoningWithoutAnswerError(error) || error instanceof IncompleteModelReplyError ? { text, error: message } : { text };
     }
   }
 
@@ -2703,7 +2703,7 @@ export class IntuneChatService {
             assistantError = caught instanceof Error ? caught.message : String(caught);
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
             redactionBlocked = caught instanceof HostedRedactionResidueError;
-            const failureMessage = caught instanceof CodexCliError
+            const failureMessage = caught instanceof CodexCliError || caught instanceof IncompleteModelReplyError
               ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
             assistantContent = redactionBlocked ? assistantError : [roadmapFailure, failureMessage].filter(Boolean).join(" ");
@@ -3135,8 +3135,10 @@ export class IntuneChatService {
           response = completion.text.trim();
           if (!response) throw new Error("Empty answer.");
         }
-      } catch {
-        error = "Could not answer from this selection. Check the connection and model, then reopen the run to review your selection.";
+      } catch (caught) {
+        error = caught instanceof IncompleteModelReplyError
+          ? `${caught.message} Reopen the run to review your selection.`
+          : "Could not answer from this selection. Check the connection and model, then reopen the run to review your selection.";
       }
       const cancelled = !!options.signal?.aborted;
       const name = attached.kind === "counts" ? attached.title : "Find inactive devices";
@@ -3942,12 +3944,14 @@ export class IntuneChatService {
               : caught instanceof Error ? caught.message : String(caught);
             // Nova (voice or a follow-up's scope) never gets an offer: it cannot take an override.
             // A reply with reasoning and no answer has its own cause, whatever its text (a model name) matches.
-            modelFit = options.voice || options.scope || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
+            const incomplete = caught instanceof IncompleteModelReplyError;
+            modelFit = options.voice || options.scope || incomplete || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
             redactionBlocked = caught instanceof HostedRedactionResidueError;
-            const failureMessage = caught instanceof CodexCliError
+            const failureMessage = caught instanceof CodexCliError || incomplete
               ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
-            partialAnswer = redactionBlocked ? "" : assistantContent.trim();
+            if (incomplete && assistantContent) emitLive("");
+            partialAnswer = redactionBlocked || incomplete ? "" : assistantContent.trim();
             assistantContent = redactionBlocked ? assistantError : [partialAnswer, failureMessage].filter(Boolean).join("\n\n");
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
             if (roadmapFailure && !redactionBlocked) {

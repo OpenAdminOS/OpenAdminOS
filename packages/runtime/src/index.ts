@@ -101,7 +101,7 @@ export {
   type OllamaEndpointTrust,
 } from "./llm-ollama.js";
 export { createCodexLlm, probeCodexLlm } from "./llm-codex.js";
-export { LlmCancelledError, LlmTimeoutError, llmErrorCode } from "./llm-errors.js";
+export { IncompleteModelReplyError, LlmCancelledError, LlmTimeoutError, llmErrorCode } from "./llm-errors.js";
 export { CodexCliError } from "./codex-failure.js";
 export {
   createClaudeCodeLlm,
