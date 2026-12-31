@@ -44,10 +44,12 @@ export interface RunDeliveryQueueItem {
   attempts: number;
   createdAt: string;
   nextAttemptAt: string;
+  /** Older queue entries have no binding and must never be dispatched. */
+  binding?: string;
+  phase?: "pending" | "sending" | "review";
+  stepId?: string;
   lastAttemptAt?: string;
   lastError?: string;
-  /** Persisted before dispatch. A crash here leaves an uncertain send, never a due retry. */
-  sendingStepId?: string;
 }
 
 

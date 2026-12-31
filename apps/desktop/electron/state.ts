@@ -441,6 +441,7 @@ import { DataFolderSealedError, dataFolderSealed, sealDataFolder, unsealDataFold
 import { LOCAL_RESET_MARKER_FILES } from "./local-reset.js";
 import { LocalResetInProgressError, OrganizationBoundaryError, ScheduleUnavailableError, RunService, assessmentBinding, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
 import { RunDeliveryService } from "./run-delivery.js";
+import { holdDelivery, stageRunDeliveries } from "./run-delivery-intent.js";
 import {
   OUTLOOK_CONNECTOR_ID,
   SLACK_CONNECTOR_ID,
@@ -646,6 +647,8 @@ interface PersistedState {
     string,
     {
       config: Record<string, unknown>;
+      /** Rotated before replacing a connector account or secret. Never a token. */
+      deliveryIdentity?: string;
       status?: ConnectorSummary["status"];
       lastTestedAt?: string;
       lastTestMessage?: string;
@@ -2411,7 +2414,7 @@ export class AppStateStore {
       splashtopForRun: (run) => host.splashtopForRun(run),
       agentManifestError: (agent) => host.agentManifestError(agent),
       emitStateChanged: (reason, runId) => host.emitStateChanged(reason, runId),
-      enqueueRunDeliveries: (run) => host.enqueueRunDeliveries(run),
+      enqueueRunDeliveries: async (run, state) => stageRunDeliveries(state, run),
       processPendingRunDeliveries: () => host.processPendingRunDeliveries(),
       appVersion: this.appVersion,
       get intelligenceStore() {
@@ -2485,7 +2488,7 @@ export class AppStateStore {
         console.info("[gateway]", message, metadata ?? ""),
     });
     this.runDeliveryService = new RunDeliveryService({
-      emitStateChanged: (reason, runId) => host.emitStateChanged(reason, runId),
+      notify: runId => host.emitStateChanged("run-step-updated", runId),
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, () => work()),
       connectorTransport: (tenantId, audit) => this.connectorTransport(tenantId, audit),
@@ -6729,7 +6732,8 @@ export class AppStateStore {
         connectors: {
           ...(current.connectors ?? {}),
           [connectorId]: {
-            config: storedConfig,
+            config: current.connectors?.[connectorId]?.config ?? storedConfig,
+            deliveryIdentity: current.connectors?.[connectorId]?.deliveryIdentity,
             status,
             lastTestedAt,
             ...(message !== undefined ? { lastTestMessage: message } : {}),
@@ -6852,17 +6856,12 @@ export class AppStateStore {
     }
     const accessor = this.connectorSecretsFor(connectorId);
     const normalized = typeof value === "string" ? value.trim() : null;
-    if (normalized && normalized.length > 0) {
-      await accessor.set(key, normalized);
-    } else {
-      await accessor.remove(key);
-    }
-
     await this.serialize(async () => {
       const current = await this.read();
       const existing = current.connectors?.[connectorId];
       const nextEntry: NonNullable<PersistedState["connectors"]>[string] = {
         config: existing?.config ?? {},
+        deliveryIdentity: randomUUID(),
         status: "unknown",
       };
       const nextConnectors = {
@@ -6870,6 +6869,10 @@ export class AppStateStore {
         [connectorId]: nextEntry,
       };
       await this.write({ ...current, connectors: nextConnectors });
+      // Invalidate queued deliveries *before* changing the separate secret store.
+      // New intents cannot be committed until the replacement finishes.
+      if (normalized) await accessor.set(key, normalized);
+      else await accessor.remove(key);
     });
     const persisted = await this.read();
     const entry = persisted.connectors?.[connectorId];
@@ -7063,6 +7066,14 @@ export class AppStateStore {
 
   async startWhatsAppWebLogin(): Promise<WhatsAppWebStatus> {
     return this.localResetGatedWork(async () => {
+      await this.serialize(async () => {
+        const current = await this.read();
+        const existing = current.connectors?.[WHATSAPP_WEB_CONNECTOR_ID] ?? { config: {} };
+        await this.write({ ...current, connectors: {
+          ...current.connectors,
+          [WHATSAPP_WEB_CONNECTOR_ID]: { ...existing, deliveryIdentity: randomUUID() },
+        } });
+      });
       const status = await this.whatsAppWebClient().startLogin();
       await this.persistConnectorTestStatus(
         WHATSAPP_WEB_CONNECTOR_ID,
@@ -7130,6 +7141,7 @@ export class AppStateStore {
           ...(current.connectors ?? {}),
           [connectorId]: {
             config: existing?.config ?? {},
+            deliveryIdentity: existing?.deliveryIdentity,
             status,
             lastTestedAt,
             ...(message !== undefined ? { lastTestMessage: message } : {}),
@@ -7174,14 +7186,14 @@ export class AppStateStore {
           [WHATSAPP_WEB_CONNECTOR_ID]: {
             ...existing,
             config: defaultConfig,
+            deliveryIdentity: randomUUID(),
           },
         },
-        runDeliveryQueue: (current.runDeliveryQueue ?? []).filter(
-          (item) => item.connectorId !== WHATSAPP_WEB_CONNECTOR_ID,
-        ),
       };
-      if (nextState.runDeliveryQueue?.length === 0) {
-        delete nextState.runDeliveryQueue;
+      for (const item of current.runDeliveryQueue ?? []) {
+        if (item.connectorId === WHATSAPP_WEB_CONNECTOR_ID) {
+          holdDelivery(nextState, item, item.phase === "sending" || item.phase === "review", true);
+        }
       }
       await this.write(nextState);
     });
@@ -11456,11 +11468,8 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     }
   }
 
-  private async enqueueRunDeliveries(run: RunRecord): Promise<void> {
-    const persisted = await this.read();
-    // A run of a tenant that was disconnected meanwhile sends no report.
-    if (run.tenantId && !persisted.tenants.some((tenant) => tenant.id === run.tenantId)) return;
-    return this.runDeliveryService.enqueueRunDeliveries(run);
+  async reviewRunDelivery(runId: string, stepId: string): Promise<void> {
+    return this.localResetGatedWork(() => this.runDeliveryService.reviewRunDelivery(runId, stepId));
   }
 
   private notifyRunFinished(run: RunRecord): void {
@@ -11830,6 +11839,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
               ? (obj.config as Record<string, unknown>)
               : {};
           const cleaned: NonNullable<PersistedState["connectors"]>[string] = { config };
+          if (typeof obj.deliveryIdentity === "string") cleaned.deliveryIdentity = obj.deliveryIdentity;
           if (
             obj.status === "connected" ||
             obj.status === "needs-setup" ||
@@ -11920,9 +11930,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
               attempts,
               createdAt: obj.createdAt,
               nextAttemptAt: obj.nextAttemptAt,
+              ...(typeof obj.binding === "string" && /^[a-f0-9]{64}$/.test(obj.binding) &&
+                (obj.phase === "pending" || obj.phase === "sending" || obj.phase === "review")
+                ? { binding: obj.binding, phase: obj.phase } : {}),
+              // Older dispatch markers lack a binding. Reconcile the original step
+              // without authorizing another delivery, even on the last attempt.
               ...(typeof obj.sendingStepId === "string" && obj.sendingStepId
-                ? { sendingStepId: obj.sendingStepId }
-                : {}),
+                ? { stepId: obj.sendingStepId, phase: "sending" as const, binding: undefined }
+                : typeof obj.stepId === "string" && obj.stepId.startsWith("step_delivery_") ? { stepId: obj.stepId } : {}),
               ...(typeof obj.lastAttemptAt === "string"
                 ? { lastAttemptAt: obj.lastAttemptAt }
                 : {}),
@@ -12329,10 +12344,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     this.recordConfigurationChanges(state, audit);
     // Every file that holds audit history is flushed, not only the write
     // that added events: a later unflushed replacement could lose them.
-    // A report must not reach a connector before its dispatch marker is
-    // flushed. Keep it durable across unrelated writes while sending too.
+    // Flush dispatch markers and the transaction that removes them.
     const durable = (state.configurationAudit?.length ?? 0) > 0 ||
-      Boolean(state.runDeliveryQueue?.some((item) => item.sendingStepId));
+      Boolean(state.runDeliveryQueue?.length || previous?.runDeliveryQueue?.length);
     await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
     const serialized = `${JSON.stringify(state, null, 2)}\n`;
     const tmpPath = `${this.filePath}.${randomUUID()}.tmp`;

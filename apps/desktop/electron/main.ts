@@ -10147,6 +10147,9 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
       note === null ? null : requireBoundedString(note, "note", 2000),
       revision === undefined ? undefined : requireBoundedString(revision, "revision", 64)),
   ));
+  ipcMain.handle("openadminos:review-run-delivery", handleTrusted((_event, runId: unknown, stepId: unknown) =>
+    store.reviewRunDelivery(requireBoundedString(runId, "runId", 128), requireBoundedString(stepId, "stepId", 128)),
+  ));
   ipcMain.handle("openadminos:cancel-run", handleTrusted((_event, runId: unknown) =>
     store.cancelRun(requireBoundedString(runId, "runId", 128)),
   ),

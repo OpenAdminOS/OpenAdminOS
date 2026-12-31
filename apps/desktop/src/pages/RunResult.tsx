@@ -699,6 +699,8 @@ function RunPage({
             trustDetail={trustDetail}
           />
 
+          <DeliveryIssues key={run.id} run={run} activeTenantId={activeTenantId} />
+
           {!isSystemRun ? (
             <TenantDriftNote
               runTenantId={run.tenantId}
@@ -1140,6 +1142,41 @@ function totalTokens(run: RunRecord): number {
     run.tokens?.totalTokens ??
     (run.tokens?.promptTokens ?? 0) + (run.tokens?.completionTokens ?? 0)
   );
+}
+
+function DeliveryIssues({ run, activeTenantId }: { run: RunRecord; activeTenantId?: string }) {
+  const [reviewing, setReviewing] = useState<string>();
+  const toast = useToast();
+  const canReview = (!run.tenantId || run.tenantId === activeTenantId) &&
+    !isPortableSkill(run.agentSlug) && run.executedOn?.kind !== "sandbox";
+  async function review(stepId: string) {
+    if (reviewing || !canReview) return;
+    setReviewing(stepId);
+    try {
+      if (!window.openAdminOS) throw new Error("Open this report in the desktop app to review delivery.");
+      await window.openAdminOS.reviewRunDelivery(run.id, stepId);
+    } catch (error) {
+      toast.error(ipcErrorMessage(error));
+    } finally {
+      setReviewing(undefined);
+    }
+  }
+  return run.steps.filter(step => step.deliveryIssue).map(step => (
+    <section key={step.id} aria-label="Report delivery" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-[var(--color-warning)] bg-[var(--color-warning-soft)] px-4 py-3">
+      <div>
+        <h3 className="text-sm font-medium">{step.label}</h3>
+        <p className="mt-1 text-sm">{step.detail}</p>
+        {step.deliveryIssue === "unconfirmed" && run.tenantId && run.tenantId !== activeTenantId && (
+          <p className="mt-1 text-sm">Select the original organization to review this delivery.</p>
+        )}
+      </div>
+      {step.deliveryIssue === "unconfirmed" && canReview && (
+        <Button size="sm" variant="secondary" disabled={Boolean(reviewing)} onClick={() => void review(step.id)}>
+          {reviewing === step.id ? "Reviewing…" : "Review resend"}
+        </Button>
+      )}
+    </section>
+  ));
 }
 
 function RunStatusCard({

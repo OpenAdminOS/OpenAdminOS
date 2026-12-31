@@ -1119,6 +1119,8 @@ export interface RunStepRecord {
   runId: string;
   label: string;
   status: RunStepStatus;
+  /** A local report needs attention independently of the agent's result. */
+  deliveryIssue?: "unconfirmed" | "changed" | "unbound";
   detail?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -4765,6 +4767,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * enabled, OpenAdminOS can run due schedules while the UI is closed.
   */
   updateAgentSchedule(slug: string, schedule: AgentScheduleInput | null): Promise<AppState>;
+  /** Opens a fresh target and report preview. Only approval can start a resend. */
+  reviewRunDelivery(runId: string, stepId: string): Promise<void>;
   /**
    * Persist per-agent Microsoft Teams delivery. Pass null to remove
    * the route. Delivery posts terminal run reports through the Teams
@@ -6428,6 +6432,7 @@ export function defineConnector<TCapabilities>(
  */
 export interface PendingConnectorConfirmation {
   requestId: string;
+  reportResend?: boolean;
   runId: string;
   stepId: string;
   connectorId: string;

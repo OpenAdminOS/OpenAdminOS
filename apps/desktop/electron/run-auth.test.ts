@@ -3,7 +3,10 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import type { RunGraphApi } from "@openadminos/agent-sdk";
+import type { RunGraphApi, RunRecord } from "@openadminos/agent-sdk";
+import { RunDeliveryService, type RunDeliveryHost, type RunDeliveryPersistedState } from "./run-delivery.js";
+import type { RunDeliveryQueueItem, RunDeliveryResult } from "./run-delivery-format.js";
+import { stageRunDeliveries } from "./run-delivery-intent.js";
 import { createTestAppStateStore } from "../tests/app-state-store-fixture.js";
 
 it("scheduled Graph access fails with recovery instructions without opening Microsoft sign-in", async () => {
@@ -33,8 +36,30 @@ it("scheduled Graph access fails with recovery instructions without opening Micr
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+// Use the same stored binding and send guard as the queue. Inspect the
+// individual result before the drain consumes it to decide whether to retry.
+async function stagedDelivery(fixture: { read(): Promise<unknown>; write?(state: unknown): Promise<void> }, record: unknown) {
+  const run = record as RunRecord;
+  let state = await fixture.read() as RunDeliveryPersistedState;
+  state.runs = [run];
+  stageRunDeliveries(state, run);
+  const service = new RunDeliveryService({
+    ...fixture,
+    read: async () => state,
+    write: async (next: RunDeliveryPersistedState) => { state = next; await fixture.write?.(state); },
+    serialize: async <T>(task: () => Promise<T>) => task(),
+    notify: () => undefined,
+  } as unknown as RunDeliveryHost);
+  return (connectorId: "teams" | "outlook") => {
+    const item = state.runDeliveryQueue?.find(row => row.connectorId === connectorId);
+    assert.ok(item?.binding);
+    return (service as unknown as {
+      processRunDeliveryItem(attempt: { item: RunDeliveryQueueItem }): Promise<RunDeliveryResult>;
+    }).processRunDeliveryItem({ item: { ...item, attempts: 1 } });
+  };
+}
+
 it("scheduled Teams and Outlook deliveries never open an unattended sign-in", async () => {
-  const { RunDeliveryService } = await import("./run-delivery.js");
   let browserCalls = 0;
   const run = { id: "scheduled", agentSlug: "test", status: "completed", trigger: "schedule",
     queuedAt: new Date().toISOString(), summary: "Test completed", logs: [], steps: [], tenantId: "tenant-1" } as const;
@@ -51,18 +76,13 @@ it("scheduled Teams and Outlook deliveries never open an unattended sign-in", as
     connectorSecretsFor: () => ({ get: async () => undefined }),
     appendRunStep: async () => "step", finishRunStep: async () => undefined, appendRunLog: async () => undefined,
   };
-  const service = new RunDeliveryService(host as unknown as import("./run-delivery.js").RunDeliveryHost);
-  const internal = service as unknown as {
-    deliverRunToTeams(run: unknown): Promise<{ error?: string }>;
-    deliverRunToOutlook(run: unknown): Promise<{ error?: string }>;
-  };
-  assert.match((await internal.deliverRunToTeams(run)).error ?? "", /Scheduled notification needs Microsoft sign-in/);
-  assert.match((await internal.deliverRunToOutlook(run)).error ?? "", /Scheduled notification needs Microsoft sign-in/);
+  const deliver = await stagedDelivery(host, run);
+  assert.match((await deliver("teams")).error ?? "", /Scheduled notification needs Microsoft sign-in/);
+  assert.match((await deliver("outlook")).error ?? "", /Scheduled notification needs Microsoft sign-in/);
   assert.equal(browserCalls, 0);
 });
 
 it("Teams and Outlook deliveries sign in with the tenant's own app registration", async () => {
-  const { RunDeliveryService } = await import("./run-delivery.js");
   const run = { id: "scheduled", agentSlug: "test", status: "completed", trigger: "schedule",
     queuedAt: new Date().toISOString(), summary: "Test completed", logs: [], steps: [], tenantId: "tenant-byo" } as const;
   const settings = { enabled: true, includeScheduledRuns: true, notifyOnSuccess: true };
@@ -107,11 +127,7 @@ it("Teams and Outlook deliveries sign in with the tenant's own app registration"
     connectorSecretsFor: () => ({ get: async () => undefined }),
     appendRunStep: async () => "step", finishRunStep: async () => undefined, appendRunLog: async () => undefined,
   };
-  const service = new RunDeliveryService(host as unknown as import("./run-delivery.js").RunDeliveryHost);
-  const internal = service as unknown as {
-    deliverRunToTeams(run: unknown): Promise<{ error?: string }>;
-    deliverRunToOutlook(run: unknown): Promise<{ error?: string }>;
-  };
+  const deliver = await stagedDelivery(host, run);
   const graphCalls: Array<{ url: string; authorization: string | null }> = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -126,8 +142,8 @@ it("Teams and Outlook deliveries sign in with the tenant's own app registration"
   let teamsResult: { error?: string };
   let outlookResult: { error?: string };
   try {
-    teamsResult = await internal.deliverRunToTeams(run);
-    outlookResult = await internal.deliverRunToOutlook(run);
+    teamsResult = await deliver("teams");
+    outlookResult = await deliver("outlook");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -208,7 +224,6 @@ for (const [label, account] of [
   ["the same account in another directory", { homeAccountId: "home.contoso-tenant-id", tenantId: "fabrikam-tenant-id", username: "admin@contoso.example" }],
 ] as const) {
   it(`Teams and Outlook deliveries reject ${label} before any Graph request`, async () => {
-    const { RunDeliveryService } = await import("./run-delivery.js");
     const run = { id: "manual", agentSlug: "test", status: "completed", trigger: "manual",
       queuedAt: new Date().toISOString(), summary: "Test completed", logs: [], steps: [], tenantId: "contoso-tenant-id" } as const;
     const settings = { enabled: true, notifyOnSuccess: true };
@@ -238,11 +253,7 @@ for (const [label, account] of [
       connectorSecretsFor: () => ({ get: async () => undefined }),
       appendRunStep: async () => "step", finishRunStep: async () => undefined, appendRunLog: async () => undefined,
     };
-    const service = new RunDeliveryService(host as unknown as import("./run-delivery.js").RunDeliveryHost);
-    const internal = service as unknown as {
-      deliverRunToTeams(run: unknown): Promise<{ error?: string; retryable?: boolean }>;
-      deliverRunToOutlook(run: unknown): Promise<{ error?: string; retryable?: boolean }>;
-    };
+    const deliver = await stagedDelivery(host, run);
     const graphCalls: string[] = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {
@@ -252,8 +263,8 @@ for (const [label, account] of [
     let teams: { error?: string; retryable?: boolean };
     let outlook: { error?: string; retryable?: boolean };
     try {
-      teams = await internal.deliverRunToTeams(run);
-      outlook = await internal.deliverRunToOutlook(run);
+      teams = await deliver("teams");
+      outlook = await deliver("outlook");
     } finally {
       globalThis.fetch = originalFetch;
     }

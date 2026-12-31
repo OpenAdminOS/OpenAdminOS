@@ -2225,6 +2225,19 @@ Implementation decisions:
 - **Recipient values stay out of logs and audit labels.** The raw WhatsApp number/JID or selected group JID is used only for local configuration and the main-process send call. Connector status, renderer confirmation payloads, run logs, connector test status, and audit egress targets use generic or user-facing WhatsApp target labels. Per-run connector audit metadata stores a redacted egress target plus a digest of the send arguments, not the raw target.
 - **Libsignal console noise is suppressed narrowly.** Baileys/libsignal emits session lifecycle messages through `console.info`, outside pino. The runtime suppresses only the known session prefixes so key material does not appear in desktop logs.
 
+**Interrupted report delivery (2026-12-31).** The terminal run and pending
+delivery are saved together. The queue binds the report, organization,
+account, connector settings and effective rule by digest. Changing them
+stops delivery. Record the sending state before dispatch. A restart during
+dispatch or a response that leaves acceptance uncertain closes the step as
+**Delivery unconfirmed** and stops automatic retries. In Runs, **Review
+resend** shows the original destination and report for explicit approval
+after the admin checks the destination. Revalidate the binding again at
+send. Resending never reruns the agent. Older entries without a verifiable
+binding require manual sharing. Known transient failures before acceptance
+retain bounded retries. This applies to Teams, Outlook, WhatsApp Web,
+Slack, Discord and Signal. See the [original restart cases](research/hermes-agent.md#1-keep-interrupted-deliveries-from-going-to-the-wrong-recipient).
+
 #### Outbound notification connector expansion
 
 Outlook, Slack, Discord, and Signal are implemented as outbound run-notification connectors. They reuse the same local retry queue, per-agent delivery rules, connector audit entries, and Connectors-page setup model as Teams and WhatsApp Web. This is deliberately smaller than OpenClaw-style full chat app integrations: OpenAdminOS does not listen for inbound messages, maintain bot gateways, process slash commands, or expose these services as agent control channels. Connector delivery also does not depend on Microsoft Power Automate/Flow; the desktop app invokes each connector directly through its Graph, API, webhook, local session, or local tooling path.

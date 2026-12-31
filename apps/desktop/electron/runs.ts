@@ -471,7 +471,7 @@ export interface RunServiceHost {
   /** The validation error of the agent's manifest on disk, if it is invalid. */
   agentManifestError?(agent: AgentSummary): string | undefined;
   emitStateChanged(reason: string, runId?: string): void;
-  enqueueRunDeliveries(run: RunRecord): Promise<void>;
+  enqueueRunDeliveries(run: RunRecord, state: RunPersistedState): Promise<void>;
   processPendingRunDeliveries(): Promise<void>;
   readonly appVersion: string;
   readonly intelligenceStore: IntelligenceSqliteStore | undefined;
@@ -2642,7 +2642,7 @@ export class RunService {
 
   async persistRunSnapshot(run: RunRecord, failedSchedule?: AgentSchedule): Promise<void> {
     run = await this.withModelFitIssue(run);
-    let deliveryCandidate: RunRecord | undefined;
+    let processDeliveries = false;
     await this.host.serialize(async () => {
       const persisted = await this.host.read();
       const previous = persisted.runs.find((existing) => existing.id === run.id);
@@ -2716,21 +2716,20 @@ export class RunService {
         const schedule = afterScheduledAttempt(agent.schedule, run.queuedAt);
         installedAgents = installedAgents.map(a => a === agent ? { ...a, schedule } : a);
       }
-      await this.host.write({ ...persisted, installedAgents, runs: nextRuns });
+      const nextState = { ...persisted, installedAgents, runs: nextRuns };
+      if (!wasTerminal && isNowTerminal) {
+        await this.host.enqueueRunDeliveries(nextRun, nextState);
+        processDeliveries = true;
+      }
+      await this.host.write(nextState);
       if (previous?.status !== nextRun.status) {
         this.host.emitStateChanged(failedSchedule?.calendar?.date ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", nextRun.id);
       }
       if (!wasTerminal && isNowTerminal) {
         this.host.notifyRunFinished(nextRun);
       }
-      if (!wasTerminal && isNowTerminal) {
-        deliveryCandidate = nextRun;
-      }
     });
-    if (deliveryCandidate) {
-      await this.host.enqueueRunDeliveries(deliveryCandidate);
-      void this.host.processPendingRunDeliveries();
-    }
+    if (processDeliveries) void this.host.processPendingRunDeliveries();
   }
 
   private assessPlan(run: RunRecord, state: RunPersistedState): RunRecord["riskAssessment"] {

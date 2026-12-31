@@ -682,6 +682,8 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:update-agent-settings", slug, values),
   updateAgentSchedule: (slug, schedule) =>
     ipcRenderer.invoke("openadminos:update-agent-schedule", slug, schedule),
+  reviewRunDelivery: (runId, stepId) =>
+    ipcRenderer.invoke("openadminos:review-run-delivery", runId, stepId),
   updateAgentTeamsDelivery: (slug, delivery) =>
     ipcRenderer.invoke("openadminos:update-agent-teams-delivery", slug, delivery),
   updateAgentWhatsAppWebDelivery: (slug, delivery) =>

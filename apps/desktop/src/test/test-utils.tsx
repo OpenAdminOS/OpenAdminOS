@@ -828,6 +828,7 @@ export function makeMockBridge(
     suggestAgentSettings: vi.fn(async () => ({})),
     updateAgentSettings: vi.fn(async () => appState),
     updateAgentSchedule: vi.fn(async () => appState),
+    reviewRunDelivery: vi.fn(async () => undefined),
     updateAgentTeamsDelivery: vi.fn(async () => appState),
     updateAgentWhatsAppWebDelivery: vi.fn(async () => appState),
     updateAgentOutlookDelivery: vi.fn(async () => appState),
