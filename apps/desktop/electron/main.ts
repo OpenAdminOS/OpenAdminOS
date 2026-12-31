@@ -4319,13 +4319,18 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
   })();
 
   location.hash = "/settings/chat";
-  await waitFor(
-    () => bodyText().includes("Settings") && bodyText().includes("Accept"),
-    "self-training suggestion",
-  );
-  await clickButton("Accept");
-  await waitFor(() => bodyText().includes("approved instruction"), "accepted self-training overlay");
-  const sawAcceptedLearning = bodyText().includes("approved instruction");
+  await clickSummary("Self-training suggestions");
+  await clickNamedButton("Accept");
+  // The sidebar also contains the prompt. Check the instruction linked to Withdraw.
+  const approvedInstruction = () => {
+    const withdraw = findNamedButton("Withdraw");
+    const id = withdraw?.getAttribute("aria-describedby");
+    return withdraw?.closest("details[open]") && id ? document.getElementById(id) : null;
+  };
+  await waitFor(() => approvedInstruction()?.textContent === testPrompts[0], "the approved Chat instruction");
+  const acceptedId = approvedInstruction()!.id;
+  await clickNamedButton("Withdraw");
+  await waitFor(() => !document.getElementById(acceptedId) && !findNamedButton("Withdraw"), "instruction withdrawal");
   location.hash = "/settings/data";
   await waitFor(
     () =>
@@ -4362,7 +4367,7 @@ async function intuneChatSmokeScript(phase?: ChatSmokePhase): Promise<Record<str
     hasWorkspaceContextAttachment: sawWorkspaceContextAttachment,
     hasPinnedCategory: sawPinnedCategory,
     hasContextMenuDelete: sawContextMenuDelete,
-    hasAcceptedLearning: sawAcceptedLearning,
+    hasAcceptedLearning: Boolean(acceptedId),
     hasScheduledRefresh: sawScheduledRefresh,
     hasLocalDataControls: sawLocalDataControls,
     hasLocalDataClearModal: sawLocalDataClearModal,

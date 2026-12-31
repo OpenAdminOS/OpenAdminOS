@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Verify approval and withdrawal of individual Chat instructions in the Electron smoke test.
+
 - Review uncertain report sends before resending, reject incomplete model replies, save reviewed Intune checks from Chat, jump to matching messages, shorten MCP tool listings, inspect and withdraw individual instructions, and rehearse duplicate peer delivery locally in development.
 
 - Document [Hermes Agent patterns for OpenAdminOS](docs/research/hermes-agent.md) and reproduce interrupted report delivery and incomplete local model replies with synthetic data.
