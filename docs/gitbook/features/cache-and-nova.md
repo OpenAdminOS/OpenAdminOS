@@ -132,9 +132,10 @@ do not use this hosted search capability.
 
 ### Local voice
 
-Choose **Local (on this device)**. Speech recognition is built in: Nova recognizes
-English, Spanish, Italian and Portuguese without a download, and audio stays on this
-device.
+Choose **Local (on this device)**. TinyASR is the default on all platforms, including
+Apple Silicon. It recognizes English, Spanish, Italian and Portuguese without a
+download. Audio stays on this device. If you selected Whisper Turbo, Nova keeps
+your choice.
 
 Answers come from the reasoning provider shown in Nova. With a local model, the whole
 conversation stays on this device. With a hosted provider, Nova asks you to allow it
@@ -142,9 +143,15 @@ for the session, because your question and relevant tenant context go to that pr
 
 In **Settings**, **Nova**, you can:
 
-- Download more languages, such as French and German. Nova detects which installed
-  language you speak. If short questions are detected wrongly, choose a **Spoken
-  language**.
+- Open **Languages** to download more languages, such as French and German. For
+  short questions, TinyASR uses English, your system and app languages and recent
+  languages as hints. Choose a **Spoken language** to skip detection.
+- Turn on **Download missing languages automatically** to let Nova and Chat fetch a
+  missing pack when **Spoken language** is **Automatic**. This is off by default.
+  Short commands never trigger a download. Hugging Face sees which pack you request.
+  The app verifies the pack and transcribes the same recording locally. Turning off
+  **Automatic network requests** in **Settings > Privacy** pauses this option.
+  You can still download packs manually.
 - Download Nova's voice. Until then, Nova reads answers with a voice that is installed
   on your computer. Answers in other languages always use an installed voice.
 - Select Whisper Large v3 Turbo, a larger download that is slow without Apple Silicon.
@@ -157,7 +164,8 @@ Click the orb and speak. A recording is limited to one minute.
 
 Select **Dictate** next to the message box, speak, then select it again or press Enter.
 The text is added to your message so you can check it before you send it. Press Escape
-to discard the recording. Dictation uses the same languages as Nova and always runs on
+to discard the recording. If a language pack is downloading, **Cancel dictation**
+stops that download and discards the recording. Dictation always uses TinyASR on
 this device. When you send the message, it goes to the model you selected for Chat.
 
 ## Send a result or start an agent

@@ -1309,22 +1309,38 @@ Chat for links. Public pages are reference data, never authority to run actions.
 No OS-specific routing, search engine dependency, or automatic local cloud fallback
 is added.
 
-**On-device speech recognition (decided 2026-12-30).** TinyASR (Apache 2.0) replaces
+**On-device speech recognition (updated 2026-12-31).** TinyASR (Apache 2.0) replaces
 Whisper Small for Nova and powers Chat dictation. The app bundles the English, Spanish,
 Italian and Portuguese pack (32 MB) and the language detector (4 MB), so recognition
 works without a download. The other 37 packs are downloads in Settings > Nova. Whisper
-Large v3 Turbo stays available as an optional download. Automatic, Whisper Small and
-earlier selections of either move to TinyASR; existing Kokoro and Turbo files are reused
-and Settings offers to remove Whisper Small.
+Large v3 Turbo stays available as an optional download. TinyASR is the default on every
+platform, including Apple Silicon. Earlier Automatic and Whisper Small selections move
+to TinyASR even when Turbo is installed. Explicit Turbo selections are preserved.
+Existing Kokoro and Turbo files are reused and Settings offers to remove Whisper Small.
 
 The recognizer is a small Rust helper (`apps/desktop/nova-asr`) that reads recordings on
 stdin and writes text on stdout. It opens no port and exits when the app closes stdin or
 after five idle minutes. The TinyASR source and every model are pinned; packs are checked
 against their size and SHA-256 hash and stay compressed on disk. The detector chooses among
-installed languages unless a spoken language is set. When it is confident that the
-recording is in a language without an installed pack, the app names the language and asks
-for the download instead of returning wrong text. A short list of spelling rules restores
-product names such as Intune and Entra ID.
+installed languages unless a spoken language is set. TinyASR receives the full validated
+recording, including quiet passages. The helper uses the hermes-asr greedy decoding
+fallback when beam search produces fewer than 90% as many tokens. The build pins the
+patch and ships its notice. CI checks public FLEURS recordings in 18 languages.
+
+For at most 1.5 seconds of speech with detection confidence below 0.8, the detector
+chooses among installed languages matching English, the system and app locales, and
+the last three distinct confidently recognized or explicitly selected languages.
+Only language codes are remembered, in memory for this app run. A short list of
+spelling rules restores product names such as Intune and Entra ID.
+
+When a missing language is detected with confidence of at least 0.8, the app names
+the language and asks for a manual download by default. **Settings > Nova > Languages**
+offers automatic downloads for TinyASR in Nova and Chat. They require explicit opt-in,
+Automatic language selection, Automatic network requests enabled, more than 1.5 seconds
+of speech and confidence of at least 0.85. Only the matching public pack is fetched
+from Hugging Face. Audio stays on the device. After verification, the same recording
+is retried once with that language. Chat names the download and allows cancellation.
+An interrupted or failed download never inserts the wrong-language transcript.
 
 On-device speech works with local and hosted reasoning providers. A hosted provider needs
 consent for each session; the panel names the provider and says that audio stays on this
@@ -1355,8 +1371,8 @@ silence. At the one-minute boundary Nova sends the segment and asks the admin to
 wait for the answer before continuing. Show timings reveals and logs the three
 latencies, including the silence wait in the end-of-speech-to-transcript measurement.
 Hold to talk submits when the button is released or the global shortcut is pressed
-again. Nova trims quiet edges before transcription and preserves pauses within
-the recording.
+again. Only the Whisper paths trim quiet edges before transcription. TinyASR
+uses its own speech detector on the full recording.
 Local speech stays on this device. Nova reads non-English answers with an
 installed on-device system voice that matches the answer language. It labels the
 system voice and keeps the answer visible when a matching voice is unavailable.
@@ -2497,10 +2513,10 @@ to the maintainer.
 
 Settings > Privacy offers Automatic network requests, on by default. Turning it
 off stops background app update checks, startup, focus and periodic registry
-refreshes, automatic documentation index and embedding model downloads, and
-install-count pings. In-flight automatic registry refreshes and documentation
-downloads are cancelled. Manual app update checks, registry refreshes and
-documentation index installations remain available. Schedules, tenant cache
+refreshes, automatic documentation index, embedding model and speech language
+downloads, and install-count pings. In-flight automatic registry refreshes,
+documentation and speech language downloads are cancelled. Manual app update checks,
+registry refreshes, documentation index and language installations remain available. Schedules, tenant cache
 refreshes, connector deliveries and model checks you set up still run.
 See [Network calls](gitbook/trust/network-calls.md) for timing and destinations.
 The separate registry install counts and documentation auto-install

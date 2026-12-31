@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Improve short commands and quiet speech in Nova and Chat, keep TinyASR as the default on every platform and offer optional automatic language downloads in Settings > Nova.
+
 - Dictate messages in Chat with built-in, on-device speech recognition for English, Spanish, Italian and Portuguese, and download more languages in Settings > Nova.
 
 - Start Nova's local voice without a download. TinyASR replaces Whisper Small, on-device speech works with hosted reasoning after you allow it for the session, and Nova uses a system voice until you download its own.
