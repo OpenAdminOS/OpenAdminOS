@@ -98,6 +98,39 @@ describe("Ask about a report from Runs", () => {
 });
 
 describe("RunResult write confirmation", () => {
+  it("shows each guest and the full caution before typed confirmation", async () => {
+    const user = userEvent.setup();
+    const actions = [
+      { label: "Disable Alex (alex@example.test)", description: "Check with Alex’s sponsor before disabling this guest." },
+      {
+        label: "Disable Blake (blake@example.test)",
+        description: "Blake has not signed in since the migration began. The account may still be needed for the final review of the tenant configuration. Verify with the project owner before disabling it.",
+      },
+    ].map((details, index) => ({
+      ...details, id: `graph-write:${index}`, kind: "graph-write", severity: "destructive" as const,
+      request: { method: "PATCH" as const, path: `/users/guest-${index}`, body: { accountEnabled: false } },
+    }));
+    const run = createAwaitingConfirmationRun({
+      agentSlug: "stale-guest-cleanup",
+      plan: { summary: "Disable two guests", confirmationPhrase: "DISABLE 2 GUESTS", actions },
+    });
+    const bridge = makeMockBridge({}, createMockAppState({ runs: [run] }));
+    renderRoute(<RunResult />, { path: "/runs/:id", route: `/runs/${run.id}`, bridge });
+    for (const action of actions) {
+      const label = await screen.findByText(action.label);
+      expect(label).not.toHaveClass("truncate");
+      const description = within(label.parentElement!).getByText(action.description);
+      expect(description).toBeVisible();
+      expect(description).not.toHaveClass("truncate");
+      expect(description).toHaveClass("[overflow-wrap:anywhere]");
+    }
+    const apply = screen.getByRole("button", { name: "Apply 2 changes" });
+    expect(apply).toBeDisabled();
+    await user.type(screen.getByRole("textbox", { name: "Type confirmation phrase" }), "DISABLE 2 GUESTS");
+    expect(apply).toBeEnabled();
+    expect(bridge.confirmRun).not.toHaveBeenCalled();
+  });
+
   it("keeps a missing pending plan rejectable without offering cancellation or approval", async () => {
     const user = userEvent.setup();
     const run = createAwaitingConfirmationRun({ plan: undefined });

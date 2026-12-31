@@ -55,6 +55,14 @@ const RUN_TIMEOUT_MS = 300_000;
 /** @type {MutationEntry[]} */
 export const REGISTER = [
   {
+    id: "guest-review-pairs-different-lists",
+    path: "packages/runtime/src/agent-template.ts",
+    find: "if (!sameSource || !Array.isArray(reasons) || reasons.length !== actions.length) {",
+    replace: "if (!Array.isArray(reasons) || reasons.length !== actions.length) {",
+    tests: ["packages/runtime/src/stale-guest-cleanup.test.ts"],
+    why: "Each explanation in a guest disable plan must refer to the account being reviewed.",
+  },
+  {
     id: "intune-create-ignores-accepted-status",
     path: "packages/runtime/src/intune-rbac-hardener.ts",
     find: "if (receipt.status === 202 || /^(accepted|pending|inProgress)$/i",

@@ -1751,11 +1751,11 @@ function ActionRow({ action, index, flags = [], showDiff = false }: { action: Wr
           {String(index + 1).padStart(2, "0")}
         </div>
         <div className="min-w-0">
-          <div className={`${showDiff ? "break-words" : "truncate"} text-base font-medium text-[var(--color-text)]`}>
+          <div className="[overflow-wrap:anywhere] text-base font-medium text-[var(--color-text)]">
             {action.label}
           </div>
           {action.description ? (
-            <div className={`mt-0.5 ${showDiff ? "break-words" : "truncate"} text-xs text-[var(--color-text-muted)]`}>
+            <div className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs text-[var(--color-text-muted)]">
               {action.description}
             </div>
           ) : null}
