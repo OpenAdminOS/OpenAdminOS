@@ -1,0 +1,9 @@
+OpenAdminOS uses Telegram's TinyASR under the Apache License, Version 2.0.
+https://github.com/dkaraush/tinyasr
+
+We modify src/model.rs with the beam search fallback from hermes-asr.
+Copyright 2026 Nous Research. Licensed under the Apache License, Version 2.0.
+https://github.com/NousResearch/hermes-asr/blob/bf5127252dd1d8854968869e32fd2f8fefb3c9e8/patches/03-beam-never-drops-phrases.patch
+
+The fallback uses greedy decoding when beam search skips a substantial part of a phrase.
+See tinyasr.LICENSE for the license terms.

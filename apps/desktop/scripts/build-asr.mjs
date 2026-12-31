@@ -27,14 +27,16 @@ async function run(command, args, options = {}) {
   if (code !== 0) throw new Error(`${command} ${args[0]} failed (${code}).`);
 }
 
-const stamp = createHash("sha256");
-for (const file of [fileURLToPath(import.meta.url), join(crate, "Cargo.toml"), join(crate, "Cargo.lock"), join(crate, "src", "main.rs")]) {
+const patch = readFileSync(join(crate, "keep-phrases.patch"), "utf8").replaceAll("\r\n", "\n");
+const sourceId = `${commit}:${sha256(patch)}`;
+const stamp = createHash("sha256").update(sourceId);
+for (const file of [fileURLToPath(import.meta.url), join(crate, "Cargo.toml"), join(crate, "Cargo.lock"), join(crate, "src", "main.rs"), join(crate, "NOTICE")]) {
   stamp.update(readFileSync(file, "utf8").replaceAll("\r\n", "\n"));
 }
 const id = stamp.update(`${process.platform}/${arch}`).digest("hex");
 const marker = join(output, "build-id");
 const current = () => bundled.every(([name, hash]) => existsSync(join(output, name)) && sha256(readFileSync(join(output, name))) === hash)
-  && existsSync(join(output, exe)) && existsSync(marker)
+  && existsSync(join(output, exe)) && existsSync(join(output, "NOTICE")) && existsSync(join(output, "tinyasr.LICENSE")) && existsSync(marker)
   && readFileSync(marker, "utf8") === `${id}\n${sha256(readFileSync(join(output, exe)))}\n`;
 if (current()) {
   console.log(`Using the cached speech helper (${arch}).`);
@@ -56,7 +58,7 @@ const downloads = Promise.all(bundled.map(async ([name, hash]) => {
 downloads.catch(() => {});
 
 const sourceMarker = join(vendor, ".commit");
-if (!existsSync(sourceMarker) || readFileSync(sourceMarker, "utf8") !== commit) {
+if (!existsSync(sourceMarker) || readFileSync(sourceMarker, "utf8") !== sourceId) {
   const temporary = mkdtempSync(join(tmpdir(), "openadminos-asr-"));
   try {
     // The repository also holds every language pack, so fetch only the source files.
@@ -66,10 +68,12 @@ if (!existsSync(sourceMarker) || readFileSync(sourceMarker, "utf8") !== commit) 
     await git("sparse-checkout", "set", "--no-cone", "/Cargo.toml", "/LICENSE", "/README.md", "/src/", "/include/");
     await git("fetch", "-q", "--depth=1", "--filter=blob:none", "origin", commit);
     await git("-c", "core.autocrlf=false", "checkout", "-q", commit);
+    writeFileSync(join(temporary, "keep-phrases.patch"), patch);
+    await git("-c", "core.autocrlf=false", "apply", "keep-phrases.patch");
     rmSync(vendor, { recursive: true, force: true });
     mkdirSync(vendor, { recursive: true });
     for (const name of ["Cargo.toml", "LICENSE", "README.md", "src", "include"]) cpSync(join(temporary, name), join(vendor, name), { recursive: true });
-    writeFileSync(sourceMarker, commit);
+    writeFileSync(sourceMarker, sourceId);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -89,4 +93,5 @@ await run("cargo", ["build", "--release", "--locked", "--jobs", "2"], {
 await downloads;
 copyFileSync(join(target, "release", exe), join(output, exe));
 copyFileSync(join(vendor, "LICENSE"), join(output, "tinyasr.LICENSE"));
+copyFileSync(join(crate, "NOTICE"), join(output, "NOTICE"));
 writeFileSync(marker, `${id}\n${sha256(readFileSync(join(output, exe)))}\n`);

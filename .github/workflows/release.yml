@@ -301,7 +301,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/desktop/build/nova-asr
-          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**') }}
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
 
       - name: Verify Rust build tools
         run: cargo --version
@@ -482,7 +482,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/desktop/build/nova-asr
-          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**') }}
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
 
       - name: Verify Rust build tools
         run: cargo --version
@@ -764,7 +764,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/desktop/build/nova-asr
-          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**') }}
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
 
       - name: Verify Rust build tools
         run: cargo --version
@@ -974,7 +974,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/desktop/build/nova-asr
-          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**') }}
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
 
       - name: Verify Rust build tools
         run: cargo --version
