@@ -117,7 +117,7 @@ That distinction should be visible in the registry, the install flow and the run
 
 ## The model provider is also part of the Graph story
 
-Once an agent reads Graph data, the next question is where that data goes. If the selected model runs on the admin's workstation, tenant evidence and prompts are processed there. If the provider is hosted, relevant tenant context may leave the device for that provider. With an MCP server, your AI client decides, and Microsoft says the client might store prompts and returned data.
+Once an agent reads Graph data, the next question is where that data goes. If the selected model runs on the admin's workstation, tenant evidence and prompts are processed there. If the provider is hosted, relevant tenant context may leave the device for that provider. With an MCP server, your AI client decides, and Microsoft says the client might store prompts and returned data. For a setup by setup comparison, see [where Microsoft Graph data goes with AI](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud).
 
 Both modes can be valid. The mistake is treating them as equivalent. Label the provider near the run:
 
