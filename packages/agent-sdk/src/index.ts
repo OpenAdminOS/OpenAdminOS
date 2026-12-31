@@ -3724,6 +3724,8 @@ export interface SelfTrainingSuggestion {
   source: "chat" | "run" | "settings";
   createdAt: string;
   decidedAt?: string;
+  /** Most recent inclusion in a prompt handed to the provider adapter. */
+  lastIncludedAt?: string;
 }
 
 export interface SelfTrainingInstruction {
@@ -3736,6 +3738,8 @@ export interface SelfTrainingInstruction {
 export interface ResetSelfTrainingInput {
   tenantId?: string;
   agentSlug: string;
+  /** Omit to reset all approved instructions for this agent. */
+  suggestionId?: string;
 }
 
 /** The host OS, normalized for renderer use. */

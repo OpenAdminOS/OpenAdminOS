@@ -3656,11 +3656,14 @@ Chat and agent runs can produce learning events: accepted agent routes, rejected
 write plans, confirmed write plans, repeated corrections in chat, and relevant
 agent setting changes. SQLite stores those events, pending suggestions, decisions,
 and reset history. The admin must approve a suggestion before it becomes active.
-Future agent LLM steps receive approved self-training entries from
-`self-training.yaml` as a local overlay on top of the reviewed manifest prompt.
-Resetting learned behavior for an agent marks accepted suggestions as reset,
-rewrites that agent's `self-training.yaml`, and preserves the SQLite decision
-history.
+SQLite supplies the approved instructions for the active tenant and agent.
+`self-training.yaml` mirrors those approvals locally. Settings shows the
+text, origin and last inclusion in a prompt for each instruction. Count use
+at handoff to an available model adapter, after endpoint, model-fit and
+redaction checks. Viewing instructions or opening a preview records no use.
+Withdrawal of one instruction and reset of all approvals for the agent
+preserve the local decision history. A prompt built from stale approvals
+must stop before handoff.
 
 ### Paired machines for local inference (decided 2026-12-10)
 

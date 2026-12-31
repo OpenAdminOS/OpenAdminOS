@@ -201,6 +201,7 @@ interface SuggestionRow {
   source: SelfTrainingSuggestion["source"];
   created_at: string;
   decided_at: string | null;
+  last_included_at: string | null;
 }
 
 interface TenantGroupRow {
@@ -3912,23 +3913,15 @@ export class IntelligenceSqliteStore {
 
   listSelfTrainingSuggestions(
     status?: SelfTrainingSuggestionStatus,
+    tenantId?: string,
   ): SelfTrainingSuggestion[] {
-    const rows = status
-      ? this.db
-          .prepare(
-            `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-             FROM self_training_suggestions
-             WHERE status = ?
-             ORDER BY created_at DESC`,
-          )
-          .all(status)
-      : this.db
-          .prepare(
-            `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-             FROM self_training_suggestions
-             ORDER BY created_at DESC`,
-          )
-          .all();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM self_training_suggestions
+         WHERE (? IS NULL OR status = ?) AND (? IS NULL OR tenant_id = ?)
+         ORDER BY created_at DESC`,
+      )
+      .all(status ?? null, status ?? null, tenantId ?? null, tenantId ?? null);
     return (rows as unknown as SuggestionRow[]).map(readSuggestion);
   }
 
@@ -3936,23 +3929,19 @@ export class IntelligenceSqliteStore {
     id: string,
     status: "accepted" | "rejected",
     now: string,
+    tenantId: string,
   ): SelfTrainingSuggestion {
-    this.db
+    this.assertTenantWritable(tenantId, "self-training suggestion");
+    const row = this.db
       .prepare(
         `UPDATE self_training_suggestions
          SET status = ?, decided_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND tenant_id = ? AND status = 'pending'
+         RETURNING *`,
       )
-      .run(status, now, id);
-    const row = this.db
-      .prepare(
-        `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-         FROM self_training_suggestions
-         WHERE id = ?`,
-      )
-      .get(id) as unknown as SuggestionRow | undefined;
+      .get(status, now, id, tenantId) as unknown as SuggestionRow | undefined;
     if (!row) {
-      throw new Error(`Self-training suggestion ${id} was not found.`);
+      throw new Error("This suggestion is no longer pending in the active organization. Reopen Chat settings.");
     }
     return readSuggestion(row);
   }
@@ -3960,23 +3949,22 @@ export class IntelligenceSqliteStore {
   resetAcceptedSelfTrainingSuggestions(input: {
     tenantId: string;
     agentSlug: string;
+    suggestionId?: string;
     now: string;
   }): SelfTrainingSuggestion[] {
-    this.db
+    this.assertTenantWritable(input.tenantId, "self-training suggestion");
+    const rows = this.db
       .prepare(
         `UPDATE self_training_suggestions
          SET status = 'reset', decided_at = ?
-         WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'`,
+         WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'
+           AND (? IS NULL OR id = ?)
+         RETURNING *`,
       )
-      .run(input.now, input.tenantId, input.agentSlug);
-    const rows = this.db
-      .prepare(
-        `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-         FROM self_training_suggestions
-         WHERE tenant_id = ? AND agent_slug = ? AND status = 'reset'
-         ORDER BY decided_at DESC, created_at DESC`,
-      )
-      .all(input.tenantId, input.agentSlug) as unknown as SuggestionRow[];
+      .all(input.now, input.tenantId, input.agentSlug, input.suggestionId ?? null, input.suggestionId ?? null) as unknown as SuggestionRow[];
+    if (input.suggestionId !== undefined && !rows.length) {
+      throw new Error("This instruction is no longer approved in the active organization. Reopen Chat settings.");
+    }
     return rows.map(readSuggestion);
   }
 
@@ -3986,13 +3974,30 @@ export class IntelligenceSqliteStore {
   }): SelfTrainingSuggestion[] {
     const rows = this.db
       .prepare(
-        `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-         FROM self_training_suggestions
+        `SELECT * FROM self_training_suggestions
          WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'
-         ORDER BY created_at ASC`,
+         ORDER BY created_at ASC, rowid ASC`,
       )
       .all(input.tenantId, input.agentSlug) as unknown as SuggestionRow[];
     return rows.map(readSuggestion);
+  }
+
+  /** A run may have prepared its prompt before an instruction was withdrawn.
+   * Check every included id and update the dispatch times in one statement. */
+  recordSelfTrainingDispatch(tenantId: string, agentSlug: string, ids: string[], now: string): void {
+    this.assertTenantWritable(tenantId, "self-training suggestion");
+    const { changes } = this.db.prepare(
+      `WITH included AS MATERIALIZED (
+         SELECT id FROM self_training_suggestions
+         WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'
+           AND id IN (SELECT value FROM json_each(?))
+       )
+       UPDATE self_training_suggestions SET last_included_at = ?
+       WHERE id IN (SELECT id FROM included) AND (SELECT COUNT(*) FROM included) = ?`,
+    ).run(tenantId, agentSlug, JSON.stringify(ids), now, ids.length);
+    if (changes !== ids.length) {
+      throw new Error("Approved instructions changed. Run the agent again to use the current instructions.");
+    }
   }
 
   private readLatestDriftVersions(
@@ -4439,6 +4444,7 @@ export class IntelligenceSqliteStore {
          VALUES (2, 'tenant-drift-snapshots', ?)`,
       )
       .run(new Date().toISOString());
+    ensureColumn(this.db, "self_training_suggestions", "last_included_at", "TEXT");
     ensureColumn(this.db, "graph_cache_status", "page_count", "INTEGER NOT NULL DEFAULT 0");
     // Tenant-wide total reported by Graph via $count, which can exceed
     // the number of rows the cache holds.
@@ -4874,6 +4880,7 @@ function readSuggestion(row: SuggestionRow): SelfTrainingSuggestion {
     source: row.source,
     createdAt: row.created_at,
     decidedAt: row.decided_at ?? undefined,
+    lastIncludedAt: row.last_included_at ?? undefined,
   };
 }
 

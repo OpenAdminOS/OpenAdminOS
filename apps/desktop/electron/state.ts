@@ -2395,7 +2395,7 @@ export class AppStateStore {
           throw new Error("The Microsoft session is unavailable. Sign in again in Connections before starting this agent.");
         }
       },
-      buildLlm: (providerId, model, binding, redaction, localOnly) => host.buildLlm(providerId, model, binding, redaction, localOnly),
+      buildLlm: (...args) => host.buildLlm(...args),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
       readConnectorConfigs: () => host.readConnectorConfigs(),
@@ -4643,7 +4643,7 @@ export class AppStateStore {
     return tenant;
   }
 
-  private selfTrainingPromptOverlay(tenantId: string, agentSlug: string): string | undefined {
+  private selfTrainingPromptOverlay(tenantId: string, agentSlug: string) {
     return this.chatService.selfTrainingPromptOverlay(tenantId, agentSlug);
   }
 
@@ -10914,6 +10914,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     binding?: ProviderEndpointBinding,
     redaction?: RedactionScope,
     localOnly = false,
+    onDispatch?: () => void,
   ): Promise<RunLlmApi> {
     // Direct loopback transport bypasses environment proxies, resolves localhost
     // to literal loopback addresses and refuses redirects, including tool prompts.
@@ -10948,7 +10949,22 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const persisted = await this.read();
     const tenantIds = redaction?.tenantIds ?? (persisted.activeTenantId ? [persisted.activeTenantId] : []);
     const settings = this.redactionSettings(persisted, tenantIds);
-    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
+    const protect = (adapter: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
+      // Count prompt handoff only after model-fit, endpoint and redaction
+      // checks. Reading metadata or constructing a lazy stream is not use.
+      const base: RunLlmApi = onDispatch ? {
+        ...adapter,
+        async complete(options) {
+          options.signal?.throwIfAborted();
+          if (adapter.available) onDispatch();
+          return adapter.complete(options);
+        },
+        async *stream(options) {
+          options.signal?.throwIfAborted();
+          if (adapter.available) onDispatch();
+          yield* adapter.stream(options);
+        },
+      } : adapter;
       if (local && !settings.localModels && !localOllamaEndpoint) return base;
       const intelligence = this.intelligenceStore;
       const conversationId = redaction?.conversationId;

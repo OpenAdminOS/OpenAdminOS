@@ -359,7 +359,7 @@ describe("Intune Chat SQLite store", () => {
       });
       assert.equal(suggestion.status, "pending");
       assert.equal(store.listSelfTrainingSuggestions("pending").length, 1);
-      assert.equal(store.decideSelfTrainingSuggestion("suggestion_1", "accepted", now).status, "accepted");
+      assert.equal(store.decideSelfTrainingSuggestion("suggestion_1", "accepted", now, "tenant-1").status, "accepted");
       assert.equal(
         store.listAcceptedSelfTrainingSuggestions({
           tenantId: "tenant-1",

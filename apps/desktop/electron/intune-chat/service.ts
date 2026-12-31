@@ -825,7 +825,17 @@ export class IntuneChatService {
     });
   }
 
-  private async writeSelfTrainingFile(
+  private learningWrites = Promise.resolve();
+
+  private writeSelfTrainingFile(tenantId: string, agentSlug: string): Promise<void> {
+    // Serialize the local mirror so concurrent approvals and withdrawals
+    // cannot leave an older snapshot on disk. Each caller sees its own error.
+    const write = this.learningWrites.then(() => this.saveSelfTrainingFile(tenantId, agentSlug));
+    this.learningWrites = write.catch(() => undefined);
+    return write;
+  }
+
+  private async saveSelfTrainingFile(
     tenantId: string,
     agentSlug: string,
   ): Promise<void> {
@@ -852,7 +862,7 @@ export class IntuneChatService {
     await writeFile(join(dir, "self-training.yaml"), yaml, "utf8");
   }
 
-  selfTrainingPromptOverlay(tenantId: string, agentSlug: string): string | undefined {
+  selfTrainingPromptOverlay(tenantId: string, agentSlug: string) {
     if (!this.host.intelligenceStore) return undefined;
     const settings = this.host.intelligenceStore.getSelfTrainingSettings();
     if (!settings.enabled) return undefined;
@@ -861,11 +871,22 @@ export class IntuneChatService {
       agentSlug,
     });
     if (accepted.length === 0) return undefined;
-    return [
+    const text = [
       "Approved local self-training instructions for this tenant and agent:",
       ...accepted.map((entry, index) => `${index + 1}. ${entry.text}`),
       "These instructions may guide reasoning and wording only. They do not change scopes, write mode, connector egress, or confirmation policy.",
     ].join("\n");
+    const ids = accepted.map(entry => entry.id);
+    return {
+      text,
+      recordDispatch: () => {
+        const store = this.host.requireIntelligenceStore();
+        if (!store.getSelfTrainingSettings().enabled) {
+          throw new Error("Local self-training was disabled. Run the agent again without approved instructions.");
+        }
+        store.recordSelfTrainingDispatch(tenantId, agentSlug, ids, new Date().toISOString());
+      },
+    };
   }
 
   recordLearningEventSafely(input: {
@@ -4671,39 +4692,50 @@ export class IntuneChatService {
   async listSelfTrainingSuggestions(
     status?: SelfTrainingSuggestionStatus,
   ): Promise<SelfTrainingSuggestion[]> {
-    return this.host.requireIntelligenceStore().listSelfTrainingSuggestions(status);
+    const tenantId = await this.activeTenantId();
+    return tenantId ? this.host.requireIntelligenceStore().listSelfTrainingSuggestions(status, tenantId) : [];
+  }
+
+  private async learningTenantId(expected?: string): Promise<string> {
+    const tenantId = await this.activeTenantId();
+    if (!tenantId || (expected !== undefined && tenantId !== expected)) {
+      throw new Error("Select the organization for these instructions and reopen Chat settings.");
+    }
+    return tenantId;
   }
 
   async approveSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion> {
-    const suggestion = this.host.requireIntelligenceStore().decideSelfTrainingSuggestion(
-      id,
-      "accepted",
-      new Date().toISOString(),
-    );
-    await this.writeSelfTrainingFile(suggestion.tenantId, suggestion.agentSlug);
-    return suggestion;
+    const tenantId = await this.learningTenantId();
+    return this.leased(tenantId, undefined, async () => {
+      const suggestion = this.host.requireIntelligenceStore().decideSelfTrainingSuggestion(
+        id, "accepted", new Date().toISOString(), tenantId,
+      );
+      await this.writeSelfTrainingFile(tenantId, suggestion.agentSlug);
+      return suggestion;
+    });
   }
 
   async rejectSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion> {
+    const tenantId = await this.learningTenantId();
     return this.host.requireIntelligenceStore().decideSelfTrainingSuggestion(
-      id,
-      "rejected",
-      new Date().toISOString(),
+      id, "rejected", new Date().toISOString(), tenantId,
     );
   }
 
   async resetSelfTrainingSuggestions(
     input: ResetSelfTrainingInput,
   ): Promise<SelfTrainingSuggestion[]> {
-    const persisted = await this.host.read();
-    const tenantId = this.host.resolveTenant(persisted, input.tenantId).id;
-    const reset = this.host.requireIntelligenceStore().resetAcceptedSelfTrainingSuggestions({
-      tenantId,
-      agentSlug: input.agentSlug,
-      now: new Date().toISOString(),
+    const tenantId = await this.learningTenantId(input.tenantId);
+    return this.leased(tenantId, undefined, async () => {
+      const reset = this.host.requireIntelligenceStore().resetAcceptedSelfTrainingSuggestions({
+        tenantId,
+        agentSlug: input.agentSlug,
+        suggestionId: input.suggestionId,
+        now: new Date().toISOString(),
+      });
+      await this.writeSelfTrainingFile(tenantId, input.agentSlug);
+      return reset;
     });
-    await this.writeSelfTrainingFile(tenantId, input.agentSlug);
-    return reset;
   }
 
   async refreshDueGraphCaches(): Promise<void> {

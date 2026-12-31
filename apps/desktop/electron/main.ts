@@ -7055,7 +7055,10 @@ function validateResetSelfTrainingInput(value: unknown): ResetSelfTrainingInput 
     throw new Error("Self-training reset input must be an object.");
   }
   return {
-    agentSlug: requireBoundedString(value.agentSlug, "agentSlug", 128),
+    agentSlug: requireAgentSlug(value.agentSlug),
+    ...(value.suggestionId !== undefined
+      ? { suggestionId: requireBoundedString(value.suggestionId, "suggestionId", 256) }
+      : {}),
     ...(value.tenantId !== undefined
       ? { tenantId: requireBoundedString(value.tenantId, "tenantId", 256) }
       : {}),
