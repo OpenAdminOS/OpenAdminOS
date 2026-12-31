@@ -42,7 +42,7 @@ An MCP server returns tool results to the AI client, and the client decides what
 1. Pick a model that runs on your hardware and check that it is not a cloud model. Ollama can run cloud models, and `OLLAMA_NO_CLOUD=1` turns its cloud features off after a restart.
 2. Use a client or app that sends prompts only to that model. Check how it handles Graph results before they reach the model.
 3. Request delegated, read-only Graph permissions and only the properties you need.
-4. Check the other exits: telemetry, web search tools, report delivery and other paired clients. Turning off Ollama cloud features also turns off its web search.
+4. Check the other exits: hosted voice, telemetry, web search tools, report delivery and other paired clients. Turning off Ollama cloud features also turns off its web search.
 5. Confirm with outbound network logs or a firewall that only the Microsoft sign-in and Graph endpoints and the hosts you expect are contacted.
 
 Fully offline is not possible for live tenant data, because sign-in and Graph need a connection.
@@ -53,7 +53,7 @@ Fully offline is not possible for live tenant data, because sign-in and Graph ne
 | --- | --- |
 | Microsoft Graph calls | From your device to Microsoft, signed in as you. OpenAdminOS uses delegated permissions only, and sends the sign-in token only to Microsoft |
 | Local model | Prompts and responses are processed on this device |
-| OpenAI voice in Nova (optional, needs your own API key) | Audio, tenant answers you share and public research queries go to OpenAI, even when the reasoning model is local |
+| OpenAI voice in Nova (optional, needs your own API key) | Audio, tenant answers you share, public research queries, your instructions and the organization's confirmed notes go to OpenAI, even when the reasoning model is local |
 | Hosted model | To the provider you selected. The app names the destination before tenant context is sent and replaces recognized identifiers by default |
 | Run history, cache, settings | Stored on your device in a local database. Secrets use the operating system's secure storage |
 | Telemetry | No tenant-content, prompt, run-result or crash-report telemetry |
@@ -140,7 +140,7 @@ Some network activity happens only because you set something up:
 
 Run history, tenant configuration, installed agents, the local cache and app state are stored on your device. Errors are stored locally. Nothing in that data is uploaded as product telemetry.
 
-Disconnecting a tenant removes its tokens from the local cache and deletes its local data. The audit log keeps its events. If part of the cleanup cannot finish, the app shows that it is pending. Disconnecting does not remove the consent granted in the tenant, and tokens already issued stay valid until they expire. Revoke consent and user sessions in Microsoft Entra if you need that. See [authentication](https://docs.openadminos.com/trust-model/authentication).
+Disconnecting a tenant removes its tokens from the local cache and deletes its local data. Chats and jobs that also cover other tenants are deleted whole. The audit log keeps its events. If part of the cleanup cannot finish, the app shows that it is pending. Disconnecting does not remove the consent granted in the tenant, and tokens already issued stay valid until they expire. Removing the consent of the shared OpenAdminOS app in Microsoft Entra signs out every admin in the tenant who uses it. For the steps, including your own app registration, see [authentication](https://docs.openadminos.com/trust-model/authentication).
 
 ## What this does not claim
 
@@ -174,7 +174,7 @@ Not by itself. A local server runs on your computer, but the AI client decides w
 
 ### Does OpenAdminOS send my Intune data to the cloud?
 
-Not to OpenAdminOS. It has no tenant-content, prompt, run-result or crash-report telemetry. The data it reads comes from Microsoft Graph, delivery connectors you configure send run reports to the service you chose, AI clients you pair with the local gateway can pass data to their own provider. OpenAI voice sends audio and shared answers to OpenAI. If you select a hosted model provider, the prompt and tenant context go to that provider.
+Not to OpenAdminOS. It has no tenant-content, prompt, run-result or crash-report telemetry. The data it reads comes from Microsoft Graph, delivery connectors you configure send run reports to the service you chose, AI clients you pair with the local gateway can pass data to their own provider. OpenAI voice, if you set it up, sends audio, shared answers, your instructions and the organization's confirmed notes to OpenAI. If you select a hosted model provider, the prompt and tenant context go to that provider.
 
 ### Is it fully offline with a local model?
 
@@ -190,7 +190,7 @@ Not for the app, which is free and MIT licensed, and not for a local model. Olla
 
 ### Can my team control this centrally?
 
-A local policy file can control automatic network requests and registry install counts, restrict allowed AI providers (for example local only) and public references, set a default provider and model, pre-seed your own Entra app registration, and lock those settings so they cannot be changed in the app. Allowing Ollama also allows Ollama Cloud models. To keep Ollama local, set it as the default provider and lock the default model to one that runs on the device.
+A local policy file can control automatic network requests and registry install counts, restrict allowed AI providers (for example local only) and public references, set a default provider and model, pre-seed your own Entra app registration, and lock those settings so they cannot be changed in the app. Allowing Ollama also allows Ollama Cloud models. To keep Ollama local, set it as the default provider and lock the default model to one that runs on the device. Provider limits do not turn off OpenAI voice. Set `novaVoiceModes` to `["local"]` to allow only local voice, or `[]` to turn voice off. See [managed configuration](https://docs.openadminos.com/basics/managed-configuration).
 
 ### Where can I read the details?
 
