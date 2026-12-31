@@ -26,6 +26,15 @@ const platform: HostPlatform = detectPlatform();
 const directChatStreams = new Set<string>();
 const activeMultiTenantChatStreamIds = new Set<string>();
 
+// did-finish-load can precede React's first effect. Keep the latest requested
+// destination until the router has subscribed, including notification clicks.
+const navigationListeners = new Set<(path: string) => void>();
+let pendingNavigation: string | undefined;
+ipcRenderer.on("openadminos:navigate", (_event, path: string) => {
+  if (!navigationListeners.size) pendingNavigation = path;
+  else for (const listener of navigationListeners) listener(path);
+});
+
 function detectPlatform(): HostPlatform {
   if (process.argv.includes("--openadminos-device-control-capture")) return "windows";
   if (process.argv.includes("--openadminos-mac-device-control-capture")) return "macos";
@@ -745,9 +754,13 @@ const api: OpenAdminOSApi = {
     return () => ipcRenderer.off("openadminos:focus-run", wrapped);
   },
   onNavigate: (listener: (path: string) => void) => {
-    const wrapped = (_event: unknown, path: string) => listener(path);
-    ipcRenderer.on("openadminos:navigate", wrapped);
-    return () => ipcRenderer.off("openadminos:navigate", wrapped);
+    navigationListeners.add(listener);
+    if (pendingNavigation !== undefined) {
+      const path = pendingNavigation;
+      pendingNavigation = undefined;
+      listener(path);
+    }
+    return () => { navigationListeners.delete(listener); };
   },
   onOpenCommandPalette: (listener: () => void) => {
     const wrapped = () => listener();
