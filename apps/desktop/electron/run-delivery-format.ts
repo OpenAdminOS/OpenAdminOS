@@ -46,6 +46,8 @@ export interface RunDeliveryQueueItem {
   nextAttemptAt: string;
   lastAttemptAt?: string;
   lastError?: string;
+  /** Persisted before dispatch. A crash here leaves an uncertain send, never a due retry. */
+  sendingStepId?: string;
 }
 
 
@@ -857,7 +859,7 @@ export function resolveRunTenant(
 
 
 
-export function isRetryableDeliveryError(error: unknown): boolean {
+export function isRetryableDeliveryError(error: unknown, dispatched = false): boolean {
   if (
     error instanceof ConnectorNotConfiguredError ||
     error instanceof ConnectorValidationError
@@ -871,7 +873,8 @@ export function isRetryableDeliveryError(error: unknown): boolean {
       return false;
     }
   }
-  return true;
+  // An unclassified error is only safe to retry before the connector took over.
+  return !dispatched;
 }
 
 

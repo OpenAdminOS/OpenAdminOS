@@ -86,6 +86,17 @@ interface WhatsAppWebDeliveryClient {
   sendMessage(input: { to: string; text: string }): Promise<WhatsAppWebSendResult>;
 }
 
+interface DeliveryAttempt {
+  item: RunDeliveryQueueItem;
+  stepId?: string;
+  accepted?: boolean;
+}
+
+function sameClaim(entry: RunDeliveryQueueItem, item: RunDeliveryQueueItem): boolean {
+  return entry.id === item.id && entry.createdAt === item.createdAt &&
+    entry.attempts === item.attempts && entry.lastAttemptAt === item.lastAttemptAt;
+}
+
 export interface RunDeliveryHost {
   /** False once a disconnect of this tenant began (see tenant-lifecycle.ts). */
   tenantWritable?(tenantId: string): boolean;
@@ -417,7 +428,7 @@ export class RunDeliveryService {
       if (result.retryable && item.attempts < RUN_DELIVERY_MAX_ATTEMPTS) {
         await this.rescheduleRunDelivery(item, result.error);
       } else {
-        await this.removeRunDelivery(item.id);
+        await this.removeRunDelivery(item);
       }
     }
   }
@@ -429,16 +440,21 @@ export class RunDeliveryService {
       const current = await this.host.read();
       const queue = current.runDeliveryQueue ?? [];
       const index = queue.findIndex((item) => {
-        if (item.attempts >= RUN_DELIVERY_MAX_ATTEMPTS) return false;
         // Never claim a report of an organization that is being disconnected.
         const owner = current.runs.find((candidate) => candidate.id === item.runId);
         if (owner && this.tenantClosed(owner)) return false;
+        if (item.sendingStepId) return true;
+        if (item.attempts >= RUN_DELIVERY_MAX_ATTEMPTS) return false;
         const dueAt = new Date(item.nextAttemptAt).getTime();
         return !Number.isFinite(dueAt) || dueAt <= now.getTime();
       });
       if (index < 0) return;
       const item = queue[index];
       if (!item) return;
+      if (item.sendingStepId) {
+        claimed = item;
+        return;
+      }
       const attempts = item.attempts + 1;
       const claimedItem: RunDeliveryQueueItem = {
         ...item,
@@ -465,6 +481,17 @@ export class RunDeliveryService {
       return { retryable: false };
     }
     if (this.tenantClosed(run)) return { retryable: false, error: DISCONNECTED_DELIVERY };
+    if (item.sendingStepId) {
+      // Only one queue worker runs. An outstanding marker belongs to a
+      // previous pass that stopped before recording the outcome or dequeuing.
+      const step = run.steps.find((entry) => entry.id === item.sendingStepId);
+      if (!step || step.status === "running") {
+        const detail = "Report delivery was interrupted. The outcome is unknown. Check the destination before resending.";
+        if (step) await this.host.finishRunStep(run.id, step.id, "failed", detail);
+        await this.host.appendRunLog(run.id, "warn", detail, { connectorId: item.connectorId });
+      }
+      return { retryable: false };
+    }
     if (!run.tenantId || !this.host.tenantLease) return this.deliverRunReport(item, persisted, run);
     try {
       return await this.host.tenantLease(run.tenantId, () => this.deliverRunReport(item, persisted, run));
@@ -493,22 +520,31 @@ export class RunDeliveryService {
     ) {
       return this.skipWithoutOrganization(run);
     }
+    const attempt: DeliveryAttempt = { item };
     try {
       switch (item.connectorId) {
         case "teams":
-          return await this.deliverRunToTeams(run);
+          return await this.deliverRunToTeams(run, attempt);
         case WHATSAPP_WEB_CONNECTOR_ID:
-          return await this.deliverRunToWhatsAppWeb(run);
+          return await this.deliverRunToWhatsAppWeb(run, attempt);
         case OUTLOOK_CONNECTOR_ID:
-          return await this.deliverRunToOutlook(run);
+          return await this.deliverRunToOutlook(run, attempt);
         case SLACK_CONNECTOR_ID:
-          return await this.deliverRunToSlack(run);
+          return await this.deliverRunToSlack(run, attempt);
         case DISCORD_CONNECTOR_ID:
-          return await this.deliverRunToDiscord(run);
+          return await this.deliverRunToDiscord(run, attempt);
         case SIGNAL_CONNECTOR_ID:
-          return await this.deliverRunToSignal(run);
+          return await this.deliverRunToSignal(run, attempt);
       }
     } catch (error) {
+      if (attempt.accepted && attempt.stepId) {
+        const detail = "The connector accepted the report, but its local record is incomplete. Check the destination before resending.";
+        await this.host.finishRunStep(run.id, attempt.stepId, "completed", detail);
+        await this.host.appendRunLog(run.id, "warn", detail, { connectorId: item.connectorId });
+        return { retryable: false };
+      }
+      // If saving the failure itself failed, leave the durable marker for recovery.
+      if (attempt.stepId) throw error;
       const message = error instanceof Error ? error.message : String(error);
       await this.host.appendRunLog(
         item.runId,
@@ -519,6 +555,23 @@ export class RunDeliveryService {
     }
   }
 
+  private async beginSend(attempt: DeliveryAttempt, stepId: string): Promise<void> {
+    const { item } = attempt;
+    await this.host.serialize(async () => {
+      const current = await this.host.read();
+      const queue = current.runDeliveryQueue ?? [];
+      const claimed = queue.find((entry) => sameClaim(entry, item));
+      if (!claimed || claimed.sendingStepId) {
+        throw new Error("The queued report changed before delivery. Nothing was sent.");
+      }
+      await this.host.write({
+        ...current,
+        runDeliveryQueue: queue.map((entry) => entry === claimed ? { ...entry, sendingStepId: stepId } : entry),
+      });
+      attempt.stepId = stepId;
+    });
+  }
+
   private async rescheduleRunDelivery(
     item: RunDeliveryQueueItem,
     error?: string,
@@ -526,9 +579,10 @@ export class RunDeliveryService {
     await this.host.serialize(async () => {
       const current = await this.host.read();
       const nextQueue = (current.runDeliveryQueue ?? []).map((queued) =>
-        queued.id === item.id
+        sameClaim(queued, item)
           ? {
               ...queued,
+              sendingStepId: undefined,
               attempts: item.attempts,
               nextAttemptAt: item.nextAttemptAt,
               ...(item.lastAttemptAt ? { lastAttemptAt: item.lastAttemptAt } : {}),
@@ -540,11 +594,11 @@ export class RunDeliveryService {
     });
   }
 
-  private async removeRunDelivery(id: string): Promise<void> {
+  private async removeRunDelivery(item: RunDeliveryQueueItem): Promise<void> {
     await this.host.serialize(async () => {
       const current = await this.host.read();
       const nextQueue = (current.runDeliveryQueue ?? []).filter(
-        (item) => item.id !== id,
+        (queued) => !sameClaim(queued, item),
       );
       const nextState: RunDeliveryPersistedState = { ...current };
       if (nextQueue.length > 0) {
@@ -562,7 +616,7 @@ export class RunDeliveryService {
     return { retryable: false, error: NO_ORGANIZATION_DELIVERY_SKIP };
   }
 
-  private async deliverRunToTeams(run: RunRecord): Promise<RunDeliveryResult> {
+  private async deliverRunToTeams(run: RunRecord, attempt?: DeliveryAttempt): Promise<RunDeliveryResult> {
     if (!run.tenantId) return this.skipWithoutOrganization(run);
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
@@ -709,6 +763,7 @@ export class RunDeliveryService {
         throw new Error("Teams connector does not expose postChannelMessage.");
       }
       const markdown = formatTeamsDeliveryMessage(run, agent, tenant);
+      if (attempt) await this.beginSend(attempt, stepId);
       const auditStartedAt = Date.now();
       const result = await capabilities.postChannelMessage({
         ...(delivery?.useDefaultTarget === false && delivery.teamId
@@ -719,6 +774,7 @@ export class RunDeliveryService {
           : {}),
         markdown,
       });
+      if (attempt) attempt.accepted = true;
       const audit = createDeliveryAuditEntry({
         runId: run.id,
         stepId,
@@ -743,6 +799,7 @@ export class RunDeliveryService {
       });
       return { retryable: false };
     } catch (error) {
+      if (attempt?.accepted) throw error;
       const mismatch = accountMismatchIn(error);
       const message = scheduledAuthRequired
         ? authRecovery
@@ -774,13 +831,13 @@ export class RunDeliveryService {
           connectorAudit: audit as unknown as Record<string, unknown>,
         },
       );
-      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error), error: message };
+      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error, Boolean(attempt?.stepId)), error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
   }
 
-  private async deliverRunToWhatsAppWeb(run: RunRecord): Promise<RunDeliveryResult> {
+  private async deliverRunToWhatsAppWeb(run: RunRecord, attempt: DeliveryAttempt): Promise<RunDeliveryResult> {
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
       (candidate) => candidate.slug === run.agentSlug || candidate.id === run.agentSlug,
@@ -844,6 +901,7 @@ export class RunDeliveryService {
 
     try {
       const text = formatWhatsAppDeliveryMessage(run, agent, tenant);
+      await this.beginSend(attempt, stepId);
       const auditStartedAt = Date.now();
       // The socket is not fetch: its transport check runs right before the send.
       this.transportFor(run).assertEgress?.();
@@ -851,6 +909,7 @@ export class RunDeliveryService {
         to: recipient,
         text,
       });
+      attempt.accepted = true;
       const audit = createDeliveryAuditEntry({
         runId: run.id,
         stepId,
@@ -881,6 +940,7 @@ export class RunDeliveryService {
       );
       return { retryable: false };
     } catch (error) {
+      if (attempt.accepted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const audit = createDeliveryAuditEntry({
         runId: run.id,
@@ -913,7 +973,7 @@ export class RunDeliveryService {
     }
   }
 
-  private async deliverRunToOutlook(run: RunRecord): Promise<RunDeliveryResult> {
+  private async deliverRunToOutlook(run: RunRecord, attempt?: DeliveryAttempt): Promise<RunDeliveryResult> {
     if (!run.tenantId) return this.skipWithoutOrganization(run);
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
@@ -1078,8 +1138,10 @@ export class RunDeliveryService {
         idempotencyKey: string;
       } = { subject, markdown, idempotencyKey };
       if (recipients && recipients.length > 0) args.to = recipients;
+      if (attempt) await this.beginSend(attempt, stepId);
       const auditStartedAt = Date.now();
       const result = await capabilities.sendMail(args);
+      if (attempt) attempt.accepted = true;
       const audit = createDeliveryAuditEntry({
         runId: run.id,
         stepId,
@@ -1104,6 +1166,7 @@ export class RunDeliveryService {
       });
       return { retryable: false };
     } catch (error) {
+      if (attempt?.accepted) throw error;
       const mismatch = accountMismatchIn(error);
       const message = scheduledAuthRequired
         ? authRecovery
@@ -1130,13 +1193,13 @@ export class RunDeliveryService {
         connectorId: OUTLOOK_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error), error: message };
+      return { retryable: !scheduledAuthRequired && !mismatch && isRetryableDeliveryError(error, Boolean(attempt?.stepId)), error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
   }
 
-  private async deliverRunToSlack(run: RunRecord): Promise<RunDeliveryResult> {
+  private async deliverRunToSlack(run: RunRecord, attempt: DeliveryAttempt): Promise<RunDeliveryResult> {
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
       (candidate) => candidate.slug === run.agentSlug || candidate.id === run.agentSlug,
@@ -1242,8 +1305,10 @@ export class RunDeliveryService {
         idempotencyKey,
       };
       if (channel) args.channel = channel;
+      await this.beginSend(attempt, stepId);
       const auditStartedAt = Date.now();
       const result = await capabilities.sendMessage(args);
+      attempt.accepted = true;
       const audit = createDeliveryAuditEntry({
         runId: run.id,
         stepId,
@@ -1268,6 +1333,7 @@ export class RunDeliveryService {
       });
       return { retryable: false };
     } catch (error) {
+      if (attempt.accepted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const audit = createDeliveryAuditEntry({
         runId: run.id,
@@ -1291,13 +1357,13 @@ export class RunDeliveryService {
         connectorId: SLACK_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: isRetryableDeliveryError(error), error: message };
+      return { retryable: isRetryableDeliveryError(error, Boolean(attempt.stepId)), error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
   }
 
-  private async deliverRunToDiscord(run: RunRecord): Promise<RunDeliveryResult> {
+  private async deliverRunToDiscord(run: RunRecord, attempt: DeliveryAttempt): Promise<RunDeliveryResult> {
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
       (candidate) => candidate.slug === run.agentSlug || candidate.id === run.agentSlug,
@@ -1374,8 +1440,10 @@ export class RunDeliveryService {
         idempotencyKey,
       };
       if (threadId) args.threadId = threadId;
+      await this.beginSend(attempt, stepId);
       const auditStartedAt = Date.now();
       const result = await capabilities.sendMessage(args);
+      attempt.accepted = true;
       const audit = createDeliveryAuditEntry({
         runId: run.id,
         stepId,
@@ -1400,6 +1468,7 @@ export class RunDeliveryService {
       });
       return { retryable: false };
     } catch (error) {
+      if (attempt.accepted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const audit = createDeliveryAuditEntry({
         runId: run.id,
@@ -1423,13 +1492,13 @@ export class RunDeliveryService {
         connectorId: DISCORD_CONNECTOR_ID,
         connectorAudit: audit as unknown as Record<string, unknown>,
       });
-      return { retryable: isRetryableDeliveryError(error), error: message };
+      return { retryable: isRetryableDeliveryError(error, Boolean(attempt.stepId)), error: message };
     } finally {
       await instance?.dispose().catch(() => undefined);
     }
   }
 
-  private async deliverRunToSignal(run: RunRecord): Promise<RunDeliveryResult> {
+  private async deliverRunToSignal(run: RunRecord, attempt: DeliveryAttempt): Promise<RunDeliveryResult> {
     const persisted = await this.host.read();
     const agent = persisted.installedAgents.find(
       (candidate) => candidate.slug === run.agentSlug || candidate.id === run.agentSlug,
@@ -1521,8 +1590,10 @@ export class RunDeliveryService {
         idempotencyKey,
       };
       if (delivery.useDefaultRecipient === false) args.to = recipient;
+      await this.beginSend(attempt, stepId);
       const auditStartedAt = Date.now();
       const result = await capabilities.sendMessage(args);
+      attempt.accepted = true;
       const audit = createDeliveryAuditEntry({
         runId: run.id,
         stepId,
@@ -1547,6 +1618,7 @@ export class RunDeliveryService {
       });
       return { retryable: false };
     } catch (error) {
+      if (attempt.accepted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const audit = createDeliveryAuditEntry({
         runId: run.id,
