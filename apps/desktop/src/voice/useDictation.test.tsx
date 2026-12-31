@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 function microphone(getUserMedia?: () => Promise<unknown>) {
   const port: { onmessage?: (event: { data: { frame: Float32Array }[] }) => void } = {};
   const stop = vi.fn();
-  const track = { stop, onended: null };
+  const track: { stop: typeof stop; onended: (() => void) | null } = { stop, onended: null };
   vi.stubGlobal("AudioContext", class {
     sampleRate = 16000; state = "running";
     audioWorklet = { addModule: async () => {} };
@@ -20,7 +20,11 @@ function microphone(getUserMedia?: () => Promise<unknown>) {
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
     getUserMedia: getUserMedia ?? (async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })),
   } });
-  return { stop, speak: () => act(async () => port.onmessage?.({ data: [{ frame: new Float32Array(512).fill(0.5) }] })) };
+  return {
+    stop,
+    end: () => act(async () => track.onended?.()),
+    speak: () => act(async () => port.onmessage?.({ data: [{ frame: new Float32Array(512).fill(0.5) }] })),
+  };
 }
 
 async function openChat(dictate: (audio: Uint8Array, onDownload?: (language: string) => void) => Promise<{ text: string }>) {
@@ -106,7 +110,7 @@ it.each(["Escape", "Enter"])("discards a microphone granted after %s while openi
   expect(box).toHaveValue("");
 });
 
-it("cancels recognition with Escape after clicking Stop and ignores a late result", async () => {
+it.each(["click", "track end"])("cancels recognition with Escape after %s and ignores a late result", async how => {
   const mic = microphone();
   let resolve!: (value: { text: string }) => void;
   const { bridge, box, user } = await openChat(() => new Promise(done => { resolve = done; }));
@@ -114,8 +118,18 @@ it("cancels recognition with Escape after clicking Stop and ignores a late resul
   await user.click(screen.getByRole("button", { name: "Dictate" }));
   await screen.findByText(/^Listening/);
   await mic.speak();
-  await user.click(screen.getByRole("button", { name: "Stop dictating" }));
-  expect(box).toHaveFocus();
+  if (how === "click") {
+    await user.click(screen.getByRole("button", { name: "Stop dictating" }));
+    expect(box).toHaveFocus();
+  } else {
+    await mic.end();
+    const recognizing = screen.getByRole("button", { name: "Recognizing speech" });
+    expect(recognizing).toHaveFocus();
+    expect(recognizing).not.toBeDisabled();
+    expect(recognizing).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(bridge.dictate).toHaveBeenCalledOnce();
+  }
   await user.keyboard("{Escape}");
   expect(mic.stop).toHaveBeenCalledOnce();
   expect(bridge.cancelDictation).toHaveBeenCalledOnce();

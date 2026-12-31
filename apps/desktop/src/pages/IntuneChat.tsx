@@ -3174,10 +3174,13 @@ function ChatComposer({
             tooltip={dictating ? "Stop dictating" : "Dictate · recognized on this device"}
             icon={dictating ? <IconStop size={12} /> : <IconMicrophone size={14} />}
             aria-pressed={dictating}
-            disabled={disabled || dictation.phase === "transcribing"}
+            // A timer or the microphone can end recording without a click.
+            // Keep the control focusable so Escape still reaches the composer.
+            disabled={disabled}
+            aria-disabled={dictation.phase === "transcribing" || undefined}
             onClick={() => {
+              if (dictation.phase === "transcribing") return;
               if (!dictating) return void dictation.start();
-              // Stop becomes disabled during recognition. Keep Escape in the composer.
               textareaRef.current?.focus();
               void dictation.finish();
             }}
