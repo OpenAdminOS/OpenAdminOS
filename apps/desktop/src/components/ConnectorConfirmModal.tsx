@@ -16,16 +16,15 @@ import { Badge, Button } from "./ui";
  * a run that the user is viewing on a different screen.
  */
 export function ConnectorConfirmModal() {
-  const [pending, setPending] = useState<PendingConnectorConfirmation | null>(
-    null,
-  );
-  const [rejecting, setRejecting] = useState(false);
+  const [requests, setRequests] = useState<PendingConnectorConfirmation[]>([]);
+  const pending = requests[0];
+  const [responding, setResponding] = useState(false);
 
   useEffect(() => {
     const api = window.openAdminOS;
     if (!api) return;
     return api.onConnectorConfirmRequest((request) => {
-      setPending(request);
+      setRequests(queue => [...queue, request]);
     });
   }, []);
 
@@ -37,11 +36,14 @@ export function ConnectorConfirmModal() {
       | { approved: false; reason: string },
   ) => {
     const api = window.openAdminOS;
-    if (!api) return;
-    setRejecting(decision.approved === false);
-    await api.respondToConnectorConfirm(pending.requestId, decision);
-    setPending(null);
-    setRejecting(false);
+    if (!api || responding) return;
+    setResponding(true);
+    try {
+      await api.respondToConnectorConfirm(pending.requestId, decision);
+      setRequests(queue => queue.filter(request => request.requestId !== pending.requestId));
+    } finally {
+      setResponding(false);
+    }
   };
 
   const kindLabel: Record<
@@ -67,21 +69,28 @@ export function ConnectorConfirmModal() {
   };
   const tag = kindLabel[pending.capability.kind] ?? kindLabel.notify;
 
+  const action = pending.reportResend ? "Resend report to" : "Send to";
   return (
     <Modal
+      key={pending.requestId}
       open
       onClose={() => void dismiss({ approved: false, reason: "User cancelled" })}
       closeOnScrim={false}
-      ariaLabel={`Send to ${pending.connectorName}`}
+      ariaLabel={`${action} ${pending.connectorName}`}
     >
       <ModalHeader
-        title={`Send to ${pending.connectorName}?`}
+        title={`${action} ${pending.connectorName}?`}
         badge={<Badge tone={tag.tone}>{tag.label}</Badge>}
         onClose={() => void dismiss({ approved: false, reason: "User cancelled" })}
       />
       <div className="min-h-0 overflow-y-auto">
         <section className="border-b border-[var(--color-border-soft)] px-5 py-4">
-          <p className="truncate text-base text-[var(--color-text)]" title={pending.targetLabel ?? pending.egressTarget}>
+          {pending.reportResend && (
+            <p className="mb-3 text-sm text-[var(--color-warning)]">
+              The first report may have arrived. Check this destination before sending another copy.
+            </p>
+          )}
+          <p className="break-words text-base text-[var(--color-text)]" title={pending.targetLabel ?? pending.egressTarget}>
             {pending.targetLabel ?? pending.egressTarget}
           </p>
           <p className="mt-0.5 font-mono text-xs text-[var(--color-text-muted)]">
@@ -104,7 +113,7 @@ export function ConnectorConfirmModal() {
       </div>
         <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 py-3">
           <p className="text-sm text-[var(--color-text-muted)]">
-            The agent will receive a failure if you cancel.
+            {pending.reportResend ? "Sending again will not rerun the agent." : "The agent will receive a failure if you cancel."}
           </p>
           <div className="flex items-center gap-2">
             <Button
@@ -113,7 +122,7 @@ export function ConnectorConfirmModal() {
               onClick={() =>
                 void dismiss({ approved: false, reason: "User cancelled" })
               }
-              disabled={rejecting}
+              disabled={responding}
             >
               Cancel
             </Button>
@@ -121,9 +130,9 @@ export function ConnectorConfirmModal() {
               variant="primary"
               size="sm"
               onClick={() => void dismiss({ approved: true })}
-              disabled={rejecting}
+              disabled={responding}
             >
-              Send
+              {pending.reportResend ? "Send again" : "Send"}
             </Button>
           </div>
         </footer>

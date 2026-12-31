@@ -28,6 +28,38 @@ function provider(id: string) {
   return match;
 }
 
+it("shows approved instructions and withdraws a single instruction in the active organization", async () => {
+  const user = userEvent.setup();
+  const entry = {
+    tenantId: "tenant-1", agentSlug: "review", status: "accepted" as const, source: "chat" as const,
+    reason: "Requested in Chat", createdAt: "2026-11-05T06:00:00.000Z", decidedAt: "2026-11-05T07:00:00.000Z",
+  };
+  let suggestions = [
+    { ...entry, id: "one", text: "Summarize first.", lastIncludedAt: "2026-11-05T08:00:00.000Z" },
+    { ...entry, id: "two", text: "Prefer short answers." },
+    { ...entry, id: "hidden", tenantId: "tenant-2", text: "Private to another organization." },
+  ];
+  const bridge = makeMockBridge({
+    listSelfTrainingSuggestions: async () => suggestions,
+    resetSelfTrainingSuggestions: vi.fn(async input => {
+      suggestions = suggestions.filter(entry => entry.id !== input.suggestionId);
+      return [];
+    }),
+  });
+  renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/chat", bridge });
+  await user.click(await screen.findByText(/Self-training suggestions .*2 approved/));
+  expect(screen.queryByText("Private to another organization.")).toBeNull();
+  expect(screen.getAllByText(/From Chat · Requested in Chat/)).toHaveLength(2);
+  expect(screen.getByText(/Last included in a prompt/)).toHaveTextContent(new Date("2026-11-05T08:00:00.000Z").toLocaleString());
+  expect(screen.getByText(/No recorded prompt use/)).toBeVisible();
+  await user.click(screen.getAllByRole("button", { name: "Withdraw" })[0]!);
+  expect(bridge.resetSelfTrainingSuggestions).toHaveBeenCalledWith({ tenantId: "tenant-1", agentSlug: "review", suggestionId: "one" });
+  await waitFor(() => expect(screen.queryByText("Summarize first.")).toBeNull());
+  expect(screen.getByText("Prefer short answers.")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Reset all" }));
+  expect(bridge.resetSelfTrainingSuggestions).toHaveBeenLastCalledWith({ tenantId: "tenant-1", agentSlug: "review" });
+});
+
 describe("Settings provider section", () => {
   it("shows a Windows hardware restriction without asking to prepare or test the model", async () => {
     const windows = providerCatalog.find(entry => entry.id === "windows-ai")!;

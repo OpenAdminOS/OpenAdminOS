@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { createLmStudioLlm } from "./llm-lm-studio.js";
-import { llmErrorCode } from "./llm-errors.js";
+import { IncompleteModelReplyError, llmErrorCode } from "./llm-errors.js";
 import { createOllamaLlm } from "./llm-ollama.js";
 
 describe("model clients with a host transport", () => {
@@ -33,6 +33,80 @@ function stallingChat(firstLine: string): typeof fetch {
 
 const ollamaLine = JSON.stringify({ model: "m", message: { content: "partial" }, done: false });
 const lmStudioLine = `data: ${JSON.stringify({ model: "m", choices: [{ delta: { content: "partial" } }] })}`;
+
+describe("OpenAI-compatible reply boundaries", () => {
+  const client = (body: ConstructorParameters<typeof Response>[0]) => createLmStudioLlm({
+    defaultModel: "m", fetchImpl: (async () => new Response(body)) as typeof fetch,
+  });
+  const stop = 'data: {"choices":[{"finish_reason":"stop","delta":{}}]}';
+  const usage = 'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}';
+
+  it("recognizes either terminal marker, including an unterminated last line, and preserves usage", async () => {
+    for (const ending of [`${stop}\n\n${usage}`, `${usage}\n\ndata: [DONE]`, `${stop}\n\n${usage}\n\ndata: [DONE]\n\n`]) {
+      const chunks = [];
+      const body = `: keepalive\r\nevent: message\r\n${lmStudioLine}\r\n\r\n${ending}`;
+      for await (const chunk of client(body).stream({ prompt: "x" })) chunks.push(chunk);
+      assert.deepEqual(chunks.map(({ done, accumulated }) => [done, accumulated]), [[false, "partial"], [true, "partial"]]);
+      assert.deepEqual(chunks.at(-1)?.tokenUsage, { promptTokens: 12, completionTokens: 3, totalTokens: 15 });
+    }
+  });
+
+  it("never signals completion on malformed frames, an invalid ending, or a usage-only tail", async () => {
+    for (const tail of [
+      usage, 'data: {"choices":[]}', 'data: {"choices":[null]}', 'data: {"choices":[{"delta":42}]}',
+      'data: {"choices":[{"delta":{"content":42}}]}', 'data: {"choices":[{"delta":{},"finish_reason":"unexpected"}]}',
+      'data: {private-synthetic-data\n\ndata: [DONE]', `${stop}\n\n${lmStudioLine}\n\ndata: [DONE]`,
+      `${stop}\n\ndata: {"choices":`,
+    ]) {
+      const completed: boolean[] = [];
+      await assert.rejects(async () => {
+        for await (const chunk of client(`${lmStudioLine}\n\n${tail}`).stream({ prompt: "x" })) completed.push(chunk.done);
+      }, (error: unknown) => error instanceof IncompleteModelReplyError && !error.message.includes("private-synthetic-data"));
+      assert.deepEqual(completed, [false]);
+    }
+    await assert.rejects(drain(client("data: [DONE]")), IncompleteModelReplyError);
+    await assert.rejects(drain(client(Uint8Array.of(0xff))), IncompleteModelReplyError);
+  });
+
+  it("rejects malformed or explicitly unfinished JSON completions without quoting private text", async () => {
+    const damaged = new TextEncoder().encode('{"choices":[{"message":{"content":"@"},"finish_reason":"stop"}]}');
+    damaged[damaged.indexOf(64)] = 0xff;
+    for (const body of [
+      damaged, '{"private-synthetic-data":', '{"choices":[{"message":{"content":" "}}]}',
+      ...[null, "content_filter", "tool_calls", "length"].map((finish_reason) => JSON.stringify({
+        choices: [{ message: { content: "private-synthetic-data" }, finish_reason }],
+      })),
+    ]) {
+      await assert.rejects(client(body).complete({ prompt: "x" }),
+        (error: unknown) => error instanceof IncompleteModelReplyError && !error.message.includes("private-synthetic-data"));
+    }
+  });
+
+  it("stops reading an open server connection as soon as the reply is rejected", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('data: {"choices":[{"finish_reason":"length"}]}\n\n')); },
+      cancel() { cancelled = true; },
+    });
+    await assert.rejects(drain(client(body)), /output limit/);
+    assert.equal(cancelled, true);
+  });
+
+  it("cancels a stalled host transport even if its body ignores the request signal", async () => {
+    for (const mode of ["stream", "complete"]) {
+      const controller = new AbortController();
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull() { controller.abort(); },
+        cancel() { cancelled = true; },
+      });
+      const llm = client(body);
+      const reading = mode === "stream" ? drain(llm, controller.signal) : llm.complete({ prompt: "x", signal: controller.signal });
+      await assert.rejects(reading, (error: unknown) => llmErrorCode(error) === "model-cancelled");
+      assert.equal(cancelled, true);
+    }
+  });
+});
 
 /** Reads a stream to its end, as the runtime does for every model step. */
 async function drain(llm: { stream(options: { prompt: string; signal?: AbortSignal }): AsyncIterable<unknown> }, signal?: AbortSignal): Promise<void> {

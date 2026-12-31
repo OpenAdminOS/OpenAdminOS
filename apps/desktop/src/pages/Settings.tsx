@@ -534,7 +534,7 @@ export default function Settings() {
               <DataSettingsSection />
             </SettingsPageSection>
             <SettingsPageSection id="chat" visible={visibleSectionIds.has("chat")} query={settingsQuery}>
-              <ChatSettingsSectionV2 />
+              <ChatSettingsSectionV2 key={state.activeTenantId} />
             </SettingsPageSection>
             <SettingsPageSection id="nova" visible={visibleSectionIds.has("nova")} query={settingsQuery}>
               <NovaSettingsSection />
@@ -1316,36 +1316,39 @@ function ChatSettingsSectionV2() {
     ? state.tenants.find((tenant) => tenant.id === state.activeTenantId)
     : undefined;
 
+  const latestRead = useRef(0);
+  const refreshSuggestions = useCallback(async () => {
+    const api = window.openAdminOS;
+    if (!api) return;
+    const read = ++latestRead.current;
+    try {
+      const current = await api.listSelfTrainingSuggestions();
+      if (latestRead.current === read) setSuggestions(current);
+    } catch (caught) {
+      if (latestRead.current === read) setError(String(caught));
+    }
+  }, []);
+
   useEffect(() => {
     const api = window.openAdminOS;
     if (!api) return;
-    void Promise.all([
-      api.getSelfTrainingSettings(),
-      api.getChatInvestigationSettings(),
-      api.listSelfTrainingSuggestions(),
-    ])
-      .then(([learning, investigation, nextSuggestions]) => {
+    void refreshSuggestions();
+    void Promise.all([api.getSelfTrainingSettings(), api.getChatInvestigationSettings()])
+      .then(([learning, investigation]) => {
         setLearningSettings(learning);
         setInvestigationSettings(investigation);
-        setSuggestions(nextSuggestions);
       })
       .catch((caught) => setError(String(caught)));
-  }, [state.activeTenantId]);
+  }, [refreshSuggestions]);
 
   const scopedSuggestions = suggestions.filter(
-    (suggestion) => !activeTenant || suggestion.tenantId === activeTenant.id,
+    (suggestion) => suggestion.tenantId === activeTenant?.id,
   );
   const pendingSuggestions = scopedSuggestions.filter(
     (suggestion) => suggestion.status === "pending",
   );
-  const activeLearningAgents = Array.from(
-    scopedSuggestions
-      .filter((suggestion) => suggestion.status === "accepted")
-      .reduce((map, suggestion) => {
-        map.set(suggestion.agentSlug, (map.get(suggestion.agentSlug) ?? 0) + 1);
-        return map;
-      }, new Map<string, number>()),
-  );
+  const approved = scopedSuggestions.filter(suggestion => suggestion.status === "accepted");
+  const learningAgents = [...new Set(approved.map(suggestion => suggestion.agentSlug))];
 
   const setInvestigationMode = async (mode: ChatInvestigationMode) => {
     if (mode === investigationSettings.mode) return;
@@ -1380,21 +1383,25 @@ function ChatSettingsSectionV2() {
     try {
       if (decision === "accept") await api.approveSelfTrainingSuggestion(suggestion.id);
       else await api.rejectSelfTrainingSuggestion(suggestion.id);
-      setSuggestions(await api.listSelfTrainingSuggestions());
     } catch (caught) {
       setError(String(caught));
+    } finally {
+      await refreshSuggestions();
     }
   };
 
-  const resetLearning = async (agentSlug: string) => {
+  const resetLearning = async (agentSlug: string, suggestionId?: string) => {
     const api = window.openAdminOS;
     if (!api || !activeTenant) return;
     setError(null);
     try {
-      await api.resetSelfTrainingSuggestions({ tenantId: activeTenant.id, agentSlug });
-      setSuggestions(await api.listSelfTrainingSuggestions());
+      await api.resetSelfTrainingSuggestions({
+        tenantId: activeTenant.id, agentSlug, ...(suggestionId !== undefined ? { suggestionId } : {}),
+      });
     } catch (caught) {
       setError(String(caught));
+    } finally {
+      await refreshSuggestions();
     }
   };
 
@@ -1432,12 +1439,16 @@ function ChatSettingsSectionV2() {
             />
           }
         />
-        <details className="px-5 py-4">
+        <details className="px-5 py-4" onToggle={event => {
+          if (event.currentTarget.open) void refreshSuggestions();
+        }}>
           <summary className="cursor-pointer text-base font-medium text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]">
-            Self-training suggestions ({pendingSuggestions.length} pending)
+            Self-training suggestions ({pendingSuggestions.length} pending, {approved.length} approved)
           </summary>
           <div className="mt-4 divide-y divide-[var(--color-border-soft)]">
-            {pendingSuggestions.length === 0 ? (
+            {!activeTenant ? (
+              <p className="py-3 text-sm text-[var(--color-text-muted)]">Select an organization to review its instructions.</p>
+            ) : pendingSuggestions.length === 0 ? (
               <p className="py-3 text-sm text-[var(--color-text-muted)]">No pending suggestions.</p>
             ) : pendingSuggestions.map((suggestion) => (
               <div key={suggestion.id} className="flex flex-wrap items-start gap-4 py-3">
@@ -1449,13 +1460,30 @@ function ChatSettingsSectionV2() {
                 <UiButton size="sm" variant="ghost" onClick={() => void decideSuggestion(suggestion, "reject")}>Reject</UiButton>
               </div>
             ))}
-            {activeLearningAgents.map(([agentSlug, count]) => (
-              <div key={agentSlug} className="flex items-center justify-between gap-4 py-3">
-                <div>
-                  <div className="font-mono text-sm text-[var(--color-text)]">{agentSlug}</div>
-                  <p className="text-xs text-[var(--color-text-muted)]">{count} approved {count === 1 ? "instruction" : "instructions"}</p>
+            {learningAgents.map(agentSlug => (
+              <div key={agentSlug} className="py-3">
+                <div className="flex items-center justify-between gap-4">
+                  <h4 className="font-mono text-sm text-[var(--color-text)]">{agentSlug}</h4>
+                  <UiButton size="sm" variant="ghost" onClick={() => void resetLearning(agentSlug)}>Reset all</UiButton>
                 </div>
-                <UiButton size="sm" variant="ghost" onClick={() => void resetLearning(agentSlug)}>Reset</UiButton>
+                {approved.filter(entry => entry.agentSlug === agentSlug).map(suggestion => (
+                  <div key={suggestion.id} className="flex items-start gap-4 py-2">
+                    <div className="min-w-0 flex-1 text-sm leading-5 text-[var(--color-text-soft)]">
+                      <p id={`instruction-${suggestion.id}`} className="whitespace-pre-wrap break-words">{suggestion.text}</p>
+                      <p className="mt-1 break-words text-xs text-[var(--color-text-muted)]">
+                        From {{ chat: "Chat", run: "a run", settings: "Settings" }[suggestion.source]} · {suggestion.reason}
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        {suggestion.decidedAt && `Approved ${new Date(suggestion.decidedAt).toLocaleString()} · `}
+                        {suggestion.lastIncludedAt
+                          ? `Last included in a prompt ${new Date(suggestion.lastIncludedAt).toLocaleString()}`
+                          : "No recorded prompt use"}
+                      </p>
+                    </div>
+                    <UiButton size="sm" variant="secondary" aria-describedby={`instruction-${suggestion.id}`}
+                      onClick={() => void resetLearning(agentSlug, suggestion.id)}>Withdraw</UiButton>
+                  </div>
+                ))}
               </div>
             ))}
           </div>

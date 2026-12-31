@@ -1,4 +1,4 @@
-import { LlmCancelledError, LlmTimeoutError, readTextUntilAborted } from "./llm-errors.js";
+import { IncompleteModelReplyError, LlmCancelledError, LlmTimeoutError, readTextUntilAborted } from "./llm-errors.js";
 import type {
   LlmCompletion,
   LlmOptions,
@@ -139,6 +139,73 @@ interface ChatResponse {
 const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
 
+function malformedReply(name: string) {
+  return new IncompleteModelReplyError(`${name} returned a malformed reply. Check the model server and try again.`);
+}
+
+function interruptedReply(name: string) {
+  return new IncompleteModelReplyError(`${name} stopped sending the reply before it finished. Check the connection and try again.`);
+}
+
+/** A replacement character could turn damaged bytes into valid but different tool arguments. */
+async function* readReplyBody(name: string, response: Response, signal: AbortSignal) {
+  if (!response.body) throw interruptedReply(name);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    while (true) {
+      const { value, done } = await reader.read().catch(() => { throw interruptedReply(name); });
+      signal.throwIfAborted();
+      let text: string;
+      try {
+        text = decoder.decode(value, { stream: !done });
+      } catch {
+        throw malformedReply(name);
+      }
+      yield { text, done };
+      if (done) return;
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
+function parseReply(name: string, text: string): ChatResponse {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    // JSON parser diagnostics can include private text from the reply.
+    throw malformedReply(name);
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw malformedReply(name);
+  return payload as ChatResponse;
+}
+
+/** We only request one text choice. A standalone JSON reply may omit the
+ * reason, while a stream needs a stop frame or a separate [DONE] marker. */
+function checkedChoice(name: string, payload: ChatResponse, streaming: boolean) {
+  const choices = payload.choices;
+  if (!Array.isArray(choices) || choices.length !== 1 || !choices[0] || typeof choices[0] !== "object") {
+    throw malformedReply(name);
+  }
+  const choice = choices[0];
+  const reason = choice.finish_reason;
+  if (reason === "length") {
+    throw new IncompleteModelReplyError(`${name} reached the output limit before finishing the reply. Ask for a shorter answer or split the question.`);
+  }
+  if (reason === "content_filter") {
+    throw new IncompleteModelReplyError(`${name} filtered the reply. Review the question before trying again.`);
+  }
+  if (reason !== undefined && reason !== "stop" && !(streaming && reason === null)) throw malformedReply(name);
+  return choice;
+}
+
 export function createOpenAiCompatibleLlm(
   server: OpenAiCompatibleServer,
   options: OpenAiCompatibleProviderOptions = {},
@@ -169,6 +236,13 @@ export function createOpenAiCompatibleLlm(
       if (signal.aborted) throw requestError(signal.reason, url, callerSignal);
       return "";
     }
+  };
+
+  const readReply = async (response: Response, signal: AbortSignal) => {
+    let text = "";
+    for await (const chunk of readReplyBody(name, response, signal)) text += chunk.text;
+    signal.throwIfAborted();
+    return parseReply(name, text);
   };
 
   const readModelList = async (signal: AbortSignal, callerSignal: AbortSignal | undefined, imageCatalog = false) => {
@@ -291,15 +365,13 @@ export function createOpenAiCompatibleLlm(
           throw (await contextOverflow(detail, model, opts)) ??
             new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
         }
-        const payload = (await response.json()) as ChatResponse;
+        const payload = await readReply(response, controller.signal);
         const payloadError = errorMessage(payload, server.stringErrors ?? false);
         if (payloadError) {
           throw (await contextOverflow(payloadError, model, opts)) ?? new Error(`${name} error: ${payloadError}`);
         }
-        const text = payload.choices?.[0]?.message?.content;
-        if (!text) {
-          throw new Error(`${name} returned no content.`);
-        }
+        const text = checkedChoice(name, payload, false).message?.content;
+        if (typeof text !== "string" || !text.trim()) throw malformedReply(name);
         const tokenUsage = tokenUsageFrom(payload);
         return {
           text,
@@ -331,7 +403,6 @@ export function createOpenAiCompatibleLlm(
 
       const images = supportsImageInput && opts.images?.length ? opts.images : undefined;
       const send = options.fetchImpl ?? (images ? options.imageFetch : undefined) ?? fetch;
-      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let response: Response;
       try {
         await ensureListed(model, Boolean(images), controller.signal, opts.signal);
@@ -353,51 +424,35 @@ export function createOpenAiCompatibleLlm(
           throw (await contextOverflow(detail, model, opts)) ??
             new Error(`${name} responded with HTTP ${response.status}: ${truncate(detail, 200)}`);
         }
-        if (!response.body) throw new Error(`${name} response had no body to stream.`);
-
         // A server can return a regular JSON error even when streaming was requested.
         if (response.headers.get("content-type")?.includes("application/json")) {
-          const payload = (await response.json()) as ChatResponse;
+          const payload = await readReply(response, controller.signal);
           const detail = errorMessage(payload, server.stringErrors ?? false);
           if (detail) throw (await contextOverflow(detail, model, opts)) ?? new Error(`${name} error: ${detail}`);
-          throw new Error(`${name} returned JSON without a stream. Try again.`);
+          throw new IncompleteModelReplyError(`${name} returned JSON without a stream. Try again.`);
         }
 
-        reader = response.body.getReader();
-        const decoder = new TextDecoder("utf-8");
         let buffer = "";
         let accumulated = "";
         const streamNamesModel = server.streamNamesModel ?? true;
         let actualModel = model;
         let finalTokenUsage: LlmTokenUsage | undefined;
+        let stopped = false;
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+        stream: for await (const { text, done } of readReplyBody(name, response, controller.signal)) {
+          buffer += text;
           const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
+          // A last unterminated line may contain the stop reason or a broken frame.
+          buffer = done ? "" : lines.pop() ?? "";
 
           for (const line of lines) {
+            controller.signal.throwIfAborted();
             const trimmed = line.trim();
-            if (!trimmed.startsWith("data:")) continue;
+            if (!trimmed || /^(?:event|id|retry)?:/.test(trimmed)) continue;
+            if (!trimmed.startsWith("data:")) throw malformedReply(name);
             const data = trimmed.slice("data:".length).trim();
-            if (data === "[DONE]") {
-              yield {
-                delta: "",
-                accumulated,
-                done: true,
-                model: actualModel,
-                ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
-              };
-              return;
-            }
-            let payload: ChatResponse;
-            try {
-              payload = JSON.parse(data) as ChatResponse;
-            } catch {
-              continue;
-            }
+            if (data === "[DONE]") break stream;
+            const payload = parseReply(name, data);
             const payloadError = errorMessage(payload, server.stringErrors ?? false);
             if (payloadError) {
               throw (await contextOverflow(payloadError, model, opts)) ?? new Error(`${name} error: ${payloadError}`);
@@ -407,7 +462,19 @@ export function createOpenAiCompatibleLlm(
             }
             const tokenUsage = tokenUsageFrom(payload);
             if (tokenUsage) finalTokenUsage = tokenUsage;
-            const delta = payload.choices?.[0]?.delta?.content ?? "";
+            // Some servers send accounting after the stop frame. Another
+            // choice at that point would append text to a completed answer.
+            if (tokenUsage && (payload.choices === undefined || (Array.isArray(payload.choices) && !payload.choices.length))) continue;
+            if (stopped) throw malformedReply(name);
+            const choice = checkedChoice(name, payload, true);
+            stopped = choice.finish_reason === "stop";
+            if (choice.delta == null) {
+              if (!stopped) throw malformedReply(name);
+              continue;
+            }
+            if (typeof choice.delta !== "object" || Array.isArray(choice.delta)) throw malformedReply(name);
+            const delta = choice.delta.content ?? "";
+            if (typeof delta !== "string") throw malformedReply(name);
             if (delta.length === 0) continue;
             accumulated += delta;
             yield {
@@ -418,8 +485,14 @@ export function createOpenAiCompatibleLlm(
               ...(tokenUsage ? { tokenUsage } : {}),
             };
           }
+          if (done) {
+            if (!stopped) throw interruptedReply(name);
+            break;
+          }
         }
 
+        controller.signal.throwIfAborted();
+        if (!accumulated.trim()) throw malformedReply(name);
         yield {
           delta: "",
           accumulated,
@@ -433,7 +506,6 @@ export function createOpenAiCompatibleLlm(
       } finally {
         clearTimeout(timer);
         opts.signal?.removeEventListener("abort", abortFromCaller);
-        reader?.releaseLock();
       }
     },
   };

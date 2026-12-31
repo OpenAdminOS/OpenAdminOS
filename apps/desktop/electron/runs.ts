@@ -431,7 +431,7 @@ export interface RunServiceHost {
   ): provider is ProviderSummary & { status: "connected" | "available" };
   validateOfficeApproval?(run: RunRecord): Promise<void>;
   checkChatRunSession?(tenant: TenantRecord): Promise<void>;
-  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope, localOnly?: boolean): Promise<RunLlmApi>;
+  buildLlm(providerId: ProviderId, model: string | undefined, binding?: { endpoint: string | undefined; scope?: "model-fit" | "schedule" }, redaction?: RedactionScope, localOnly?: boolean, onDispatch?: () => void): Promise<RunLlmApi>;
   /** Where a provider is reached now (address, or Azure resource and deployment) and its fingerprint, from one read. */
   providerTarget?(providerId: ProviderId): Promise<{ endpoint: string | undefined; destination: string }>;
   buildGraph(
@@ -451,7 +451,7 @@ export interface RunServiceHost {
   }>;
   readConnectorConfigs(): Promise<Record<string, Record<string, unknown>>>;
   connectorSecretsFor(connectorId: string): SecretAccessor;
-  selfTrainingPromptOverlay(tenantId: string, agentSlug: string): string | undefined;
+  selfTrainingPromptOverlay(tenantId: string, agentSlug: string): { text: string; recordDispatch: () => void } | undefined;
   recordLearningEventSafely(input: {
     tenantId?: string;
     agentSlug?: string;
@@ -471,7 +471,7 @@ export interface RunServiceHost {
   /** The validation error of the agent's manifest on disk, if it is invalid. */
   agentManifestError?(agent: AgentSummary): string | undefined;
   emitStateChanged(reason: string, runId?: string): void;
-  enqueueRunDeliveries(run: RunRecord): Promise<void>;
+  enqueueRunDeliveries(run: RunRecord, state: RunPersistedState): Promise<void>;
   processPendingRunDeliveries(): Promise<void>;
   readonly appVersion: string;
   readonly intelligenceStore: IntelligenceSqliteStore | undefined;
@@ -1989,7 +1989,7 @@ export class RunService {
   /** Every run builds the provider LLM. */
   private async baseRunLlm(
     run: RunRecord,
-    _agent: AgentSummary,
+    agent: AgentSummary,
     providerId: ProviderId,
     model: string | undefined,
   ): Promise<RunLlmApi> {
@@ -2006,9 +2006,15 @@ export class RunService {
     if (legacyOllama && verifyOllama && (!model || !(await verifyOllama(model)))) {
       throw new Error(`OpenAdminOS could not confirm that ${model ?? "the saved Ollama model"} still runs on this device, so nothing was sent to it. Start the run again.`);
     }
+    const overlay = run.tenantId && agent.slug !== "device-health-sample" && !isPortableSkill(agent.slug)
+      ? this.host.selfTrainingPromptOverlay(run.tenantId, agent.slug)
+      : undefined;
     let llm: RunLlmApi;
     try {
-      llm = await this.host.buildLlm(providerId, model, run.providerEndpointBinding, { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` }, isPortableSkill(run.agentSlug));
+      const base = await this.host.buildLlm(providerId, model, run.providerEndpointBinding,
+        { tenantIds: run.tenantId ? [run.tenantId] : [], sessionKey: `run:${run.id}` },
+        isPortableSkill(run.agentSlug), overlay?.recordDispatch);
+      llm = overlay ? withSelfTrainingOverlay(base, overlay.text) : base;
     } catch (error) {
       if (run.providerEndpointBinding && error instanceof Error && error.name === "ProviderEndpointChangedError") {
         throw new Error("The provider's settings changed after this run was reviewed, so nothing was sent with the new settings. Review the run again.");
@@ -2044,11 +2050,6 @@ export class RunService {
     });
   }
 
-  private withOverlay(_run: RunRecord, llm: RunLlmApi, tenantId: string, agentSlug: string): RunLlmApi {
-    const overlay = this.host.selfTrainingPromptOverlay(tenantId, agentSlug);
-    return overlay ? withSelfTrainingOverlay(llm, overlay) : llm;
-  }
-
   private stampTenant(run: RunRecord, tenantId: string): RunRecord {
     return { ...run, tenantId };
   }
@@ -2064,7 +2065,7 @@ export class RunService {
     try {
       if ((await this.getRun(input.run.id))?.status === "cancelled") return;
       const driver = input.agent.mode === "write" ? executePlan : executeRun;
-      const baseLlm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
+      const llm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
       // A run without a tenant was admitted only for an agent that calls
       // no service API. It gets no tenant session, and a Graph client
       // that refuses every call, so nothing can reach a service.
@@ -2078,9 +2079,6 @@ export class RunService {
         : input.agent.slug === "intune-rbac-hardener"
         ? await hardenerPlanningGraph(this.host, input.run, input.agent, controller.signal)
         : await this.host.buildGraph(input.run.tenantId, input.agent.scopes, this.executionOptions(input.run, controller.signal));
-      const llm = selection.tenantId && !isPortableSkill(input.agent.slug)
-        ? this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug)
-        : baseLlm;
       const stamp = (next: RunRecord) => (selection.tenantId ? this.stampTenant(next, selection.tenantId) : next);
       const stampedRun = stamp(input.run);
       await this.persistRunSnapshot(stampedRun);
@@ -2211,7 +2209,7 @@ export class RunService {
       assertRunCanApply(input.run);
       if ((await this.getRun(input.run.id))?.status === "cancelled") return;
       if (!input.run.tenantId) throw new Error(noOrganizationRunCopy(input.agent));
-      const baseLlm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
+      const llm = await this.baseRunLlm(input.run, input.agent, input.providerId, input.model);
       const execution = this.executionOptions(input.run, controller.signal);
       if (input.run.agentSlug === "stale-guest-cleanup") {
         assertGuestConnection(await this.host.read(), input.run);
@@ -2225,7 +2223,6 @@ export class RunService {
       const selection = await this.host.buildGraph(input.run.tenantId, input.agent.scopes, execution);
       const planning = input.agent.slug === "intune-rbac-hardener"
         ? await hardenerPlanningGraph(this.host, input.run, input.agent, controller.signal) : selection;
-      const llm = this.withOverlay(input.run, baseLlm, selection.tenantId, input.agent.slug);
       controller.signal.throwIfAborted();
       // Re-plan read-only against the live tenant immediately before apply,
       // for every agent write run. Replanning has no mutation authority, and
@@ -2645,7 +2642,7 @@ export class RunService {
 
   async persistRunSnapshot(run: RunRecord, failedSchedule?: AgentSchedule): Promise<void> {
     run = await this.withModelFitIssue(run);
-    let deliveryCandidate: RunRecord | undefined;
+    let processDeliveries = false;
     await this.host.serialize(async () => {
       const persisted = await this.host.read();
       const previous = persisted.runs.find((existing) => existing.id === run.id);
@@ -2719,21 +2716,20 @@ export class RunService {
         const schedule = afterScheduledAttempt(agent.schedule, run.queuedAt);
         installedAgents = installedAgents.map(a => a === agent ? { ...a, schedule } : a);
       }
-      await this.host.write({ ...persisted, installedAgents, runs: nextRuns });
+      const nextState = { ...persisted, installedAgents, runs: nextRuns };
+      if (!wasTerminal && isNowTerminal) {
+        await this.host.enqueueRunDeliveries(nextRun, nextState);
+        processDeliveries = true;
+      }
+      await this.host.write(nextState);
       if (previous?.status !== nextRun.status) {
         this.host.emitStateChanged(failedSchedule?.calendar?.date ? ONE_TIME_SCHEDULE_CONSUMED : "run-updated", nextRun.id);
       }
       if (!wasTerminal && isNowTerminal) {
         this.host.notifyRunFinished(nextRun);
       }
-      if (!wasTerminal && isNowTerminal) {
-        deliveryCandidate = nextRun;
-      }
     });
-    if (deliveryCandidate) {
-      await this.host.enqueueRunDeliveries(deliveryCandidate);
-      void this.host.processPendingRunDeliveries();
-    }
+    if (processDeliveries) void this.host.processPendingRunDeliveries();
   }
 
   private assessPlan(run: RunRecord, state: RunPersistedState): RunRecord["riskAssessment"] {

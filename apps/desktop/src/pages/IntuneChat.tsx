@@ -1,3 +1,4 @@
+import { SaveAsSkill } from "../components/ReusableCheck";
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
 import { useCompanionDraft } from "../state/useCompanionDraft";
@@ -227,6 +228,7 @@ type IntuneChatRouteState = {
   resumePendingIntent?: PendingIntent;
 };
 
+const missingMessageNotice = "This message is no longer available. Search again.";
 const focusRingClass =
   "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]";
 
@@ -461,6 +463,10 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
   const [showScrollToLatest, setShowScrollToLatest] = useState(false);
   const followLatestRef = useRef(true);
   const restoreConversationScrollRef = useRef<string | null>(null);
+  const targetMessageId = routeConversationId === activeConversationId
+    ? new URLSearchParams(location.search).get("message") : null;
+  const scrollKey = targetMessageId
+    ? JSON.stringify([activeConversationId, targetMessageId, location.key]) : activeConversationId;
   const scrollRevision = useRef(0);
 
   // Chat names each tenant by its organization, so a rename shows here too.
@@ -663,7 +669,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
       setMessages([]);
       return;
     }
-    const shouldRestoreScroll = restoreConversationScrollRef.current !== activeConversationId;
+    const shouldRestoreScroll = restoreConversationScrollRef.current !== scrollKey;
     if (shouldRestoreScroll) followLatestRef.current = false;
     let stale = false;
     void api
@@ -673,20 +679,24 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
         setBlockedChatId(null);
         setMessages(nextMessages);
         if (shouldRestoreScroll) {
-          restoreConversationScrollRef.current = activeConversationId;
-          const revision = scrollRevision.current;
+          restoreConversationScrollRef.current = scrollKey;
+          const revision = ++scrollRevision.current;
           window.requestAnimationFrame(() => {
             window.requestAnimationFrame(() => {
               if (!mountedRef.current || revision !== scrollRevision.current || followLatestRef.current) return;
-              const target = new URLSearchParams(location.search).get("message");
               const root = messagesScrollRef.current;
-              if (root && !target && savedDraft?.scroll !== undefined) {
+              if (targetMessageId && !nextMessages.some(message => message.id === targetMessageId)) {
+                setNotice(missingMessageNotice);
+                return;
+              }
+              setNotice(current => current === missingMessageNotice ? null : current);
+              if (root && !targetMessageId && savedDraft?.scroll !== undefined) {
                 root.scrollTop = savedDraft.scroll;
                 setShowScrollToLatest(root.scrollHeight - root.scrollTop - root.clientHeight >= 56);
                 return;
               }
               setShowScrollToLatest(
-                scrollLatestUserNearTop(root, nextMessages, target),
+                scrollLatestUserNearTop(root, nextMessages, targetMessageId),
               );
             });
           });
@@ -717,7 +727,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     };
     // An adopted run ending reloads the saved answer.
   }, [activeConversationId, conversations, shellLoaded, sending, errorReloadToken,
-    state.activeTenantId, adoptedRun?.streamId, receiptIds]);
+    state.activeTenantId, adoptedRun?.streamId, receiptIds, scrollKey, targetMessageId]);
 
   useEffect(() => {
     if (draftConversationRef.current === activeDraftSlot) return;
@@ -1634,12 +1644,12 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
     const root = messagesScrollRef.current;
     const recovery = root?.querySelector<HTMLElement>("[data-model-fit-recovery]");
     if (!root || !recovery) return;
-    restoreConversationScrollRef.current = activeConversationId;
+    restoreConversationScrollRef.current = scrollKey;
     scrollRevision.current++;
     followLatestRef.current = false;
     recovery.scrollIntoView({ block: "center", behavior: "instant" });
     setShowScrollToLatest(root.scrollHeight - root.scrollTop - root.clientHeight >= 56);
-  }, [activeConversationId, modelFitOfferShown, modelFitOffer?.assistantMessageId, runInProgress, modelFitAccept, checkingLocalContext]);
+  }, [scrollKey, modelFitOfferShown, modelFitOffer?.assistantMessageId, runInProgress, modelFitAccept, checkingLocalContext]);
   useEffect(() => {
     if (!modelFitOfferShown || modelFitOffer?.issue.offerExpiresAt === undefined) return;
     const delay = modelFitOffer.issue.offerExpiresAt - Date.now();
@@ -2611,11 +2621,15 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
             ) : (
               <div className="flex flex-1 flex-col">
                 {displayedMessages.map((message) => {
+                  const target = message.id === targetMessageId;
+                  const messageClass = target
+                    ? "scroll-mt-[18px] rounded-md outline outline-2 outline-offset-2 outline-[var(--color-accent)]"
+                    : "scroll-mt-[18px]";
                   const link = receipts.get(message.id);
                   if (link && message.conversationId === link.conversationId) {
                     const run = linkedRuns.get(link.runId);
                     return (
-                      <div key={message.id} data-message-id={message.id} className="scroll-mt-[18px]">
+                      <div key={message.id} data-message-id={message.id} tabIndex={target ? -1 : undefined} className={messageClass}>
                         <ChatRunCard link={link} run={run}>
                           <RunEvidenceAction run={run} disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
                             allowSummary={!!run && !!activeTenant && briefTenantRun(run, activeTenant) && !!runMetrics(run)}
@@ -2637,7 +2651,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                   if (message.role === "assistant" && message.notConnected && message.id !== shownProgressMessageId) {
                     const question = previousUserPromptForMessage(displayedMessages, message);
                     return (
-                      <div key={message.id} data-message-id={message.id} className="mt-3 scroll-mt-[18px]">
+                      <div key={message.id} data-message-id={message.id} tabIndex={target ? -1 : undefined} className={`mt-3 ${messageClass}`}>
                         <NotConnectedCard
                           notConnected={message.notConnected}
                           tenants={tenants}
@@ -2648,7 +2662,7 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                     );
                   }
                   return (
-                    <div key={message.id} data-message-id={message.id} className="scroll-mt-[18px]">
+                    <div key={message.id} data-message-id={message.id} tabIndex={target ? -1 : undefined} className={messageClass}>
                       <ChatMessageBubble
                         message={message}
                         progress={message.id === shownProgressMessageId ? shownProgress : null}
@@ -2670,6 +2684,12 @@ function IntuneChatContent({ drafts, inScope, newDraft, promote }: {
                           setPinWorkspaceId(attachedWorkspaceId || workspaces[0]?.id || "");
                         }}
                       />
+                      {message.deviceCheckUnsupported && <p className="mb-3 text-xs text-[var(--color-text-muted)]">
+                        This filter cannot be saved as a skill. To save a check, ask for one device list or count using platform, compliance or a rolling number of days.
+                      </p>}
+                      {message.deviceCheck && message.role === "assistant" && message.status === "completed" &&
+                        activeTenant && activeConversation?.scopeKind === "single-tenant" &&
+                        <SaveAsSkill key={message.id + message.deviceCheck.binding} message={message} />}
                       {message.role === "assistant" && message.resultQuestion && message.resultRunId && (linkedRuns.has(message.resultRunId) ? (
                         <div className="mb-3 flex flex-wrap gap-2">
                           <Button variant="secondary" size="sm" disabled={runInProgress || openingResult || !!hostedConsentPrompt || !!evidence.selection}
@@ -5915,6 +5935,11 @@ function scrollLatestUserNearTop(
         (candidate) => candidate.dataset.messageId === latestUser.id,
       )
     : undefined;
+  if (targetId && element) {
+    element.focus({ preventScroll: true });
+    element.scrollIntoView?.({ block: "start", behavior: "instant" });
+    return scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight >= 56;
+  }
   const top = Math.max(0, (element?.offsetTop ?? scrollRoot.scrollHeight) - 18);
   if (typeof scrollRoot.scrollTo === "function") scrollRoot.scrollTo({ top, behavior: "auto" });
   else scrollRoot.scrollTop = top;

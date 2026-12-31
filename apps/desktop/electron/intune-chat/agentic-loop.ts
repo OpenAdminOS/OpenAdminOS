@@ -19,7 +19,7 @@ import type {
 
 import { GRAPH_CACHE_RESOURCES, asksAboutMicrosoftRoadmap, asksHowTo, pathForResource, resolveQuestionKind } from "./planner.js";
 import { buildIntuneChatSystemPrompt } from "../state-helpers.js";
-import { fenceTenantData, HostedRedactionResidueError, reasoningWithoutAnswerInChain, stripTenantDataFences } from "@openadminos/runtime";
+import { fenceTenantData, HostedRedactionResidueError, IncompleteModelReplyError, reasoningWithoutAnswerInChain, stripTenantDataFences } from "@openadminos/runtime";
 import { tenantDataSourceForTool } from "./tools.js";
 import { writeMcpQuery } from "./mcp-query-writer.js";
 import { promptPrefix } from "./prompt-prefix.js";
@@ -503,6 +503,10 @@ export async function runAgenticChat(
       completion = await input.llm.complete(options);
     }
     } catch (caught) {
+      if (caught instanceof IncompleteModelReplyError) {
+        withdrawAnswer();
+        throw caught;
+      }
       // A provider error may echo the image-bearing request.
       if (options.images?.length) {
         assertNotCancelled(input.signal);

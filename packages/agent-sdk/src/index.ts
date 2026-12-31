@@ -1,3 +1,7 @@
+import type { DeviceCheck, DeviceCheckRequest, DeviceCheckReview } from "./device-check.js";
+import type { RehearsalAction, RehearsalState } from "./network-rehearsal.js";
+export * from "./device-check.js";
+export * from "./network-rehearsal.js";
 import type { LocalModelRuntime } from "./model-catalog.js";
 import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
@@ -1115,6 +1119,8 @@ export interface RunStepRecord {
   runId: string;
   label: string;
   status: RunStepStatus;
+  /** A local report needs attention independently of the agent's result. */
+  deliveryIssue?: "unconfirmed" | "changed" | "unbound";
   detail?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -1610,6 +1616,8 @@ export interface IncidentNote {
 }
 
 export interface AppState {
+  /** Latest eligible run per repeated manual check in the active organization. */
+  scheduleSuggestionRunIds?: string[];
   /** Active scope only. Fetch note text separately when the admin opens it. */
   incidentSubjects?: string[];
   /** Enabled schedules assigned to this organization and known to run here. */
@@ -1719,6 +1727,13 @@ export type IntuneChatMessageStatus =
 export interface IntuneChatConversation {
   id: string;
   title: string;
+  /** Local search result only. Never part of the stored chat or its model history. */
+  searchMatch?: {
+    messageId: string;
+    createdAt: string;
+    role: IntuneChatMessage["role"];
+    excerpt: string;
+  };
   /** List-only marker for a chat whose tenant evidence has no verified owner. */
   unverifiedOwner?: boolean;
   createdAt: string;
@@ -1791,6 +1806,8 @@ export interface ChatDataTable {
 }
 
 export interface IntuneChatMessage {
+  deviceCheck?: { binding: string; check: DeviceCheck };
+  deviceCheckUnsupported?: true;
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
   /** Navigation only. A second question requires a new preview and selection. */
@@ -3717,6 +3734,8 @@ export interface SelfTrainingSuggestion {
   source: "chat" | "run" | "settings";
   createdAt: string;
   decidedAt?: string;
+  /** Most recent inclusion in a prompt handed to the provider adapter. */
+  lastIncludedAt?: string;
 }
 
 export interface SelfTrainingInstruction {
@@ -3729,6 +3748,8 @@ export interface SelfTrainingInstruction {
 export interface ResetSelfTrainingInput {
   tenantId?: string;
   agentSlug: string;
+  /** Omit to reset all approved instructions for this agent. */
+  suggestionId?: string;
 }
 
 /** The host OS, normalized for renderer use. */
@@ -4746,6 +4767,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * enabled, OpenAdminOS can run due schedules while the UI is closed.
   */
   updateAgentSchedule(slug: string, schedule: AgentScheduleInput | null): Promise<AppState>;
+  /** Opens a fresh target and report preview. Only approval can start a resend. */
+  reviewRunDelivery(runId: string, stepId: string): Promise<void>;
   /**
    * Persist per-agent Microsoft Teams delivery. Pass null to remove
    * the route. Delivery posts terminal run reports through the Teams
@@ -4827,6 +4850,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * writable user-agents directory. The agent appears in the registry
    * immediately, ready to install.
    */
+  reviewDeviceCheck(request: DeviceCheckRequest): Promise<DeviceCheckReview>;
+  saveDeviceCheck(request: DeviceCheckRequest, fingerprint: string): Promise<void>;
+  dismissScheduleSuggestion(runId: string): Promise<void>;
+  rehearseAgentNetwork?(action: RehearsalAction): Promise<RehearsalState>;
   saveAgentDraft(yamlSource: string): Promise<AppState>;
   /** Replace the manifest for an existing user-authored agent. */
   updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState>;
@@ -6405,6 +6432,7 @@ export function defineConnector<TCapabilities>(
  */
 export interface PendingConnectorConfirmation {
   requestId: string;
+  reportResend?: boolean;
   runId: string;
   stepId: string;
   connectorId: string;

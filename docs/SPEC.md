@@ -700,6 +700,15 @@ run as a private subprocess) was considered and not adopted: it would add
 per-platform binaries to the installer and to signing, and there is no macOS
 x64 or Windows arm64 build.
 
+**LM Studio and Lemonade reply completion (2026-12-31).** Accept a nonempty
+stream only after a normal stop or `[DONE]`. Permit a usage trailer after a
+stop. A standalone JSON reply may omit the finish reason. An explicit
+limit, filter or unknown reason, malformed data or a cut-off stream ends
+the turn before its proposed tool can run. Discard provisional text, show
+the reason and let the admin decide whether to retry. Keep the provider
+and honor cancellation. The [original reproductions](research/hermes-agent.md#2-check-how-a-model-reply-ended-before-using-it)
+are regression cases for both adapters.
+
 A model server on this device never has a redirect followed (decided
 2026-11-18, PR #204 review round 5): every request to an Ollama, LM Studio or
 Lemonade endpoint on loopback is sent with redirects off: the checks and
@@ -2216,6 +2225,19 @@ Implementation decisions:
 - **Recipient values stay out of logs and audit labels.** The raw WhatsApp number/JID or selected group JID is used only for local configuration and the main-process send call. Connector status, renderer confirmation payloads, run logs, connector test status, and audit egress targets use generic or user-facing WhatsApp target labels. Per-run connector audit metadata stores a redacted egress target plus a digest of the send arguments, not the raw target.
 - **Libsignal console noise is suppressed narrowly.** Baileys/libsignal emits session lifecycle messages through `console.info`, outside pino. The runtime suppresses only the known session prefixes so key material does not appear in desktop logs.
 
+**Interrupted report delivery (2026-12-31).** The terminal run and pending
+delivery are saved together. The queue binds the report, organization,
+account, connector settings and effective rule by digest. Changing them
+stops delivery. Record the sending state before dispatch. A restart during
+dispatch or a response that leaves acceptance uncertain closes the step as
+**Delivery unconfirmed** and stops automatic retries. In Runs, **Review
+resend** shows the original destination and report for explicit approval
+after the admin checks the destination. Revalidate the binding again at
+send. Resending never reruns the agent. Older entries without a verifiable
+binding require manual sharing. Known transient failures before acceptance
+retain bounded retries. This applies to Teams, Outlook, WhatsApp Web,
+Slack, Discord and Signal. See the [original restart cases](research/hermes-agent.md#1-keep-interrupted-deliveries-from-going-to-the-wrong-recipient).
+
 #### Outbound notification connector expansion
 
 Outlook, Slack, Discord, and Signal are implemented as outbound run-notification connectors. They reuse the same local retry queue, per-agent delivery rules, connector audit entries, and Connectors-page setup model as Teams and WhatsApp Web. This is deliberately smaller than OpenClaw-style full chat app integrations: OpenAdminOS does not listen for inbound messages, maintain bot gateways, process slash commands, or expose these services as agent control channels. Connector delivery also does not depend on Microsoft Power Automate/Flow; the desktop app invokes each connector directly through its Graph, API, webhook, local session, or local tooling path.
@@ -2612,6 +2634,30 @@ Intune Chat is the operating surface for exploratory tenant work. Agents remain
 repeatable, reviewed workflows; chat is where an admin asks broad natural-language
 questions, inspects tenant state, and routes repeatable work into installed agents
 as skills.
+
+**Save as skill (2026-12-31).** A successful, standalone Intune device
+count, breakdown or list can offer a local read-only agent draft. Chat
+uses the structured query from the completed answer. Supported filters
+cover platform, compliance and a rolling sync window of 1 to 3,650 days.
+The reviewer can additionally exclude the Intune device category `Kiosk`
+by case-insensitive equality. An empty category remains included. Never
+infer category from names or ownership. Recompute the cutoff at execution
+and omit devices without reported sync times from either sync window.
+Partial snapshots, historical subsets, one-use evidence, workspace input
+and unsupported predicates cannot produce a broader draft.
+
+Review shows the source organization, permission, filters and steps. Offer
+an existing exact check first and label related installed agents separately.
+The host checks the original conversation, account, connection and Intune
+access again at save and rebuilds the read-only manifest from allowed
+parameters. Only the recipe is saved. It contains no rows, identifiers,
+transcript, notes or approvals. Saving makes no service or model request.
+Installation, run review in the active organization and scheduling are
+separate. Each run reads current inventory and sends counts to the selected
+model. Two completed manual desktop reads with matching agent version,
+manifest and settings can offer schedule review on the latest report.
+Dismissing that suggestion persists locally for that account, connection
+and configuration.
 
 The chat surface is read-only by default. It can query cached or live Microsoft
 Graph data and ask the active LLM provider to explain the result, but it must not
@@ -3647,11 +3693,14 @@ Chat and agent runs can produce learning events: accepted agent routes, rejected
 write plans, confirmed write plans, repeated corrections in chat, and relevant
 agent setting changes. SQLite stores those events, pending suggestions, decisions,
 and reset history. The admin must approve a suggestion before it becomes active.
-Future agent LLM steps receive approved self-training entries from
-`self-training.yaml` as a local overlay on top of the reviewed manifest prompt.
-Resetting learned behavior for an agent marks accepted suggestions as reset,
-rewrites that agent's `self-training.yaml`, and preserves the SQLite decision
-history.
+SQLite supplies the approved instructions for the active tenant and agent.
+`self-training.yaml` mirrors those approvals locally. Settings shows the
+text, origin and last inclusion in a prompt for each instruction. Count use
+at handoff to an available model adapter, after endpoint, model-fit and
+redaction checks. Viewing instructions or opening a preview records no use.
+Withdrawal of one instruction and reset of all approvals for the agent
+preserve the local decision history. A prompt built from stale approvals
+must stop before handoff.
 
 ### Paired machines for local inference (decided 2026-12-10)
 
@@ -4535,8 +4584,15 @@ review and Finding history. The decision filter applies only to Needs review,
 and search applies only to findings. A dialog handles Escape as soon as it
 appears. If a menu opened it, keyboard focus settles inside the dialog.
 
-**Updated 2026-10-24:** Shell conversation reloads follow active-tenant changes,
-while conversation search follows only its query. Pin, rename, export, and move
+**Conversation search (2026-12-31).** The shell and command palette reload
+on active organization changes. Local SQLite search returns the latest
+matching message per verified single-organization conversation, with its
+date, a redacted excerpt and an anchor. One-use evidence and other
+protected messages use a generic preview. Opening a match rechecks
+ownership and focuses the exact message. Search results stay out of model
+history. Multi-organization chats have title lookup only.
+
+**Updated 2026-10-24:** Pin, rename, export, and move
 refresh the sidebar in place. Deleting a non-active conversation also stays on
 the current route; deleting the open conversation returns to `/chat`. Workspace
 create requests are one-shot events and cannot reopen the dialog on a later
@@ -5358,6 +5414,17 @@ OpenAdminOS is open core. The desktop app is MIT and fully functional on its own
 
 **Agent Network proposal (#349).** The feature depends on the team extension point (#153). Live messaging requires separate approval of expanded payload categories, routing metadata, retention and explicit Network consent under the trust rules below and the repository hard constraints. Joining a team alone grants no messaging permission. Until approval, prototypes use synthetic data and a local fake relay.
 
+**Local rehearsal (2026-12-31).** In a development desktop started with
+`OPENADMINOS_AGENT_NETWORK_REHEARSAL=1`, open Agent Team → Review inbox →
+Open example inbox. This isolated SQLite relay uses two fixed synthetic
+profiles. It compares both parties to the relay sessions and binds each
+receipt to the organization, admins, agents, conversation, message ID and
+content. Identical retries reuse the receipt across restarts. Changed
+content for that ID or a revoked peer is refused. Receipt, acknowledgement,
+a local count on fictional data, review of the exact reply and simulated
+delivery are separate. No tenant, model, live relay or Agent Team job is
+invoked. Progress and errors stay local. The packaged app has no relay IPC.
+
 **Trust rules for paid features.**
 - Dormant paid code makes no network calls. Nothing leaves the device for the team service before an explicit team join, which names the service in its trust messaging.
 - Paid code reaches tenant data only through host APIs, never tenant tokens, provider credentials or the keychain. Tenant tokens never reach the team service; Graph calls and LLM prompts run on the admin's device, or in a sandbox the customer runs on their own infrastructure (see below).
@@ -5579,7 +5646,7 @@ Runbook: `docs/RELEASING.md`, "Nightly builds".
 - **Catalog in code.** The first wave is Microsoft Learn (`learn.microsoft.com/api/mcp`), KQL Search (`www.kqlsearch.com/mcp`) and IntuneAutomation (`www.intuneautomation.com/mcp/`): streamable HTTP, no sign-in, read-only, never touching the tenant. The catalog is a typed module (`apps/desktop/electron/mcp/catalog.ts`) until a public catalog file exists. Tool schemas are never hard-coded: the host lists them live at install and on each check.
 - **MCP client in the main process.** `McpHost` (`@modelcontextprotocol/sdk` Client with the streamable HTTP transport) connects, lists tools, calls them with a 30 second timeout, caps each response at 2 MB and each tool output at 12,000 characters, and reports designed errors (unreachable, timeout, HTTP status, tool error, unknown tool, no tools). Redirects are followed only within the server's origin; a redirect to another host is refused and never requested. Installs persist under `mcpServers` in `state.json`; a failed connect records nothing.
 - **Every install shows an authentication step**, including "No sign-in needed", plus the host that receives tool queries, and requires an acknowledgement.
-- **Chat.** Installed, enabled MCP tools are offered to the investigation loop as `mcp__<serverId>__<tool>` with any provider. Results are fenced as third-party content from the named host, not instructions and not tenant evidence. A docs question needs no tenant evidence and a tenant or mixed question always does, also after an MCP call (see Chat steps, source routing and follow-ups below). The answering model only picks the MCP tool; its params are never sent. A separate query writer call writes them from public inputs only (see the query writer boundary below), and the host then blocks a query containing email addresses, GUIDs, IP addresses, credentials, the tenant sign-in name or domain, or the distinctive words of the tenant display name (also with separators removed). Public reference tools are excluded from the gateway and Nova voice. Small local models that skip the tool loop get no MCP tools, and Marketplace and Chat say so in one line, for example "llama3.2:3b is too small for tool use. Chat answers from cached tenant data only and Marketplace tools are off. Use a model of 8B or larger." The page notice and every server card show it.
+- **Chat.** Installed, enabled MCP tools are offered to the investigation loop as `mcp__<serverId>__<tool>` with any provider. Results are fenced as third-party content from the named host, not instructions and not tenant evidence. A docs question needs no tenant evidence and a tenant or mixed question always does, also after an MCP call (see Chat steps, source routing and follow-ups below). The answering model sees each tool name, server, destination host and fenced purpose. It selects a name with empty parameters. Only the separate public query writer gets the selected schema. An oversized schema prevents selection and an incomplete writer reply sends nothing. This adds no model call. A separate query writer call writes them from public inputs only (see the query writer boundary below), and the host then blocks a query containing email addresses, GUIDs, IP addresses, credentials, the tenant sign-in name or domain, or the distinctive words of the tenant display name (also with separators removed). Public reference tools are excluded from the gateway and Nova voice. Small local models that skip the tool loop get no MCP tools, and Marketplace and Chat say so in one line, for example "llama3.2:3b is too small for tool use. Chat answers from cached tenant data only and Marketplace tools are off. Use a model of 8B or larger." The page notice and every server card show it.
 - **Egress check (added after security review, 2026-11-04).** Param names and values are normalized (NFKC, format characters and marks removed, lowercase, separators to spaces, one token per character for scripts without word spaces) and joined. A tenant value matches when its token sequence appears contiguously, so values split across params still match and common words do not over-block. Values come from identity keys and keys ending in Id or ID in cached people, group, device and activity rows (streamed, no cap), this turn's tenant tool results, and earlier turns of the conversation, stored per conversation. Identifier values are always indexed, with digits alone for mostly numeric ones; free-text names made only of numbers and stopwords (`mcp-stopwords.ts`) are skipped, and givenName and surname count only as a full name. A matching query is refused before sending and traced as blocked. The filter is a safety net, not a guarantee, and the copy says so (see the trust copy rule). If the cache seed cannot be read, the call fails and nothing is sent. Params must match the tool schema as scalars or lists of scalars, at most 500 characters each and 2,000 in total. Tool descriptions and schemas from servers are fenced as third-party content and capped at 600 and 1,500 characters; an oversized schema keeps only names and types, and a tool whose schema is still too large is shown as unavailable in the Marketplace and never offered to Chat. Server name and host always come from the code catalog. The host also refuses agent installs while the pilot tenant is active.
 - **Egress check fixes (security review findings S1 to S5 and N1, 2026-11-04).** Tenant name words that are ordinary English words (`MCP_COMMON_WORDS`) block only as the whole name, so "Acme Health" no longer blocks "device health attestation"; a name made only of such words is also matched without separators as a whole ("northerncloud"); separator-free substring matching stays for the sign-in name, the domain and distinctive name words of five or more characters. Audit `modifiedProperties` and `additionalDetails` subtrees are not indexed. mailNickname, groupTag, hostName, deviceName and managedDeviceName are identifier keys and always indexed. A single-word display name is indexed when it has three or more characters and is not a common word. A single-word label (companyName, department, officeLocation) is indexed only when it has a digit or hyphen, or six or more characters and is not a common word; a label made only of common words is skipped. Default-ignorable characters (Hangul fillers included) are stripped, and a word that mixes Latin with Cyrillic or Greek letters is blocked. Identifiers of eight or more characters also match any run of consecutive query tokens joined, so MAC addresses and serials written without separators match. Domains, administrative units and named locations are seeded, with onPremisesDomainName, domainName, iccid and udid as identifier keys. The seeded index is built once per tenant and dropped whenever that tenant's cache changes.
 - **Query writer boundary (review round 1, 2026-11-04).** The egress check alone was a denylist: encoded values and tenant data under keys it does not index (a street address, a description, any business field) could leave verbatim in a query the answering model wrote. Now the model that reads the tenant never writes what leaves for an MCP host. It requests the tool by name; the host then runs one more model call, the query writer, on the same provider and model as the answer, so a local model keeps that call on the device and a hosted one sends it to the same provider the answer already goes to. The query writer's prompt holds only: the admin's current question (cut at 1,000 characters; voice offers no MCP tools), the chosen tool's description and params schema (fenced as third-party content), and the titles and links earlier MCP calls in this answer returned, plus the queries already sent in this answer. It never receives earlier messages of the conversation, results or queries of earlier answers, Graph results, cache rows, tenant values, earlier answers, the answering model's prompt or reasoning, or the tenant name (owner decision 2026-11-05, "Disclose + current message only": an earlier message can quote a tenant field, so only the current question is used). What it writes still passes the egress check as a second layer, because the admin's own words do reach it: a tenant name, device name or address the admin typed can be written into the query, and the check blocks only what it recognizes (the private patterns, the tenant's names and domain, and indexed tenant values). Anything else the admin typed can reach the MCP host. The check runs on canonical text: NFKC, default-ignorable and zero-width characters removed, percent escapes, HTML entities and backslash escapes decoded until stable. Text that still holds an encoded sequence or a character that does not print is refused, the decoded text is what is sent, and the MCP step shows exactly that text. A link is sent only verbatim as an earlier result of the same server in this answer listed it, so `microsoft_docs_fetch` fetches only pages a search returned. A query writer reply that is not one JSON object, or a call without the admin's question, sends nothing.

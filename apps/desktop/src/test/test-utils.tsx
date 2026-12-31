@@ -828,6 +828,7 @@ export function makeMockBridge(
     suggestAgentSettings: vi.fn(async () => ({})),
     updateAgentSettings: vi.fn(async () => appState),
     updateAgentSchedule: vi.fn(async () => appState),
+    reviewRunDelivery: vi.fn(async () => undefined),
     updateAgentTeamsDelivery: vi.fn(async () => appState),
     updateAgentWhatsAppWebDelivery: vi.fn(async () => appState),
     updateAgentOutlookDelivery: vi.fn(async () => appState),
@@ -837,6 +838,9 @@ export function makeMockBridge(
     draftAgentManifest: vi.fn(async () => createAgentDraft()),
     validateAgentDraft: vi.fn(async () => createAgentDraft()),
     preflightAgentDraft: vi.fn(async () => createAgentDraftPreflightResult()),
+    reviewDeviceCheck: vi.fn(),
+    saveDeviceCheck: vi.fn(),
+    dismissScheduleSuggestion: vi.fn(),
     saveAgentDraft: vi.fn(async () => appState),
     updateUserAgentDraft: vi.fn(async () => appState),
     exportAgentDraftBundle: vi.fn(async () => ({

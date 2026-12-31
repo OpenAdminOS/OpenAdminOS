@@ -682,6 +682,8 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:update-agent-settings", slug, values),
   updateAgentSchedule: (slug, schedule) =>
     ipcRenderer.invoke("openadminos:update-agent-schedule", slug, schedule),
+  reviewRunDelivery: (runId, stepId) =>
+    ipcRenderer.invoke("openadminos:review-run-delivery", runId, stepId),
   updateAgentTeamsDelivery: (slug, delivery) =>
     ipcRenderer.invoke("openadminos:update-agent-teams-delivery", slug, delivery),
   updateAgentWhatsAppWebDelivery: (slug, delivery) =>
@@ -704,6 +706,13 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:validate-agent-draft", yamlSource, allowedSlug),
   preflightAgentDraft: (yamlSource: string, allowedSlug?: string) =>
     ipcRenderer.invoke("openadminos:preflight-agent-draft", yamlSource, allowedSlug),
+  ...(process.argv.includes("--openadminos-network-rehearsal") ? {
+    rehearseAgentNetwork: (action: import("@openadminos/agent-sdk").RehearsalAction) =>
+      ipcRenderer.invoke("openadminos:network-rehearsal", action),
+  } : {}),
+  reviewDeviceCheck: request => ipcRenderer.invoke("openadminos:review-device-check", request),
+  saveDeviceCheck: (request, fingerprint) => ipcRenderer.invoke("openadminos:save-device-check", request, fingerprint),
+  dismissScheduleSuggestion: runId => ipcRenderer.invoke("openadminos:dismiss-schedule-suggestion", runId),
   saveAgentDraft: (yamlSource: string) =>
     ipcRenderer.invoke("openadminos:save-agent-draft", yamlSource),
   updateUserAgentDraft: (slug: string, yamlSource: string) =>

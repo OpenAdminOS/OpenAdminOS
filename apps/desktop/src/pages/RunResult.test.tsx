@@ -52,6 +52,19 @@ describe("Ask about a report from Runs", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Ask about this result" }));
   }
 
+  it("reviews an unconfirmed delivery by reference without rerunning the agent", async () => {
+    const bridge = show({ steps: [{
+      runId: preview.runId, id: "step_delivery_1", label: "Send run report to WhatsApp", status: "failed",
+      startedAt: date, finishedAt: date, deliveryIssue: "unconfirmed",
+      detail: "Delivery unconfirmed. Check the original destination before resending.",
+    }] });
+    const issue = within(await screen.findByRole("region", { name: "Report delivery" }));
+    expect(issue.getByText(/Delivery unconfirmed/)).toBeInTheDocument();
+    await userEvent.setup().click(issue.getByRole("button", { name: "Review resend" }));
+    expect(bridge.reviewRunDelivery).toHaveBeenCalledWith(preview.runId, "step_delivery_1");
+    expect(bridge.startRun).not.toHaveBeenCalled();
+  });
+
   it("opens the report chat using only references, without sending or rerunning", async () => {
     const bridge = show();
     await ask();

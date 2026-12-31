@@ -31,6 +31,7 @@ import type {
 } from "@openadminos/agent-sdk";
 import {
   AVAILABLE_SERVICES,
+  isDeviceCheck,
   DIRECTORY_PICKER_SCOPES,
   settingSelectionError,
   assertWritePlanLimits,
@@ -292,8 +293,14 @@ function validateSkill(skill: Record<string, unknown>, path: string, isScript: b
       }
       return skill as unknown as GraphStep;
     }
-    case "transform":
+    case "transform": {
+      const transform = settings as Record<string, unknown>;
+      if (transform.kind === "filter-device-inventory" &&
+          (typeof transform.source !== "string" || !isDeviceCheck(transform.check))) {
+        throw new ManifestValidationError(`${path}.settings`, "Review the device inventory source and filters.");
+      }
       return skill as unknown as TransformStep;
+    }
     case "llm":
       return skill as unknown as LlmStep;
     case "map":
@@ -1248,6 +1255,8 @@ async function runTransformSkill(
   const kind = settings.kind;
 
   switch (kind) {
+    case "filter-device-inventory":
+      return filterDeviceInventory(settings);
     case "group-by-age":
       return transformGroupByAge(skill.id, settings, ctx);
     case "filter-by-age":
@@ -1264,9 +1273,39 @@ async function runTransformSkill(
       return transformCompactConditionalAccess(skill.id, settings, ctx);
     default:
       throw new Error(
-        `transform "${skill.id}": unknown kind "${String(kind)}". Supported: group-by-age, filter-by-age, count-by-field, group-by-field, sort-by, correlate-stale-devices, compact-conditional-access.`,
+        `transform "${skill.id}": unknown kind "${String(kind)}". Supported: filter-device-inventory, group-by-age, filter-by-age, count-by-field, group-by-field, sort-by, correlate-stale-devices, compact-conditional-access.`,
       );
   }
+}
+
+/** Match Chat's relative sync window afresh on each run. Missing sync times
+ * do not fall into either window. Never drop a filter when Graph omits a column. */
+function filterDeviceInventory({ source, check }: Record<string, unknown>) {
+  if (!Array.isArray(source) || !isDeviceCheck(check)) {
+    throw new Error("The device check has unsupported parameters. Review its filters before running again.");
+  }
+  const cutoff = Date.now() - (check.sync?.days ?? 0) * 86_400_000;
+  return source.filter(row => {
+    const field = (key: string) => {
+      if (!row || !Object.hasOwn(row, key) || (row[key] !== null && typeof row[key] !== "string")) {
+        throw new Error(`Intune did not return a usable ${key}. Check inventory access and retry.`);
+      }
+      return String(row[key] ?? "");
+    };
+    for (const key of check.breakdown) field(key);
+    if (check.list) field("deviceName");
+    if (check.excludeKioskCategory && field("deviceCategoryDisplayName").toLowerCase() === "kiosk") return false;
+    if (check.platform) {
+      const os = field("operatingSystem");
+      if (check.platform === "Android" ? !os.toLowerCase().startsWith("android")
+        : check.platform === "iOS/iPadOS" ? !["iOS", "iPadOS"].includes(os)
+        : os !== check.platform) return false;
+    }
+    if (check.compliance && field("complianceState") !== check.compliance) return false;
+    if (!check.sync) return true;
+    const sync = Date.parse(field("lastSyncDateTime"));
+    return check.sync.operator === "lt" ? sync < cutoff : sync >= cutoff;
+  });
 }
 
 function transformGroupByField(

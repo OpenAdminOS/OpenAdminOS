@@ -309,6 +309,7 @@
                 "kind": {
                   "type": "string",
                   "enum": [
+                    "filter-device-inventory",
                     "group-by-age",
                     "filter-by-age",
                     "count-by-field",
@@ -343,6 +344,35 @@
                 }
               },
               "allOf": [
+                {
+                  "if": { "properties": { "kind": { "const": "filter-device-inventory" } }, "required": ["kind"] },
+                  "then": {
+                    "required": ["source", "check"],
+                    "properties": {
+                      "check": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["list", "breakdown", "excludeKioskCategory"],
+                        "properties": {
+                          "platform": { "enum": ["Windows", "macOS", "Linux", "Android", "iOS/iPadOS"] },
+                          "compliance": { "enum": ["compliant", "noncompliant", "inGracePeriod"] },
+                          "sync": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["operator", "days"],
+                            "properties": {
+                              "operator": { "enum": ["lt", "gte"] },
+                              "days": { "type": "integer", "minimum": 1, "maximum": 3650 }
+                            }
+                          },
+                          "list": { "type": "boolean" },
+                          "breakdown": { "type": "array", "uniqueItems": true, "items": { "enum": ["operatingSystem", "complianceState"] } },
+                          "excludeKioskCategory": { "type": "boolean" }
+                        }
+                      }
+                    }
+                  }
+                },
                 {
                   "if": { "properties": { "kind": { "const": "compact-conditional-access" } }, "required": ["kind"] },
                   "then": { "required": ["source"] }

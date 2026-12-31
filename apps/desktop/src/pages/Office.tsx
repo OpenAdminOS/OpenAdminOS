@@ -1,3 +1,4 @@
+import { NetworkRehearsal } from "../components/office/NetworkRehearsal";
 import { providerForModel } from "@openadminos/agent-sdk";
 import { pairedInferenceCopy } from "../copy";
 import { useEffect, useState } from "react";
@@ -189,6 +190,7 @@ export default function Office() {
           onClose={() => setInboxOpen(false)}
         />
         <div className="team-inbox-dialog">
+          <NetworkRehearsal />
           <TeamInbox state={state} act={act} busy={busy} />
         </div>
       </Modal>
