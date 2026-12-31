@@ -12,8 +12,9 @@ App registrations accumulate. Every dev experiment, every vendor
 trial, every migration project leaves a row in `/applications`. The
 question "which ones are still load-bearing" requires looking at the
 whole set, comparing display names and publishers and creation dates,
-and noticing patterns. That's pattern matching across the full list —
-exactly the LLM's strength.
+and noticing patterns. The report counts all fetched registrations.
+The model reviews a sample drawn from the 25 oldest registrations and
+reports how many of those records fit in its evidence budget.
 
 The agent recommends action *per cluster*, not per app. A cluster of
 30 "test-app-XX" registrations is one decision, not thirty. It also
@@ -32,11 +33,15 @@ Graph permissions, redirect URIs, app roles, and exposed API scopes.
   "total": 187,
   "byAudience": { "AzureADMyOrg": 142, "AzureADMultipleOrgs": 31, ... },
   "byPublisherDomain": { "contoso.com": 150, "(no publisher domain)": 12, ... },
-  "byCreatedAge": { "created 3y+ ago": [...], "created 1y+ ago": [...] },
+  "byCreatedAge": { "1095+ days": [...], "365–1094 days": [...], "90–364 days": [...] },
   "oldestApps": [{ "displayName": "legacy-sync", "createdDateTime": "..." }],
   "llmModel": "llama3.1:8b"
 }
 ```
+
+Each registration appears in at most one creation age range. Registrations
+under 90 days old or without a valid creation date count toward `total`
+and are excluded from `byCreatedAge`.
 
 The cluster analysis with recommendations is in `summary`. It follows
 the report shape `Main finding`, `Review first`, `Do not delete yet`,

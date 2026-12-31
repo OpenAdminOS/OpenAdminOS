@@ -13,7 +13,7 @@ Reviews app registrations for stale experiments, risky exposure, credentials, an
 | Field | Value |
 | --- | --- |
 | Agent ID | `dormant-app-registrations` |
-| Agent version | `1.2.0` |
+| Agent version | `1.2.1` |
 | Mode | `read` |
 | Tier | `agent` |
 | Category | `apps` |

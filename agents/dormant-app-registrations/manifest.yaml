@@ -7,7 +7,8 @@ descriptor:
   id: dormant-app-registrations
   name: Dormant app registrations
   description: Reviews app registrations for stale experiments, risky exposure, credentials, and cleanup candidates with evidence-backed recommendations.
-  version: 1.2.0
+  version: 1.2.1
+  changes: "The report and its structured data now show separate creation age ranges so each registration counts at most once."
   minAppVersion: 0.6.3
   author:
     name: OpenAdminOS
@@ -89,11 +90,11 @@ skills:
       source: "{{ load_apps.output }}"
       timestampField: createdDateTime
       groups:
-        - name: "created 3y+ ago"
+        - name: "1095+ days"
           inactiveDaysAtLeast: 1095
-        - name: "created 1y+ ago"
+        - name: "365–1094 days"
           inactiveDaysAtLeast: 365
-        - name: "created 90d+ ago"
+        - name: "90–364 days"
           inactiveDaysAtLeast: 90
 
   - id: oldest_apps
@@ -123,10 +124,11 @@ skills:
         The tenant has {{ load_apps.output | size }} app registrations.
         Audience breakdown: {{ by_audience.output }}.
         Publisher domain breakdown: {{ by_publisher_domain_top.output }}.
-        Created-age groups overlap; do not add their counts:
-        Created 3y+ ago: {{ by_created_age.output.created 3y+ ago | size }}.
-        Created 1y+ ago: {{ by_created_age.output.created 1y+ ago | size }}.
-        Created 90d+ ago: {{ by_created_age.output.created 90d+ ago | size }}.
+        Creation age ranges are mutually exclusive. They exclude registrations
+        under 90 days old and those with missing or invalid creation dates.
+        1095+ days — {{ by_created_age.output.1095+ days | size }}
+        365–1094 days — {{ by_created_age.output.365–1094 days | size }}
+        90–364 days — {{ by_created_age.output.90–364 days | size }}
 
         Bounded evidence from the oldest 25 app registrations (JSON):
         {{ oldest_apps.output | boundedJson(6000) }}
