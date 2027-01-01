@@ -3,23 +3,46 @@ status: published
 title: "How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent"
 seo_title: "Review Conditional Access coverage gaps and exclusions"
 slug: "review-conditional-access-policies-coverage-gaps-exclusions"
-description: "What a Conditional Access policy review should check, why exclusions and report-only policies matter, and how a read-only OpenAdminOS agent reviews the policy set."
+description: "Compare AI and rule-based tools that review Conditional Access policies for coverage gaps and broad exclusions, and see what each one cannot prove."
 published_at: "2026-12-25"
-updated_at: "2026-12-25"
+updated_at: "2027-01-01"
 primary_keyword: "review Conditional Access policies"
 secondary_keywords:
   - "Conditional Access coverage gaps"
   - "Conditional Access exclusions review"
   - "Conditional Access report-only policies"
   - "AI agent for Conditional Access"
+  - "AI tool to review Conditional Access policies"
+  - "Conditional Access Optimization Agent alternative"
   - "Policy.Read.All Conditional Access"
 ---
 
 # How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent
 
-Yes, an AI agent can review a Conditional Access policy set for coverage gaps and broad exclusions, as long as you read the result as an advisor's review and not as proof. The agent reads every policy, groups them by purpose, and points at what looks uncovered, what is excluded, and what is not enforcing. It cannot see group membership or real sign-in traffic, so it cannot prove that a user is covered or that enforcing a change is safe. The read-only OpenAdminOS Conditional Access explainer agent works this way and changes nothing in the tenant.
+Yes, an AI tool can review Conditional Access policies for coverage gaps and broad exclusions, but treat the result as a list of leads and not as proof. If you have Security Copilot capacity, start with Microsoft's Conditional Access Optimization Agent, which looks for users without MFA coverage and for policies with too many exceptions. If you want to choose the model yourself, including one that runs on your own computer, the free OpenAdminOS Conditional Access explainer agent reviews the policy records read-only. For repeatable checks without AI, use Maester or Policy Analyzer.
 
-The Microsoft behavior in this guide was checked against Microsoft Learn on 2026-12-25. Microsoft changes these pages, so re-check them before you build a process on them.
+Whichever you choose, resolve the members of every excluded group and test real users with the What If tool before you change a policy.
+
+The tools and the Microsoft behavior in this guide were checked against their own documentation on 2027-01-01. We publish OpenAdminOS. We did not test the other tools, so the comparison describes what their documentation says.
+
+## Which tools review Conditional Access policies for gaps and exclusions?
+
+| Tool | Uses AI | What it checks | What to know first |
+| --- | --- | --- | --- |
+| [Conditional Access Optimization Agent](https://learn.microsoft.com/en-us/entra/security-copilot/conditional-access-agent-optimization) | Yes, Microsoft Security Copilot | Users without MFA coverage, policies with too many or no exceptions, legacy authentication, device code flow and policies to consolidate | Needs at least Microsoft Entra ID P1 and available security compute units. One run reviews up to 300 users and 150 applications |
+| [OpenAdminOS Conditional Access explainer](https://docs.openadminos.com/agents/conditional-access-explainer) | Yes, a local or hosted model you select | Coverage by area, exclusions, report-only and disabled policies, overlaps and conflicts | Reads policy records with `Policy.Read.All`. It does not resolve group members or read sign-in logs |
+| [Policy Analyzer](https://github.com/Jhope188/ca-policy-analyzer) | No for the analysis. An optional MCP server connects it to an AI client | Configuration risks, known bypasses, CIS alignment and exclusions that Microsoft documents | Runs in the browser with delegated Graph permissions, or on an offline export. The export script also asks for `Directory.Read.All` |
+| [Maester](https://maester.dev/docs/tests/MT.1036) | No | Test [MT.1036](https://maester.dev/docs/tests/MT.1036) looks for excluded objects that no other enabled policy includes. [What-If tests](https://maester.dev/docs/ca-what-if) simulate sign-ins | PowerShell framework. The What If API it calls is in beta |
+| [Conditional Access gap analyzer workbook](https://learn.microsoft.com/en-us/entra/identity/monitoring-health/workbook-conditional-access-gap-analyzer) | No | Sign-ins that no Conditional Access policy applied to, including legacy authentication | Needs Microsoft Entra ID P1 and a Log Analytics workspace |
+
+### How to choose
+
+- **You have Security Copilot:** use Microsoft's agent first. It works at user level, which a review of policy records alone cannot do. Microsoft says it makes no changes to existing policies unless an administrator approves the suggestion. It can create new policies in report-only mode.
+- **You want to control where the model runs:** use OpenAdminOS with a local model. It explains the policy set in plain language, but it works from policy records only.
+- **You want the same check every time:** use Maester or Policy Analyzer. Rule-based checks do not depend on how a model reads a record.
+- **You want evidence from real sign-ins:** use the gap analyzer workbook or the sign-in logs.
+
+These tools can complement each other. An AI review explains and ranks, a rule-based check repeats, and sign-in data shows what happened.
 
 ## What a coverage review should check
 
@@ -36,7 +59,7 @@ Microsoft's own baseline guidance gives a useful checklist. Each row below is a 
 
 A review that cannot answer one of these rows from the policy records should say "not proven" for that row. That wording is deliberate, and the last section explains why.
 
-## Why exclusions deserve their own pass
+## How do you find broad exclusions in Conditional Access policies?
 
 Every Conditional Access exclusion is a hole in a policy, and some holes are required. Microsoft recommends excluding emergency access (break-glass) accounts and considering service accounts and service principals, such as the Microsoft Entra Connect Sync account (or the Directory Synchronization Accounts role for hybrid sync). It also says to create a dedicated security group for emergency access accounts and to test those accounts regularly, for example every quarter.
 
@@ -48,6 +71,13 @@ So the useful question is not "does this policy have exclusions", it is "who is 
 4. Which apps, locations, platforms and client app types are excluded.
 
 One limit applies here. Graph policy records contain object IDs rather than group memberships, and compact policy records reduce those to counts. A policy that says "all users except 1 group" does not tell you who is in that group. A review that reads policies alone can flag the exclusion and ask you to check the group, but it cannot name the people.
+
+For each excluded group, check these points in Entra:
+
+- **Size:** how many users it contains, including members of nested groups.
+- **Control:** who can add members or change a dynamic membership rule.
+- **Fallback:** whether another enabled policy applies the same control to those users. A report-only policy does not enforce anything.
+- **Reason:** who owns the exclusion and when it will be reviewed again.
 
 ## Why report-only and disabled policies change the answer
 
@@ -85,11 +115,13 @@ The agent's own documentation is direct about the limits, and so should any revi
 - It cannot say whether enforcing a policy is safe. Check report-only results or the sign-in logs first.
 - A model can still misread a record. Treat each finding as a lead and confirm it in the Entra admin center before you change a policy.
 
-Reading policies does not change anything. Any change is made by you, in Entra, or by a separate write agent that pauses for diff confirmation (and a typed phrase for destructive actions) before it touches the tenant.
+Reading policies does not change anything. You make any change yourself in Entra. None of the three write agents in the OpenAdminOS registry changes Conditional Access policies.
 
 ## Where your data goes
 
-The review prompt contains your policy names and settings. With a local model through Ollama, LM Studio, Lemonade or Apple Foundation Models on a compatible Mac, the prompt and the answer stay on your device. With a hosted provider, the prompt goes to that provider, and the app says so before it sends anything. See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud) for the full list of network calls. The agent reference is at `https://docs.openadminos.com/agents/conditional-access-explainer`, and the Graph model behind the permission is in [Microsoft Graph and AI agents](https://www.openadminos.com/blog/microsoft-graph-and-ai-agents).
+OpenAdminOS reads the policies from Microsoft Graph, so that request always goes to Microsoft. The review prompt contains your policy names and settings. With a model that runs on your computer, the prompt is processed there. With a hosted provider, the prompt goes to that provider, and the app names the destination before it sends anything. Recognized identifiers are replaced in hosted requests by default, but policy names and settings can still reach the provider. A report delivery you configure can also send the result to another service.
+
+See [Does an AI agent for Intune send your tenant data to the cloud?](https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud) for the full list of network calls. The agent reference is at `https://docs.openadminos.com/agents/conditional-access-explainer`, and the Graph model behind the permission is in [Microsoft Graph and AI agents](https://www.openadminos.com/blog/microsoft-graph-and-ai-agents).
 
 ## Checklist
 
@@ -102,7 +134,15 @@ The review prompt contains your policy names and settings. With a local model th
 - Which exclusions repeat across policies, and who is in those groups?
 - Which policies have not been modified for over a year?
 
-## Frequently asked questions
+## FAQ
+
+### What AI tool can review Conditional Access policies for gaps and broad exclusions?
+
+Microsoft's Conditional Access Optimization Agent does this in the Entra admin center and needs Security Copilot capacity. The free OpenAdminOS Conditional Access explainer agent reviews the policy records read-only with a local or hosted model. Maester and Policy Analyzer are rule-based alternatives. None of them replaces a check of who is in each excluded group.
+
+### Can I review Conditional Access policies without Security Copilot?
+
+Yes. The OpenAdminOS agent, Maester and Policy Analyzer do not need Security Copilot. Microsoft's What If tool and gap analyzer workbook do not list it as a requirement either, although the workbook needs Microsoft Entra ID P1 and a Log Analytics workspace.
 
 ### Can an AI agent review my Conditional Access policies?
 
@@ -110,7 +150,7 @@ Yes, as an advisor. The OpenAdminOS Conditional Access explainer agent reads eve
 
 ### Does the review change my Conditional Access policies?
 
-No. The agent is read-only. Changes are made by you in Entra, or by a separate write agent that pauses for diff confirmation, with a typed phrase for destructive actions.
+No. The OpenAdminOS agent is read-only. You make changes yourself in Entra.
 
 ### Does the review tell me whether a policy is safe to enforce?
 
@@ -122,4 +162,4 @@ The agent's manifest marks it as needing Microsoft Entra ID P1, which is the min
 
 ### Does my policy data leave my device?
 
-Not to a third-party model provider when a local model is selected: the policies are read from Microsoft Graph, and the prompt and answer stay on your device unless you configure a delivery connector to send the run report. With a hosted provider, the prompt, which contains policy names and settings, goes to that provider, and the app states this before the run.
+The policies are read from Microsoft Graph, so that request goes to Microsoft. With a model that runs on your computer, the prompt and the answer are processed there. With a hosted provider, the prompt, which contains policy names and settings, goes to that provider, and the app names it before the run. A report delivery you configure can also send the result.
