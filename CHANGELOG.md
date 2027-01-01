@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Update js-yaml to 4.3.3 and ws to 8.23.4 to patch security vulnerabilities.
+
 - Verify approval and withdrawal of individual Chat instructions in the Electron smoke test.
 
 - Review uncertain report sends before resending, reject incomplete model replies, save reviewed Intune checks from Chat, jump to matching messages, shorten MCP tool listings, inspect and withdraw individual instructions, and rehearse duplicate peer delivery locally in development.
