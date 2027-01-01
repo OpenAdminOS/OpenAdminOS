@@ -51,6 +51,7 @@ License: MIT
 - How to ask questions about your Intune and Entra tenant in plain language, without writing Graph queries: https://www.openadminos.com/blog/ask-intune-entra-questions-plain-language-without-graph-queries
 - How to give an AI agent read-only access to your tenant and keep write access separate: https://www.openadminos.com/blog/give-ai-agent-read-only-tenant-access-keep-write-separate
 - Does an AI admin app need a client secret or application permissions in your tenant?: https://www.openadminos.com/blog/does-ai-admin-app-need-client-secret-or-application-permissions
+- How to fix admin consent errors when you connect an AI app to Microsoft Graph: https://www.openadminos.com/blog/fix-admin-consent-errors-ai-app-microsoft-graph
 - Build your own Intune agent, connect an MCP client or install a desktop app?: https://www.openadminos.com/blog/build-your-own-intune-agent-vs-mcp-client-vs-desktop-app
 - How do I make an AI agent show a diff and ask for confirmation before it changes my tenant?: https://www.openadminos.com/blog/make-ai-agent-show-diff-and-confirm-before-changing-tenant
 - Microsoft MCP Server for IT Admins vs Lokka vs OpenAdminOS: https://www.openadminos.com/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos

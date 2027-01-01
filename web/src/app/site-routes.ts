@@ -9,7 +9,7 @@ export const siteRoutes = [
   ["/trust-model", "2026-06-02"],
   ["/use-cases/intune", "2026-12-28"],
   ["/blog", "2026-12-01"],
-  ["/llm-providers", "2026-12-28"],
+  ["/llm-providers", "2027-01-01"],
   ["/privacy", "2026-12-28"],
   ["/terms", "2026-06-04"],
   ["/legal-notice", "2026-06-04"],

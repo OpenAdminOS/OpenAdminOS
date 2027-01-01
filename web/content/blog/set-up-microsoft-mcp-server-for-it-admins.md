@@ -171,7 +171,7 @@ Find the symptom, then check the cause. The first five rows are Microsoft's docu
 | The client has no field for a client ID and sign-in fails | The server works only with OAuth clients that support CIMD or a preregistered client ID. Dynamic Client Registration is not supported. | Use a client from the table, or one that accepts a client ID. |
 | The client asks for a token endpoint auth method | Some clients, such as ChatGPT, require `client_secret_post` even for a public client. | Keep `client_secret_post` and leave the client secret empty. |
 
-If you connect OpenAdminOS instead of an MCP client, its own sign-in errors are in the [consent and sign-in errors page](https://docs.openadminos.com/troubleshooting/consent-errors).
+If you connect OpenAdminOS instead of an MCP client, its own sign-in errors are in the [consent and sign-in errors page](https://docs.openadminos.com/troubleshooting/consent-errors). For consent codes in general, see [how to fix admin consent errors](/blog/fix-admin-consent-errors-ai-app-microsoft-graph).
 
 ## What it cannot do
 
