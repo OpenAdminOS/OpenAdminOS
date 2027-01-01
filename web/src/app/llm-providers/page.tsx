@@ -17,7 +17,7 @@ import { eyebrow, sectionTitle } from "../ui";
 const PATH = "/llm-providers";
 const TITLE = "Local LLM providers and hosted models for IT admins";
 const DESCRIPTION =
-  "Compare Ollama, LM Studio, Lemonade and five hosted LLM providers by where prompts go, the default local address and the credential stored.";
+  "Compare Ollama, LM Studio, Lemonade and six hosted LLM providers by where prompts go, the default local address and the credential stored.";
 const CHECKED = "2027-01-01";
 
 export const metadata: Metadata = pageMetadata({
@@ -58,6 +58,7 @@ const LOCAL_PROVIDERS = [
 ];
 
 const HOSTED_PROVIDERS = [
+  ["Ollama Cloud", "Signed-in Ollama server on your computer", "Ollama, on ollama.com", "No API key. Uses your existing Ollama sign-in."],
   ["OpenAI", "Codex CLI", "OpenAI", CLI_SIGN_IN],
   ["Anthropic", "Claude Code CLI", "Anthropic", CLI_SIGN_IN],
   [
@@ -66,7 +67,7 @@ const HOSTED_PROVIDERS = [
     "Selected model service through GitHub Copilot",
     CLI_SIGN_IN,
   ],
-  ["Google Gemini", "Gemini CLI 0.59.0 or newer", "Google", CLI_SIGN_IN],
+  ["Google Gemini", "Gemini CLI 0.59.0 or newer, after a connection test", "Google", CLI_SIGN_IN],
   ["Azure OpenAI", "Your deployment and its API key", "Your Azure OpenAI deployment", AZURE_KEY],
 ];
 
@@ -77,11 +78,11 @@ const FAQ = [
   ],
   [
     "Is Ollama always local?",
-    "No. Ollama runs on-device models on your computer. Ollama Cloud models have names ending in -cloud or :cloud and run on ollama.com even when the Ollama server is local.",
+    "No. Ollama runs on-device models on your computer. Ollama Cloud models run on ollama.com even when the Ollama server is local. They include models ending in -cloud or :cloud and aliases that Ollama reports as remote.",
   ],
   [
     "Does OpenAdminOS need an API key?",
-    "Not for local providers or hosted providers that use your existing CLI sign-in. Azure OpenAI requires an API key. OpenAdminOS stores one encrypted key locally.",
+    "Not for local providers or for hosted providers that use your existing Ollama or CLI sign-in. Azure OpenAI requires an API key. OpenAdminOS stores one encrypted key locally.",
   ],
   [
     "Does any tenant traffic leave the computer with a local model?",
@@ -124,7 +125,7 @@ export default function LlmProvidersPage() {
         tone="clay"
         eyebrow="Provider model"
         title={TITLE}
-        description="OpenAdminOS works with four local providers: Ollama, LM Studio, Lemonade and Apple Foundation Models. It works with five hosted providers: OpenAI, Anthropic, GitHub Copilot, Google Gemini and Azure OpenAI. With an on-device model, prompts and tenant data are processed on your computer."
+        description="OpenAdminOS works with four local providers: Ollama, LM Studio, Lemonade and Apple Foundation Models. It works with six hosted providers: Ollama Cloud, OpenAI, Anthropic, GitHub Copilot, Google Gemini and Azure OpenAI. With an on-device model, prompts and tenant data are processed on your computer."
       />
       <p className="my-6 text-sm leading-6 text-brand-muted">
         Checked on <time dateTime={CHECKED}>{CHECKED}</time> against OpenAdminOS 0.8.1.
@@ -163,7 +164,10 @@ export default function LlmProvidersPage() {
           <p>
             An on-device model processes prompts and tenant data on your computer.
             Ollama Cloud models run on ollama.com even when the Ollama server is
-            local. Their names end in <code>-cloud</code> or <code>:cloud</code>.
+            local. They include models ending in <code>-cloud</code> or{" "}
+            <code>:cloud</code> and aliases that Ollama reports as remote.
+            LM Studio can use a model on another computer through{" "}
+            <a className="text-link" href="https://lmstudio.ai/docs/developer/core/lmlink">LM Link</a>.
             OpenAdminOS excludes models that Lemonade routes to a cloud API.
             Check the selected model before sending a prompt.
           </p>

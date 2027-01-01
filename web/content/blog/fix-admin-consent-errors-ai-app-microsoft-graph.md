@@ -17,7 +17,7 @@ secondary_keywords:
 
 # How to fix admin consent errors when you connect an AI app to Microsoft Graph
 
-The app asks for delegated Microsoft Graph permissions that only an administrator can approve. An administrator with the right role checks the permissions and grants tenant-wide consent once. Then the user signs in again. AADSTS90094, AADSTS90095 and AADSTS65001 are three forms of this problem. AADSTS700016 and AADSTS50105 are different problems.
+The app asks for delegated Microsoft Graph permissions that only an administrator can approve. An administrator with the right role checks the permissions and grants tenant-wide consent once. Then the user signs in again. AADSTS90094 and AADSTS90095 mean that administrator consent is required. AADSTS65001 means that consent is missing, and it has the same fix when the permissions need an administrator. AADSTS700016 and AADSTS50105 need other checks first.
 
 We make OpenAdminOS. We checked the facts below against Microsoft's pages and our docs on 2027-01-01.
 
@@ -25,13 +25,13 @@ We make OpenAdminOS. We checked the facts below against Microsoft's pages and ou
 
 | Code | What Microsoft says | What to do |
 | --- | --- | --- |
-| AADSTS65001 | DelegationDoesNotExist. The user or administrator hasn't consented to use the application with the given ID. | Consent does not exist yet. An administrator grants it for the tenant. |
-| AADSTS90094 | AdminConsentRequired. The app needs permission to access resources in your organization that only an admin can grant. | A non-admin user tried an app that requests admin-only permissions. An administrator grants access on behalf of the organization. |
+| AADSTS65001 | DelegationDoesNotExist. The user or administrator hasn't consented to use the application with the given ID. | Start an interactive sign-in. If the permissions or the tenant policy require administrator approval, an administrator grants consent. |
+| AADSTS90094 | AdminConsentRequired. The app needs permission to access resources in your organization that only an admin can grant. | The cause can be an admin-only permission, a request that Microsoft rates as risky, or required user assignment. An administrator reviews the request and grants consent for the organization. |
 | AADSTS90095 | AdminConsentRequiredRequestAccess. In the admin consent workflow, an interrupt that tells the user to ask the admin for consent. | The user sends the request. A reviewer with the right role approves it. |
 | AADSTS90093 | Two meanings. The app requests permissions you aren't authorized to grant. Or an administrator set a policy that prevents you from granting them. The error list also describes it as Graph returning a forbidden code. | An administrator grants access on behalf of the organization. |
 | AADSTS900941 | Administrator consent is required. The app is considered risky. | Users can't consent. Admins can, but should evaluate the app first. |
 | AADSTS65004 | User declined to consent to access the app. Also an expected part of the admin consent workflow after the user selects Back to app. | Have the user retry. After the admin review, the user starts a new sign-in. |
-| AADSTS700016 | The application wasn't found in the directory. The identifier may be wrong, or the request went to the wrong tenant. | Check the client ID and the tenant. Consent is not the fix. |
+| AADSTS700016 | The application wasn't found in the directory. The identifier may be wrong, or the request went to the wrong tenant. | Check the client ID and the tenant first. If both are correct, the app may never have been installed or consented to in that tenant. |
 | AADSTS50105 | The signed-in user isn't assigned to a role for the app. | Assign the user to the app. See the checks below. |
 | AADSTS7000112 | The application is disabled. | Ask an administrator whether sign-in for the app was turned off in Enterprise apps. |
 
@@ -50,7 +50,7 @@ Delegated permissions let an app act for the signed-in user. Several read-only G
 | User.Read.All | Yes |
 | User.Read | No |
 
-Consent does not add rights. A delegated call is limited by the permission that was consented and by the signed-in user's own roles. A user with no admin role cannot read admin data through the app, even after consent.
+Consent does not add rights. A delegated call is limited by the permissions granted to the app and by what the signed-in user can access. An operation that needs an administrator role still needs that role after consent.
 
 ## Who can grant admin consent
 
@@ -120,7 +120,7 @@ Deny rejects the request, and the user can ask again. Block also stops future re
 
 ## Consent was granted and it still fails
 
-- The app asks for another permission that was not granted. In the Permissions page, select **Grant admin consent** to see the requested list. Compare it with the granted list. Do not select **Accept** unless you mean to grant.
+- The app asks for another permission that was not granted. For permissions configured on the registration, select **Grant admin consent** on the Permissions page and compare the requested list with the granted list. Do not select **Accept** unless you mean to grant. Permissions that the app requests dynamically may not appear there. For those, use the feature in the app and review the consent screen that Microsoft shows.
 - The tenant or client ID is wrong. AADSTS700016 points here.
 - The app requires user assignment. Users cannot consent for themselves, so an admin must consent for the whole directory. AADSTS50105 also appears when the user has no assignment. Do not rely on nested group membership. Assign the user directly, or use a group the user is a direct member of.
 - The user's own role does not allow the read. Consent does not add rights.
@@ -131,7 +131,9 @@ Deny rejects the request, and the user can ask again. Block also stops future re
 
 OpenAdminOS requests delegated read scopes for the services you pick. It uses no client secret and no application permissions. You can use the shared app with client ID `d1de0a94-f67a-421d-8804-a235955ffd69`, or your own registration. Write agents ask for their own scope when they run.
 
-After an admin grants consent, choose **Check again** in Connections. If Microsoft returns no new permissions, wait and try again, and confirm the permissions show as granted under **API permissions**.
+With the shared app, choose **Add access** in Connections for a missing service and complete Microsoft's consent screen. Review existing grants under **Enterprise apps** > **OpenAdminOS** > **Permissions**.
+
+With your own registration, confirm that the delegated permissions show as granted under **App registrations** > **API permissions**, then choose **Check again** in Connections. If Microsoft returns no new permissions, wait a minute and try again.
 
 Disconnecting in OpenAdminOS does not remove consent in the tenant. Remove it under Enterprise apps. For the shared app, that affects every OpenAdminOS user in the tenant. Tokens that were already issued stay valid until they expire.
 
@@ -162,6 +164,10 @@ Microsoft sources, checked on 2027-01-01:
 - [Overview of user and admin consent](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/user-admin-consent-overview)
 - [Review permissions granted to enterprise applications](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions)
 - [Configure risk-based step-up consent](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/configure-risk-based-step-up-consent)
+- [Consent types for developers](https://learn.microsoft.com/en-us/entra/identity-platform/consent-types-developer)
+- [Microsoft Graph permissions overview](https://learn.microsoft.com/en-us/graph/permissions-overview)
+- [Microsoft Graph permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference)
+- [Entra authentication and authorization error codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes)
 - [Error AADSTS50105](https://learn.microsoft.com/en-us/troubleshoot/entra/entra-id/app-integration/error-code-aadsts50105-user-not-assigned-role)
 
 OpenAdminOS is an independent project and is not made or endorsed by Microsoft.
@@ -174,7 +180,7 @@ Microsoft's text is that the app needs permission to access resources in your or
 
 ### What is the difference between AADSTS90094 and AADSTS90095?
 
-Both mean admin consent is needed. AADSTS90094 is the plain error: administrator consent is required. AADSTS90095 appears in the admin consent workflow, as the interrupt that tells the user to ask the admin for consent. With the workflow on, the user can send a request. With it off, the user sees AADSTS90094.
+Both mean admin consent is needed. AADSTS90094 is the plain error: administrator consent is required. AADSTS90095 appears in the admin consent workflow, as the interrupt that tells the user to ask the admin for consent. With the workflow on, the user can send a request. A request that Microsoft rates as risky can show a separate code, such as AADSTS900941.
 
 ### Do I need a Global Administrator?
 
@@ -182,7 +188,7 @@ Not for an app that uses delegated permissions only. Privileged Role Administrat
 
 ### Does admin consent give every user admin data?
 
-No. With delegated permissions, Microsoft grants a request only when both the consented permission and the signed-in user's own roles allow it. A user with no admin role cannot read admin data through the app, even after tenant-wide consent. Consent does mean all users can use the app by default, unless you require user assignment.
+No. With delegated permissions, the app cannot access anything that the signed-in user could not access. Consent does not give the user an administrator role, so an operation that needs one still needs it. Consent does mean all users can use the app by default, unless you require user assignment.
 
 ### How do I remove consent again?
 
