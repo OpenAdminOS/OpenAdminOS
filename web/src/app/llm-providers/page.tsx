@@ -82,7 +82,7 @@ const FAQ = [
   ],
   [
     "Does OpenAdminOS need an API key?",
-    "Not for local providers or for hosted providers that use your existing Ollama or CLI sign-in. Azure OpenAI requires an API key. OpenAdminOS stores one encrypted key locally.",
+    "Not for local providers with their default settings, or for hosted providers that use your existing Ollama or CLI sign-in. Azure OpenAI requires an API key. OpenAdminOS stores one encrypted key locally.",
   ],
   [
     "Does any tenant traffic leave the computer with a local model?",
