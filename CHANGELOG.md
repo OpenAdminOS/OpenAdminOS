@@ -215,6 +215,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed an intermittent companion draft test failure by waiting for navigation to finish.
 - Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
 - Fixed intermittent desktop MCP tests that checked window and capture calls before the helper reported them.
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
