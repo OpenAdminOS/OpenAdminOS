@@ -17,7 +17,7 @@ secondary_keywords:
 
 # How to fix admin consent errors when you connect an AI app to Microsoft Graph
 
-The app asks for delegated Microsoft Graph permissions that need an administrator's approval, or your tenant's consent policy stops users from approving them. An administrator with the right role checks the permissions and grants tenant-wide consent once. Then the user signs in again. AADSTS90094 and AADSTS90095 mean that administrator consent is required. AADSTS65001 means that consent is missing, and it has the same fix when the permissions need an administrator. AADSTS700016 and AADSTS50105 need other checks first.
+The app asks for delegated Microsoft Graph permissions that need an administrator's approval, or your tenant's consent policy stops users from approving them. An administrator with the right role checks the permissions and grants tenant-wide consent once for those permissions. Then the user signs in again. AADSTS90094 and AADSTS90095 mean that administrator consent is required. AADSTS65001 means that consent is missing, and it has the same fix when the permissions need an administrator. AADSTS700016 and AADSTS50105 need other checks first.
 
 We make OpenAdminOS. We checked the facts below against Microsoft's pages and our docs on 2027-01-01.
 
@@ -30,7 +30,7 @@ We make OpenAdminOS. We checked the facts below against Microsoft's pages and ou
 | AADSTS90095 | AdminConsentRequiredRequestAccess. In the admin consent workflow, an interrupt that tells the user to ask the admin for consent. | The user sends the request. A reviewer with the right role approves it. |
 | AADSTS90093 | Two meanings. The app requests permissions you aren't authorized to grant. Or an administrator set a policy that prevents you from granting them. The error list also describes it as Graph returning a forbidden code. | An administrator grants access on behalf of the organization. |
 | AADSTS900941 | Administrator consent is required. The app is considered risky. | Users can't consent. Admins can, but should evaluate the app first. |
-| AADSTS65004 | User declined to consent to access the app. Also an expected part of the admin consent workflow after the user selects Back to app. | Have the user retry. After the admin review, the user starts a new sign-in. |
+| AADSTS65004 | User declined to consent to access the app. Also an expected part of the admin consent workflow after the user selects Back to app. | If the user declined, retry the sign-in. If the user selected Back to app after sending a request, wait for the approval and then sign in again. |
 | AADSTS700016 | The application wasn't found in the directory. The identifier may be wrong, or the request went to the wrong tenant. | Check the client ID and the tenant first. If both are correct, the app may never have been installed or consented to in that tenant. |
 | AADSTS50105 | The signed-in user isn't assigned to a role for the app. | Assign the user to the app. See the checks below. |
 | AADSTS7000112 | The application is disabled. | Ask an administrator whether sign-in for the app was turned off in Enterprise apps. |
@@ -132,13 +132,13 @@ Deny rejects the request, and the user can ask again. Block also stops future re
 
 ## How OpenAdminOS asks for consent
 
-OpenAdminOS uses delegated permissions only, with no client secret and no application permissions. The shared app, with client ID `d1de0a94-f67a-421d-8804-a235955ffd69`, requests read scopes for the services you pick. With your own registration, sign-in requests `https://graph.microsoft.com/.default` and `offline_access`, so the token carries the delegated permissions that the registration was granted. Write agents ask for their own scope when they run.
+OpenAdminOS uses delegated permissions only, with no client secret and no application permissions. The shared app, with client ID `d1de0a94-f67a-421d-8804-a235955ffd69`, requests read scopes for the services you pick. With your own registration, sign-in requests `https://graph.microsoft.com/.default` and `offline_access`, so the token carries the delegated permissions that the registration was granted. When you start a write agent whose scope was not granted yet, Microsoft asks for consent. Scheduled runs never open a sign-in.
 
 With the shared app, choose **Add access** in Connections for a missing service and complete Microsoft's consent screen. Review existing grants under **Enterprise apps** > **OpenAdminOS** > **Permissions**.
 
 With your own registration, confirm that the delegated permissions show as granted under **App registrations** > **API permissions**, then choose **Check again** in Connections. If Microsoft returns no new permissions, wait a minute and try again.
 
-Disconnecting in OpenAdminOS does not remove consent in the tenant. Remove it under Enterprise apps. For the shared app, that affects everyone in the tenant who uses the shared app. Tokens that were already issued stay valid until they expire.
+Disconnecting in OpenAdminOS does not remove consent in the tenant. Remove it under Enterprise apps. For the shared app, that affects everyone in the tenant who uses the shared app. Access tokens that were already issued stay valid until they expire.
 
 Our docs cover the details:
 
@@ -184,7 +184,7 @@ Microsoft's text is that the app needs permission to access resources in your or
 
 ### What is the difference between AADSTS90094 and AADSTS90095?
 
-Both mean admin consent is needed. AADSTS90094 is the plain error: administrator consent is required. AADSTS90095 appears in the admin consent workflow, as the interrupt that tells the user to ask the admin for consent. With the workflow on, the user can send a request. For a request that Microsoft rates as risky, the codes are AADSTS900941 with the workflow off and AADSTS900981 with it on.
+Both mean admin consent is needed. AADSTS90094 is the plain error: administrator consent is required. AADSTS90095 appears in the admin consent workflow, as the interrupt that tells the user to ask the admin for consent. With the workflow on, the user can send a request. For a request that Microsoft rates as risky, Microsoft also documents AADSTS900941 with the workflow off and AADSTS900981 with it on.
 
 ### Do I need a Global Administrator?
 
