@@ -68,7 +68,7 @@ it("fills Chat once, clears the reference and waits for Send and hosted consent"
   const bridge = openChat();
   const composer = await screen.findByDisplayValue(question);
   await waitFor(() => expect(composer).toHaveFocus());
-  expect(screen.getByTestId("destination").textContent).toBe("/chat");
+  await waitFor(() => expect(screen.getByTestId("destination").textContent).toBe("/chat"));
   expect(bridge.takeCompanionDraft).toHaveBeenCalledOnce();
   expect(bridge.takeCompanionDraft).toHaveBeenCalledWith("reference", companionDraftScope(hosted));
   expect(bridge.finishCompanionDraft).toHaveBeenCalledWith("reference", true);
