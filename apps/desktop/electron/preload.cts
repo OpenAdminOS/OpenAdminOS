@@ -26,6 +26,15 @@ const platform: HostPlatform = detectPlatform();
 const directChatStreams = new Set<string>();
 const activeMultiTenantChatStreamIds = new Set<string>();
 
+// did-finish-load can precede React's first effect. Keep the latest requested
+// destination until the router has subscribed, including notification clicks.
+const navigationListeners = new Set<(path: string) => void>();
+let pendingNavigation: string | undefined;
+ipcRenderer.on("openadminos:navigate", (_event, path: string) => {
+  if (!navigationListeners.size) pendingNavigation = path;
+  else for (const listener of navigationListeners) listener(path);
+});
+
 function detectPlatform(): HostPlatform {
   if (process.argv.includes("--openadminos-device-control-capture")) return "windows";
   if (process.argv.includes("--openadminos-mac-device-control-capture")) return "macos";
@@ -312,6 +321,13 @@ const api: OpenAdminOSApi = {
     return ipcRenderer.invoke("openadminos:nova", input, streamId)
       .finally(() => ipcRenderer.removeListener("openadminos:nova-activity", handler));
   },
+  dictate: (audio, onDownload) => {
+    const notify = (_event: unknown, language: string) => onDownload?.(language);
+    ipcRenderer.on("openadminos:dictation-download", notify);
+    return ipcRenderer.invoke("openadminos:dictate", audio)
+      .finally(() => ipcRenderer.removeListener("openadminos:dictation-download", notify));
+  },
+  cancelDictation: () => ipcRenderer.invoke("openadminos:cancel-dictation"),
   novaScreen: request => ipcRenderer.invoke("openadminos:nova-screen", request),
   novaWindow: (action, conversation) => ipcRenderer.invoke("openadminos:nova-window", action, conversation),
   novaProfile: (request) => ipcRenderer.invoke("openadminos:nova-profile", request),
@@ -666,6 +682,8 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:update-agent-settings", slug, values),
   updateAgentSchedule: (slug, schedule) =>
     ipcRenderer.invoke("openadminos:update-agent-schedule", slug, schedule),
+  reviewRunDelivery: (runId, stepId) =>
+    ipcRenderer.invoke("openadminos:review-run-delivery", runId, stepId),
   updateAgentTeamsDelivery: (slug, delivery) =>
     ipcRenderer.invoke("openadminos:update-agent-teams-delivery", slug, delivery),
   updateAgentWhatsAppWebDelivery: (slug, delivery) =>
@@ -688,6 +706,13 @@ const api: OpenAdminOSApi = {
     ipcRenderer.invoke("openadminos:validate-agent-draft", yamlSource, allowedSlug),
   preflightAgentDraft: (yamlSource: string, allowedSlug?: string) =>
     ipcRenderer.invoke("openadminos:preflight-agent-draft", yamlSource, allowedSlug),
+  ...(process.argv.includes("--openadminos-network-rehearsal") ? {
+    rehearseAgentNetwork: (action: import("@openadminos/agent-sdk").RehearsalAction) =>
+      ipcRenderer.invoke("openadminos:network-rehearsal", action),
+  } : {}),
+  reviewDeviceCheck: request => ipcRenderer.invoke("openadminos:review-device-check", request),
+  saveDeviceCheck: (request, fingerprint) => ipcRenderer.invoke("openadminos:save-device-check", request, fingerprint),
+  dismissScheduleSuggestion: runId => ipcRenderer.invoke("openadminos:dismiss-schedule-suggestion", runId),
   saveAgentDraft: (yamlSource: string) =>
     ipcRenderer.invoke("openadminos:save-agent-draft", yamlSource),
   updateUserAgentDraft: (slug: string, yamlSource: string) =>
@@ -738,9 +763,13 @@ const api: OpenAdminOSApi = {
     return () => ipcRenderer.off("openadminos:focus-run", wrapped);
   },
   onNavigate: (listener: (path: string) => void) => {
-    const wrapped = (_event: unknown, path: string) => listener(path);
-    ipcRenderer.on("openadminos:navigate", wrapped);
-    return () => ipcRenderer.off("openadminos:navigate", wrapped);
+    navigationListeners.add(listener);
+    if (pendingNavigation !== undefined) {
+      const path = pendingNavigation;
+      pendingNavigation = undefined;
+      listener(path);
+    }
+    return () => { navigationListeners.delete(listener); };
   },
   onOpenCommandPalette: (listener: () => void) => {
     const wrapped = () => listener();

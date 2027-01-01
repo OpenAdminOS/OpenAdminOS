@@ -1,6 +1,7 @@
 import { readChatRunLinks, receiptId, ownsChatHistory } from "./run-links.js";
 import { canDocumentRun, incidentOutcome } from "../../src/shared/incidents.js";
 import { isTenantTool } from "./tools.js";
+import { redactSupportPublicText } from "../support-issue-format.js";
 import { UNVERIFIED_CHAT_ERROR, UNVERIFIED_CHAT_TITLE } from "../../src/shared/chat-ownership.js";
 import { usedTenantEvidence } from "../../src/shared/chat-steps.js";
 import { collectRedactionValues, type RedactionEntry, type RedactionValue } from "@openadminos/runtime";
@@ -82,7 +83,7 @@ interface MessageRow {
 }
 
 /** Answer fields stored together: the question kind, steps, citation targets, follow-ups and prompt provenance. */
-type AnswerMeta = Pick<IntuneChatMessage, "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "failureParts" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "resultRunId" | "localBrief">;
+type AnswerMeta = Pick<IntuneChatMessage, "deviceCheck" | "deviceCheckUnsupported" | "questionKind" | "steps" | "documentationSources" | "followUps" | "tenantFollowUps" | "tenantContext" | "privatePrompt" | "notConnected" | "modelFit" | "failureParts" | "switchedFrom" | "dataTables" | "redaction" | "resultQuestion" | "resultRunId" | "localBrief">;
 
 interface ResourceStatusRow {
   resource: GraphCacheResourceKind;
@@ -200,6 +201,7 @@ interface SuggestionRow {
   source: SelfTrainingSuggestion["source"];
   created_at: string;
   decided_at: string | null;
+  last_included_at: string | null;
 }
 
 interface TenantGroupRow {
@@ -505,22 +507,56 @@ export class IntelligenceSqliteStore {
     if (!trimmed) return this.listConversations(tenantId);
     const like = `%${escapeSqlLike(trimmed)}%`;
     const scope = conversationTenantScope(tenantId, "c");
+    // Keep a single anchor per conversation. Resolve it in the same snapshot as
+    // the title, preferring the latest turn, including ties on created_at.
     const rows = this.db
       .prepare(
         `SELECT c.id, c.title, c.tenant_id, c.scope_kind, c.scope_json,
-                c.multi_tenant_job_id, c.created_at, c.updated_at, c.pinned_at
+                c.multi_tenant_job_id, c.created_at, c.updated_at, c.pinned_at,
+                m.id AS message_id, m.created_at AS matched_at, m.role,
+                CASE WHEN length(m.content) <= 32768 THEN m.content END AS content,
+                m.answer_meta_json,
+                CASE WHEN m.role = 'assistant' THEN (
+                  SELECT u.answer_meta_json FROM chat_messages u
+                  WHERE u.conversation_id = c.id AND u.role = 'user'
+                    AND (u.created_at, u.rowid) < (m.created_at, m.rowid)
+                  ORDER BY u.created_at DESC, u.rowid DESC LIMIT 1
+                ) END AS question_meta
          FROM chat_conversations c
-         WHERE (c.title LIKE ? ESCAPE '\\'
-            OR EXISTS (
-              SELECT 1
-              FROM chat_messages m
-              WHERE m.conversation_id = c.id
-                AND m.content LIKE ? ESCAPE '\\'
-            ))${scope.and}
+         LEFT JOIN chat_messages m ON m.id = (
+           SELECT id FROM chat_messages
+           WHERE c.scope_kind IS NOT 'multi-tenant' AND c.multi_tenant_job_id IS NULL
+             AND conversation_id = c.id AND role IN ('user', 'assistant') AND content LIKE ? ESCAPE '\\'
+           ORDER BY created_at DESC, rowid DESC LIMIT 1
+         )
+         WHERE (c.title LIKE ? ESCAPE '\\' OR m.id IS NOT NULL)${scope.and}
          ORDER BY c.pinned_at IS NULL, c.pinned_at DESC, c.updated_at DESC`,
       )
-      .all(like, like, ...scope.params) as unknown as ConversationRow[];
-    return rows.map(readConversation).filter(chat => !this.unverifiedOwner(chat));
+      .iterate(like, like, ...scope.params) as unknown as Iterable<ConversationRow & {
+        message_id: string | null; matched_at: string; role: IntuneChatMessage["role"];
+        content: string | null; answer_meta_json: string | null; question_meta: string | null;
+      }>;
+    const results: IntuneChatConversation[] = [];
+    for (const row of rows) {
+      const chat = readConversation(row);
+      if (this.unverifiedOwner(chat)) continue;
+      // Preserve list-only access for cross-organization and unassigned chats.
+      // Only a verified, single-organization match can supply a preview.
+      if (row.message_id && chat.tenantId && chat.tenantId === tenantId && chat.scopeKind === "single-tenant") {
+        // Earlier profiles marked only the question of a one-use result.
+        const previewable = [row.answer_meta_json, row.question_meta].every(value => {
+          const meta = value ? readJson<AnswerMeta | null>(value, null) : {};
+          return meta && !meta.resultQuestion && !meta.resultRunId && !meta.localBrief;
+        });
+        chat.searchMatch = {
+          messageId: row.message_id, createdAt: row.matched_at, role: row.role,
+          excerpt: previewable && row.content
+            ? searchExcerpt(row.content, trimmed) : "Open the message to view this match.",
+        };
+      }
+      results.push(chat);
+    }
+    return results;
   }
 
   getConversation(id: string): IntuneChatConversation | undefined {
@@ -867,6 +903,27 @@ export class IntelligenceSqliteStore {
       )
       .all(conversationId) as unknown as ToolCallRow[];
     return rows.map(readToolCall);
+  }
+
+  deviceCheckSource(tenantId: string, conversationId: string, messageId: string) {
+    if (!this.validRunSource(tenantId, conversationId, messageId)) return;
+    const row = this.db.prepare(`SELECT answer_meta_json FROM chat_messages
+      WHERE conversation_id = ? AND id = ? AND role = 'assistant' AND status = 'completed'`)
+      .get(conversationId, messageId);
+    if (typeof row?.answer_meta_json !== "string") return;
+    const meta = readJson<AnswerMeta>(row.answer_meta_json, {});
+    if (meta.tenantContext && !meta.resultQuestion && !meta.localBrief) return meta.deviceCheck;
+  }
+
+  dismissedSchedules(tenantId: string): Set<string> {
+    return new Set(this.db.prepare("SELECT binding FROM dismissed_schedule_suggestions WHERE tenant_id = ?")
+      .all(tenantId).map(row => String(row.binding)));
+  }
+
+  dismissSchedule(tenantId: string, binding: string): void {
+    this.assertTenantWritable(tenantId, "Dismiss schedule suggestion");
+    this.db.prepare("INSERT OR IGNORE INTO dismissed_schedule_suggestions (tenant_id, binding) VALUES (?, ?)")
+      .run(tenantId, binding);
   }
 
   /** The source message, when supplied, must belong to this exact conversation. */
@@ -2501,6 +2558,7 @@ export class IntelligenceSqliteStore {
         "drift_snapshots",
         "drift_baseline_pins",
         "chat_run_requests",
+        "dismissed_schedule_suggestions",
         "chat_result_conversations",
         "incident_notes",
         "drift_baselines",
@@ -3877,23 +3935,15 @@ export class IntelligenceSqliteStore {
 
   listSelfTrainingSuggestions(
     status?: SelfTrainingSuggestionStatus,
+    tenantId?: string,
   ): SelfTrainingSuggestion[] {
-    const rows = status
-      ? this.db
-          .prepare(
-            `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-             FROM self_training_suggestions
-             WHERE status = ?
-             ORDER BY created_at DESC`,
-          )
-          .all(status)
-      : this.db
-          .prepare(
-            `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-             FROM self_training_suggestions
-             ORDER BY created_at DESC`,
-          )
-          .all();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM self_training_suggestions
+         WHERE (? IS NULL OR status = ?) AND (? IS NULL OR tenant_id = ?)
+         ORDER BY created_at DESC`,
+      )
+      .all(status ?? null, status ?? null, tenantId ?? null, tenantId ?? null);
     return (rows as unknown as SuggestionRow[]).map(readSuggestion);
   }
 
@@ -3901,23 +3951,19 @@ export class IntelligenceSqliteStore {
     id: string,
     status: "accepted" | "rejected",
     now: string,
+    tenantId: string,
   ): SelfTrainingSuggestion {
-    this.db
+    this.assertTenantWritable(tenantId, "self-training suggestion");
+    const row = this.db
       .prepare(
         `UPDATE self_training_suggestions
          SET status = ?, decided_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND tenant_id = ? AND status = 'pending'
+         RETURNING *`,
       )
-      .run(status, now, id);
-    const row = this.db
-      .prepare(
-        `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-         FROM self_training_suggestions
-         WHERE id = ?`,
-      )
-      .get(id) as unknown as SuggestionRow | undefined;
+      .get(status, now, id, tenantId) as unknown as SuggestionRow | undefined;
     if (!row) {
-      throw new Error(`Self-training suggestion ${id} was not found.`);
+      throw new Error("This suggestion is no longer pending in the active organization. Reopen Chat settings.");
     }
     return readSuggestion(row);
   }
@@ -3925,23 +3971,22 @@ export class IntelligenceSqliteStore {
   resetAcceptedSelfTrainingSuggestions(input: {
     tenantId: string;
     agentSlug: string;
+    suggestionId?: string;
     now: string;
   }): SelfTrainingSuggestion[] {
-    this.db
+    this.assertTenantWritable(input.tenantId, "self-training suggestion");
+    const rows = this.db
       .prepare(
         `UPDATE self_training_suggestions
          SET status = 'reset', decided_at = ?
-         WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'`,
+         WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'
+           AND (? IS NULL OR id = ?)
+         RETURNING *`,
       )
-      .run(input.now, input.tenantId, input.agentSlug);
-    const rows = this.db
-      .prepare(
-        `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-         FROM self_training_suggestions
-         WHERE tenant_id = ? AND agent_slug = ? AND status = 'reset'
-         ORDER BY decided_at DESC, created_at DESC`,
-      )
-      .all(input.tenantId, input.agentSlug) as unknown as SuggestionRow[];
+      .all(input.now, input.tenantId, input.agentSlug, input.suggestionId ?? null, input.suggestionId ?? null) as unknown as SuggestionRow[];
+    if (input.suggestionId !== undefined && !rows.length) {
+      throw new Error("This instruction is no longer approved in the active organization. Reopen Chat settings.");
+    }
     return rows.map(readSuggestion);
   }
 
@@ -3951,13 +3996,30 @@ export class IntelligenceSqliteStore {
   }): SelfTrainingSuggestion[] {
     const rows = this.db
       .prepare(
-        `SELECT id, tenant_id, agent_slug, status, text, reason, source, created_at, decided_at
-         FROM self_training_suggestions
+        `SELECT * FROM self_training_suggestions
          WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'
-         ORDER BY created_at ASC`,
+         ORDER BY created_at ASC, rowid ASC`,
       )
       .all(input.tenantId, input.agentSlug) as unknown as SuggestionRow[];
     return rows.map(readSuggestion);
+  }
+
+  /** A run may have prepared its prompt before an instruction was withdrawn.
+   * Check every included id and update the dispatch times in one statement. */
+  recordSelfTrainingDispatch(tenantId: string, agentSlug: string, ids: string[], now: string): void {
+    this.assertTenantWritable(tenantId, "self-training suggestion");
+    const { changes } = this.db.prepare(
+      `WITH included AS MATERIALIZED (
+         SELECT id FROM self_training_suggestions
+         WHERE tenant_id = ? AND agent_slug = ? AND status = 'accepted'
+           AND id IN (SELECT value FROM json_each(?))
+       )
+       UPDATE self_training_suggestions SET last_included_at = ?
+       WHERE id IN (SELECT id FROM included) AND (SELECT COUNT(*) FROM included) = ?`,
+    ).run(tenantId, agentSlug, JSON.stringify(ids), now, ids.length);
+    if (changes !== ids.length) {
+      throw new Error("Approved instructions changed. Run the agent again to use the current instructions.");
+    }
   }
 
   private readLatestDriftVersions(
@@ -4404,6 +4466,7 @@ export class IntelligenceSqliteStore {
          VALUES (2, 'tenant-drift-snapshots', ?)`,
       )
       .run(new Date().toISOString());
+    ensureColumn(this.db, "self_training_suggestions", "last_included_at", "TEXT");
     ensureColumn(this.db, "graph_cache_status", "page_count", "INTEGER NOT NULL DEFAULT 0");
     // Tenant-wide total reported by Graph via $count, which can exceed
     // the number of rows the cache holds.
@@ -4441,6 +4504,11 @@ export class IntelligenceSqliteStore {
     this.db.prepare("INSERT OR IGNORE INTO schema_migrations (id, name, applied_at) VALUES (4, 'chat-attempts', ?)")
       .run(new Date().toISOString());
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS dismissed_schedule_suggestions (
+        tenant_id TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, binding)
+      );
       CREATE TABLE IF NOT EXISTS chat_run_requests (
         id TEXT PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -4807,6 +4875,8 @@ function withoutLiveOffer(issue: NonNullable<IntuneChatMessage["modelFit"]>): No
 
 function answerMetaJson(message: IntuneChatMessage): string | null {
   const meta: AnswerMeta = {
+    ...(message.deviceCheck ? { deviceCheck: message.deviceCheck } : {}),
+    ...(message.deviceCheckUnsupported ? { deviceCheckUnsupported: true } : {}),
     ...(message.resultQuestion ? { resultQuestion: true } : {}),
     ...(message.resultQuestion && message.resultRunId ? { resultRunId: message.resultRunId } : {}),
     ...(message.localBrief ? { localBrief: true } : {}),
@@ -4839,6 +4909,7 @@ function readSuggestion(row: SuggestionRow): SelfTrainingSuggestion {
     source: row.source,
     createdAt: row.created_at,
     decidedAt: row.decided_at ?? undefined,
+    lastIncludedAt: row.last_included_at ?? undefined,
   };
 }
 
@@ -5121,6 +5192,18 @@ function readJson<T>(value: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+// Redact the complete value before clipping. Slicing first can expose a
+// fragment of an email, URL or secret that no longer matches the filter.
+function searchExcerpt(content: string, query: string): string {
+  const clean = redactSupportPublicText(content).replace(/\s+/gu, " ").trim();
+  const match = clean.toLowerCase().indexOf(query.replace(/\s+/gu, " ").toLowerCase());
+  if (match < 0) return "Open the message to view this match.";
+  const start = Math.max(0, match - 40);
+  const end = start + 140;
+  const excerpt = clean.slice(start, end).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+  return (start ? "…" : "") + excerpt + (end < clean.length ? "…" : "");
 }
 
 function escapeSqlLike(value: string): string {

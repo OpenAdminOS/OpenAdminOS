@@ -11,6 +11,11 @@ export class LlmCancelledError extends Error {
   readonly code = "model-cancelled" as const;
 }
 
+/** A partial reply must never supply an answer or tool arguments, even if it parses. */
+export class IncompleteModelReplyError extends Error {
+  override name = "IncompleteModelReplyError";
+}
+
 export function llmErrorCode(error: unknown): "model-timeout" | "model-cancelled" | undefined {
   if (error instanceof LlmTimeoutError || error instanceof LlmCancelledError) return error.code;
   const code = (error as { code?: unknown } | undefined)?.code;

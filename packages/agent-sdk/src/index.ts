@@ -1,3 +1,7 @@
+import type { DeviceCheck, DeviceCheckRequest, DeviceCheckReview } from "./device-check.js";
+import type { RehearsalAction, RehearsalState } from "./network-rehearsal.js";
+export * from "./device-check.js";
+export * from "./network-rehearsal.js";
 import type { LocalModelRuntime } from "./model-catalog.js";
 import type { LocalModelSnapshot } from "./local-model-management.js";
 import type { DeviceControlPermission, DeviceControlPermissionNotice, DeviceControlCaptureConsent, DeviceControlActionConfirmation, ActiveDeviceControlSession, DeviceControlApproval, DeviceControlClickConfirmation } from "./device-control.js";
@@ -1115,6 +1119,8 @@ export interface RunStepRecord {
   runId: string;
   label: string;
   status: RunStepStatus;
+  /** A local report needs attention independently of the agent's result. */
+  deliveryIssue?: "unconfirmed" | "changed" | "unbound";
   detail?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -1610,6 +1616,8 @@ export interface IncidentNote {
 }
 
 export interface AppState {
+  /** Latest eligible run per repeated manual check in the active organization. */
+  scheduleSuggestionRunIds?: string[];
   /** Active scope only. Fetch note text separately when the admin opens it. */
   incidentSubjects?: string[];
   /** Enabled schedules assigned to this organization and known to run here. */
@@ -1719,6 +1727,13 @@ export type IntuneChatMessageStatus =
 export interface IntuneChatConversation {
   id: string;
   title: string;
+  /** Local search result only. Never part of the stored chat or its model history. */
+  searchMatch?: {
+    messageId: string;
+    createdAt: string;
+    role: IntuneChatMessage["role"];
+    excerpt: string;
+  };
   /** List-only marker for a chat whose tenant evidence has no verified owner. */
   unverifiedOwner?: boolean;
   createdAt: string;
@@ -1791,6 +1806,8 @@ export interface ChatDataTable {
 }
 
 export interface IntuneChatMessage {
+  deviceCheck?: { binding: string; check: DeviceCheck };
+  deviceCheckUnsupported?: true;
   /** One-turn result questions can be retried only from a new preview. Never store selected rows here. */
   resultQuestion?: boolean;
   /** Navigation only. A second question requires a new preview and selection. */
@@ -2772,25 +2789,53 @@ export interface NovaLocalVoicePreferences {
 export interface NovaSpeechStatus {
   preferences?: NovaLocalVoicePreferences;
   source: "builtin" | "servers";
-  model: "auto" | "small" | "turbo";
-  selectedModel: "small" | "turbo";
+  /** TinyASR ships with the app. Whisper Turbo is an optional download. */
+  model: "tinyasr" | "turbo";
+  /** A language code of a pack, or "auto" to detect it for each recording. */
+  language: string;
+  /** Opt in to fetching a missing TinyASR pack for a confidently detected language. */
+  autoDownloadLanguages: boolean;
   gpuAccelerated: boolean;
-  repairNeeded?: boolean;
-  unusedBytes?: number;
+  /** The selected recognizer is part of this build. */
   available: boolean;
+  /** Speech recognition can start. Spoken answers do not depend on it. */
   ready: boolean;
-  totalBytes: number;
-  receivedBytes?: number;
-  error?: string;
+  voice: NovaSpeechDownload;
+  turbo: NovaSpeechDownload;
+  packs: NovaSpeechPack[];
+  /** Size of the Whisper Small model that earlier releases downloaded. */
+  unusedBytes: number;
+  download?: { item: string; receivedBytes: number; totalBytes: number };
+  failure?: { item: string; message: string };
+}
+
+export interface NovaSpeechDownload {
+  installed: boolean;
+  bytes: number;
+  repairNeeded: boolean;
+}
+
+export interface NovaSpeechPack {
+  id: string;
+  languages: string[];
+  bytes: number;
+  bundled: boolean;
+  installed: boolean;
+}
+
+/** Turn a recording into text on this device. Nothing is stored or sent. */
+export interface DictationResult {
+  text: string;
 }
 
 export type NovaRequest =
   | { action: "speech-status" }
   | { action: "speech-preferences"; preferences: NovaLocalVoicePreferences }
   | { action: "vad"; sessionId: string; frames: Float32Array[] }
-  | { action: "speech-install" }
+  | { action: "speech-install"; item: string }
+  | { action: "speech-remove"; item: string }
   | { action: "speech-cancel" }
-  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"] }
+  | { action: "speech-configure"; source: NovaSpeechStatus["source"]; model: NovaSpeechStatus["model"]; language?: string; autoDownloadLanguages?: boolean }
   | { action: "check"; mode: "openai" | "local"; connectivity?: boolean }
   | { action: "status" }
   | { action: "stop" }
@@ -2812,6 +2857,8 @@ export interface NovaResponse {
   screenQuestion?: string;
   speech?: NovaSpeechStatus;
   speechProbabilities?: number[];
+  /** No voice is downloaded, so the window speaks this English answer itself. */
+  systemVoice?: boolean;
   /** Full local result for visual review; never sent to the speech model automatically. */
   displayText?: string;
   pendingAction?: NovaActionPreview;
@@ -3687,6 +3734,8 @@ export interface SelfTrainingSuggestion {
   source: "chat" | "run" | "settings";
   createdAt: string;
   decidedAt?: string;
+  /** Most recent inclusion in a prompt handed to the provider adapter. */
+  lastIncludedAt?: string;
 }
 
 export interface SelfTrainingInstruction {
@@ -3699,6 +3748,8 @@ export interface SelfTrainingInstruction {
 export interface ResetSelfTrainingInput {
   tenantId?: string;
   agentSlug: string;
+  /** Omit to reset all approved instructions for this agent. */
+  suggestionId?: string;
 }
 
 /** The host OS, normalized for renderer use. */
@@ -4281,6 +4332,9 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
   getMultiTenantAgentBatch(id: string): Promise<MultiTenantAgentBatch | undefined>;
   nova(input: NovaRequest, onActivity?: (activity: NovaActivity) => void, onAudio?: (wav: Uint8Array, remainingText?: string) => void): Promise<NovaResponse>;
   novaScreen(request: NovaScreenRequest): Promise<NovaScreenResponse>;
+  /** Recognize a 16 kHz mono WAV of at most one minute with the bundled model. */
+  dictate(audio: Uint8Array, onDownload?: (language: string) => void): Promise<DictationResult>;
+  cancelDictation(): Promise<void>;
   novaWindow(
     action: "ready" | "ready-main" | "claim" | "claim-typed" | "hide" | "open-main" | "open-page" | "take-conversation" | "shortcut-error" | "element-picker-shortcut-error" | "microphone-settings" | "draft-screen-question" | "take-screen-question",
     payload?: string,
@@ -4713,6 +4767,8 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * enabled, OpenAdminOS can run due schedules while the UI is closed.
   */
   updateAgentSchedule(slug: string, schedule: AgentScheduleInput | null): Promise<AppState>;
+  /** Opens a fresh target and report preview. Only approval can start a resend. */
+  reviewRunDelivery(runId: string, stepId: string): Promise<void>;
   /**
    * Persist per-agent Microsoft Teams delivery. Pass null to remove
    * the route. Delivery posts terminal run reports through the Teams
@@ -4794,6 +4850,10 @@ export interface OpenAdminOSApi extends Partial<MachinesBridge> {
    * writable user-agents directory. The agent appears in the registry
    * immediately, ready to install.
    */
+  reviewDeviceCheck(request: DeviceCheckRequest): Promise<DeviceCheckReview>;
+  saveDeviceCheck(request: DeviceCheckRequest, fingerprint: string): Promise<void>;
+  dismissScheduleSuggestion(runId: string): Promise<void>;
+  rehearseAgentNetwork?(action: RehearsalAction): Promise<RehearsalState>;
   saveAgentDraft(yamlSource: string): Promise<AppState>;
   /** Replace the manifest for an existing user-authored agent. */
   updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState>;
@@ -6246,6 +6306,8 @@ export interface AgentConnectorRequirement {
 // are wrapped by the runtime in `ConnectorRemoteError` with
 // `recovery: 'fatal'` so every failure has a designed state.
 
+export { connectorFailedToConnect } from "./connector-transport.js";
+
 export type ConnectorRecovery = "retry" | "reauth" | "reconfigure" | "fatal";
 
 export interface ConnectorErrorArgs {
@@ -6370,6 +6432,7 @@ export function defineConnector<TCapabilities>(
  */
 export interface PendingConnectorConfirmation {
   requestId: string;
+  reportResend?: boolean;
   runId: string;
   stepId: string;
   connectorId: string;

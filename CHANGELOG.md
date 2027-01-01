@@ -4,6 +4,24 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Verify approval and withdrawal of individual Chat instructions in the Electron smoke test.
+
+- Review uncertain report sends before resending, reject incomplete model replies, save reviewed Intune checks from Chat, jump to matching messages, shorten MCP tool listings, inspect and withdraw individual instructions, and rehearse duplicate peer delivery locally in development.
+
+- Document [Hermes Agent patterns for OpenAdminOS](docs/research/hermes-agent.md) and reproduce interrupted report delivery and incomplete local model replies with synthetic data.
+
+- Prevent repeat reports after an interrupted send. Show failed connections and keep their retries even if a log write fails. Support Azure deployment aliases and short answers, keep Escape available when dictation stops automatically, and handle Finder activation during startup.
+
+- Show guest explanations before approval, flag incomplete writes in alerts, preserve rollback and proposal logs, and fix startup recovery, notification clicks, cache scheduling, dictation cancellation, delivery deadlines, Azure reasoning requests, app age counts and website builds.
+
+- Improve short commands and quiet speech in Nova and Chat, keep TinyASR as the default on every platform and offer optional automatic language downloads in Settings > Nova.
+
+- Dictate messages in Chat with built-in, on-device speech recognition for English, Spanish, Italian and Portuguese, and download more languages in Settings > Nova.
+
+- Start Nova's local voice without a download. TinyASR replaces Whisper Small, on-device speech works with hosted reasoning after you allow it for the session, and Nova uses a system voice until you download its own.
+
+- Fixed Nova dropping every "g" sound and shortening words such as "devices" and "encrypted" in spoken answers.
+
 - Add zoomable screenshots to the public docs and guides for runs, schedules, paired machines, the local MCP gateway, redaction, audit exports and model troubleshooting.
 
 - Keep public guides independent of app releases and distinguish agent versions from app compatibility requirements.

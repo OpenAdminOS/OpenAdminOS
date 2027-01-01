@@ -41,6 +41,8 @@ export async function loadKokoro(directory: string, variant: KokoroVariant = pro
         speed: new Tensor("float32", [1], [1]),
       });
       if (!(waveform?.data instanceof Float32Array)) throw new Error("Kokoro did not return audio.");
+      // The half-precision model can overflow. Those samples would play as silence.
+      if (waveform.data.some(Number.isNaN)) throw new Error("Kokoro returned unusable audio.");
       produced = true;
       yield { wav: waveformWav(waveform.data), remainingText: remaining.join(" ") };
     }

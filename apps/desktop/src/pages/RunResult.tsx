@@ -1,3 +1,4 @@
+import { ScheduleSuggestion } from "../components/ReusableCheck";
 import { chatRunStatus, hasReviewableWriteOutcome, newChatRequestId, partialSystemApply } from "../shared/chat-runs";
 import { isRbacAudit, RbacAuditResult } from "../components/RbacAuditResult";
 import { isPortableSkill } from "@openadminos/agent-sdk";
@@ -698,6 +699,8 @@ function RunPage({
             trustDetail={trustDetail}
           />
 
+          <DeliveryIssues key={run.id} run={run} activeTenantId={activeTenantId} />
+
           {!isSystemRun ? (
             <TenantDriftNote
               runTenantId={run.tenantId}
@@ -795,7 +798,10 @@ function RunPage({
               <p className="text-[var(--color-text-muted)]">This checks the account setting only. Existing sessions may remain active.</p>
             </RunSection>
           )}
-          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <IncidentNotes run={run} />}
+          {!live && run.status !== "awaiting-confirmation" && run.executedOn?.kind !== "sandbox" && <>
+            <IncidentNotes run={run} />
+            <ScheduleSuggestion run={run} />
+          </>}
           {showResult ? (
             <div className="run-rise" style={rise()}>
               {health ? <DeviceHealthReport result={health} question={run.inputSettings?.question} />
@@ -1136,6 +1142,41 @@ function totalTokens(run: RunRecord): number {
     run.tokens?.totalTokens ??
     (run.tokens?.promptTokens ?? 0) + (run.tokens?.completionTokens ?? 0)
   );
+}
+
+function DeliveryIssues({ run, activeTenantId }: { run: RunRecord; activeTenantId?: string }) {
+  const [reviewing, setReviewing] = useState<string>();
+  const toast = useToast();
+  const canReview = (!run.tenantId || run.tenantId === activeTenantId) &&
+    !isPortableSkill(run.agentSlug) && run.executedOn?.kind !== "sandbox";
+  async function review(stepId: string) {
+    if (reviewing || !canReview) return;
+    setReviewing(stepId);
+    try {
+      if (!window.openAdminOS) throw new Error("Open this report in the desktop app to review delivery.");
+      await window.openAdminOS.reviewRunDelivery(run.id, stepId);
+    } catch (error) {
+      toast.error(ipcErrorMessage(error));
+    } finally {
+      setReviewing(undefined);
+    }
+  }
+  return run.steps.filter(step => step.deliveryIssue).map(step => (
+    <section key={step.id} aria-label="Report delivery" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-[var(--color-warning)] bg-[var(--color-warning-soft)] px-4 py-3">
+      <div>
+        <h3 className="text-sm font-medium">{step.label}</h3>
+        <p className="mt-1 text-sm">{step.detail}</p>
+        {step.deliveryIssue === "unconfirmed" && run.tenantId && run.tenantId !== activeTenantId && (
+          <p className="mt-1 text-sm">Select the original organization to review this delivery.</p>
+        )}
+      </div>
+      {step.deliveryIssue === "unconfirmed" && canReview && (
+        <Button size="sm" variant="secondary" disabled={Boolean(reviewing)} onClick={() => void review(step.id)}>
+          {reviewing === step.id ? "Reviewing…" : "Review resend"}
+        </Button>
+      )}
+    </section>
+  ));
 }
 
 function RunStatusCard({
@@ -1751,11 +1792,11 @@ function ActionRow({ action, index, flags = [], showDiff = false }: { action: Wr
           {String(index + 1).padStart(2, "0")}
         </div>
         <div className="min-w-0">
-          <div className={`${showDiff ? "break-words" : "truncate"} text-base font-medium text-[var(--color-text)]`}>
+          <div className="[overflow-wrap:anywhere] text-base font-medium text-[var(--color-text)]">
             {action.label}
           </div>
           {action.description ? (
-            <div className={`mt-0.5 ${showDiff ? "break-words" : "truncate"} text-xs text-[var(--color-text-muted)]`}>
+            <div className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs text-[var(--color-text-muted)]">
               {action.description}
             </div>
           ) : null}

@@ -283,6 +283,12 @@ export const IconMicrophone = ({ size = 14, ...p }: IconProps) => (
   </svg>
 );
 
+export const IconWaveform = ({ size = 14, ...p }: IconProps) => (
+  <svg {...base(size, p)}>
+    <path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4" />
+  </svg>
+);
+
 export const IconSlash = ({ size = 14, ...p }: IconProps) => (
   <svg {...base(size, p)}>
     <path d="M8 20 L16 4" />

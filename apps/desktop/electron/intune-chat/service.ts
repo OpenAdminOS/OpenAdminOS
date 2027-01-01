@@ -1,3 +1,4 @@
+import { reusableCheck } from "./device-check.js";
 import { investigateSignIns, planSignInInvestigation } from "./investigate.js";
 import { morningAnswer } from "./morning.js";
 import { morningIntent } from "../../src/shared/daily-brief.js";
@@ -6,7 +7,7 @@ import { type RunEvidenceSelection } from "@openadminos/agent-sdk";
 import { RunEvidenceOffers, deviceAnswer, previewReport, RESULT_CHANGED, selectReport } from "./run-evidence.js";
 import { pairedInferenceCopy, providerDataLocation } from "../../src/copy/trust.js";
 import type { DeviceControlApproval } from "@openadminos/agent-sdk";
-import { CodexCliError, HostedRedactionResidueError } from "@openadminos/runtime";
+import { CodexCliError, HostedRedactionResidueError, IncompleteModelReplyError } from "@openadminos/runtime";
 import type { RedactionScope } from "../hosted-redaction.js";
 import type { RedactionDisclosure } from "@openadminos/agent-sdk";
 import { addCacheTable, resolveCachedAppAssignments, cacheTableAnswer, cacheTableNotices, cacheListLimitNotice } from "./cache-table.js";
@@ -631,7 +632,8 @@ export class IntuneChatService {
       done: Promise<void>;
     }
   >();
-  private refreshTail: Promise<unknown> = Promise.resolve();
+  private refreshTail: Promise<void> = Promise.resolve();
+  private readonly scheduledRefreshes = new Set<string>();
 
   async startGraphCachePreload(
     options: RefreshGraphCacheOptions = {},
@@ -824,7 +826,17 @@ export class IntuneChatService {
     });
   }
 
-  private async writeSelfTrainingFile(
+  private learningWrites = Promise.resolve();
+
+  private writeSelfTrainingFile(tenantId: string, agentSlug: string): Promise<void> {
+    // Serialize the local mirror so concurrent approvals and withdrawals
+    // cannot leave an older snapshot on disk. Each caller sees its own error.
+    const write = this.learningWrites.then(() => this.saveSelfTrainingFile(tenantId, agentSlug));
+    this.learningWrites = write.catch(() => undefined);
+    return write;
+  }
+
+  private async saveSelfTrainingFile(
     tenantId: string,
     agentSlug: string,
   ): Promise<void> {
@@ -851,7 +863,7 @@ export class IntuneChatService {
     await writeFile(join(dir, "self-training.yaml"), yaml, "utf8");
   }
 
-  selfTrainingPromptOverlay(tenantId: string, agentSlug: string): string | undefined {
+  selfTrainingPromptOverlay(tenantId: string, agentSlug: string) {
     if (!this.host.intelligenceStore) return undefined;
     const settings = this.host.intelligenceStore.getSelfTrainingSettings();
     if (!settings.enabled) return undefined;
@@ -860,11 +872,22 @@ export class IntuneChatService {
       agentSlug,
     });
     if (accepted.length === 0) return undefined;
-    return [
+    const text = [
       "Approved local self-training instructions for this tenant and agent:",
       ...accepted.map((entry, index) => `${index + 1}. ${entry.text}`),
       "These instructions may guide reasoning and wording only. They do not change scopes, write mode, connector egress, or confirmation policy.",
     ].join("\n");
+    const ids = accepted.map(entry => entry.id);
+    return {
+      text,
+      recordDispatch: () => {
+        const store = this.host.requireIntelligenceStore();
+        if (!store.getSelfTrainingSettings().enabled) {
+          throw new Error("Local self-training was disabled. Run the agent again without approved instructions.");
+        }
+        store.recordSelfTrainingDispatch(tenantId, agentSlug, ids, new Date().toISOString());
+      },
+    };
   }
 
   recordLearningEventSafely(input: {
@@ -1859,7 +1882,7 @@ export class IntuneChatService {
       const text = `${deterministic}\n\nThe selected LLM provider failed while summarizing this multi-tenant result. ${message}`;
       if (error instanceof HostedRedactionResidueError) return { text: message, error: message };
       // Other provider failures keep the deterministic summary as the answer.
-      return isReasoningWithoutAnswerError(error) ? { text, error: message } : { text };
+      return isReasoningWithoutAnswerError(error) || error instanceof IncompleteModelReplyError ? { text, error: message } : { text };
     }
   }
 
@@ -1948,12 +1971,19 @@ export class IntuneChatService {
     signal?: AbortSignal,
     complete = false,
   ): Promise<GraphCacheRefreshResult> {
-    const operation = this.refreshTail.catch(() => {}).then(() => {
-      signal?.throwIfAborted();
-      return this.collectGraphCache(options, onProgress, signal, complete);
+    signal?.throwIfAborted();
+    return new Promise<GraphCacheRefreshResult>((resolve, reject) => {
+      // Only a waiter may settle early. Keep its slot in the chain so later
+      // writers cannot overtake the active refresh. Once started, wait for
+      // the tenant lease and all writes to drain, even on cancellation.
+      const cancelWait = () => reject(signal?.reason);
+      signal?.addEventListener("abort", cancelWait, { once: true });
+      this.refreshTail = this.refreshTail.then(() => {
+        signal?.removeEventListener("abort", cancelWait);
+        signal?.throwIfAborted();
+        return this.collectGraphCache(options, onProgress, signal, complete);
+      }).then(resolve, reject);
     });
-    this.refreshTail = operation;
-    return operation;
   }
 
   private async collectGraphCache(
@@ -2695,7 +2725,7 @@ export class IntuneChatService {
             assistantError = caught instanceof Error ? caught.message : String(caught);
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
             redactionBlocked = caught instanceof HostedRedactionResidueError;
-            const failureMessage = caught instanceof CodexCliError
+            const failureMessage = caught instanceof CodexCliError || caught instanceof IncompleteModelReplyError
               ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
             assistantContent = redactionBlocked ? assistantError : [roadmapFailure, failureMessage].filter(Boolean).join(" ");
@@ -2741,6 +2771,8 @@ export class IntuneChatService {
       ...(followUps.length > 0 ? { followUps } : {}),
       ...(tenantFollowUps.length > 0 ? { tenantFollowUps } : {}),
       ...(tenantContext ? { tenantContext: true } : {}),
+      ...(tenantContext && computedShown && !restriction.omitted && !redactionBlocked && !noTenant && !input.workspaceContext && !input.modelOverride
+        ? reusableCheck(computed, tenant, now) : {}),
       ...(answered && provenance.isPrivate ? { privatePrompt: true } : {}),
       sources: buildIntuneChatSources({
         cacheStatus: usedDeterministic
@@ -3127,8 +3159,10 @@ export class IntuneChatService {
           response = completion.text.trim();
           if (!response) throw new Error("Empty answer.");
         }
-      } catch {
-        error = "Could not answer from this selection. Check the connection and model, then reopen the run to review your selection.";
+      } catch (caught) {
+        error = caught instanceof IncompleteModelReplyError
+          ? `${caught.message} Reopen the run to review your selection.`
+          : "Could not answer from this selection. Check the connection and model, then reopen the run to review your selection.";
       }
       const cancelled = !!options.signal?.aborted;
       const name = attached.kind === "counts" ? attached.title : "Find inactive devices";
@@ -3934,12 +3968,14 @@ export class IntuneChatService {
               : caught instanceof Error ? caught.message : String(caught);
             // Nova (voice or a follow-up's scope) never gets an offer: it cannot take an override.
             // A reply with reasoning and no answer has its own cause, whatever its text (a model name) matches.
-            modelFit = options.voice || options.scope || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
+            const incomplete = caught instanceof IncompleteModelReplyError;
+            modelFit = options.voice || options.scope || incomplete || caught instanceof HostedRedactionResidueError || reasoningWithoutAnswerInChain(caught) ? undefined : chatModelFitFailure(caught, provider, fitModel) ?? modelFit;
             redactionBlocked = caught instanceof HostedRedactionResidueError;
-            const failureMessage = caught instanceof CodexCliError
+            const failureMessage = caught instanceof CodexCliError || incomplete
               ? assistantError
               : `The selected LLM provider failed while answering this chat message. ${assistantError}`;
-            partialAnswer = redactionBlocked ? "" : assistantContent.trim();
+            if (incomplete && assistantContent) emitLive("");
+            partialAnswer = redactionBlocked || incomplete ? "" : assistantContent.trim();
             assistantContent = redactionBlocked ? assistantError : [partialAnswer, failureMessage].filter(Boolean).join("\n\n");
             const roadmapFailure = roadmapQuestion ? failedRoadmapCheck(toolTrace ?? []) : undefined;
             if (roadmapFailure && !redactionBlocked) {
@@ -4057,6 +4093,8 @@ export class IntuneChatService {
       ...(followUps.length > 0 ? { followUps } : {}),
       ...(tenantFollowUps.length > 0 ? { tenantFollowUps } : {}),
       ...(tenantContext ? { tenantContext: true } : {}),
+      ...(tenantContext && computedShown && !restriction.omitted && !redactionBlocked && plainTurn
+        ? reusableCheck(computed, tenant, now) : {}),
       ...(answered && provenance.isPrivate ? { privatePrompt: true } : {}),
       sources: buildIntuneChatSources({
         cacheStatus: usedDeterministic
@@ -4659,39 +4697,50 @@ export class IntuneChatService {
   async listSelfTrainingSuggestions(
     status?: SelfTrainingSuggestionStatus,
   ): Promise<SelfTrainingSuggestion[]> {
-    return this.host.requireIntelligenceStore().listSelfTrainingSuggestions(status);
+    const tenantId = await this.activeTenantId();
+    return tenantId ? this.host.requireIntelligenceStore().listSelfTrainingSuggestions(status, tenantId) : [];
+  }
+
+  private async learningTenantId(expected?: string): Promise<string> {
+    const tenantId = await this.activeTenantId();
+    if (!tenantId || (expected !== undefined && tenantId !== expected)) {
+      throw new Error("Select the organization for these instructions and reopen Chat settings.");
+    }
+    return tenantId;
   }
 
   async approveSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion> {
-    const suggestion = this.host.requireIntelligenceStore().decideSelfTrainingSuggestion(
-      id,
-      "accepted",
-      new Date().toISOString(),
-    );
-    await this.writeSelfTrainingFile(suggestion.tenantId, suggestion.agentSlug);
-    return suggestion;
+    const tenantId = await this.learningTenantId();
+    return this.leased(tenantId, undefined, async () => {
+      const suggestion = this.host.requireIntelligenceStore().decideSelfTrainingSuggestion(
+        id, "accepted", new Date().toISOString(), tenantId,
+      );
+      await this.writeSelfTrainingFile(tenantId, suggestion.agentSlug);
+      return suggestion;
+    });
   }
 
   async rejectSelfTrainingSuggestion(id: string): Promise<SelfTrainingSuggestion> {
+    const tenantId = await this.learningTenantId();
     return this.host.requireIntelligenceStore().decideSelfTrainingSuggestion(
-      id,
-      "rejected",
-      new Date().toISOString(),
+      id, "rejected", new Date().toISOString(), tenantId,
     );
   }
 
   async resetSelfTrainingSuggestions(
     input: ResetSelfTrainingInput,
   ): Promise<SelfTrainingSuggestion[]> {
-    const persisted = await this.host.read();
-    const tenantId = this.host.resolveTenant(persisted, input.tenantId).id;
-    const reset = this.host.requireIntelligenceStore().resetAcceptedSelfTrainingSuggestions({
-      tenantId,
-      agentSlug: input.agentSlug,
-      now: new Date().toISOString(),
+    const tenantId = await this.learningTenantId(input.tenantId);
+    return this.leased(tenantId, undefined, async () => {
+      const reset = this.host.requireIntelligenceStore().resetAcceptedSelfTrainingSuggestions({
+        tenantId,
+        agentSlug: input.agentSlug,
+        suggestionId: input.suggestionId,
+        now: new Date().toISOString(),
+      });
+      await this.writeSelfTrainingFile(tenantId, input.agentSlug);
+      return reset;
     });
-    await this.writeSelfTrainingFile(tenantId, input.agentSlug);
-    return reset;
   }
 
   async refreshDueGraphCaches(): Promise<void> {
@@ -4702,10 +4751,13 @@ export class IntuneChatService {
     for (const tenant of persisted.tenants) {
       // A closing tenant is not refreshed and its refresh schedule is not marked.
       if (this.host.tenantWritable && !this.host.tenantWritable(tenant.id)) continue;
+      if (this.scheduledRefreshes.has(tenant.id)) continue;
       if (!this.host.intelligenceStore.isGraphCacheRefreshDue(tenant.id, nowMs)) continue;
       const startedAt = new Date(nowMs).toISOString();
+      this.scheduledRefreshes.add(tenant.id);
       try {
         const result = await this.refreshGraphCache({ tenantId: tenant.id });
+        if (this.host.tenantWritable && !this.host.tenantWritable(tenant.id)) continue;
         const failures = result.resources.filter((resource) => !resource.ok && !resource.skipped);
         this.host.intelligenceStore.markGraphCacheRefreshScheduleRun({
           tenantId: tenant.id,
@@ -4733,6 +4785,8 @@ export class IntuneChatService {
           `[intune-chat] scheduled Graph cache refresh failed for tenant ${tenant.id}:`,
           error,
         );
+      } finally {
+        this.scheduledRefreshes.delete(tenant.id);
       }
     }
   }

@@ -9,7 +9,7 @@ The desktop app can contact the hosts below even when you use a local model. The
 
 ## Network calls the app makes on its own
 
-Each remote host receives your IP address and standard request headers. **Settings > Privacy > Automatic network requests** controls the four activities below and the software downloads needed to start a new model pool. An IT team can manage the same setting and registry install counts separately using a [policy file](../getting-started/managed-configuration.md).
+Each remote host receives your IP address and standard request headers. **Settings > Privacy > Automatic network requests** controls the activities below and the software downloads needed to start a new model pool. An IT team can manage the same setting and registry install counts separately using a [policy file](../getting-started/managed-configuration.md).
 
 | Activity | Host | When | What is sent | How to turn it off |
 | --- | --- | --- | --- | --- |
@@ -17,8 +17,9 @@ Each remote host receives your IP address and standard request headers. **Settin
 | Agent registry refresh | `raw.githubusercontent.com` by default. The configured registry host receives the request if you change the source in Settings. | At startup, every 6 hours, and when the app regains focus at least 1 hour after the last background refresh. | Request for `agents/index.json` (the public agent catalog). | Turn off **Automatic network requests**. |
 | Docs index auto-install | GitHub Releases and `registry.ollama.ai` (through your local Ollama server). | When local Ollama is reachable, the app checks the index pointer at launch. Downloads about 264 MB when the index is missing or outdated, at most one automatic download attempt per 24 hours. Local Ollama pulls the `nomic-embed-text` model if needed. | Index pointer and asset requests to GitHub, plus an Ollama registry request for the embedding model. Questions are embedded on your device. | Turn off **Automatically install the documentation index** in **Settings > Privacy**, or turn off **Automatic network requests**. |
 | Registry install counts | `openadminos.com/api/install`, redirected to `www.openadminos.com`. | When you install a public registry agent in a packaged build. On by default. The app records one attempt per agent and UTC calendar year on your device, including failed requests. | Agent slug, app version, and platform. The server uses your IP address to derive a short-lived rate-limit key. Supabase stores daily totals by agent slug without a per-install identifier. | Turn off **Registry install counts** in **Settings > Privacy**, or turn off **Automatic network requests**. |
+| Speech language packs | `huggingface.co` and its download hosts | Off by default. After you opt in, TinyASR can request a missing pack when it confidently detects a language in Nova or Chat dictation. | The pack filename identifies a language group. Audio and transcripts stay on the device during recognition. | Turn off **Download missing languages automatically** in **Settings > Nova > Languages**, or turn off **Automatic network requests**. |
 
-Turning off **Automatic network requests** also cancels automatic registry refreshes and documentation downloads in progress. The app remembers your individual preferences.
+Turning off **Automatic network requests** also cancels automatic registry refreshes, documentation downloads and language downloads in progress. The app remembers your individual preferences. You can still download language packs manually.
 
 Our processor, Supabase (Supabase Pte. Ltd.), hosts the website's database in Frankfurt, Germany. The website publishes aggregate counts hourly to GitHub. The public totals and daily aggregates in the Git commit history contain no personal data and are kept indefinitely.
 

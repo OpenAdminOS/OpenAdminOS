@@ -217,8 +217,8 @@ function readTeamsMessageRef(
   payload: TeamsChatMessageResponse,
   capabilityId: string,
 ): TeamsMessageRef {
-  const messageId = readString(payload.id);
-  const webUrl = readString(payload.webUrl);
+  const messageId = readString(payload?.id);
+  const webUrl = readString(payload?.webUrl);
   if (!messageId || !webUrl) {
     throw new ConnectorRemoteError(
       "Microsoft Graph returned a Teams message response without id or webUrl.",

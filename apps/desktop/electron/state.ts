@@ -1,3 +1,5 @@
+import { isDeviceCheck, type DeviceCheckReview } from "@openadminos/agent-sdk";
+import { compileDeviceCheck, DEVICE_CHECK_SCOPE, deviceCheckBinding, digest, repeatedChecks } from "./intune-chat/device-check.js";
 import { afterScheduledAttempt, savedTiming, sameTiming, scheduleDueAtMs, validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { isPortableSkill, PORTABLE_SKILL_SLUGS, lmStudioSpeedKey, ollamaSpeedKey, type LocalModelRuntime, type LocalModelSpeedMeasurement } from "@openadminos/agent-sdk";
 import type { ConfirmationAudit } from "./device-control/confirmation-window.js";
@@ -255,6 +257,7 @@ import {
   DEFAULT_DRIFT_RETENTION_SETTINGS,
   DEFAULT_RUN_HISTORY_RETENTION_SETTINGS,
   grantedScopeSet,
+  grantedParts,
   grantsFromTokenScopes,
   invalidAgentManifestCopy,
   mergeGrantedScopes,
@@ -438,6 +441,7 @@ import { DataFolderSealedError, dataFolderSealed, sealDataFolder, unsealDataFold
 import { LOCAL_RESET_MARKER_FILES } from "./local-reset.js";
 import { LocalResetInProgressError, OrganizationBoundaryError, ScheduleUnavailableError, RunService, assessmentBinding, gatewayRejectionCoolingDown, scheduleModelDestination, type RunGraphExecution, type SplashtopRunClient } from "./runs.js";
 import { RunDeliveryService } from "./run-delivery.js";
+import { holdDelivery, stageRunDeliveries } from "./run-delivery-intent.js";
 import {
   OUTLOOK_CONNECTOR_ID,
   SLACK_CONNECTOR_ID,
@@ -643,6 +647,8 @@ interface PersistedState {
     string,
     {
       config: Record<string, unknown>;
+      /** Rotated before replacing a connector account or secret. Never a token. */
+      deliveryIdentity?: string;
       status?: ConnectorSummary["status"];
       lastTestedAt?: string;
       lastTestMessage?: string;
@@ -2395,7 +2401,7 @@ export class AppStateStore {
           throw new Error("The Microsoft session is unavailable. Sign in again in Connections before starting this agent.");
         }
       },
-      buildLlm: (providerId, model, binding, redaction, localOnly) => host.buildLlm(providerId, model, binding, redaction, localOnly),
+      buildLlm: (...args) => host.buildLlm(...args),
       buildGraph: (pinnedTenantId, agentScopes, execution) =>
         host.buildGraph(pinnedTenantId, agentScopes, execution),
       readConnectorConfigs: () => host.readConnectorConfigs(),
@@ -2408,7 +2414,7 @@ export class AppStateStore {
       splashtopForRun: (run) => host.splashtopForRun(run),
       agentManifestError: (agent) => host.agentManifestError(agent),
       emitStateChanged: (reason, runId) => host.emitStateChanged(reason, runId),
-      enqueueRunDeliveries: (run) => host.enqueueRunDeliveries(run),
+      enqueueRunDeliveries: async (run, state) => stageRunDeliveries(state, run),
       processPendingRunDeliveries: () => host.processPendingRunDeliveries(),
       appVersion: this.appVersion,
       get intelligenceStore() {
@@ -2482,6 +2488,7 @@ export class AppStateStore {
         console.info("[gateway]", message, metadata ?? ""),
     });
     this.runDeliveryService = new RunDeliveryService({
+      notify: runId => host.emitStateChanged("run-step-updated", runId),
       tenantWritable: (tenantId) => this.tenantLifecycle.isWritable(tenantId),
       tenantLease: (tenantId, work) => this.withTenantLease(tenantId, () => work()),
       connectorTransport: (tenantId, audit) => this.connectorTransport(tenantId, audit),
@@ -4642,7 +4649,7 @@ export class AppStateStore {
     return tenant;
   }
 
-  private selfTrainingPromptOverlay(tenantId: string, agentSlug: string): string | undefined {
+  private selfTrainingPromptOverlay(tenantId: string, agentSlug: string) {
     return this.chatService.selfTrainingPromptOverlay(tenantId, agentSlug);
   }
 
@@ -4937,6 +4944,7 @@ export class AppStateStore {
     const state: AppState = {
       snapshotRevision,
       localScheduleIds: this.localScheduleIds(persisted),
+      scheduleSuggestionRunIds: this.scheduleSuggestions(persisted, installedAgents).map(item => item.runId),
       incidentSubjects: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
         ? this.intelligenceStore?.incidentSubjects(activeTenant) ?? [] : [],
       chatRunLinks: activeTenant && this.tenantLifecycle.isWritable(activeTenant.id)
@@ -6724,7 +6732,8 @@ export class AppStateStore {
         connectors: {
           ...(current.connectors ?? {}),
           [connectorId]: {
-            config: storedConfig,
+            config: current.connectors?.[connectorId]?.config ?? storedConfig,
+            deliveryIdentity: current.connectors?.[connectorId]?.deliveryIdentity,
             status,
             lastTestedAt,
             ...(message !== undefined ? { lastTestMessage: message } : {}),
@@ -6847,17 +6856,12 @@ export class AppStateStore {
     }
     const accessor = this.connectorSecretsFor(connectorId);
     const normalized = typeof value === "string" ? value.trim() : null;
-    if (normalized && normalized.length > 0) {
-      await accessor.set(key, normalized);
-    } else {
-      await accessor.remove(key);
-    }
-
     await this.serialize(async () => {
       const current = await this.read();
       const existing = current.connectors?.[connectorId];
       const nextEntry: NonNullable<PersistedState["connectors"]>[string] = {
         config: existing?.config ?? {},
+        deliveryIdentity: randomUUID(),
         status: "unknown",
       };
       const nextConnectors = {
@@ -6865,6 +6869,10 @@ export class AppStateStore {
         [connectorId]: nextEntry,
       };
       await this.write({ ...current, connectors: nextConnectors });
+      // Invalidate queued deliveries *before* changing the separate secret store.
+      // New intents cannot be committed until the replacement finishes.
+      if (normalized) await accessor.set(key, normalized);
+      else await accessor.remove(key);
     });
     const persisted = await this.read();
     const entry = persisted.connectors?.[connectorId];
@@ -7058,6 +7066,14 @@ export class AppStateStore {
 
   async startWhatsAppWebLogin(): Promise<WhatsAppWebStatus> {
     return this.localResetGatedWork(async () => {
+      await this.serialize(async () => {
+        const current = await this.read();
+        const existing = current.connectors?.[WHATSAPP_WEB_CONNECTOR_ID] ?? { config: {} };
+        await this.write({ ...current, connectors: {
+          ...current.connectors,
+          [WHATSAPP_WEB_CONNECTOR_ID]: { ...existing, deliveryIdentity: randomUUID() },
+        } });
+      });
       const status = await this.whatsAppWebClient().startLogin();
       await this.persistConnectorTestStatus(
         WHATSAPP_WEB_CONNECTOR_ID,
@@ -7125,6 +7141,7 @@ export class AppStateStore {
           ...(current.connectors ?? {}),
           [connectorId]: {
             config: existing?.config ?? {},
+            deliveryIdentity: existing?.deliveryIdentity,
             status,
             lastTestedAt,
             ...(message !== undefined ? { lastTestMessage: message } : {}),
@@ -7169,14 +7186,14 @@ export class AppStateStore {
           [WHATSAPP_WEB_CONNECTOR_ID]: {
             ...existing,
             config: defaultConfig,
+            deliveryIdentity: randomUUID(),
           },
         },
-        runDeliveryQueue: (current.runDeliveryQueue ?? []).filter(
-          (item) => item.connectorId !== WHATSAPP_WEB_CONNECTOR_ID,
-        ),
       };
-      if (nextState.runDeliveryQueue?.length === 0) {
-        delete nextState.runDeliveryQueue;
+      for (const item of current.runDeliveryQueue ?? []) {
+        if (item.connectorId === WHATSAPP_WEB_CONNECTOR_ID) {
+          holdDelivery(nextState, item, item.phase === "sending" || item.phase === "review", true);
+        }
       }
       await this.write(nextState);
     });
@@ -7964,6 +7981,79 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     };
   }
 
+  private scheduleSuggestions(state: PersistedState, agents = state.installedAgents) {
+    const tenant = state.tenants.find(t => t.id === state.activeTenantId);
+    if (!tenant || !this.intelligenceStore || !this.tenantLifecycle.isWritable(tenant.id) ||
+        !organizationForTenant(state.organizations ?? [], tenant.id)) return [];
+    const dismissed = this.intelligenceStore.dismissedSchedules(tenant.id);
+    return repeatedChecks(state.runs, agents, tenant, agent => assessmentBinding(agent, tenant).assessmentKey)
+      .filter(({ key }) => !dismissed.has(key));
+  }
+
+  async dismissScheduleSuggestion(runId: string): Promise<void> {
+    return this.serialize(async () => {
+      const state = await this.read();
+      const suggestion = this.scheduleSuggestions(state).find(item => item.runId === runId);
+      if (!suggestion) throw new Error("This schedule suggestion has changed. Reopen the latest report.");
+      this.requireIntelligenceStore().dismissSchedule(this.resolveTenant(state).id, suggestion.key);
+    });
+  }
+
+  private prepareDeviceCheck(state: PersistedState, request: unknown): { review: DeviceCheckReview; source: string } {
+    const parsed = z.object({
+      conversationId: z.string().min(1).max(256), messageId: z.string().min(1).max(256), excludeKioskCategory: z.boolean(),
+    }).strict().safeParse(request);
+    if (!parsed.success) throw new Error("Open a completed Chat answer and review its device filters again.");
+    const { conversationId, messageId, excludeKioskCategory } = parsed.data;
+    const tenant = this.resolveTenant(state);
+    const organization = organizationForTenant(state.organizations ?? [], tenant.id);
+    const stored = this.requireIntelligenceStore().deviceCheckSource(tenant.id, conversationId, messageId);
+    if (!organization || !tenant.homeAccountId || !this.tenantLifecycle.isWritable(tenant.id) ||
+        stored?.binding !== deviceCheckBinding(tenant) || !isDeviceCheck(stored.check) || stored.check.excludeKioskCategory) {
+      throw new Error("This answer is no longer available for the active account. Ask the device question again.");
+    }
+    if (!grantedParts(tenant).some(part => part.id === "intune.devices") || !grantedScopeSet(tenant).has(DEVICE_CHECK_SCOPE)) {
+      throw new Error("Review Intune managed device read access in Connections before saving.");
+    }
+    const check = { ...stored.check, excludeKioskCategory };
+    const { source, ...details } = compileDeviceCheck(check);
+    const validated = validateAgentDraftSource(source);
+    if (validated.manifest?.descriptor.mode !== "read" || validated.validationErrors.length) {
+      throw new Error("This filter cannot be saved as a read-only agent. Ask a new device inventory question.");
+    }
+    const existing = this.listRegistryAgents().find(agent => agent.slug === details.slug);
+    const installed = state.installedAgents.find(agent => agent.slug === details.slug);
+    const candidate = installed ?? existing;
+    if (candidate && (candidate.mode !== "read" || loadAgentManifestPreview(candidate)?.sourceText.trim() !== source ||
+        (existing && loadAgentManifestPreview(existing)?.sourceText.trim() !== source))) {
+      throw new Error("An edited agent already uses this name. Review it in Agents before saving another copy.");
+    }
+    const related = check.sync?.operator === "lt" ? "find-inactive-devices"
+      : check.compliance || check.breakdown.includes("complianceState") ? "compliance-overview" : undefined;
+    const similar = state.installedAgents.find(agent => agent.slug === related && agent.mode === "read" && !agent.manifestError);
+    const match = candidate ?? similar;
+    return { source, review: {
+      ...details, organization: organization.name,
+      fingerprint: digest([stored.binding, organization.id, organization.name, conversationId, messageId, source]),
+      ...(match ? { match: { slug: match.slug, name: match.name, exact: !!candidate, installed: !!installed || !candidate } } : {}),
+    } };
+  }
+
+  async reviewDeviceCheck(request: unknown): Promise<DeviceCheckReview> {
+    return this.prepareDeviceCheck(await this.read(), request).review;
+  }
+
+  async saveDeviceCheck(request: unknown, fingerprint: unknown): Promise<void> {
+    return this.localResetGatedWork(() => this.serialize(async () => {
+      const { source, review } = this.prepareDeviceCheck(await this.read(), request);
+      if (review.fingerprint !== fingerprint || review.match?.exact) {
+        throw new Error("This review is out of date. Reopen the check before saving.");
+      }
+      // Never use renderer-supplied manifest content or probe a provider here.
+      await this.writeNewAgentDraft(source);
+    }));
+  }
+
   /**
    * Persist a user-authored agent under `userAgentsDir/<slug>/`. The
    * slug comes from the manifest's `descriptor.id`. Writes the
@@ -7973,10 +8063,13 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
    * agent (the user gets a clear error and can rename their draft).
    */
   async saveAgentDraft(yamlSource: string): Promise<AppState> {
-    return this.localResetGatedWork(() => this.saveAgentDraftNow(yamlSource));
+    return this.localResetGatedWork(async () => {
+      await this.writeNewAgentDraft(yamlSource);
+      return this.getAppState();
+    });
   }
 
-  private async saveAgentDraftNow(yamlSource: string): Promise<AppState> {
+  private async writeNewAgentDraft(yamlSource: string): Promise<void> {
     if (typeof yamlSource !== "string" || yamlSource.trim().length === 0) {
       throw new Error("saveAgentDraft: yamlSource must be a non-empty string.");
     }
@@ -8000,10 +8093,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       );
     }
 
-    await mkdir(agentDir, { recursive: true });
-    await writeFile(join(agentDir, "manifest.yaml"), `${draft.yamlSource.trimEnd()}\n`, "utf8");
-
-    return this.getAppState();
+    await mkdir(this.userAgentsDir, { recursive: true });
+    await mkdir(agentDir);
+    await writeFile(join(agentDir, "manifest.yaml"), `${draft.yamlSource.trimEnd()}\n`, { encoding: "utf8", flag: "wx" });
   }
 
   async updateUserAgentDraft(slug: string, yamlSource: string): Promise<AppState> {
@@ -10913,6 +11005,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     binding?: ProviderEndpointBinding,
     redaction?: RedactionScope,
     localOnly = false,
+    onDispatch?: () => void,
   ): Promise<RunLlmApi> {
     // Direct loopback transport bypasses environment proxies, resolves localhost
     // to literal loopback addresses and refuses redirects, including tool prompts.
@@ -10947,7 +11040,22 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     const persisted = await this.read();
     const tenantIds = redaction?.tenantIds ?? (persisted.activeTenantId ? [persisted.activeTenantId] : []);
     const settings = this.redactionSettings(persisted, tenantIds);
-    const protect = (base: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
+    const protect = (adapter: RunLlmApi, local: boolean, localOllamaEndpoint?: string, ollamaCloudModel?: string) => {
+      // Count prompt handoff only after model-fit, endpoint and redaction
+      // checks. Reading metadata or constructing a lazy stream is not use.
+      const base: RunLlmApi = onDispatch ? {
+        ...adapter,
+        async complete(options) {
+          options.signal?.throwIfAborted();
+          if (adapter.available) onDispatch();
+          return adapter.complete(options);
+        },
+        async *stream(options) {
+          options.signal?.throwIfAborted();
+          if (adapter.available) onDispatch();
+          yield* adapter.stream(options);
+        },
+      } : adapter;
       if (local && !settings.localModels && !localOllamaEndpoint) return base;
       const intelligence = this.intelligenceStore;
       const conversationId = redaction?.conversationId;
@@ -11351,16 +11459,17 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     this.localResetWorkInFlight += 1;
     try {
       return await this.runDeliveryService.processPendingRunDeliveries();
+    } catch {
+      // All entry points run this worker in the background. The next pass
+      // reconciles any interrupted send from its saved step before proceeding.
+      console.warn("[delivery] Could not update the report queue. Check the data folder and available disk space. The next scheduler tick will resume processing.");
     } finally {
       this.localResetWorkInFlight -= 1;
     }
   }
 
-  private async enqueueRunDeliveries(run: RunRecord): Promise<void> {
-    const persisted = await this.read();
-    // A run of a tenant that was disconnected meanwhile sends no report.
-    if (run.tenantId && !persisted.tenants.some((tenant) => tenant.id === run.tenantId)) return;
-    return this.runDeliveryService.enqueueRunDeliveries(run);
+  async reviewRunDelivery(runId: string, stepId: string): Promise<void> {
+    return this.localResetGatedWork(() => this.runDeliveryService.reviewRunDelivery(runId, stepId));
   }
 
   private notifyRunFinished(run: RunRecord): void {
@@ -11730,6 +11839,7 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
               ? (obj.config as Record<string, unknown>)
               : {};
           const cleaned: NonNullable<PersistedState["connectors"]>[string] = { config };
+          if (typeof obj.deliveryIdentity === "string") cleaned.deliveryIdentity = obj.deliveryIdentity;
           if (
             obj.status === "connected" ||
             obj.status === "needs-setup" ||
@@ -11820,6 +11930,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
               attempts,
               createdAt: obj.createdAt,
               nextAttemptAt: obj.nextAttemptAt,
+              ...(typeof obj.binding === "string" && /^[a-f0-9]{64}$/.test(obj.binding) &&
+                (obj.phase === "pending" || obj.phase === "sending" || obj.phase === "review")
+                ? { binding: obj.binding, phase: obj.phase } : {}),
+              // Older dispatch markers lack a binding. Reconcile the original step
+              // without authorizing another delivery, even on the last attempt.
+              ...(typeof obj.sendingStepId === "string" && obj.sendingStepId
+                ? { stepId: obj.sendingStepId, phase: "sending" as const, binding: undefined }
+                : typeof obj.stepId === "string" && obj.stepId.startsWith("step_delivery_") ? { stepId: obj.stepId } : {}),
               ...(typeof obj.lastAttemptAt === "string"
                 ? { lastAttemptAt: obj.lastAttemptAt }
                 : {}),
@@ -12226,7 +12344,9 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
     this.recordConfigurationChanges(state, audit);
     // Every file that holds audit history is flushed, not only the write
     // that added events: a later unflushed replacement could lose them.
-    const durable = (state.configurationAudit?.length ?? 0) > 0;
+    // Flush dispatch markers and the transaction that removes them.
+    const durable = (state.configurationAudit?.length ?? 0) > 0 ||
+      Boolean(state.runDeliveryQueue?.length || previous?.runDeliveryQueue?.length);
     await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
     const serialized = `${JSON.stringify(state, null, 2)}\n`;
     const tmpPath = `${this.filePath}.${randomUUID()}.tmp`;

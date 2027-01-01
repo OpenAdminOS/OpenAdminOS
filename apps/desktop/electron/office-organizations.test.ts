@@ -56,6 +56,7 @@ async function fixture(activeTenantId: string) {
     },
     listProviders: async () => [{ id: "ollama", name: "Local", description: "", isLocal: true, status: "connected", models: ["test"], defaultModel: "test" }],
     providerCanRun: () => true,
+    selfTrainingPromptOverlay: () => undefined,
     // Runs stay queued: the test checks what was admitted, not execution.
     buildLlm: async () => new Promise(() => {}),
     buildGraph: async () => new Promise(() => {}),
@@ -122,6 +123,7 @@ describe("Agent Team persona recurrence with organizations (review round 2)", ()
         const started = f.state().runs.find((run) => run.office?.personaId === persona!.id);
         assert.ok(started, f.service.state().missions.map((mission) => `${mission.status}: ${mission.error ?? ""}`).join("; "));
         assert.equal(started.tenantId, tenantA.id);
+        assert.equal(started.status, "queued");
         assert.equal(started.trigger, "schedule");
         const after = f.service.state();
         assert.equal(after.personas.find((entry) => entry.id === persona!.id)?.enabled, true);

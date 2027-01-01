@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { prepareRecording, shortWhisperContext } from "./recording.js";
+import { prepareRecording } from "./recording.js";
 
 function recording(samples: number, active: Array<[number, number]>): Buffer {
   const wav = Buffer.alloc(44 + samples * 2);
@@ -37,13 +37,6 @@ test("preserves quiet or unrecognized WAV input", () => {
   assert.deepEqual(prepareRecording(quiet), { wav: quiet, seconds: 0.4 });
   const invalid = new Uint8Array([1, 2, 3]);
   assert.deepEqual(prepareRecording(invalid), { wav: invalid });
-});
-
-test("sizes short windows with padding and keeps the default for longer clips", () => {
-  assert.equal(shortWhisperContext(3), 256);
-  assert.equal(shortWhisperContext(11), 704);
-  assert.equal(shortWhisperContext(25), 0);
-  assert.equal(shortWhisperContext(undefined), 0);
 });
 
 test("preserves a quiet onset inside the quarter-second padding", () => {

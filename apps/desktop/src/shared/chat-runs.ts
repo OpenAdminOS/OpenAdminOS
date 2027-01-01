@@ -43,18 +43,26 @@ export function partialSystemApply(run: RunRecord): boolean {
   return success > 0 && success < (run.plan?.actions.length ?? 0);
 }
 
+/** Execution can complete even when some or all confirmed changes did not. */
+export function confirmedWriteIssue(run: RunRecord) {
+  if (partialSystemApply(run)) return "Partially applied";
+  if (run.status !== "completed" || !run.confirmedAt) return undefined;
+  const { success, failed, pending, unknown } = changeCounts(run);
+  if (success && (failed || pending || unknown)) return "Partially applied";
+  if (unknown) return "Outcome unknown";
+  if (pending) return "Pending";
+  if (failed) return "Failed";
+  return undefined;
+}
+
 export function chatRunStatus(run: RunRecord) {
   if (run.waitingForSignIn && (run.status === "running" || run.status === "queued")) return "Sign in";
   if (run.rbacVerification?.closedAt && run.rbacVerification.status !== "matched") return "Closed as unverified";
   if (run.uncertainWrite && run.status === "cancelled") return run.writeReview ? "Cancelled · outcome unknown" : "Cancelled · check outcome";
   if (run.uncertainWrite && run.status === "failed") return run.writeReview ? "Interrupted · outcome unknown" : "Interrupted · check outcome";
-  if (partialSystemApply(run)) return "Partially applied";
+  const issue = confirmedWriteIssue(run);
+  if (issue) return issue;
   if (run.status === "completed" && run.confirmedAt) {
-    const { success, failed, pending, unknown } = changeCounts(run);
-    if (success && (failed || pending || unknown)) return "Partially applied";
-    if (unknown) return "Outcome unknown";
-    if (pending) return "Pending";
-    if (failed) return "Failed";
     if (run.guestVerification) {
       if (run.guestVerification.status === "matched") return "Guests verified";
       if (run.guestVerification.status === "different") return "Guest state differs";

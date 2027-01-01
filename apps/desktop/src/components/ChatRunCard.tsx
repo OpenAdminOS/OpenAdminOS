@@ -1,3 +1,4 @@
+import { ScheduleSuggestion } from "./ReusableCheck";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 import type { ChatRunLink, RunRecord } from "../shared/openAdminOS";
@@ -46,6 +47,7 @@ export function ChatRunCard({ link, run, children }: { link: ChatRunLink; run?: 
           </Button>
           {!link.missingReceipt ? children : null}
           <IncidentNotes run={run} />
+          <ScheduleSuggestion run={run} />
         </div>
       ) : null}
     </section>

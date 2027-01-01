@@ -110,6 +110,29 @@ jobs:
       - name: Build Electron main process for smoke tests
         run: npm run build:electron -w @openadminos/desktop
 
+      - name: Check for changes to local speech
+        id: speech
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git diff --quiet "$BASE" HEAD -- apps/desktop/{electron/nova-speech,electron/native/nova-vad,nova-asr,scripts/*asr.mjs,scripts/fixtures/asr} .github/workflows/ci.yml; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache public recordings and verified speech models
+        if: steps.speech.outputs.changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .qa-cache/nova-speech
+          key: nova-speech-${{ hashFiles('apps/desktop/electron/nova-speech/packs.ts', 'apps/desktop/scripts/test-asr.mjs') }}
+
+      - name: Check TinyASR on real speech in 18 languages
+        if: steps.speech.outputs.changed == 'true'
+        run: |
+          node apps/desktop/scripts/build-asr.mjs
+          node apps/desktop/scripts/smoke-asr.mjs apps/desktop/build/nova-asr/openadminos-asr
+          node apps/desktop/scripts/test-asr.mjs
+
       - name: Use Chromium's namespace sandbox in Electron
         run: |
           # Electron rejects npm's unprivileged helper before trying namespaces.

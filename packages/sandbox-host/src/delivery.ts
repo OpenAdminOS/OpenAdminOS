@@ -233,9 +233,8 @@ export async function sendDelivery(input: {
   timeoutMs?: number;
 }): Promise<DeliveryOutcome> {
   const timeoutMs = input.timeoutMs ?? DELIVERY_TIMEOUT_MS;
-  // The connector clients stop their own timer once headers arrive; this
-  // one stays active until the response body is read, and a shutdown ends
-  // it too. The request is never retried.
+  // The host bounds the whole delivery, including shutdown and transports
+  // with their own request deadlines. Sandbox sends are never retried.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(`The delivery did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped.`)), timeoutMs);
   const onShutdown = () => controller.abort(new Error("The sandbox host stopped during the delivery."));

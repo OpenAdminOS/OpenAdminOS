@@ -33,6 +33,7 @@ function harness() {
       }) as never };
     },
     listProviders: async () => { throw new Error("Provider discovery unavailable"); },
+    selfTrainingPromptOverlay: () => undefined,
     recordLearningEventSafely: () => undefined,
     emitStateChanged: () => undefined,
     notifyRunFinished: () => undefined,
@@ -295,7 +296,6 @@ it("plans again from live inventory and saved effective settings when Run for re
         reads += 1; return { value: inventory };
       },
     }) }),
-    selfTrainingPromptOverlay: () => undefined,
     readConnectorConfigs: async () => ({}),
   });
   const waitForPlan = async (ready: Promise<void>) => {

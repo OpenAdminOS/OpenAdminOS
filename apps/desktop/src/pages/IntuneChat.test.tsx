@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Route, Routes, useLocation } from "react-router";
+import { Link, Route, Routes, useLocation } from "react-router";
 import { HostedRedactionResidueError } from "@openadminos/runtime";
 
 import IntuneChat, { ChatAnswerTable, createHostedBatchProviderConsent } from "./IntuneChat";
@@ -41,6 +41,33 @@ const LOCAL_NO_TENANT = "Local model. No organization. Questions and answers sta
 function LocationProbe() {
   return <output data-testid="location">{useLocation().pathname}</output>;
 }
+
+it("revalidates and focuses each search target, including another turn in the open conversation", async () => {
+  const user = userEvent.setup();
+  const now = "2026-11-05T06:00:00.000Z";
+  const conversation = { id: "active", tenantId: mockTenant.id, title: "Review", createdAt: now, updatedAt: now };
+  const getIntuneChatMessages = vi.fn(async (): Promise<IntuneChatMessage[]> => [
+    { id: "turn-a", conversationId: "active", role: "user", content: "Check devices", status: "completed", createdAt: now },
+    { id: "turn-b", conversationId: "active", role: "assistant", content: "Device report", status: "completed", createdAt: now },
+  ]);
+  const bridge = makeMockBridge({ listIntuneChatConversations: async () => [conversation], getIntuneChatMessages });
+  renderRoute(<>
+    <IntuneChat />
+    <Link to="/chat/active?message=turn-b">Next match</Link>
+    <Link to="/chat/active?message=gone">Missing match</Link>
+  </>, { path: "/chat/:conversationId?", route: "/chat/active?message=turn-a", bridge });
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("data-message-id", "turn-a"));
+  getIntuneChatMessages.mockClear();
+  await user.click(screen.getByText("Next match"));
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("data-message-id", "turn-b"));
+  expect(getIntuneChatMessages).toHaveBeenCalledWith("active");
+  await user.click(screen.getByText("Missing match"));
+  expect(await screen.findByText("This message is no longer available. Search again.")).toBeVisible();
+  await user.click(screen.getByText("Next match"));
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("data-message-id", "turn-b"));
+  expect(screen.queryByText("This message is no longer available. Search again.")).toBeNull();
+  expect(bridge.streamIntuneChatMessage).not.toHaveBeenCalled();
+});
 
 describe("IntuneChat guest exploration", () => {
 

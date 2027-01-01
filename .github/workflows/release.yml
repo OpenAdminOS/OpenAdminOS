@@ -297,6 +297,15 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Restore speech helper build
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-asr
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
+
+      - name: Verify Rust build tools
+        run: cargo --version
+
       - name: Restore Whisper sidecar build
         id: whisper-cache
         uses: actions/cache@v4
@@ -328,6 +337,9 @@ jobs:
           if (-not $whisper) { throw "The packaged Whisper sidecar is missing." }
           & $whisper.FullName --help
           if ($LASTEXITCODE -ne 0) { throw "The packaged Whisper sidecar did not run ($LASTEXITCODE)." }
+          $asr = Join-Path $whisper.Directory.Parent.FullName 'nova-asr/openadminos-asr.exe'
+          node apps/desktop/scripts/smoke-asr.mjs $asr
+          if ($LASTEXITCODE -ne 0) { throw "The packaged speech helper did not run ($LASTEXITCODE)." }
 
       - name: Verify AppX build output
         shell: pwsh
@@ -466,6 +478,15 @@ jobs:
           Write-Output "Using $($signtool.FullName)"
           Add-Content -Path $env:GITHUB_PATH -Value $signtool.DirectoryName
 
+      - name: Restore speech helper build
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-asr
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
+
+      - name: Verify Rust build tools
+        run: cargo --version
+
       - name: Restore Whisper sidecar build
         id: whisper-cache
         uses: actions/cache@v4
@@ -499,6 +520,9 @@ jobs:
           if (-not $whisper) { throw "The packaged Whisper sidecar is missing." }
           & $whisper.FullName --help
           if ($LASTEXITCODE -ne 0) { throw "The packaged Whisper sidecar did not run ($LASTEXITCODE)." }
+          $asr = Join-Path $whisper.Directory.Parent.FullName 'nova-asr/openadminos-asr.exe'
+          node apps/desktop/scripts/smoke-asr.mjs $asr
+          if ($LASTEXITCODE -ne 0) { throw "The packaged speech helper did not run ($LASTEXITCODE)." }
 
       - name: Verify Windows build output
         shell: pwsh
@@ -562,6 +586,13 @@ jobs:
             if ($whisperSignature.Status -ne 'Valid' -or $whisperSignature.SignerCertificate.GetNameInfo(
                 [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $expectedPublisher) {
               throw "Whisper sidecar signing failed: $($whisperSignature.Status)."
+            }
+
+            $asr = 'apps/desktop/release/win-unpacked/resources/native/nova-asr/openadminos-asr.exe'
+            $asrSignature = Get-AuthenticodeSignature -FilePath $asr
+            if ($asrSignature.Status -ne 'Valid' -or $asrSignature.SignerCertificate.GetNameInfo(
+                [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $expectedPublisher) {
+              throw "Speech helper signing failed: $($asrSignature.Status)."
             }
 
             $helper = 'apps/desktop/release/win-unpacked/resources/native/windows-mcp/oaos-windows-mcp.exe'
@@ -729,6 +760,15 @@ jobs:
       - name: Correct electron-builder macOS keychain password handling
         run: node scripts/patch-macos-signing.mjs
 
+      - name: Restore speech helper build
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-asr
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
+
+      - name: Verify Rust build tools
+        run: cargo --version
+
       - name: Restore Whisper sidecar build
         id: whisper-cache
         uses: actions/cache@v4
@@ -761,8 +801,10 @@ jobs:
           grep -q 'arm64' "$RUNNER_TEMP/whisper-file.txt"
           if [ -n "${CSC_LINK:-}" ]; then
             codesign --verify --strict --verbose=2 "$whisper"
+            codesign --verify --strict --verbose=2 "$(dirname "$whisper")/../nova-asr/openadminos-asr"
           fi
           "$whisper" --help
+          node apps/desktop/scripts/smoke-asr.mjs "$(dirname "$whisper")/../nova-asr/openadminos-asr"
 
       - name: Verify Apple Foundation helper was packaged
         shell: bash
@@ -928,6 +970,15 @@ jobs:
             exit 1
           fi
 
+      - name: Restore speech helper build
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/build/nova-asr
+          key: asr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-asr.mjs', 'apps/desktop/nova-asr/Cargo.toml', 'apps/desktop/nova-asr/Cargo.lock', 'apps/desktop/nova-asr/src/**', 'apps/desktop/nova-asr/keep-phrases.patch', 'apps/desktop/nova-asr/NOTICE') }}
+
+      - name: Verify Rust build tools
+        run: cargo --version
+
       - name: Restore Whisper sidecar build
         id: whisper-cache
         uses: actions/cache@v4
@@ -954,6 +1005,7 @@ jobs:
           file "$whisper" | tee "$RUNNER_TEMP/whisper-file.txt"
           grep -q 'x86-64' "$RUNNER_TEMP/whisper-file.txt"
           "$whisper" --help
+          node apps/desktop/scripts/smoke-asr.mjs "$(dirname "$whisper")/../nova-asr/openadminos-asr"
 
       - name: Verify Linux build output
         shell: bash
