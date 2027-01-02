@@ -28,6 +28,7 @@ type LinkPair = readonly [label: string, href: string];
 
 interface Comparison {
   slug: string;
+  checked?: string;
   title: string;
   description: string;
   question: string;
@@ -39,6 +40,10 @@ interface Comparison {
   faq: [question: string, answer: string][];
   sources: LinkPair[];
   related: LinkPair[];
+}
+
+export function checkedOn(page?: Comparison): string {
+  return page?.checked ?? CHECKED;
 }
 
 export const comparisons: Comparison[] = [
@@ -76,38 +81,44 @@ export const comparisons: Comparison[] = [
   },
   {
     slug: "security-copilot-agents-intune",
+    checked: "2027-01-02",
     title: "OpenAdminOS vs Security Copilot agents in Intune",
-    description: "Compare licensing for Security Copilot agents in Intune and OpenAdminOS. Check SCU requirements and what changed for device offboarding.",
+    description: "See which Security Copilot agents in Intune are retired, alternatives to the Policy Configuration Agent and how OpenAdminOS licensing compares.",
     question: "Which Security Copilot agents can I use in Intune now?",
-    answer: "Microsoft lists the Vulnerability Remediation Agent as the only agent in its Intune overview. Microsoft removed the Device Offboarding Agent from the Intune admin center on June 1, 2026. OpenAdminOS has an Offboarding agent for stale devices and no equivalent to the Vulnerability Remediation Agent.",
+    answer: "Only the Vulnerability Remediation Agent. Microsoft retired the Device Offboarding Agent on June 1, 2026, and the Policy Configuration Agent and Change Review Agent on August 31, 2026. OpenAdminOS has an Offboarding agent for stale devices and no equivalent to the Vulnerability Remediation Agent.",
     headers: ["Decision", "Vulnerability Remediation Agent", "OpenAdminOS Offboarding agent"],
     rows: [
       ["Task", "Prioritize vulnerabilities in Windows and apps in Intune using Defender Vulnerability Management data.", "Identify stale devices from Intune sync and Entra sign-in records."],
       ["Action", "An admin applies the step-by-step guidance in Intune and can mark a suggestion as applied.", "An admin reviews proposed Intune retire actions and types OFFBOARD N DEVICES with the device count to approve."],
       ["Licensing", "Intune Plan 1, Security Copilot with enough security compute units (SCUs) and Defender Vulnerability Management.", "Free and MIT licensed, with no SCUs required. Microsoft licenses for the data still apply. A hosted provider may charge for model use."],
       ["Identity", "A Microsoft Entra agentic identity with permissions you delegate. Public cloud required.", "The signed-in admin's delegated permissions in Microsoft Graph."],
-      ["Data", "Security Copilot stores prompts, retrieved information and responses as Customer Data in the selected workspace location. Sharing settings are configurable.", "Choose a model running on your device or a hosted provider. Sign-in and Graph calls go to Microsoft."],
+      ["Data", "Security Copilot stores prompts, retrieved information and responses as Customer Data in the selected workspace location. If data sharing is on, Customer Data other than uploaded files may be stored outside it. Sharing settings are configurable.", "Choose a model running on your device or a hosted provider. Sign-in and Graph calls go to Microsoft."],
     ],
     guidance: [
-      ["When Security Copilot fits", "Use the Vulnerability Remediation Agent to decide which CVEs to address first. Copilot in Intune also offers chat, policy summaries, device troubleshooting and data exploration separately in the admin center. These features use Security Copilot capacity and respect Intune RBAC and scope tags."],
+      ["When Security Copilot fits", "Use the Vulnerability Remediation Agent, in public preview, to decide which CVEs to address first. The preview does not support scope tags, so admins may see results outside their assigned scope. Copilot in Intune also offers chat, policy summaries, device troubleshooting and data exploration separately in the admin center. These Copilot features use Security Copilot capacity and respect Intune RBAC and scope tags."],
       ["When OpenAdminOS fits", "Use the Offboarding agent when you need to check which devices have stopped syncing and review a retirement plan. The default limit is 100 actions per run. You can schedule the review, and the write waits for confirmation."],
+      ["If you used the Policy Configuration Agent", "Microsoft's Intune agents overview names no replacement. To draft policies now, build them in the settings catalog, where Copilot can explain individual settings, or export a Windows settings catalog policy as JSON and import it as a new policy. OpenAdminOS has no agent that turns a requirements document into Intune policies."],
+      ["Where a local model can help with policies", "Use a local model to compare a written requirement with your exported settings, and check each suggested setting and value in the settings catalog. OpenAdminOS Chat can read the configuration policies in your tenant and answer questions about them with a model running on your device. Chat is read-only, so you make the change in Intune."],
       ["How to check capacity", "Microsoft 365 E5 and E7 include 400 security compute units (SCUs) per month per 1,000 paid user licenses, capped at 10,000 per month. Microsoft is rolling this out in phases. Without E5 or E7, provision SCUs."],
     ],
     limits: "OpenAdminOS does not provide the Vulnerability Remediation Agent's CVE prioritization and remediation workflow. It requires delegated sign-in and the Microsoft licenses for the data you read.",
     faq: [
-      ["Which agents does Microsoft's Intune overview list now?", "It lists the Vulnerability Remediation Agent. As of 2026-12-28, the overview no longer lists the Policy Configuration Agent or Change Review Agent. Their former documentation addresses redirect to the overview."],
-      ["What licenses does the Vulnerability Remediation Agent need?", "You need Intune Plan 1, Security Copilot with sufficient SCUs and Defender Vulnerability Management through Defender for Endpoint P2 or the standalone product."],
+      ["Is the Intune Policy Configuration Agent still available?", "No. Microsoft retired the Policy Configuration Agent and the Change Review Agent from the Intune admin center on August 31, 2026. As of 2027-01-02, their former documentation addresses redirect to the agents overview, which lists only the Vulnerability Remediation Agent."],
+      ["What licenses does the Vulnerability Remediation Agent need?", "You need Intune Plan 1, Security Copilot with sufficient SCUs and Defender Vulnerability Management through Defender for Endpoint P2 or the standalone product. The agentic user also needs a license if your tenant does not allow admins without an Intune license."],
       ["What happened to the Device Offboarding Agent?", "Microsoft closed new setup on April 30, 2026, and removed the agent from the Intune admin center on June 1, 2026."],
       ["Does OpenAdminOS need SCUs?", "No. OpenAdminOS uses the model you select. A hosted provider's own account limits may apply."],
     ],
     sources: [
       ["Security Copilot agents in Intune", `${intune}agents/`],
+      ["Retirement dates for Intune agents (third-party status page)", "https://www.zakitpro.com/security/security-copilot-agents-intune/"],
+      ["Intune settings catalog", "https://learn.microsoft.com/en-us/intune/device-configuration/settings-catalog/"],
       ["Vulnerability Remediation Agent", `${intune}agents/vulnerability-remediation-agent`],
       ["Archived Microsoft Device Offboarding Agent notice", `https://web.archive.org/web/20260617234128/${intune}agents/device-offboarding-agent`],
       ["Security Copilot inclusion and SCU allocation", `${security}/security-copilot-inclusion`],
       ["Security Copilot privacy and data security", `${security}/privacy-data-security`],
       ["Copilot in Intune", intune],
       ["OpenAdminOS Offboarding agent", `${docs}/agents/offboarding-agent`],
+      ["OpenAdminOS Chat for Intune", `${docs}/features/intune-chat`],
     ],
     related: [
       ["AI agents for Intune", "/use-cases/intune"],
@@ -158,7 +169,7 @@ export function comparisonGraph(page?: Comparison) {
       organizationSchema(),
       websiteSchema(),
       softwareApplicationSchema(),
-      webPageSchema({ path, name: title, description, dateModified: CHECKED }),
+      webPageSchema({ path, name: title, description, dateModified: checkedOn(page) }),
       breadcrumbSchema([
         { name: "Home", path: "/" },
         { name: "Compare", path: hub.path },
