@@ -523,7 +523,11 @@ export function toolStepFinish(entry: IntuneChatToolTraceEntry, readsItem = fals
   }
   if (entry.tool === "web_search") return entry.error ? { status: "failed", title: "Web search failed", detail: entry.error, durationMs } : { status: "completed", title: "Searched the web", detail: entry.resultSummary, durationMs };
   if (isMicrosoftAdminTool(entry.tool)) {
-    return { status: entry.error ? "failed" : "completed", title: entry.tool, detail: entry.error ?? entry.resultSummary,
+    const server = "Microsoft MCP Server for IT Admins";
+    const title = !entry.error ? `Asked ${server}` : !entry.params ? `Did not send a ${server} query`
+      : /returned an error|refused access|protocol error|answered HTTP/.test(entry.error)
+        ? `${server} returned an error` : `Could not reach ${server}`;
+    return { status: entry.error ? "failed" : "completed", title, detail: `${entry.tool} · ${entry.error ?? entry.resultSummary}`,
       sent: entry.params ? JSON.stringify(entry.params) : undefined, durationMs };
   }
   if (isSophosReadTool(entry.tool)) {

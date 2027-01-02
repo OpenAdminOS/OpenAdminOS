@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Protect tenant values in Microsoft MCP Graph responses with request diagnostics, including records beyond the Chat output limit.
+
 - Add Microsoft MCP Server for IT Admins to Marketplace for read-only Entra and Intune queries in Chat, connected separately for each organization.
 
 - Wait for the license request to start before expiring the deadline in the license check test.

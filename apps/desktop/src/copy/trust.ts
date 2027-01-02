@@ -151,7 +151,11 @@ function listHosts(hosts: readonly string[]): string {
 export const MICROSOFT_ADMIN_HOST = "mcp.svc.cloud.microsoft";
 export const ADMIN_DISCLOSURE = `Graph paths, filters and search phrases can include tenant names and IDs. They go to Microsoft at ${MICROSOFT_ADMIN_HOST} with your Microsoft sign-in. With a hosted model, results also go to that provider.`;
 
-/** Only public references use the separate query writer and egress filter. */
+/**
+ * Name the hosts that can receive queries and what leaves the device, even
+ * with a local model. Only public references use the separate query writer
+ * and best-effort egress filter.
+ */
 export function deriveToolHostsCopy(hosts: readonly string[] | undefined): ToolHostsCopy | undefined {
   const unique = [...new Set(hosts ?? [])].filter(Boolean);
   if (unique.length === 0) return undefined;

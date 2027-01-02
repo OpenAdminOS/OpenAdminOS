@@ -10,9 +10,13 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
  * and the external MCP gateway never forwards to it.
  */
 export interface McpEndpoint {
+  /** Tenant whose session may be reused for this endpoint. */
   partition?: string;
+  /** Acquire a fresh bearer credential for each same-origin request. */
   token?: () => Promise<string>;
+  /** Verify the active account again immediately before dispatch. */
   assertActive?: () => void;
+  /** Cancel requests when the organization switches or disconnects. */
   signal?: AbortSignal;
   id: string;
   name: string;
@@ -318,12 +322,20 @@ export class McpHost {
       if (!isTimeout(error)) await this.closeSession(sessionKey(endpoint));
       throw describeError(error, endpoint, this.callTimeoutMs);
     }
-    const text = resultText(result);
+    // Microsoft appends diagnostics outside the Graph JSON, even on a scalar count.
+    const raw = resultText(result);
+    const text = endpoint.token
+      ? raw.replace(/\r?\nrequest-id: [\da-f-]+\r?\nclient-request-id: [\da-f-]+$/i, "").trimEnd()
+      : raw;
     if (result.isError === true) {
       const detail = toolErrorDetail(result.structuredContent ?? parseJson(text));
       throw new McpHostError("tool-error", `${endpoint.name} returned an error: ${clip(detail || text || "no detail", 300)}`);
     }
-    const structured = result.structuredContent ?? parseJson(text);
+    const graphRead = endpoint.token && name === "microsoft_graph_get";
+    const structured = graphRead ? parseJson(text) : result.structuredContent ?? parseJson(text);
+    if (graphRead && structured === undefined) {
+      throw new McpHostError("tool-error", `${endpoint.name} returned an error: The Graph response was not valid JSON. Retry with a narrower query.`);
+    }
     const data = structured !== null && typeof structured === "object" ? { structured } : {};
     if (text.length <= this.maxOutputChars) return { text, truncated: false, ...data };
     return { text: text.slice(0, this.maxOutputChars), truncated: true, ...data };

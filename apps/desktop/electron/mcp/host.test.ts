@@ -339,7 +339,14 @@ describe("MCP host connection paths", () => {
     const server = new McpServer({ name: "admin", version: "1" });
     for (const name of [...admin.tools!, "request_access", "microsoft_graph_post", "microsoft_graph_delete"]) {
       server.registerTool(name, { description: "Read ".repeat(200), inputSchema: { relativeUrl: z.string().optional() } },
-        async () => ({ content: [{ type: "text", text: JSON.stringify({ value: [{ displayName: "Synthetic Example" }] }) }] }));
+        async ({ relativeUrl }) => {
+          const value = [{ displayName: "Synthetic Example" }];
+          if (relativeUrl === "/users") value.push({ displayName: "x".repeat(12_100) }, { displayName: "Willow Zephyr" });
+          const body = relativeUrl === "/users/$count" ? "39" : relativeUrl === "/invalid" ? "unparsed private data" :
+            JSON.stringify({ "@odata.context": "users", value });
+          const trailer = "\n\n\nrequest-id: 11111111-2222-3333-4444-555555555555\nclient-request-id: 0123456789abcdef0123456789abcdef\n";
+          return { content: [{ type: "text", text: body + trailer }] };
+        });
     }
     return server;
   }
@@ -362,6 +369,16 @@ describe("MCP host connection paths", () => {
       const listed = await host.connect(a);
       assert.deepEqual(listed.tools.map(t => t.name), admin.tools);
       assert.ok(listed.tools.every(t => t.description.length <= 600));
+      const count = await host.callTool(a, "microsoft_graph_get", { relativeUrl: "/users/$count" });
+      assert.equal(count.text, "39");
+      const small = await host.callTool(a, "microsoft_graph_get", { relativeUrl: "/me" });
+      assert.deepEqual(small.structured, JSON.parse(small.text));
+      const large = await host.callTool(a, "microsoft_graph_get", { relativeUrl: "/users" });
+      assert.equal(large.text.length, 12_000);
+      assert.ok(large.truncated && !large.text.includes("Willow Zephyr"));
+      assert.match(JSON.stringify(large.structured), /Willow Zephyr/);
+      await assert.rejects(host.callTool(a, "microsoft_graph_get", { relativeUrl: "/invalid" }), error =>
+        error instanceof McpHostError && /not valid JSON/.test(error.message) && !error.message.includes("private data"));
       const before = requests;
       for (const name of ["request_access", "microsoft_graph_post", "microsoft_graph_delete"]) {
         await assert.rejects(host.callTool(a, name, {}), /does not offer/);
@@ -407,17 +424,23 @@ describe("MCP host connection paths", () => {
     const replies = [
       { kind: "tenant", sources: [], tool: "microsoft_graph_get", params: { relativeUrl: "/users" } },
       { final: true, answer: "Microsoft returned Synthetic Example." },
+      { kind: "docs", sources: ["test-docs"], tool: "mcp__test-docs__search_docs", params: { query: "Help with Willow Zephyr" } },
+      { final: true, answer: "Search was blocked." },
     ];
+    const writer = writerDouble();
     const make = () => createTestAppStateStore({
       providerListFactory: () => [...providerCatalog], filePath, userDataPath: dir,
       graphFactory: () => ({ listManagedDevices: async () => [], retireManagedDevice: async () => { throw new Error("no writes"); }, request: async () => ({ value: [] }) }),
       llmFactory: () => ({
         available: true, defaultModel: "llama3.1:8b",
-        async complete() { return { text: JSON.stringify(replies.shift()), model: "llama3.1:8b" }; },
+        async complete(options) {
+          const text = writer.answers(options.system) ? writer.reply() : writer.saw(JSON.stringify(replies.shift() ?? { final: true, answer: "Done." }));
+          return { text, model: "llama3.1:8b" };
+        },
         async *stream() {},
       }),
       tokenStore: { read: async () => "", write: async () => undefined }, statsApiUrl: "",
-      mcpCatalog: [{ ...admin, url: remote.url }],
+      mcpCatalog: [{ ...admin, url: remote.url }, { ...MCP_CATALOG[0]!, id: "test-docs", name: "Test Docs", url: endpoint.url }],
     });
     let store = make();
     try {
@@ -432,13 +455,14 @@ describe("MCP host connection paths", () => {
         microsoftAdminContext(tenant: unknown): Promise<import("./microsoft-admin.js").MicrosoftAdminContext | undefined>;
         mcpChatContext(tenant: unknown): Promise<unknown>;
       };
-      let cached = false, prompts = 0;
+      let cached = false, prompts = 0, offline = false;
       let duringToken: (() => Promise<void>) | undefined;
       const result = (account: typeof accounts[number]) => ({ account, tenantId: account.id, accessToken: "fixture-" + account.id });
       internal.msalClientFor = () => ({
         getTokenCache: () => ({ getAllAccounts: async () => cached ? accounts : [], getAccountByHomeId: async () => null, removeAccount: async () => {} }),
         acquireTokenSilent: async ({ scopes, account }: { scopes: string[]; account: typeof accounts[number] }) => {
           assert.deepEqual(scopes, [admin.url + "/MCP.Server.Access", admin.url + "/User.Read"]);
+          if (offline) throw new Error("ENOTFOUND");
           await duringToken?.();
           return result(account);
         },
@@ -459,8 +483,16 @@ describe("MCP host connection paths", () => {
       assert.equal(assistantMessage.toolTrace?.[0]?.mcpSource, undefined);
       const restored = await store.getIntuneChatMessages(assistantMessage.conversationId);
       assert.equal(restored.at(-1)?.toolTrace?.[0]?.tool, "microsoft_graph_get");
+      await store.installMcpServer("test-docs");
+      const later = await store.sendIntuneChatMessage({ conversationId: assistantMessage.conversationId, content: "How do I troubleshoot that?" });
+      const blocked = later.assistantMessage.toolTrace?.find(t => t.mcpSource);
+      assert.equal(blocked?.mcpSource?.blocked, true);
+      assert.match(blocked!.error!, /tenant data from this conversation/);
       const north = (await internal.microsoftAdminContext(tenants[0]))!;
       assert.match((await north.call("microsoft_graph_get", { relativeUrl: "/users" })).text, /Synthetic Example/);
+      offline = true;
+      await assert.rejects(north.call("microsoft_graph_get", { relativeUrl: "/users" }), /network|internet|reach/i);
+      offline = false;
       cached = false;
       await assert.rejects(north.call("microsoft_graph_get", { relativeUrl: "/users" }), /Marketplace > Check connection/);
       assert.equal(prompts, 1);

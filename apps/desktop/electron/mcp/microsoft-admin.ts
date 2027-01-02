@@ -19,11 +19,16 @@ export const ADMIN_PARAMETERS: Record<MicrosoftAdminTool, string> = {
 
 function safePath(path: string): boolean {
   if (!path.startsWith("/")) return false;
+  // Split once. Decoding a question mark in a path must never shorten the checked path.
+  const separator = path.indexOf("?");
+  let query = separator < 0 ? "" : path.slice(separator);
+  path = separator < 0 ? path : path.slice(0, separator);
   for (let depth = 0; depth < 6; depth++) {
-    if (/^\/\/|\\|[\x00-\x1f\x7f-\x9f]|\.\.|:\/\/|(?:^|[/?=&])[a-z][a-z\d+.-]*:/i.test(path)) return false;
-    if (!/%[\da-f]{2}/i.test(path)) return true;
+    if (/[\\\x00-\x1f\x7f-\x9f]/.test(path + query) || /^\/\/|\.\.|:\/\/|[/?=&][a-z][a-z\d+.-]*:/i.test(path)) return false;
+    if (!/%[\da-f]{2}/i.test(path + query)) return true;
     try {
       path = decodeURIComponent(path);
+      query = decodeURIComponent(query.replace(/%(?![\da-f]{2})/gi, "%25"));
     } catch {
       return false;
     }
@@ -42,7 +47,11 @@ export function adminParams(tool: MicrosoftAdminTool, params: unknown): Record<s
       Object.keys(args).some(k => k !== key && !(get && k === "headers"))) throw invalid;
   if (get && !safePath(value)) throw invalid;
   const headers = args.headers;
-  if (headers != null && (typeof headers !== "object" || Array.isArray(headers) ||
-      Object.keys(headers).length !== 1 || (headers as Record<string, unknown>).ConsistencyLevel !== "eventual")) throw invalid;
-  return args;
+  if (headers == null) return args;
+  if (typeof headers !== "object" || Array.isArray(headers)) throw invalid;
+  const keys = Object.keys(headers);
+  if (!keys.length) return { relativeUrl: value };
+  if (keys.length !== 1 || keys[0]?.toLowerCase() !== "consistencylevel" ||
+      (headers as Record<string, unknown>)[keys[0]] !== "eventual") throw invalid;
+  return { relativeUrl: value, headers: { ConsistencyLevel: "eventual" } };
 }

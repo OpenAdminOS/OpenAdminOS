@@ -6,7 +6,7 @@ import { IconChevronDown, IconCloud, IconExternal, IconRefresh, IconSearch, Icon
 import { AgentHubList, matchesAgentQuery } from "../components/marketplace/AgentHubList";
 import { CoverArt, inkFor } from "../components/marketplace/CoverArt";
 import { ServiceMark } from "../components/ServiceMark";
-import { ListingTags, localMcpRestriction, McpServerDialog } from "../components/marketplace/McpServerDialog";
+import { CONNECT_MICROSOFT_FIRST, ListingTags, localMcpRestriction, McpServerDialog } from "../components/marketplace/McpServerDialog";
 import { useToast } from "../components/Toast";
 import { Button, IconButton } from "../components/ui";
 import type { McpServerSummary } from "../shared/openAdminOS";
@@ -335,8 +335,8 @@ function Shelf({ title, note, hidden = false, children }: { title: string; note:
 
 function serverState(server: McpServerSummary): { label: string; tone: string } | undefined {
   if (!server.installed) return undefined;
-  if (server.auth === "microsoft-sign-in" && !server.organization?.connected) {
-    return { label: `Not connected for ${server.organization?.name ?? "this organization"}`, tone: "text-[var(--color-warning)]" };
+  if (server.auth === "microsoft-sign-in" && server.organization && !server.organization.connected) {
+    return { label: `Not connected for ${server.organization.name}`, tone: "text-[var(--color-warning)]" };
   }
   if (server.missingTools?.length) return { label: "Installed · tools missing", tone: "text-[var(--color-warning)]" };
   return server.enabled
@@ -345,18 +345,13 @@ function serverState(server: McpServerSummary): { label: string; tone: string } 
 }
 
 function Ledger({ server, onDark = false }: { server: McpServerSummary; onDark?: boolean }) {
-  if (server.auth === "microsoft-sign-in") return (
-    <div className="grid gap-1.5 text-sm">
-      <div><IconShield size={13} className="mr-2 inline" />Read only · {server.organization?.name}</div>
-      <div className="[overflow-wrap:anywhere]"><IconCloud size={13} className="mr-2 inline" />Graph queries go to {server.host}</div>
-    </div>
-  );
+  const signedIn = server.auth === "microsoft-sign-in";
   const muted = onDark ? "" : "text-[var(--color-text-muted)]";
   const outbound = onDark ? "" : "text-[var(--color-warning)]";
   return (
     <div className={`grid gap-1.5 text-sm ${muted}`}>
-      <div className="flex items-center gap-2"><IconShield size={13} className="shrink-0" /><span>No tenant access · read only</span></div>
-      <div className={`flex items-center gap-2 ${outbound}`}><IconCloud size={13} className="shrink-0" /><span>Sends tool queries to {server.host}</span></div>
+      <div className="flex items-center gap-2"><IconShield size={13} className="shrink-0" /><span>{signedIn ? server.organization ? `Read only · ${server.organization.name}` : CONNECT_MICROSOFT_FIRST : "No tenant access · read only"}</span></div>
+      <div className={`flex items-center gap-2 ${outbound}`}><IconCloud size={13} className="shrink-0" /><span className="[overflow-wrap:anywhere]">{signedIn ? "Graph queries go to" : "Sends tool queries to"} {server.host}</span></div>
       <div className="flex items-center gap-2"><IconExternal size={13} className="shrink-0" /><span>{server.builtIn ? "Built in: this device calls the public API" : `Tool calls run at ${server.publisher}`}</span></div>
     </div>
   );
@@ -449,6 +444,7 @@ function Spotlight({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!featured.installed && featured.auth === "microsoft-sign-in" && !featured.organization}
               onClick={() => (featured.installed ? onOpen(featured.id) : onInstall(featured.id))}
               className="inline-flex items-center rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#121418] hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >

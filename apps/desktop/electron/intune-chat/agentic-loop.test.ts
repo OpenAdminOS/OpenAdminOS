@@ -1631,10 +1631,16 @@ describe("Microsoft MCP Server for IT Admins", () => {
     const { adminParams } = await import("../mcp/microsoft-admin.js");
     const get = "microsoft_graph_get";
     for (const relativeUrl of ["users", "https://example.invalid", "//example.invalid", "/%2fother", "/../x", "/%252e%252E",
-      "/x?url=https%3a%2f%2fother", "/users?$filter=contains(name,'https://other')", "/%5c", "/x\\y", "/x%00", "/x\ny", "/" + "a".repeat(4096)]) {
+      "/users%253f/%2e%2e/x", "/users?x=%255c", "/users?x=%00", "/%5c", "/x\\y", "/x%00", "/x\ny", "/" + "a".repeat(4096)]) {
       assert.throws(() => adminParams(get, { relativeUrl }), /Nothing was sent/);
     }
     const relativeUrl = "/v1.0/users?$count=true&$filter=startsWith(displayName,'Test')";
+    for (const url of ["/users?$filter=contains(name,'https://other')", "/v1.0/applications?$filter=identifierUris/any(u:u eq 'https://app.example.invalid')",
+      "/users?$filter=contains(name,'a..b')", "/x?url=https%3a%2f%2fother"]) {
+      assert.deepEqual(adminParams(get, { relativeUrl: url, headers: {} }), { relativeUrl: url });
+    }
+    assert.deepEqual(adminParams(get, { relativeUrl, headers: { consistencylevel: "eventual" } }),
+      { relativeUrl, headers: { ConsistencyLevel: "eventual" } });
     for (const headers of [{ Authorization: "other" }, { ConsistencyLevel: "eventual", extra: true }, { ConsistencyLevel: "always" }, []]) {
       assert.throws(() => adminParams(get, { relativeUrl, headers }));
     }
@@ -1695,6 +1701,11 @@ describe("Microsoft MCP Server for IT Admins", () => {
       assert.equal(tools.tenantObservations.matches("Willow Example"), true);
       const entry = result.toolTrace.at(-1)!;
       assert.equal(toolStepStart(entry.tool, entry.params, undefined, "model").originLabel, "mcp.svc.cloud.microsoft");
+      assert.equal(toolStepFinish(entry).title, "Asked Microsoft MCP Server for IT Admins");
+      assert.match(toolStepFinish(entry).detail!, /microsoft_graph_get/);
+      assert.match(toolStepFinish({ ...entry, error: "Offline", params: null }).title!, /Did not send/);
+      assert.match(toolStepFinish({ ...entry, error: "Server returned an error" }).title!, /returned an error/);
+      assert.match(toolStepFinish({ ...entry, error: "Timeout" }).title!, /Could not reach/);
       assert.equal(toolStepFinish(entry).sent, JSON.stringify(queries[2]!.params));
       calls.length = 0;
       for (const scope of [{ questionKind: "docs" as const }, { noTenant: true }]) {

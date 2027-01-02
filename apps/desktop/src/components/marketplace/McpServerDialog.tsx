@@ -140,11 +140,13 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
   );
 }
 
+export const CONNECT_MICROSOFT_FIRST = "Connect a Microsoft 365 tenant in Connections first.";
 const TENANT_READ = "OpenAdminOS reads what your account and the app’s permissions allow. It cannot change anything through this server.";
 
 function adminAuth(server: Extract<McpServerSummary, { readOnly: true }>) {
   const org = server.organization;
-  return `Microsoft sign-in · ${org?.name ?? "No organization"}. Requests MCP.Server.Access (admin consent required) and User.Read with your existing app registration.`;
+  if (!org) return CONNECT_MICROSOFT_FIRST;
+  return `Microsoft sign-in · ${org.name}. Requests MCP.Server.Access (admin consent required) and User.Read with your existing app registration.`;
 }
 
 function RemoteMcpServerDialog({
@@ -159,10 +161,11 @@ function RemoteMcpServerDialog({
   onClose: () => void;
 }) {
   const signedIn = server.auth === "microsoft-sign-in";
+  const needsTenant = signedIn && !server.organization;
   const needsConnection = signedIn && !server.organization?.connected;
   // The caller keys this dialog by server id, so every listing opens fresh.
   const { refresh } = useAppState();
-  const [view, setView] = useState<View>(startWithInstall && !server.installed ? "install" : "details");
+  const [view, setView] = useState<View>(startWithInstall && !server.installed && !needsTenant ? "install" : "details");
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
   const [failure, setFailure] = useState<{ action: Action; title: string; message: string } | null>(null);
@@ -261,11 +264,11 @@ function RemoteMcpServerDialog({
                 disabled={busy !== null}
                 onCheckedChange={toggle}
                 label="Available in Chat"
-                description={needsConnection ? `Not connected for ${server.organization?.name}` : !server.enabled ? "Chat does not offer these tools" : server.missingTools?.length ? "Chat skips this server until its offered tools are back" : `Tool queries go to ${server.host}`}
+                description={needsTenant ? CONNECT_MICROSOFT_FIRST : needsConnection ? `Not connected for ${server.organization?.name}` : !server.enabled ? "Chat does not offer these tools" : server.missingTools?.length ? "Chat skips this server until its offered tools are back" : `Tool queries go to ${server.host}`}
               />
             </div>
             <div className="flex gap-2">
-              <Button variant="ghost" onClick={check} disabled={busy !== null} leadingIcon={<IconRefresh size={14} className={busy === "check" ? "animate-spin" : ""} />}>
+              <Button variant="ghost" onClick={check} disabled={needsTenant || busy !== null} leadingIcon={<IconRefresh size={14} className={busy === "check" ? "animate-spin" : ""} />}>
                 {busy === "check" ? "Checking" : needsConnection ? "Connect" : "Check connection"}
               </Button>
               <Button variant="danger" onClick={uninstall} disabled={busy !== null}>Uninstall</Button>
@@ -275,9 +278,9 @@ function RemoteMcpServerDialog({
           <>
             <div>
               <div className="text-sm font-medium text-[var(--color-text)]">{signedIn ? "Microsoft sign-in" : "No sign-in needed"}</div>
-              <div className="text-sm text-[var(--color-text-muted)]">{signedIn ? server.organization?.name : server.builtIn ? `Built into OpenAdminOS · reads ${server.host}` : `Public server from ${server.publisher}`}</div>
+              <div className="text-sm text-[var(--color-text-muted)]">{signedIn ? server.organization?.name ?? CONNECT_MICROSOFT_FIRST : server.builtIn ? `Built into OpenAdminOS · reads ${server.host}` : `Public server from ${server.publisher}`}</div>
             </div>
-            <Button variant="primary" onClick={() => setView("install")}>Install</Button>
+            <Button variant="primary" disabled={needsTenant} onClick={() => setView("install")}>Install</Button>
           </>
         )}
       </div>
@@ -303,7 +306,7 @@ function Details({ server, toolUse }: { server: Extract<McpServerSummary, { read
           <div className="grid gap-2 text-sm text-[var(--color-text-soft)]">
             <p>{adminAuth(server)}</p>
             <p>{ADMIN_DISCLOSURE}</p>
-            {server.installed ? <p>{server.organization?.connected ? "Connected" : "Not connected"} for {server.organization?.name}</p> : null}
+            {server.installed && server.organization ? <p>{server.organization.connected ? "Connected" : "Not connected"} for {server.organization?.name}</p> : null}
           </div>
         ) : <QueryFlow host={server.host} skipped={Boolean(server.missingTools?.length)} />}
       </section>

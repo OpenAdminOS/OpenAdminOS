@@ -3047,9 +3047,9 @@ export class AppStateStore {
         pitch: entry.pitch,
         useFor: entry.useFor,
         auth: entry.auth,
-        ...(entry.auth === "microsoft-sign-in" ? { organization: {
-          name: organizationForTenant(persisted.organizations ?? [], persisted.activeTenantId)?.name ?? "No organization",
-          connected: Boolean(this.adminTenant(persisted) && installed?.tenantIds?.includes(persisted.activeTenantId!)),
+        ...(entry.auth === "microsoft-sign-in" && this.adminTenant(persisted) ? { organization: {
+          name: organizationForTenant(persisted.organizations ?? [], persisted.activeTenantId)!.name,
+          connected: Boolean(installed?.tenantIds?.includes(persisted.activeTenantId!)),
         } } : {}),
         readOnly: entry.readOnly,
         ...(entry.builtin ? { builtIn: true as const } : {}),
@@ -3893,8 +3893,12 @@ export class AppStateStore {
             authority: tenant.appRegistration?.authority, scopes: this.adminScopes(), signal,
           });
           return result.accessToken;
-        } catch {
+        } catch (error) {
           assertActive();
+          if (!isInteractionRequired(error)) {
+            const failure = await this.signInFailure(error, tenant.appRegistration);
+            throw new McpHostError("server-error", failure.message, false);
+          }
           throw new McpHostError("server-error", "Microsoft sign-in or consent is required. Open Marketplace > Check connection for Microsoft MCP Server for IT Admins.", false);
         }
       },

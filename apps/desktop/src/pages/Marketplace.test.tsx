@@ -536,6 +536,17 @@ describe("signed-in Microsoft MCP listing", () => {
     expect(dialog.getByRole("button", { name: "Install" })).toBeEnabled();
   });
 
+  it.each([false, true])("requires a Microsoft organization before sign-in (installed %s)", async installed => {
+    render("/marketplace?kind=mcp&server=microsoft-it-admins&install=1", {
+      tenants: [], activeTenantId: undefined, mcpServers: [{ ...server, installed, organization: undefined }],
+    });
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("button", { name: installed ? "Connect" : "Install" })).toBeDisabled();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(dialog.getAllByText(/Connect a Microsoft 365 tenant in Connections first/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/for No organization/)).toBeNull();
+  });
+
   it("offers Connect when the install belongs to another organization", async () => {
     const checkMcpServer = vi.fn(async () => []);
     render("/marketplace?kind=mcp&server=microsoft-it-admins", { mcpServers: [{ ...server, installed: true, enabled: true }] }, { checkMcpServer });
