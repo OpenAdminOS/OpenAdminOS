@@ -4,6 +4,14 @@ import { describe, it } from "node:test";
 
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
 
+it("stops Nova capture before hiding the bubble even if a rapid reopen suppresses the hide event", () => {
+  const hide = main.match(/function hideNovaBubble\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(hide);
+  assert.match(hide, /stopNovaCall\(\);[\s\S]*"nova-bubble-hidden"[\s\S]*novaBubble\?\.hide\(\)/);
+  assert.match(main, /bubble\.on\("hide", stopCall\)/);
+  assert.match(main, /bubble\.on\("close", stopCall\)/);
+});
+
 describe("Linux window startup", () => {
   it("clears spellchecker languages as soon as Electron is ready", () => {
     assert.match(

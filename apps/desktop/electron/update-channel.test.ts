@@ -74,7 +74,7 @@ class FakeUpdater {
 function harness(t: TestContext, version = "0.7.0", platform: NodeJS.Platform = "darwin") {
   const updater = new FakeUpdater();
   const states: UpdateState[] = [];
-  let beforeQuit: ((event: { preventDefault(): void }) => void) | undefined;
+  let beforeQuit: ((event: Event) => void) | undefined;
   let quits = 0;
   const confirm = { answer: false, asked: [] as string[] };
   const controller = new UpdateController({
@@ -100,10 +100,11 @@ function harness(t: TestContext, version = "0.7.0", platform: NodeJS.Platform = 
     states,
     confirm,
     quits: () => quits,
-    beforeQuit: () => {
-      let prevented = false;
-      beforeQuit?.({ preventDefault: () => (prevented = true) });
-      return prevented;
+    beforeQuit: (alreadyPrevented = false) => {
+      const event = new Event("before-quit", { cancelable: true });
+      if (alreadyPrevented) event.preventDefault();
+      beforeQuit?.(event);
+      return event.defaultPrevented;
     },
   };
 }
@@ -521,6 +522,9 @@ describe("installing a ready update", () => {
     const { updater, controller, beforeQuit, quits } = harness(t, "0.7.0", "darwin");
     controller.configure("stable");
     updater.emit("update-downloaded", { version: "0.7.1" });
+    // Nova is still stopping. Stage the update only on the resumed quit.
+    beforeQuit(true);
+    assert.equal(updater.installs.length, 0);
     assert.equal(beforeQuit(), true);
     assert.deepEqual(updater.installs, [[]]);
     // Installs as the app quits instead of relaunching it.

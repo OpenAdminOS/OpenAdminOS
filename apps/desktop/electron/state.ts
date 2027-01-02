@@ -424,6 +424,7 @@ import {
   fetchLoopback,
   RetrievalIndex,
   ollamaEmbedQuery,
+  DEFAULT_INDEX_EMBEDDING_MODEL,
   type RetrievalStatus,
 } from "./retrieval/retrieval.js";
 import {
@@ -5129,6 +5130,13 @@ export class AppStateStore {
         providerName: activeProvider.name,
       };
     }
+    // A provider can disappear or resolve a different default model without
+    // a settings write. Ignore late scans just as the renderer does.
+    const call = this.activeNovaCall;
+    if (call && snapshotRevision > call.revision) {
+      call.revision = snapshotRevision;
+      if (this.novaCallSelection(state)?.key !== call.key) call.stop();
+    }
     return state;
   }
 
@@ -7017,6 +7025,60 @@ export class AppStateStore {
     } finally {
       await instance.dispose().catch(() => undefined);
     }
+  }
+
+  private activeNovaCall?: { key: string; revision: number; stop: () => void };
+
+  private novaCallSelection(state: AppState) {
+    const provider = state.providers.find(candidate => candidate.id === state.activeProviderId);
+    const model = resolveProviderDefaultModel(provider, state.activeModelByProviderId).model;
+    if (provider?.status !== "connected" || !model || !isOnDeviceModel(provider, model)) return;
+    const endpoint = modelFitProviderEndpoint(provider.id);
+    const key = JSON.stringify([state.activeOrganizationId, state.activeTenantId, provider.id, model, endpoint]);
+    return { key, provider, model, endpoint };
+  }
+
+  async novaCallContext(): Promise<import("./nova-call-capture/session.js").CallContext | undefined> {
+    const state = await this.getAppState();
+    const selection = this.novaCallSelection(state);
+    if (!selection) return;
+    const { key, provider, model, endpoint } = selection;
+    if (!await verifyOnDeviceModel(provider.id, model, true)) return;
+    const revision = state.snapshotRevision ?? 0;
+    return {
+      key,
+      watch: (signal, stop) => {
+        const call = this.activeNovaCall = { key, revision, stop };
+        signal.addEventListener("abort", () => {
+          if (this.activeNovaCall === call) this.activeNovaCall = undefined;
+        }, { once: true });
+      },
+      model: async () => {
+        // Call transcripts must go directly to the reviewed local endpoint,
+        // even when a proxy or a custom global dispatcher is configured.
+        const llm = await this.buildLlm(provider.id, model, { endpoint, scope: "model-fit" }, undefined, true);
+        return {
+          complete: async input => {
+            if (provider.id === "ollama" && !await ollamaModelIsOnDevice(model, endpoint, true)) {
+              throw new Error("Select an on-device model before using call assist.");
+            }
+            input.signal?.throwIfAborted();
+            return llm.complete(input);
+          },
+        };
+      },
+    };
+  }
+
+  async retrieveNovaCallDocumentation(query: string, signal: AbortSignal) {
+    const index = this.retrievalIndex();
+    if (!index?.status().available) return [];
+    const endpoint = embeddingEndpoint();
+    const model = DEFAULT_INDEX_EMBEDDING_MODEL + ":latest";
+    // The loopback embedding route must serve an installed, non-cloud model.
+    if (!await ollamaModelIsOnDevice(model, endpoint, true)) return [];
+    signal.throwIfAborted();
+    return index.retrieve(query, ollamaEmbedQuery(endpoint, model, signal), { k: 4 });
   }
 
   /** Public voice reasoning uses only the session's model and endpoint. */
@@ -12473,6 +12535,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       }
       this.lastReadSnapshot = state;
       this.invalidateMfaLookup(state);
+      // Automatic provider selection and model scans bypass the manual
+      // switch handlers. Revoke capture as soon as the change is committed.
+      if (this.activeNovaCall && previous && (
+        previous.activeTenantId !== state.activeTenantId ||
+        this.activeOrganizationIdOf(previous) !== this.activeOrganizationIdOf(state) ||
+        previous.activeProviderId !== state.activeProviderId ||
+        previous.activeModelByProviderId?.[previous.activeProviderId] !== state.activeModelByProviderId?.[state.activeProviderId]
+      )) this.activeNovaCall.stop();
       this.chatAttempts.invalidate();
       const controller = this.portalController;
       if (controller && !controller.eligible(state)) {

@@ -306,20 +306,28 @@ export class LocalSpeech {
     return this.whisper ??= new WhisperRuntime(this.paths.whisper, join(directory, whisperModels.turbo.path));
   }
 
+  private newRecognizer() {
+    return AsrRuntime.forModels(join(this.paths.asr, asrBinary), this.paths.vad, join(this.paths.asr, detectorFile));
+  }
+
+  private preferredLanguages(packs: readonly AsrPack[], recent: readonly string[] = []) {
+    const hints = new Set(["en", ...(this.paths.locales ?? []).map(baseLanguage), ...recent]);
+    return packs.flatMap(pack => pack.languages).filter(code => hints.has(baseLanguage(code)));
+  }
+
   private async recognize(pcm: Uint8Array, signal: AbortSignal, onDownload?: (language: string) => void) {
     if (!this.recognizerAvailable) throw new Error("This build is missing the speech recognizer. Install a desktop release, or type instead.");
     for (const pack of speechPacks) {
       if (pack.id !== bundledPackId && this.installed(pack.id)) await this.requireItem(pack.id, "", signal);
     }
     const runtime = this.dependencies.recognizer ??
-      (this.asr ??= AsrRuntime.forModels(join(this.paths.asr, asrBinary), this.paths.vad, join(this.paths.asr, detectorFile)));
+      (this.asr ??= this.newRecognizer());
     const packs = this.installedPacks();
     const selection = this.selection;
     const { language } = selection;
     if (language !== "auto" && !packs.some(pack => pack.languages.includes(language)))
       throw new Error(`Download the ${languageName(language)} pack in Settings > Nova, or set the spoken language to Automatic.`);
-    const hints = new Set(["en", ...(this.paths.locales ?? []).map(baseLanguage), ...this.recentLanguages]);
-    const preferred = packs.flatMap(pack => pack.languages).filter(code => hints.has(baseLanguage(code)));
+    const preferred = this.preferredLanguages(packs, this.recentLanguages);
     const first = await runtime.transcribe(pcm, packs, language === "auto" ? undefined : language, signal, preferred);
     const confident = (first.confidence ?? 0) >= otherLanguageConfidence;
     let result = first;
@@ -354,6 +362,53 @@ export class LocalSpeech {
       this.recentLanguages = [code, ...this.recentLanguages.filter(previous => previous !== code)].slice(0, 3);
     }
     return { text: correctAdminTerms(result.text), ...(result.language ? { language: baseLanguage(result.language) } : {}) };
+  }
+
+  /** A private recognizer for call assist. It shares no runtime, language history, or downloads with voice and dictation. */
+  async openCallTranscriber(signal: AbortSignal): Promise<{ transcribe(audio: Uint8Array, signal: AbortSignal): Promise<{ text: string }>; stop(): void }> {
+    const setup = "Set up built-in local speech in Settings > Nova, then start call assist again.";
+    if (this.selection.model === "turbo") {
+      const directory = await this.requireItem("turbo", setup, signal);
+      if (!existsSync(this.paths.whisper)) throw new Error(setup);
+      const runtime = new WhisperRuntime(this.paths.whisper, join(directory, whisperModels.turbo.path), 5 * 60_000, true);
+      return this.checkCallRuntime(runtime, () => runtime.check(signal), signal, setup);
+    }
+    if (!this.recognizerAvailable) throw new Error(setup);
+    for (const pack of speechPacks) {
+      if (pack.id !== bundledPackId && this.installed(pack.id)) await this.requireItem(pack.id, setup, signal);
+    }
+    const packs = this.installedPacks();
+    const language = this.selection.language === "auto" ? undefined : this.selection.language;
+    if (language && !packs.some(pack => pack.languages.includes(language))) throw new Error(setup);
+    const preferred = this.preferredLanguages(packs);
+    const runtime = this.dependencies.recognizer ?? this.newRecognizer();
+    return this.checkCallRuntime({
+      async transcribe(audio: Uint8Array, signal: AbortSignal) {
+        const pcm = recordingPcm(audio);
+        if (!pcm) throw new Error("The call audio is not in a supported format.");
+        const result = await runtime.transcribe(pcm, packs, language, signal, preferred);
+        // The wrong pack returns misleading text. Call assist reports the speech as skipped.
+        if (!language && result.detected && (result.confidence ?? 0) >= otherLanguageConfidence && missingPack(result.detected, packs))
+          throw new Error("The detected language is not installed.");
+        return { text: correctAdminTerms(result.text) };
+      },
+      stop: () => runtime.stop(),
+    }, () => runtime.transcribe(new Uint8Array(16_000), packs, language, AbortSignal.any([signal, AbortSignal.timeout(60_000)]), preferred), signal, setup);
+  }
+
+  private async checkCallRuntime<T extends { stop(): void }>(runtime: T, check: () => Promise<unknown>, signal: AbortSignal, setup: string): Promise<T> {
+    const stop = () => runtime.stop();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      await check();
+      return runtime;
+    } catch {
+      runtime.stop();
+      signal.throwIfAborted();
+      throw new Error(setup);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
   }
 
   /** Recognize a 16 kHz mono WAV on this device. */

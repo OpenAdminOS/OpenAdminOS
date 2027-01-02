@@ -1407,6 +1407,73 @@ whisper.cpp and Kokoro-FastAPI on the existing loopback ports 8080 and 8880.
 The connection check tests the selected source. A background wake-word engine
 is separate future work.
 
+### Nova call assist
+
+Call assist uses a private Core Audio playback tap on Apple Silicon Macs
+running macOS 14.2 or later. The helper requests macOS system audio
+permission and excludes OpenAdminOS and audio processes inside its bundle.
+It sends mono 16 kHz PCM to Electron main over a bounded pipe. A change in
+the excluded processes, audio route, or capture format discards the partial
+segment and rebuilds the tap. macOS stops calling the tap when no other app is
+playing, so the helper then sends the equivalent silence and Nova shows that it
+is waiting for playback. If another app is playing and no samples arrive, the
+helper sends nothing and capture restarts. Nova shows **Reconnecting audio** during up to
+three retries and offers **Start again** when recovery runs out. **Stop**
+clears speech and suggestions immediately, closes the control pipe and cancels
+pending retries. Nova shows **Stopping capture** until the helper exits. If
+termination remains unconfirmed, it offers **Stop** again and prevents a new
+capture until the previous helper has closed. A permission error ends capture
+and offers recovery. A tap that only returns zeros shows that Nova is waiting
+for playback and offers the macOS audio permission settings. Pilot access requires verification of the system
+permission prompt and playback exclusion in a signed, notarized Mac install.
+
+Silero marks speech on the device and the recognizer selected in Settings > Nova
+transcribes bounded segments one at a time in its own process. Call audio never
+triggers a language download or changes dictation's language hints. Nova reports
+speech in a language that is not installed as skipped. Nova holds up to 60 seconds of text in memory. **Suggest
+answer** uses recent speech as untrusted context, with the local public
+documentation index when its embedding model is on device. Call assist checks
+that the selected reasoning model runs on device before starting capture and
+before every answer. Local model checks, document lookups and suggestions
+use direct loopback connections that bypass proxies and refuse redirects.
+If the check finds no eligible model, Nova stops capture
+and clears recent speech. It displays text without invoking voice synthesis, chat
+history, files, tools, or tenant services.
+
+**Stop**, closing or hiding the bubble, locking or sleeping the Mac, quit, losing audio
+permission, or switching the organization or provider ends the session and
+clears its data. Capture also stops after five minutes without speech or one
+hour total. Start a fresh session to capture again after any of these events.
+
+The host requests Stop before hiding the bubble. Reopening it with the
+shortcut can suppress the macOS hide event, but cannot keep the old session
+active or start a new one before the helper closes.
+
+On quit, Electron clears the session and blocks new capture immediately.
+Repeated quit requests share the same wait for the helper to close, including
+when the bubble already requested Stop. Electron forces termination after one
+second and ends the wait after two seconds, leaving an unconfirmed stop marked
+as such. The helper also watches for the parent process to exit independently
+of its audio queue, so a crash or a blocked queue cannot leave capture running.
+
+Call assist is off by default and requires local voice to be allowed by IT.
+On supported Macs, only Settings > Nova can enable it. Settings search
+offers the switch only when the Mac supports capture and IT allows local voice.
+The desktop ignores older state snapshots and keeps the last reported
+shortcut and capture availability when a settings reply omits them.
+Automatic provider changes stop capture as soon as the selection is saved.
+A newer desktop snapshot that reports a missing or different local model
+also stops capture, even if the user never asks for a suggestion.
+The floating bubble asks for confirmation before every start and
+explains that Nova can hear playback from other apps and tabs. Start requires
+confirmation that the user may capture the call and has informed participants.
+The bubble keeps capture status and **Stop** visible while suggestions are being
+prepared or read. Stop clears the displayed suggestion immediately. If the
+host does not confirm that capture ended, the bubble reports an unknown
+capture status and offers another stop attempt or closing the window.
+Suggestions appear as plain text within the bubble.
+
+
 ### Nova screen questions
 
 Select **Look at screen** in Nova or ask Nova to look at the screen. Nova prompts

@@ -1,3 +1,7 @@
+import { beforeQuit } from "./before-quit.js";
+import { CallCapture, callCaptureExecutable } from "./nova-call-capture/capture.js";
+import { NovaCallSession } from "./nova-call-capture/session.js";
+import { NovaVad } from "./nova-speech/vad.js";
 import { rehearseLocally } from "./network-rehearsal.js";
 import { validateAgentSchedule } from "../src/shared/agent-schedule.js";
 import { getPortableSkillStatus, exportPortableSkill } from "./portable-skill.js";
@@ -7577,6 +7581,14 @@ async function createWindow({
 }
 
 let novaBubble: BrowserWindow | undefined;
+let novaCall: NovaCallSession | undefined;
+let novaCallRevision = 0;
+let novaCallViewRevision = 0;
+
+function stopNovaCall(reason?: import("@openadminos/agent-sdk").NovaCallState) {
+  novaCallRevision++;
+  novaCall?.stop(reason);
+}
 let novaBubbleOpening = false;
 let novaBubbleReady = false;
 let novaScreenDraft: string | undefined;
@@ -7636,6 +7648,8 @@ function sendNovaWindowEvent(window: BrowserWindow | null | undefined, reason: s
 }
 
 function hideNovaBubble() {
+  // macOS can omit the hide event if the shortcut immediately reopens the panel.
+  stopNovaCall();
   novaBubbleTogglePending = false;
   if (novaBubble && !novaBubble.isDestroyed()) discardNovaScreenOwner?.(novaBubble.webContents.id);
   novaElementPreview = undefined;
@@ -7667,7 +7681,13 @@ async function ensureNovaBubble(bounds: DesktopRect) {
     }
   });
   const id = bubble.webContents.id;
-  const release = () => novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
+  const stopCall = () => stopNovaCall();
+  const release = () => {
+    stopCall();
+    novaWindowSession.release(id, () => { void novaService?.handle({ action: "stop" }); });
+  };
+  bubble.on("hide", stopCall);
+  bubble.on("close", stopCall);
   bubble.webContents.once("destroyed", release);
   bubble.webContents.on("render-process-gone", () => bubble.destroy());
   bubble.webContents.on("did-start-navigation", ({ isSameDocument, isMainFrame }) => {
@@ -8457,7 +8477,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     "openadminos:get-companion-launch-settings",
     handleTrusted(() => getCompanionLaunchSettings()),
   );
-  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey, novaElementPickerRegisteredShortcut: novaElementPickerShortcut.activeKey })));
+  ipcMain.handle("openadminos:get-app-state", handleTrusted(async () => ({ ...await store.getAppState(), novaRegisteredShortcut: novaWindowShortcut.activeKey, novaCallAssistAvailable: Boolean(novaCall), novaElementPickerRegisteredShortcut: novaElementPickerShortcut.activeKey })));
   ipcMain.handle(
     "openadminos:get-scheduler-launch-settings",
     handleTrusted(() => getSchedulerLaunchSettings()),
@@ -8979,6 +8999,56 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     localSpeech,
     vadModel,
   );
+  const executable = callCaptureExecutable(process.resourcesPath, app.isPackaged, app.getAppPath());
+  if (executable) {
+    novaCall = new NovaCallSession({
+      context: () => store.novaCallContext(),
+      capture: (onState, onPcm) => new CallCapture({ executable, onState, onPcm }),
+      vad: signal => new NovaVad(vadModel, signal),
+      transcriber: signal => localSpeech.openCallTranscriber(signal),
+      retrieve: (query, signal) => store.retrieveNovaCallDocumentation(query, signal),
+      changed: view => {
+        const revision = ++novaCallViewRevision;
+        if (novaBubble && !novaBubble.isDestroyed() && novaBubble.isVisible()) {
+          novaBubble.webContents.send("openadminos:nova-call-changed", { ...view, revision });
+        }
+      },
+    });
+    powerMonitor.on("suspend", () => stopNovaCall());
+    powerMonitor.on("lock-screen", () => stopNovaCall());
+    const resyncCall = () => sendNovaWindowEvent(novaBubble, "nova-call-resumed");
+    powerMonitor.on("resume", resyncCall);
+    powerMonitor.on("unlock-screen", resyncCall);
+  }
+  ipcMain.handle("openadminos:nova-call", handleTrusted(async (event, request: unknown) => {
+    const bubble = novaBubble;
+    const call = novaCall;
+    const visibility = novaCallRevision;
+    const ownsVisibleBubble = () => visibility === novaCallRevision && bubble === novaBubble && bubble && !bubble.isDestroyed() &&
+      bubble.isVisible() && bubble.webContents === event.sender;
+    if (!call || !ownsVisibleBubble() || !isPlainRecord(request)) {
+      throw new Error("Open the Nova bubble on a supported Mac to use call assist.");
+    }
+    if (request.action === "stop") {
+      stopNovaCall();
+      return { ...call.view(), revision: novaCallViewRevision };
+    }
+    const { effective } = await store.novaProfile();
+    if (!ownsVisibleBubble() || !effective.callAssist) {
+      throw new Error("Turn on call assist in Settings > Nova and open the Nova bubble.");
+    }
+    switch (request.action) {
+      case "status": break;
+      case "start": await call.start(request.confirmed === true); break;
+      case "suggest": await call.suggest(); break;
+      case "settings":
+        await shell.openExternal("x-apple.systempreferences:com.apple.preference.security");
+        break;
+      default: throw new Error("Open the Nova bubble to start call assist.");
+    }
+    if (!ownsVisibleBubble()) return;
+    return { ...call.view(), revision: novaCallViewRevision };
+  }));
   const screenWindows = () => [mainWindow, novaBubble];
   const appleScreenHelper = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "electron"),
     "native", "apple-foundation-helper", "openadminos-apple-foundation-helper");
@@ -9120,6 +9190,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
     }
     if (!["status", "check", "configure", "speech-status", "speech-install", "speech-remove", "speech-cancel", "speech-configure", "speech-preferences"].includes(input.action) && novaWindowSession.owner !== id)
       throw new Error("Start Nova in this window before continuing.");
+    if (input.action === "speech-configure" || input.action === "speech-install") stopNovaCall("context-changed");
     return nova.handle(input, activity => {
       if (safeStreamId && !event.sender.isDestroyed()) event.sender.send("openadminos:nova-activity", { streamId: safeStreamId, activity });
     }, input.action === "speak" && safeStreamId ? (wav, remainingText) => {
@@ -9201,7 +9272,10 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   ));
   ipcMain.handle("openadminos:nova-profile", handleTrusted(async (_event, request: unknown) => {
     const view = await store.handleNovaProfile(request);
-    if (isPlainRecord(request) && request.action === "save") await registerNovaKey(false, view);
+    if (isPlainRecord(request) && request.action === "save") {
+      if (!view.effective.callAssist) stopNovaCall();
+      await registerNovaKey(false, view);
+    }
     return view;
   }));
   ipcMain.handle("openadminos:nova-records", handleTrusted((_event, request: unknown) => store.handleNovaRecords(request)));
@@ -10210,6 +10284,7 @@ function registerIpcHandlers(readDevicePolicy: () => Promise<ManagedPolicyStatus
   // other changes it is told.
   const afterNovaContextChange = async <T,>(state: T, options: { tellPanel: boolean }): Promise<T> => {
     novaTransferredConversation = undefined;
+    stopNovaCall("context-changed");
     sendNovaWindowEvent(novaBubble, "nova-context-changed");
     try {
       const ended = await novaService?.sessionContextChanged();
@@ -10828,6 +10903,7 @@ if (!gotLock) {
         mainWindow?.webContents.send("openadminos:app-state-changed", info);
         sendNovaWindowEvent(novaBubble, info.reason);
         if (info.reason === TENANT_CLOSING_REASON) {
+          stopNovaCall("context-changed");
           void novaService?.sessionContextChanged().then((ended) => {
             if (ended) {
               sendNovaWindowEvent(mainWindow, NOVA_SESSION_CONTEXT_ENDED_REASON);
@@ -11044,17 +11120,14 @@ if (!gotLock) {
   });
 }
 
-let deviceControlQuitStarted = false;
-app.on("before-quit", (event) => {
-  if (deviceControlQuitStarted) return;
-  const stopping = store?.stopDeviceControlForQuit();
-  if (!stopping) return;
-  event.preventDefault();
-  void stopping.catch(error => console.error("[device-control] Stop on quit failed", error)).finally(() => {
-    deviceControlQuitStarted = true;
-    app.quit();
-  });
-});
+app.on("before-quit", beforeQuit({
+  stopNovaCall: () => {
+    novaCallRevision++;
+    return novaCall?.stopForQuit();
+  },
+  stopDeviceControl: () => store?.stopDeviceControlForQuit(),
+  quit: () => app.quit(),
+}));
 
 app.on("will-quit", () => {
   deviceControlIndicator.close();

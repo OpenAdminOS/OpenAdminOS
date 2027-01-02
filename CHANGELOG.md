@@ -4,6 +4,12 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Keep Nova call assist running when Nova's own speech is the first sound on a quiet Mac.
+- Transcribe call assist audio with the local speech recognizer selected in Settings.
+- Settings search shows Nova call assist only on supported Macs where IT allows local voice.
+- Keep Nova shortcut and call assist availability current when desktop updates arrive out of order.
+- Stop Nova call assist on an automatic provider switch or when a refresh finds the local model missing or changed.
+
 - Update js-yaml to 4.3.3 and ws to 8.23.4 to patch security vulnerabilities.
 
 - Keep existing Marketplace host names wrapped at word boundaries when showing signed-in Microsoft tools.
@@ -211,6 +217,14 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Use the same Electron sandbox for stable and manual release checks as for pull requests.
 - Wait for the new Chat draft to finish resetting before typing in the Electron smoke test.
 - Stabilize provider tests for changing Ollama models and variable prompt sizes.
+- Closing the Nova bubble stops call capture even if the shortcut immediately reopens it.
+- Quitting OpenAdminOS now stops Nova call capture even when the Mac audio helper stalls.
+- Nova waits for the Mac audio helper to exit before confirming that call capture stopped.
+- Nova call assist bypasses network proxies for local model checks and suggestions and refuses redirects.
+- On supported Macs, enable Nova call assist in Settings to start or stop playback capture and request private suggestions from the floating bubble.
+- Nova call assist can transcribe playback locally and suggest text answers from recent speech on demand.
+- Added the Apple Silicon playback capture and recovery helper for Nova call assist.
+
 - Blocked trailing-dot portal request hosts and added offline write-gate replay coverage for every supported portal.
 - Moved device control approvals, action confirmations, and capture consent to a separate confirmation window. Chat and the gateway drawer show pending requests and can reopen the window.
 

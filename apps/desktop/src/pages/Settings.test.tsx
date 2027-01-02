@@ -633,6 +633,32 @@ describe("Settings provider section", () => {
     await waitFor(() => expect(row.closest(".setting-row")).toHaveFocus());
   });
 
+  it.each([
+    { available: false, local: true },
+    { available: true, local: false },
+    { available: true, local: true },
+  ])("only finds Call assist when its switch is present (capture $available, local voice $local)", async ({ available, local }) => {
+    const user = userEvent.setup();
+    const profile = await makeMockBridge().novaProfile({ action: "get" });
+    if (!local) profile.effective.allowedVoiceModes = ["openai"];
+    const bridge = makeMockBridge({ novaProfile: async () => profile }, createMockAppState({
+      novaCallAssistAvailable: available, novaProfile: profile.effective,
+    }));
+    renderRoute(<Settings />, { path: "/settings/:section?", route: "/settings/nova", bridge });
+    await screen.findByLabelText("Nova greeting name");
+    const search = screen.getByRole("combobox", { name: "Search settings" });
+    await user.type(search, "call assist");
+    if (available && local) {
+      const toggle = screen.getByRole("switch", { name: "Call assist" });
+      expect(toggle).not.toBeChecked();
+      await user.click(screen.getByRole("option", { name: /Call assist/ }));
+      await waitFor(() => expect(toggle.closest(".setting-row")).toHaveFocus());
+    } else {
+      expect(screen.queryByRole("switch", { name: "Call assist" })).toBeNull();
+      expect(screen.queryByRole("option", { name: /Call assist/ })).toBeNull();
+    }
+  });
+
   it("finds tenant and connector topics and leads to Connections", async () => {
     const user = userEvent.setup();
     renderRoute(

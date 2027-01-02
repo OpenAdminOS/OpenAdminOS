@@ -193,10 +193,15 @@ export function AppStateProvider({ children }: AppStateProviderProps) {
       // Provider scans can settle out of order across a switch or a run update.
       if (updated.snapshotRevision !== undefined && current.snapshotRevision !== undefined &&
           updated.snapshotRevision < current.snapshotRevision) return current;
-      // Mutation replies can omit the main process shortcut status.
-      if (updated.novaRegisteredShortcut === undefined && current.novaRegisteredShortcut !== undefined)
-        return { ...updated, novaRegisteredShortcut: current.novaRegisteredShortcut };
-      return updated;
+      // Mutation replies may omit runtime metadata attached by Electron main.
+      const keepShortcut = updated.novaRegisteredShortcut === undefined && current.novaRegisteredShortcut !== undefined;
+      const keepCallAssist = updated.novaCallAssistAvailable === undefined && current.novaCallAssistAvailable !== undefined;
+      if (!keepShortcut && !keepCallAssist) return updated;
+      return {
+        ...updated,
+        ...(keepShortcut ? { novaRegisteredShortcut: current.novaRegisteredShortcut } : {}),
+        ...(keepCallAssist ? { novaCallAssistAvailable: current.novaCallAssistAvailable } : {}),
+      };
     });
   }, []);
   const [registryAgents, setRegistryAgents] = useState<RegistryAgentSummary[]>([]);

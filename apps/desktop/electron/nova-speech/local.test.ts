@@ -314,3 +314,32 @@ test("persists local voice mode, thresholds and timing preferences across source
   assert.deepEqual(reopened.status().preferences, preferences);
   assert.throws(() => reopened.configurePreferences({ ...preferences, idleSeconds: 0 }), /supported local voice mode and timeout/);
 });
+
+test("call assist never downloads a language or changes dictation's language hints", async t => {
+  let downloads = 0;
+  let stops = 0;
+  let detected = "tr";
+  let hints: readonly string[] = [];
+  const { speech } = await fixture(t, {
+    fetch: async () => { downloads++; return new Response(good); },
+    recognizer: { stop() { stops++; }, async transcribe(_pcm, _packs, _language, _signal, preferred) {
+      hints = preferred ?? [];
+      return { text: "ok", detected, language: detected, confidence: 0.98, short: false };
+    } },
+  });
+  await speech.install("tr-az");
+  const installs = downloads;
+  speech.configure("builtin", "tinyasr", "auto", true);
+  const call = await speech.openCallTranscriber(soon());
+  assert.deepEqual(await call.transcribe(wav(), soon()), { text: "ok" });
+  detected = "de";
+  await assert.rejects(call.transcribe(wav(), soon()), /not installed/);
+  await assert.rejects(call.transcribe(wav().subarray(0, -2), soon()), /supported format/);
+  assert.equal(downloads, installs);
+  detected = "en";
+  await speech.dictate(wav(), soon());
+  assert.deepEqual(hints, ["en"]);
+  const before = stops;
+  call.stop();
+  assert.equal(stops, before + 1);
+});

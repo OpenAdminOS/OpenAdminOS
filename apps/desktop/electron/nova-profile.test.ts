@@ -128,6 +128,19 @@ describe("Nova policy keys", () => {
     assert.deepEqual(none.allowedVoiceModes, []);
     assert.equal(none.voiceMode, undefined);
   });
+
+  it("only allows call assist when IT permits local voice", async () => {
+    const settings = { ...context(), via: "settings" as const };
+    const enabled = applyNovaProfilePatch(undefined, { callAssist: true }, undefined, settings);
+    assert.equal(effectiveNovaProfile(enabled, undefined).callAssist, true);
+    for (const novaVoiceModes of [[], ["openai"]]) {
+      const policy = await policyOf({ novaVoiceModes });
+      assert.equal(effectiveNovaProfile(enabled, policy).callAssist, undefined);
+      assert.throws(() => applyNovaProfilePatch(undefined, { callAssist: true }, policy, settings), ManagedPolicyError);
+      assert.equal(applyNovaProfilePatch(enabled, { callAssist: false }, policy, settings).callAssist, undefined);
+    }
+    assert.throws(() => applyNovaProfilePatch(undefined, { callAssist: true }, undefined, { ...context(), via: "nova-proposal" }), NovaProfileError);
+  });
 });
 
 describe("Nova profile", () => {
