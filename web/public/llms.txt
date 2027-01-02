@@ -43,7 +43,8 @@ License: MIT
 - How to build your own Microsoft 365 admin agent: https://www.openadminos.com/blog/how-to-build-your-own-microsoft-365-admin-agent
 - How to find inactive, stale and orphaned devices in Intune: https://www.openadminos.com/blog/find-inactive-stale-orphaned-devices-intune
 - How to summarize Defender alerts and incidents in read-only Chat: https://www.openadminos.com/blog/summarize-defender-alerts-incidents-read-only
-- How to explain failed Entra sign-ins and Conditional Access results with an AI agent: https://www.openadminos.com/blog/explain-failed-entra-sign-ins-conditional-access
+- Entra sign-in error codes explained: failed sign-ins and Conditional Access results: https://www.openadminos.com/blog/explain-failed-entra-sign-ins-conditional-access
+- Entra sign-in errors 70046, 70043 and 50078: https://www.openadminos.com/blog/entra-error-70046-70043-50078-session-expired
 - How to review Conditional Access policies for coverage gaps and broad exclusions with an AI agent: https://www.openadminos.com/blog/review-conditional-access-policies-coverage-gaps-exclusions
 - Does an AI agent for Intune send your tenant data to the cloud?: https://www.openadminos.com/blog/does-ai-agent-for-intune-send-tenant-data-to-cloud
 - How to use a local LLM such as Ollama with Microsoft Graph: https://www.openadminos.com/blog/use-local-llm-ollama-with-microsoft-graph
@@ -57,6 +58,7 @@ License: MIT
 - Microsoft MCP Server for IT Admins vs Lokka vs OpenAdminOS: https://www.openadminos.com/blog/microsoft-mcp-server-for-it-admins-vs-lokka-vs-openadminos
 - How to set up Microsoft MCP Server for IT Admins and fix sign-in errors: https://www.openadminos.com/blog/set-up-microsoft-mcp-server-for-it-admins
 - What licenses do AI agents for Intune and Entra need?: https://www.openadminos.com/blog/licenses-for-ai-agents-in-intune-and-entra
+- How to run an Intune AI agent on a schedule: https://www.openadminos.com/blog/run-intune-ai-agent-on-a-schedule
 
 ## Product facts
 

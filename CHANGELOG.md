@@ -6,6 +6,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 - Update js-yaml to 4.3.3 and ws to 8.23.4 to patch security vulnerabilities.
 
+- Wait for the license request to start before expiring the deadline in the license check test.
+
 - Verify approval and withdrawal of individual Chat instructions in the Electron smoke test.
 
 - Review uncertain report sends before resending, reject incomplete model replies, save reviewed Intune checks from Chat, jump to matching messages, shorten MCP tool listings, inspect and withdraw individual instructions, and rehearse duplicate peer delivery locally in development.
@@ -217,6 +219,7 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ### Fixed
 
+- Fixed an intermittent companion draft test failure by waiting for navigation to finish.
 - Prevented desktop MCP setup from saving a temporary macOS helper path when OpenAdminOS runs from a translocated location.
 - Fixed intermittent desktop MCP tests that checked window and capture calls before the helper reported them.
 - Fixed Windows desktop MCP validation for omitted optional choices, including the default snapshot and find modes.
