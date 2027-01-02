@@ -32,7 +32,7 @@
     },
     "allowedPublicReferences": {
       "type": "array",
-      "description": "The public references (MCP servers in the Marketplace) this device may install and use. An empty list allows none.",
+      "description": "The remote MCP servers in the Marketplace this device may install and use. An empty list allows none.",
       "items": { "$ref": "#/$defs/publicReferenceId" },
       "uniqueItems": true
     },
@@ -159,7 +159,7 @@
       "enum": ["ollama", "windows-ai", "apple-foundation", "lm-studio", "lemonade", "machines", "anthropic", "openai", "copilot", "gemini", "azure-openai"]
     },
     "publicReferenceId": {
-      "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai"]
+      "enum": ["microsoft-learn", "kql-search", "intuneautomation", "release-communications", "windowsforum", "splashtop-kb", "splashtop-packr-kb", "endoflife-ai", "microsoft-it-admins"]
     },
     "settingKey": {
       "enum": ["allowedProviders", "defaultProvider", "defaultModel", "allowedPublicReferences", "appRegistration", "skipFirstRunScan", "automaticNetworkRequests", "registryInstallCounts", "allowMachineSharing", "novaVoiceModes", "novaInstructions", "novaCapabilities", "novaMemory", "novaScreen", "windowsMcp", "macosMcp", "redaction"]

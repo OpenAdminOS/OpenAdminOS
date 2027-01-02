@@ -15,7 +15,12 @@ test("the sitemap lists each comparison exactly once with its check date", () =>
   ]) {
     const entries = sitemap().filter(({ url }) => url === SITE_URL + path);
     assert.equal(entries.length, 1, path);
-    assert.deepEqual(entries[0]?.lastModified, new Date("2026-12-28"));
+    const expected = path === "/compare/security-copilot-agents-intune" ? "2027-01-02" : "2026-12-28";
+    assert.deepEqual(entries[0]?.lastModified, new Date(expected));
+    const page = comparisons.find(({ slug }) => `/compare/${slug}` === path);
+    const webPage = comparisonGraph(page)["@graph"].find((node) => node["@type"] === "WebPage");
+    assert.ok(webPage && "dateModified" in webPage);
+    assert.equal(webPage.dateModified, expected, path);
   }
 });
 

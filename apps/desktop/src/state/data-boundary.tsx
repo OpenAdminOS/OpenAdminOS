@@ -73,7 +73,8 @@ export function chatToolHosts(state: Pick<AppState, "mcpServers" | "chatToolUse"
     ...new Set(
       (state.mcpServers ?? [])
         .filter((server) => server.installed && server.enabled && !server.missingTools?.length)
-        .flatMap((server) => server.kind === "local" ? [] : [server.host]),
+        .flatMap((server) => server.kind === "local" || (server.auth === "microsoft-sign-in" &&
+          (!server.organization?.connected || !server.tools.some(tool => !tool.unavailable))) ? [] : [server.host]),
     ),
   ];
 }

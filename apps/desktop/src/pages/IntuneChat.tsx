@@ -1,3 +1,4 @@
+import { MICROSOFT_ADMIN_HOST } from "../copy";
 import { SaveAsSkill } from "../components/ReusableCheck";
 import { RunEvidenceAction, RunEvidencePanel } from "../components/RunEvidence";
 import { useChatRunEvidence } from "../state/useChatRunEvidence";
@@ -3267,7 +3268,7 @@ function ComposerPrivacy({ boundary, provider, hasOrganization }: {
   const modelDetail = hosted
     ? hostedComposerSentence(modelBoundary, provider, hasOrganization)
     : paired ? pairedInferenceCopy(provider)
-      : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
+      : toolHostsNote?.includes(MICROSOFT_ADMIN_HOST) ? "The model runs on this device." : toolHostsNote ? LOCAL_BOUNDARY_COPY.withTools : hasOrganization ? LOCAL_BOUNDARY_COPY.plain : LOCAL_BOUNDARY_COPY.noTenant;
   const locationDetail = hosted && provider ? providerDataLocationDetail(provider) : undefined;
   const detailsLabel = hosted && toolHostsNote ? "Tool & privacy details" : "Privacy details";
 

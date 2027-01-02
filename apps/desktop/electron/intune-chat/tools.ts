@@ -1,5 +1,7 @@
 import { resolveIntuneAccess } from "./rbac-access.js";
 import { CHAT_TABLE_ROW_CAP, COUNT_CACHED_LIST_CAP, chatCacheTable, cacheListLimitNotice, chatTableNote, describeCacheFilters, compactValue, listedCacheRow } from "./cache-table.js";
+import { adminParams, isMicrosoftAdminTool, type MicrosoftAdminContext } from "../mcp/microsoft-admin.js";
+import { MICROSOFT_ADMIN_TOOLS } from "../mcp/catalog.js";
 import { isSophosReadTool, SOPHOS_READ_TOOLS, type SophosReadTool } from "../sophos/reads.js";
 import { formatCacheRefreshTime, type ChatDateTimeLocale } from "../../src/shared/chat-date-time.js";
 import type { WebSearch, WebSearchResult } from "./web-search.js";
@@ -229,6 +231,7 @@ export const MCP_ARGS_LIMIT = 2_000;
  */
 const TENANT_RESULT_TOOLS = new Set<string>([
   "list_cached_resources", "query_cache", "count_cached", "graph_get", "refresh_resource", "query_drift", "resolve_intune_access",
+  ...MICROSOFT_ADMIN_TOOLS,
   ...Object.keys(SOPHOS_READ_TOOLS),
   ...SPLASHTOP_READ_TOOLS.map((tool) => tool.name),
 ]);
@@ -653,6 +656,7 @@ export function tenantDataSourceForTool(tool: IntuneChatInvestigationToolName, p
   if (tool === "graph_get" && typeof values.path === "string") return `graph:${values.path}`;
   if (isPortalChatToolName(tool)) return "third-party:managed-portal";
   if (isDesktopChatToolName(tool)) return `third-party:${desktopChatToolPlatform(tool)}-desktop`;
+  if (isMicrosoftAdminTool(tool)) return `graph:${tool}`;
   if (isSophosReadTool(tool)) return `sophos:${tool}`;
   if (isSplashtopReadTool(tool)) return `splashtop:${tool}`;
   if ((tool === "query_cache" || tool === "count_cached") && typeof values.resource === "string") return `cache:${values.resource}`;
@@ -732,6 +736,8 @@ export interface IntuneChatToolContext {
   noteCacheList?: () => void;
   noteTableOmission?: (note: string) => void;
   attachTable?: (table: import("@openadminos/agent-sdk").ChatDataTable) => boolean | void;
+  microsoftAdmin?: MicrosoftAdminContext;
+  onAdminSend?: (params: Record<string, unknown>) => void;
   sophos?: SophosChatContext;
   portal?: PortalChatContext;
   desktop?: DesktopChatContext;
@@ -989,6 +995,7 @@ export async function executeIntuneChatTool(
       const { text: _text, ...fields } = params as Record<string, unknown>;
       return fields;
     }
+    if (isMicrosoftAdminTool(tool)) return written.args ?? null;
     return isMcpChatToolName(tool) ? written.args ?? {} : params ?? {};
   };
   try {
@@ -1147,6 +1154,23 @@ function executeToolUnchecked(
       throw new Error(`${desktopChatToolMcpName(tool)} desktop control is unavailable. Check the Marketplace install and IT policy, then ask again.`);
     }
     return ctx.desktop.call(tool, params, ctx.signal, ctx.onDesktopWaiting, isDesktopCaptureTool(tool) ? ctx.onDesktopImage : undefined);
+  }
+  if (isMicrosoftAdminTool(tool)) {
+    if (!ctx.microsoftAdmin?.tools.includes(tool)) throw new Error("Connect Microsoft MCP Server for IT Admins in Marketplace.");
+    const args = adminParams(tool, params);
+    return ctx.microsoftAdmin.call(tool, args, ctx.signal, () => {
+      written.args = args;
+      ctx.onAdminSend?.(args);
+    }).then(({ text, truncated, structured }) => {
+      // Index the complete response, but only the host's capped text reaches the model.
+      if (structured) {
+        if (ctx.tenantObservations) collectTenantValues(structured, ctx.tenantObservations);
+        if (ctx.mcp) collectTenantValues(structured, ctx.mcp.tenantValues);
+      }
+      let content: unknown = text;
+      try { content = JSON.parse(text); } catch { /* Plain text or a shortened JSON response. */ }
+      return { content, truncated, ...(truncated ? { notice: "Microsoft response shortened. Request fewer fields or rows." } : {}) };
+    });
   }
   if (isMcpChatToolName(tool)) return executeMcpTool(ctx, tool, mcpHooks, written);
   if (isSophosReadTool(tool)) {
@@ -2157,6 +2181,7 @@ function summarizeToolResult(
     if (record.empty === true) return `${answered} · no results`;
     return `${answered} · ${length.toLocaleString()} characters${record.truncated ? " · shortened" : ""}`;
   }
+  if (isMicrosoftAdminTool(tool)) return record.truncated ? "Microsoft response shortened." : "Microsoft returned a result.";
   if (isSophosReadTool(tool) || isSplashtopReadTool(tool)) {
     const service = isSophosReadTool(tool) ? "Sophos Central" : "Splashtop";
     const records = Array.isArray(record.records) ? record.records.length : 0;
@@ -2226,6 +2251,7 @@ export function summarizeToolCallForProgress(
   if (isDesktopChatToolName(tool)) return `Using ${desktopChatToolMcpName(tool)} on this device.`;
   if (isMcpChatToolName(tool)) return mcp ? `Asking ${mcp.serverName} at ${mcp.host}: ${mcp.tool}.` : `Calling ${tool}.`;
   if (tool === "web_search") return "Researching public sources with OpenAI.";
+  if (isMicrosoftAdminTool(tool)) return "Reading Microsoft Graph through Microsoft MCP Server for IT Admins.";
   if (isSophosReadTool(tool)) return "Reading Sophos Central.";
   if (isSplashtopReadTool(tool)) return `Reading Splashtop: ${tool.replace(/^splashtop_/, "").replace(/_/g, " ")}.`;
   if (tool === "list_cached_resources") return "Inspecting cache inventory.";
