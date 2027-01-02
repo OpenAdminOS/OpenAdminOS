@@ -8,6 +8,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 - Keep Nova shortcut and call assist availability current when desktop updates arrive out of order.
 - Stop Nova call assist on an automatic provider switch or when a refresh finds the local model missing or changed.
 
+- Update js-yaml to 4.3.3 and ws to 8.23.4 to patch security vulnerabilities.
+
 - Keep existing Marketplace host names wrapped at word boundaries when showing signed-in Microsoft tools.
 
 - Protect tenant values in Microsoft MCP Graph responses with request diagnostics, including records beyond the Chat output limit.
