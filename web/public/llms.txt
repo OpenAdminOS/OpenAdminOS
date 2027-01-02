@@ -30,7 +30,7 @@ License: MIT
 
 - Compare IT admin tools: https://www.openadminos.com/compare
 - Microsoft MCP Server for IT Admins: https://www.openadminos.com/compare/microsoft-mcp-server-for-it-admins
-- Security Copilot agents in Intune: https://www.openadminos.com/compare/security-copilot-agents-intune
+- Security Copilot agents in Intune, including retired agents: https://www.openadminos.com/compare/security-copilot-agents-intune
 - Lokka alternatives: https://www.openadminos.com/compare/lokka-alternatives
 
 ## Blog posts

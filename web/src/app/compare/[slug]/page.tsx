@@ -5,7 +5,7 @@ import { DataTable } from "../../DataTable";
 import { MarketingShell, PageIntro, TextCard } from "../../MarketingShell";
 import { JsonLd, pageMetadata } from "../../seo";
 import { sectionTitle } from "../../ui";
-import { CHECKED, comparisonGraph, comparisons } from "../comparisons";
+import { checkedOn, comparisonGraph, comparisons } from "../comparisons";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -35,7 +35,7 @@ export default async function ComparisonPage(props: Props) {
       <JsonLd data={comparisonGraph(page)} />
       <PageIntro tone="sage" eyebrow="Compare" title={page.question} description={page.answer} />
       <p className="my-6 text-sm leading-6 text-brand-muted">
-        Checked on <time dateTime={CHECKED}>{CHECKED}</time> · We make OpenAdminOS.
+        Checked on <time dateTime={checkedOn(page)}>{checkedOn(page)}</time> · We make OpenAdminOS.
         Microsoft does not make, endorse or support OpenAdminOS.
         {page.slug === "lokka-alternatives" && " OpenAdminOS is not affiliated with or endorsed by the author of Lokka."}
       </p>

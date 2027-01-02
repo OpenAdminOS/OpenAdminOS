@@ -5,7 +5,7 @@ seo_title: "Find inactive, stale, orphaned Intune devices with Graph"
 slug: "find-inactive-stale-orphaned-devices-intune"
 description: "Graph filters for inactive, stale and unmanaged devices in Intune and Entra, and the ID comparison that finds orphaned records. Read-only requests."
 published_at: "2026-12-24"
-updated_at: "2026-12-31"
+updated_at: "2027-01-02"
 primary_keyword: "find inactive devices in Intune"
 secondary_keywords:
   - "stale devices in Intune"
@@ -136,6 +136,8 @@ To run it:
 When you use a model that runs on this device, OpenAdminOS processes the report and its tenant data locally. With a hosted provider, the prompt and relevant tenant context go to that provider. OpenAdminOS shows this in the provider and run review. See the [Find inactive devices agent reference](https://docs.openadminos.com/agents/find-inactive-devices). For the Graph model behind it, see [Microsoft Graph and AI agents](/blog/microsoft-graph-and-ai-agents). For the data boundary, see the [trust model](/trust-model) and [why run Microsoft 365 AI agents on your own device](/blog/why-run-microsoft-365-ai-agents-on-your-own-device).
 
 ## After the review: cleanup is a separate step
+
+Microsoft's own Device Offboarding Agent is no longer an option. Microsoft removed it from the Intune admin center on June 1, 2026. See [which Security Copilot agents you can still use in Intune](/compare/security-copilot-agents-intune).
 
 The separate OpenAdminOS offboarding agent can propose Intune retire actions. Write agents pause for diff review and confirmation before applying changes. Destructive actions also require a typed phrase, such as `OFFBOARD N DEVICES` for offboarding. There is no setting that skips the prompt. With the OpenAdminOS app registration, write scopes are requested when a write agent needs them.
 
