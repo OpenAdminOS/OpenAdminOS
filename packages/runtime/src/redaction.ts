@@ -626,12 +626,14 @@ export class HostedRedactionSession {
     if (!values.size) return text;
     // Escape restored values for tool JSON and structured agent outputs.
     return mapJson(text, (data, _offset, original) => {
-      const graphCall = data !== null && typeof data === "object" && (data as { tool?: unknown }).tool === "graph_get";
+      const tool = data !== null && typeof data === "object" ? (data as { tool?: unknown }).tool : undefined;
+      const graphCall = tool === "graph_get" || tool === "microsoft_graph_get";
       return mapJsonStrings(original, (value, key) => {
-        if (graphCall && (key === "$filter" || key === "path")) {
+        if (tool === "graph_get" ? key === "$filter" || key === "path" : graphCall && key === "relativeUrl") {
           return value.replace(TOKEN, token => {
             const real = values.get(token);
             if (real === undefined) return token;
+            if (key === "relativeUrl") return encodeURIComponent(real.replace(/'/g, "''")).replace(/'/g, "%27");
             return key === "$filter" ? real.replace(/'/g, "''") : encodeURIComponent(real);
           });
         }

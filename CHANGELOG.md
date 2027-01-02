@@ -4,6 +4,8 @@ All notable changes to OpenAdminOS are recorded here. Format follows [Keep a Cha
 
 ## [Unreleased]
 
+- Add Microsoft MCP Server for IT Admins to Marketplace for read-only Entra and Intune queries in Chat, connected separately for each organization.
+
 - Wait for the license request to start before expiring the deadline in the license check test.
 
 - Verify approval and withdrawal of individual Chat instructions in the Electron smoke test.

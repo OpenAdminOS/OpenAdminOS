@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
@@ -9,6 +10,10 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
  * and the external MCP gateway never forwards to it.
  */
 export interface McpEndpoint {
+  partition?: string;
+  token?: () => Promise<string>;
+  assertActive?: () => void;
+  signal?: AbortSignal;
   id: string;
   name: string;
   url: string;
@@ -172,6 +177,13 @@ export function isAllowedTool(endpoint: Pick<McpEndpoint, "tools">, name: string
   return !endpoint.tools || endpoint.tools.includes(name);
 }
 
+// A transport serves concurrent calls. Report only the call whose POST actually leaves.
+const dispatch = new AsyncLocalStorage<() => void>();
+
+function sessionKey(endpoint: McpEndpoint): string {
+  return endpoint.partition ? endpoint.id + "\0" + endpoint.partition : endpoint.id;
+}
+
 export class McpHost {
   private readonly sessions = new Map<string, Promise<Session>>();
   /**
@@ -185,20 +197,22 @@ export class McpHost {
   private readonly callTimeoutMs: number;
   private readonly maxOutputChars: number;
   private readonly fetch: FetchLike;
+  private readonly capped: FetchLike;
 
   constructor(private readonly options: McpHostOptions) {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
     this.callTimeoutMs = options.callTimeoutMs ?? 30_000;
     this.maxOutputChars = options.maxOutputChars ?? 12_000;
-    this.fetch = sameOriginFetch(cappedFetch(options.fetch ?? fetch, options.maxResponseBytes ?? 2 * 1024 * 1024));
+    this.capped = cappedFetch(options.fetch ?? fetch, options.maxResponseBytes ?? 2 * 1024 * 1024);
+    this.fetch = sameOriginFetch(this.capped);
   }
 
   /** Open a fresh session and list the server's tools. */
   async connect(endpoint: McpEndpoint): Promise<McpConnectResult> {
     this.requireAllowed(endpoint);
-    await this.disconnect(endpoint.id);
+    await this.closeSession(sessionKey(endpoint));
     const session = this.open(endpoint);
-    this.sessions.set(endpoint.id, session);
+    this.sessions.set(sessionKey(endpoint), session);
     try {
       const { client, builtin, tools, missingTools } = await session;
       const info = builtin ? { name: builtin.serverName, version: builtin.serverVersion } : client?.getServerVersion();
@@ -209,7 +223,7 @@ export class McpHost {
         missingTools,
       };
     } catch (error) {
-      this.sessions.delete(endpoint.id);
+      if (this.sessions.get(sessionKey(endpoint)) === session) this.sessions.delete(sessionKey(endpoint));
       throw error;
     }
   }
@@ -247,6 +261,7 @@ export class McpHost {
     args: Record<string, unknown>,
     signal?: AbortSignal,
     generation?: number,
+    onSend?: () => void,
   ): Promise<McpCallResult> {
     if (!isAllowedTool(endpoint, name)) {
       throw new McpHostError("unknown-tool", `OpenAdminOS does not offer ${name} from ${endpoint.name}. Nothing was sent.`, false);
@@ -289,17 +304,18 @@ export class McpHost {
     if (session.builtin) return this.callBuiltin(endpoint, session.builtin, name, args, signals, authorization, signal);
     let result: Awaited<ReturnType<Client["callTool"]>>;
     try {
-      result = await session.client!.callTool({ name, arguments: args }, undefined, {
+      const call = () => session.client!.callTool({ name, arguments: args }, undefined, {
         timeout: this.callTimeoutMs,
         signal: signals.length === 1 ? signals[0]! : AbortSignal.any(signals),
       });
+      result = await (onSend ? dispatch.run(onSend, call) : call());
     } catch (error) {
       signal?.throwIfAborted();
       if (authorization.controller.signal.aborted) {
         throw new McpHostError("revoked", `${endpoint.name} was ${this.authorization(endpoint.id).revoked === "uninstalled" ? "uninstalled" : "turned off"} while it answered. Its answer was not used.`);
       }
       // A broken session must not stick: the next call opens a new one.
-      if (!isTimeout(error)) await this.disconnect(endpoint.id);
+      if (!isTimeout(error)) await this.closeSession(sessionKey(endpoint));
       throw describeError(error, endpoint, this.callTimeoutMs);
     }
     const text = resultText(result);
@@ -391,6 +407,10 @@ export class McpHost {
   }
 
   async disconnect(id: string): Promise<void> {
+    await Promise.all([...this.sessions.keys()].filter(key => key === id || key.startsWith(id + "\0")).map(key => this.closeSession(key)));
+  }
+
+  private async closeSession(id: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
@@ -398,19 +418,19 @@ export class McpHost {
   }
 
   async closeAll(): Promise<void> {
-    await Promise.all([...this.sessions.keys()].map((id) => this.disconnect(id)));
+    await Promise.all([...this.sessions.keys()].map((id) => this.closeSession(id)));
   }
 
   private session(endpoint: McpEndpoint): Promise<Session> {
-    const existing = this.sessions.get(endpoint.id);
+    const existing = this.sessions.get(sessionKey(endpoint));
     if (existing) return existing;
     const session = this.open(endpoint).then((opened) => {
       this.unreported.add(opened);
       return opened;
     });
-    this.sessions.set(endpoint.id, session);
+    this.sessions.set(sessionKey(endpoint), session);
     session.catch(() => {
-      if (this.sessions.get(endpoint.id) === session) this.sessions.delete(endpoint.id);
+      if (this.sessions.get(sessionKey(endpoint)) === session) this.sessions.delete(sessionKey(endpoint));
     });
     return session;
   }
@@ -426,7 +446,7 @@ export class McpHost {
     }
     const client = new Client({ name: "OpenAdminOS", version: this.options.clientVersion });
     const transport = new StreamableHTTPClientTransport(new URL(endpoint.url), {
-      fetch: this.fetch,
+      fetch: endpoint.token ? sameOriginFetch(this.capped, endpoint, this.authorization(endpoint.id).controller.signal) : this.fetch,
       reconnectionOptions: {
         maxRetries: 0,
         initialReconnectionDelay: 1_000,
@@ -511,6 +531,7 @@ function isTimeout(error: unknown): boolean {
 }
 
 function describeError(error: unknown, endpoint: McpEndpoint, timeoutMs: number): McpHostError {
+  endpoint.assertActive?.();
   if (error instanceof McpHostError) return error;
   const host = new URL(endpoint.url).hostname;
   if (isTimeout(error)) {
@@ -536,11 +557,25 @@ function clip(text: string, limit: number): string {
  * another host would resend the tool params there, so it is refused and
  * never requested.
  */
-function sameOriginFetch(base: FetchLike): FetchLike {
+function sameOriginFetch(base: FetchLike, endpoint?: McpEndpoint, revoked?: AbortSignal): FetchLike {
   return async (url, init) => {
     let target = new URL(url);
     for (let hop = 0; hop <= 3; hop += 1) {
+      if (endpoint?.token) {
+        if (target.origin !== new URL(endpoint.url).origin) throw new McpHostError("redirect", "Microsoft sign-in cannot be sent to another host.", false);
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", "Bearer " + await endpoint.token());
+        const signal = AbortSignal.any([init?.signal, endpoint.signal, revoked].filter((s): s is AbortSignal => Boolean(s)));
+        signal.throwIfAborted();
+        endpoint.assertActive?.();
+        if (init?.method === "POST") dispatch.getStore()?.();
+        init = { ...init, headers, signal };
+      }
       const response = await base(target, { ...init, redirect: "manual" });
+      if (endpoint?.token && [401, 403].includes(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new McpHostError("server-error", `Microsoft refused access (HTTP ${response.status}). Verify admin consent for MCP.Server.Access and the required Graph permissions, then use Marketplace > Check connection.`);
+      }
       const location = response.headers.get("location");
       if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
       await response.body?.cancel().catch(() => undefined);

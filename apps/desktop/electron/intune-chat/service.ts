@@ -1,3 +1,4 @@
+import type { MicrosoftAdminContext } from "../mcp/microsoft-admin.js";
 import { reusableCheck } from "./device-check.js";
 import { investigateSignIns, planSignInInvestigation } from "./investigate.js";
 import { morningAnswer } from "./morning.js";
@@ -550,6 +551,7 @@ export interface ChatServiceHost {
    */
   mcpChatContext?(tenant: TenantRecord): Promise<McpChatContext | undefined>;
   listMcpServers?(): Promise<McpServerSummary[]>;
+  microsoftAdminContext?(tenant: TenantRecord): Promise<MicrosoftAdminContext | undefined>;
   sophosChatContext?(tenant: TenantRecord): Promise<SophosChatContext | undefined>;
   /**
    * The Splashtop connection of the organization that holds this tenant,
@@ -4268,7 +4270,7 @@ export class IntuneChatService {
     /** With nothing connected, a request to write a query or script is docs. */
     forceDocs?: boolean;
     steps: ChatStepRecorder;
-  }): Promise<{ mcp: { mcp?: McpChatContext; splashtop?: SplashtopChatContext; sophos?: SophosChatContext }; mcpInstalled: boolean; docsSourceAvailable: boolean; roadmapUnavailable?: string; readonly sources: ChatSourcePlan; kind: QuestionKindTracker; settleKind: () => void; tieInResources: GraphCacheResourceKind[] }> {
+  }): Promise<{ mcp: { mcp?: McpChatContext; splashtop?: SplashtopChatContext; sophos?: SophosChatContext; microsoftAdmin?: MicrosoftAdminContext }; mcpInstalled: boolean; docsSourceAvailable: boolean; roadmapUnavailable?: string; readonly sources: ChatSourcePlan; kind: QuestionKindTracker; settleKind: () => void; tieInResources: GraphCacheResourceKind[] }> {
     // The first step shows at once; its detail follows when the kind and sources are known.
     const planStep = input.steps.start({ kind: "plan", title: "Reading the question", origin: "device", originLabel: ON_DEVICE });
     const installed = input.tenantReadsOnly ? {} : await this.mcpToolsFor(input.tenant, input.conversationId);
@@ -4312,7 +4314,7 @@ export class IntuneChatService {
     else kind.awaitModel();
     // An MCP server offered to the model or the local docs index can answer a docs question.
     const docsSourceAvailable = servers.length > 0 || context.docsIndexAvailable;
-    return { mcp, mcpInstalled: Boolean(installed.mcp), docsSourceAvailable, ...(roadmapUnavailable ? { roadmapUnavailable } : {}), get sources() { return kind.sources; }, kind, settleKind, tieInResources };
+    return { mcp, mcpInstalled: Boolean(installed.mcp || installed.microsoftAdmin), docsSourceAvailable, ...(roadmapUnavailable ? { roadmapUnavailable } : {}), get sources() { return kind.sources; }, kind, settleKind, tieInResources };
   }
 
   /**
@@ -4431,7 +4433,7 @@ export class IntuneChatService {
    * MCP tools for one answer, with the tenant values earlier turns
    * observed, and the organization's Splashtop tools when it has them.
    */
-  private async mcpToolsFor(tenant: TenantRecord, conversationId: string): Promise<{ mcp?: McpChatContext; splashtop?: SplashtopChatContext; sophos?: SophosChatContext }> {
+  private async mcpToolsFor(tenant: TenantRecord, conversationId: string): Promise<{ mcp?: McpChatContext; splashtop?: SplashtopChatContext; sophos?: SophosChatContext; microsoftAdmin?: MicrosoftAdminContext }> {
     const splashtop = await this.host.splashtopChatContext?.(tenant).catch((error: unknown) => {
       // A missing token or a removed connection leaves Chat without Splashtop, never without an answer.
       console.warn("[intune-chat] Splashtop is not offered for this answer:", error instanceof Error ? error.message : error);
@@ -4441,7 +4443,9 @@ export class IntuneChatService {
       console.warn("[intune-chat] Sophos Central is not offered for this answer:", error instanceof Error ? error.message : error);
       return undefined;
     });
+    const microsoftAdmin = await this.host.microsoftAdminContext?.(tenant);
     const vendorTools = {
+      ...(microsoftAdmin ? { microsoftAdmin } : {}),
       ...(splashtop && splashtop.tools.length > 0 ? { splashtop } : {}),
       ...(sophos ? { sophos } : {}),
     };
@@ -4821,7 +4825,8 @@ function incompleteChatAnswer(input: {
       ? "Microsoft Release Communications responded. The model did not finish reviewing the results."
       : ROADMAP_NOT_CONSULTED)
     : undefined;
-  const tenantRead = input.toolTrace?.some((entry) => isTenantTool(entry.tool) && entry.tool !== "list_cached_resources" && entry.tool !== "find_graph_endpoint" && !entry.error);
+  const tenantRead = input.toolTrace?.some((entry) => isTenantTool(entry.tool) && entry.tool !== "list_cached_resources" && entry.tool !== "find_graph_endpoint" &&
+    entry.tool !== "microsoft_graph_suggest_queries" && entry.tool !== "microsoft_graph_list_properties" && !entry.error);
   const tenantRefreshed = input.steps.steps.some((step) => step.kind === "graph-refresh" && step.status === "completed");
   const tenant = tenantRead || tenantRefreshed
     ? "Tenant data was checked during the investigation."

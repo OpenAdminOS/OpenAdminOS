@@ -36,7 +36,7 @@ export default function Marketplace() {
   const kindParam = searchParams.get("kind");
   const kind: Kind = kindParam === "agents" || kindParam === "mcp" ? kindParam : "discover";
   const servers = state.mcpServers ?? [];
-  const publicServers = servers.filter((server) => server.kind !== "local");
+  const remoteServers = servers.filter((server) => server.kind !== "local");
   const openServerId = searchParams.get("server");
   const openServer = servers.find((server) => server.id === openServerId);
   const filtering = kind !== "discover" || query.trim() !== "";
@@ -79,7 +79,7 @@ export default function Marketplace() {
     { id: "agents", label: "Agents", count: registryAgents.length },
     { id: "mcp", label: "MCP tools", count: servers.length },
   ];
-  const featured = publicServers[Math.min(spot, Math.max(0, publicServers.length - 1))];
+  const featured = remoteServers[Math.min(spot, Math.max(0, remoteServers.length - 1))];
   const searching = query.trim() !== "";
   const agentMatches = registryAgents.filter((agent) => matchesAgentQuery(agent, query)).length;
 
@@ -151,7 +151,7 @@ export default function Marketplace() {
               <div id="marketplace-spotlight" hidden={!spotlightOpen}>
                 {spotlightOpen ? (
                   <Spotlight
-                    servers={publicServers}
+                    servers={remoteServers}
                     featured={featured}
                     onSelect={setSpot}
                     onOpen={(id) => openListing(id)}
@@ -197,7 +197,7 @@ export default function Marketplace() {
           {kind !== "agents" ? (
             <Shelf
               title="MCP tools"
-              note="Public references and managed portal tools for Chat."
+              note="Tenant reads, public references and managed portal tools for Chat."
               hidden={searching && !hasToolListings}
             >
               {toolUse?.available === false && toolUse.notice ? (
@@ -234,7 +234,7 @@ export default function Marketplace() {
       </PageBody>
       {openServer ? (
         <McpServerDialog
-          key={openServer.id}
+          key={openServer.auth === "microsoft-sign-in" ? openServer.id + state.activeTenantId : openServer.id}
           server={openServer}
           toolUse={toolUse}
           startWithInstall={searchParams.get("install") === "1"}
@@ -335,6 +335,9 @@ function Shelf({ title, note, hidden = false, children }: { title: string; note:
 
 function serverState(server: McpServerSummary): { label: string; tone: string } | undefined {
   if (!server.installed) return undefined;
+  if (server.auth === "microsoft-sign-in" && !server.organization?.connected) {
+    return { label: `Not connected for ${server.organization?.name ?? "this organization"}`, tone: "text-[var(--color-warning)]" };
+  }
   if (server.missingTools?.length) return { label: "Installed · tools missing", tone: "text-[var(--color-warning)]" };
   return server.enabled
     ? { label: "Installed", tone: "text-[var(--color-success)]" }
@@ -342,6 +345,12 @@ function serverState(server: McpServerSummary): { label: string; tone: string } 
 }
 
 function Ledger({ server, onDark = false }: { server: McpServerSummary; onDark?: boolean }) {
+  if (server.auth === "microsoft-sign-in") return (
+    <div className="grid gap-1.5 text-sm">
+      <div><IconShield size={13} className="mr-2 inline" />Read only · {server.organization?.name}</div>
+      <div className="[overflow-wrap:anywhere]"><IconCloud size={13} className="mr-2 inline" />Graph queries go to {server.host}</div>
+    </div>
+  );
   const muted = onDark ? "" : "text-[var(--color-text-muted)]";
   const outbound = onDark ? "" : "text-[var(--color-warning)]";
   return (
@@ -392,8 +401,8 @@ function McpCard({ server, toolUseNotice, onOpen, onInstall }: {
           ) : null}
           {local ? null : (
             <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-sm">
-              <span className="text-[var(--color-text-soft)]">No sign-in needed</span>
-              {status ? <span className={`whitespace-nowrap text-xs ${status.tone}`}>{status.label}</span> : null}
+              <span className="text-[var(--color-text-soft)]">{server.auth === "microsoft-sign-in" ? "Microsoft sign-in" : "No sign-in needed"}</span>
+              {status ? <span className={`${server.auth === "microsoft-sign-in" ? "text-right" : "whitespace-nowrap"} text-xs ${status.tone}`}>{status.label}</span> : null}
             </span>
           )}
         </span>
@@ -452,7 +461,7 @@ function Spotlight({
             >
               Details
             </button>
-            <small className="basis-full text-xs opacity-60">No sign-in needed · {featured.publisher}</small>
+            <small className="basis-full text-xs opacity-60">{featured.auth === "microsoft-sign-in" ? "Microsoft sign-in" : "No sign-in needed"} · {featured.publisher}</small>
           </div>
         </div>
       </article>

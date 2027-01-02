@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router";
 
 import { chatToolHosts, useAppState, useDataBoundary, useShellChrome } from "../state";
+import { MICROSOFT_ADMIN_HOST } from "../copy";
 import { sophosToolHost } from "../state/data-boundary";
 import { IconChat, IconChevronRight, IconCloud, IconLock, IconSettings } from "./icons";
 import { EnterpriseStatusChip } from "./EnterpriseStatusChip";
@@ -15,7 +16,8 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
   const { boundary } = useDataBoundary();
   const { state } = useAppState();
   // The chip keeps the destination and reference count on one line at narrow widths.
-  const referenceCount = boundary.kind !== "none" && boundary.toolHosts ? chatToolHosts(state).length : 0;
+  const hosts = boundary.kind !== "none" && boundary.toolHosts ? chatToolHosts(state) : [];
+  const referenceCount = hosts.filter(host => host !== MICROSOFT_ADMIN_HOST).length;
   const sophosHost = boundary.kind !== "none" && boundary.toolHosts ? sophosToolHost(state) : undefined;
   const draggable = platform === "macos" || platform === "windows";
 
@@ -96,6 +98,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
                 {boundary.kind === "hosted" && boundary.redactionNote ? (
                   <span className="hidden shrink-0 min-[1100px]:inline">· {boundary.redactionNote}</span>
                 ) : null}
+                {hosts.includes(MICROSOFT_ADMIN_HOST) ? <span className="shrink-0 text-[var(--color-text-muted)]">{MICROSOFT_ADMIN_HOST}</span> : null}
                 {sophosHost ? <span className="truncate text-[var(--color-text-muted)]">{sophosHost}</span> : null}
                 {/* One short line at every width: the model and the host list are in the name and tooltip. */}
                 {referenceCount > 0 ? (

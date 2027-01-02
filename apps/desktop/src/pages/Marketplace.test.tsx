@@ -511,3 +511,37 @@ describe("Marketplace", () => {
     expect(dialog).toHaveTextContent("This server is public and asks for no account, key or token.");
   });
 });
+
+describe("signed-in Microsoft MCP listing", () => {
+  const server = {
+    ...createMockMcpServers()[0]!, id: "microsoft-it-admins", name: "Microsoft MCP Server for IT Admins",
+    auth: "microsoft-sign-in" as const, host: "mcp.svc.cloud.microsoft", url: "https://mcp.svc.cloud.microsoft/admin",
+    organization: { name: "North", connected: false }, installed: false, enabled: false,
+  };
+  it("reviews the active tenant, sign-in and consent before installing", async () => {
+    render("/marketplace?kind=mcp", { mcpServers: [server] });
+    const card = await screen.findByRole("button", { name: /^Microsoft MCP Server for IT Admins, MCP tool/ });
+    expect(card).toHaveTextContent("Microsoft sign-in");
+    expect(card).toHaveTextContent("North");
+    expect(card).not.toHaveTextContent(/No sign-in|No tenant access/);
+    await userEvent.click(card);
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/MCP.Server.Access/)).toHaveTextContent("User.Read");
+    expect(dialog.queryByText(/never connects|No sign-in|current question only/i)).toBeNull();
+    await userEvent.click(dialog.getByRole("button", { name: "Install" }));
+    expect(dialog.getByText(/MCP.Server.Access/)).toHaveTextContent("admin consent");
+    expect(dialog.getByText(/Graph paths/)).toHaveTextContent("hosted model");
+    expect(dialog.getByRole("button", { name: "Install" })).toBeDisabled();
+    await userEvent.click(dialog.getByRole("checkbox", { name: /read tenant data for North/ }));
+    expect(dialog.getByRole("button", { name: "Install" })).toBeEnabled();
+  });
+
+  it("offers Connect when the install belongs to another organization", async () => {
+    const checkMcpServer = vi.fn(async () => []);
+    render("/marketplace?kind=mcp&server=microsoft-it-admins", { mcpServers: [{ ...server, installed: true, enabled: true }] }, { checkMcpServer });
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getAllByText(/Not connected for North/).length).toBeGreaterThan(0);
+    await userEvent.click(dialog.getByRole("button", { name: "Connect" }));
+    expect(checkMcpServer).toHaveBeenCalledWith(server.id);
+  });
+});

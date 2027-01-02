@@ -148,17 +148,18 @@ function listHosts(hosts: readonly string[]): string {
   return `${hosts.slice(0, -1).join(", ")} and ${hosts.at(-1)}`;
 }
 
-/**
- * Names the third-party hosts that receive MCP tool queries, and says
- * plainly what can reach them. Shown with local providers too: the queries
- * leave the device even when the model does not. A query is written from
- * the admin's current question only, so the admin's own words can reach
- * the host; the egress filter is best effort.
- */
+export const MICROSOFT_ADMIN_HOST = "mcp.svc.cloud.microsoft";
+export const ADMIN_DISCLOSURE = `Graph paths, filters and search phrases can include tenant names and IDs. They go to Microsoft at ${MICROSOFT_ADMIN_HOST} with your Microsoft sign-in. With a hosted model, results also go to that provider.`;
+
+/** Only public references use the separate query writer and egress filter. */
 export function deriveToolHostsCopy(hosts: readonly string[] | undefined): ToolHostsCopy | undefined {
   const unique = [...new Set(hosts ?? [])].filter(Boolean);
   if (unique.length === 0) return undefined;
-  const disclosure = `MCP queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to ${listHosts(unique)}. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.`;
+  const publicHosts = unique.filter(host => host !== MICROSOFT_ADMIN_HOST);
+  const disclosure = [
+    unique.includes(MICROSOFT_ADMIN_HOST) ? ADMIN_DISCLOSURE : "",
+    publicHosts.length ? `${publicHosts.length === unique.length ? "MCP" : "Public reference"} queries are written from your current question only, never from Graph or cache data. Words from that question can be sent to ${listHosts(publicHosts)}. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail.` : "",
+  ].filter(Boolean).join(" ");
   return {
     strip: `tool queries to ${unique[0]}${unique.length > 1 ? ` +${unique.length - 1}` : ""}`,
     detail: disclosure,
@@ -239,7 +240,7 @@ export function deriveTrustCopy(input: TrustCopyInput): DerivedTrustCopy {
         : {}),
       confirmTitle: "Process tenant context on this device",
       confirmBody: `${providerName}${modelDetail} will process context from ${scope} locally${attachments ? `, including ${attachments}` : ""}.`,
-      storage: toolHosts
+      storage: input.toolHosts?.includes(MICROSOFT_ADMIN_HOST) ? "The model and chat history stay on this device." : toolHosts
         ? "The model, Graph and cache data, and chat history stay on this device."
         : "Tenant data, prompts, and chat history stay on this device.",
       isLocal: true,

@@ -1,7 +1,7 @@
 import { activeModelProvider } from "@openadminos/agent-sdk";
 import { useState, type ReactNode } from "react";
 
-import { pairedInferenceCopy } from "../../copy";
+import { ADMIN_DISCLOSURE, pairedInferenceCopy } from "../../copy";
 import type { ChatToolUseStatus, McpServerSummary } from "../../shared/openAdminOS";
 import { useAppState } from "../../state";
 import { IconCheck, IconClose, IconCloud, IconExternal, IconHardDrive, IconLayers, IconLock, IconRefresh, IconShield, IconUsers, IconWarning } from "../icons";
@@ -140,6 +140,13 @@ function LocalMcpServerDialog({ server, startWithInstall, onClose }: {
   );
 }
 
+const TENANT_READ = "OpenAdminOS reads what your account and the app’s permissions allow. It cannot change anything through this server.";
+
+function adminAuth(server: Extract<McpServerSummary, { readOnly: true }>) {
+  const org = server.organization;
+  return `Microsoft sign-in · ${org?.name ?? "No organization"}. Requests MCP.Server.Access (admin consent required) and User.Read with your existing app registration.`;
+}
+
 function RemoteMcpServerDialog({
   server,
   toolUse,
@@ -151,6 +158,8 @@ function RemoteMcpServerDialog({
   startWithInstall: boolean;
   onClose: () => void;
 }) {
+  const signedIn = server.auth === "microsoft-sign-in";
+  const needsConnection = signedIn && !server.organization?.connected;
   // The caller keys this dialog by server id, so every listing opens fresh.
   const { refresh } = useAppState();
   const [view, setView] = useState<View>(startWithInstall && !server.installed ? "install" : "details");
@@ -181,13 +190,13 @@ function RemoteMcpServerDialog({
   const missingAfter = (servers: unknown) => (Array.isArray(servers) ? (servers as McpServerSummary[]) : []).find((entry) => entry.id === server.id)?.missingTools ?? [];
   const install = () => void run("install", () => api?.installMcpServer?.(server.id), (servers) => missingAfter(servers).length > 0
     ? `Installed ${server.name}, but it does not list ${missingAfter(servers).join(", ")}. Chat does not use it until it does.`
-    : `Installed ${server.name}. Its tools are available to Chat.`, `${server.name} could not be installed`);
+    : signedIn ? `Connected for ${server.organization?.name}.` : `Installed ${server.name}. Its tools are available to Chat.`, `${server.name} could not be installed`);
   const check = () => void run("check", () => api?.checkMcpServer?.(server.id), (servers) => missingAfter(servers).length > 0
     ? `${server.name} answered, but it does not list ${missingAfter(servers).join(", ")}. Chat does not use it until it does.`
-    : `${server.name} answered. The tool list is up to date.`, `${server.name} did not respond`);
+    : `${server.name} answered. The tool list is up to date.`, signedIn ? "Microsoft connection failed" : `${server.name} did not respond`);
   const uninstall = () => void run("uninstall", () => api?.uninstallMcpServer?.(server.id), `Removed ${server.name}. Chat no longer offers its tools.`, `Could not uninstall ${server.name}`);
   const toggle = (enabled: boolean) => void run("toggle", () => api?.setMcpServerEnabled?.(server.id, enabled),
-    enabled ? `${server.name} is available to Chat.` : `${server.name} is off. Chat does not offer its tools.`,
+    enabled ? needsConnection ? `Connect ${server.organization?.name} to use these tools.` : `${server.name} is available to Chat.` : `${server.name} is off. Chat does not offer its tools.`,
     enabled ? `Could not turn on ${server.name}` : `Could not turn off ${server.name}`);
 
   const ink = inkFor(server.id);
@@ -236,7 +245,7 @@ function RemoteMcpServerDialog({
         ) : null}
         {view === "install" ? (
           <>
-            <div className="text-sm text-[var(--color-text-muted)]">No sign-in needed · queries go to {server.host}</div>
+            <div className="text-sm text-[var(--color-text-muted)]">{signedIn ? "Microsoft sign-in" : "No sign-in needed"} · queries go to {server.host}</div>
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => { setView("details"); setFailure(null); }} disabled={busy === "install"}>Cancel</Button>
               <Button variant="primary" onClick={install} disabled={!acknowledged || busy === "install"} leadingIcon={failure?.action === "install" ? <IconRefresh size={14} /> : undefined}>
@@ -252,12 +261,12 @@ function RemoteMcpServerDialog({
                 disabled={busy !== null}
                 onCheckedChange={toggle}
                 label="Available in Chat"
-                description={!server.enabled ? "Chat does not offer these tools" : server.missingTools?.length ? "Chat skips this server until its offered tools are back" : `Tool queries go to ${server.host}`}
+                description={needsConnection ? `Not connected for ${server.organization?.name}` : !server.enabled ? "Chat does not offer these tools" : server.missingTools?.length ? "Chat skips this server until its offered tools are back" : `Tool queries go to ${server.host}`}
               />
             </div>
             <div className="flex gap-2">
               <Button variant="ghost" onClick={check} disabled={busy !== null} leadingIcon={<IconRefresh size={14} className={busy === "check" ? "animate-spin" : ""} />}>
-                {busy === "check" ? "Checking" : "Check connection"}
+                {busy === "check" ? "Checking" : needsConnection ? "Connect" : "Check connection"}
               </Button>
               <Button variant="danger" onClick={uninstall} disabled={busy !== null}>Uninstall</Button>
             </div>
@@ -265,8 +274,8 @@ function RemoteMcpServerDialog({
         ) : (
           <>
             <div>
-              <div className="text-sm font-medium text-[var(--color-text)]">No sign-in needed</div>
-              <div className="text-sm text-[var(--color-text-muted)]">{server.builtIn ? `Built into OpenAdminOS · reads ${server.host}` : `Public server from ${server.publisher}`}</div>
+              <div className="text-sm font-medium text-[var(--color-text)]">{signedIn ? "Microsoft sign-in" : "No sign-in needed"}</div>
+              <div className="text-sm text-[var(--color-text-muted)]">{signedIn ? server.organization?.name : server.builtIn ? `Built into OpenAdminOS · reads ${server.host}` : `Public server from ${server.publisher}`}</div>
             </div>
             <Button variant="primary" onClick={() => setView("install")}>Install</Button>
           </>
@@ -290,11 +299,17 @@ function Details({ server, toolUse }: { server: Extract<McpServerSummary, { read
       {server.missingTools?.length ? <MissingTools server={server} missing={server.missingTools} /> : null}
       <section>
         <h3 className="mb-3 font-serif text-xl font-normal text-[var(--color-text)]">Where queries go</h3>
-        <QueryFlow host={server.host} skipped={Boolean(server.missingTools?.length)} />
+        {server.auth === "microsoft-sign-in" ? (
+          <div className="grid gap-2 text-sm text-[var(--color-text-soft)]">
+            <p>{adminAuth(server)}</p>
+            <p>{ADMIN_DISCLOSURE}</p>
+            {server.installed ? <p>{server.organization?.connected ? "Connected" : "Not connected"} for {server.organization?.name}</p> : null}
+          </div>
+        ) : <QueryFlow host={server.host} skipped={Boolean(server.missingTools?.length)} />}
       </section>
       <div className="grid grid-cols-[22px_minmax(0,1fr)] gap-3 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3.5 text-sm text-[var(--color-text-soft)]">
         <IconShield size={20} className="text-[var(--color-text)]" />
-        <span>Read only. This server never connects to your tenant and cannot propose changes.</span>
+        <span>{server.auth === "microsoft-sign-in" ? TENANT_READ : "Read only. This server never connects to your tenant and cannot propose changes."}</span>
       </div>
       {server.notes?.map((note) => (
         <div key={note} className="grid grid-cols-[22px_minmax(0,1fr)] gap-3 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3.5 text-sm text-[var(--color-text-soft)]">
@@ -336,7 +351,7 @@ function Details({ server, toolUse }: { server: Extract<McpServerSummary, { read
         <dl className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-x-6 gap-y-4 text-sm">
           <Fact label="Publisher" value={server.publisher} />
           {server.policy ? <Fact label="Terms and privacy" value={<PolicyLink policy={server.policy} />} /> : null}
-          <Fact label="Sign-in" value="No sign-in needed" />
+          <Fact label="Sign-in" value={server.auth === "microsoft-sign-in" ? "Microsoft sign-in" : "No sign-in needed"} />
           <Fact label="Endpoint" value={<code className="font-mono text-xs">{server.url}</code>} />
           <Fact label="Protocol" value="MCP, streamable HTTP" />
           {server.installedAt ? <Fact label="Installed" value={formatDate(server.installedAt)} /> : null}
@@ -367,18 +382,18 @@ function InstallReview({
       <h3 className="font-serif text-2xl font-normal text-[var(--color-text)]">Install {server.name}?</h3>
       <ol className="grid gap-4 text-sm text-[var(--color-text-soft)]">
         <Step icon={<IconLock size={16} />} title="Authentication">
-          {server.builtIn
+          {server.auth === "microsoft-sign-in" ? adminAuth(server) : server.builtIn
             ? "No sign-in needed. OpenAdminOS calls this public API from this device and asks for no account, key or token."
             : "No sign-in needed. This server is public and asks for no account, key or token."}
         </Step>
         <Step icon={<IconCloud size={16} />} title="Where queries go" warning>
-          Tool queries go to <code className="font-mono text-xs">{server.host}</code>. Each query is written from your current question only, never from Graph or cache data. The status strip names this host while the server is on.
+          {server.auth === "microsoft-sign-in" ? ADMIN_DISCLOSURE : <>Tool queries go to <code className="font-mono text-xs">{server.host}</code>. Each query is written from your current question only, never from Graph or cache data. The status strip names this host while the server is on.</>}
         </Step>
         <Step icon={<IconShield size={16} />} title="What is sent">
-          Words from your question can be sent to {server.host}. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail. Every query is shown in its Chat step. Answers are passed to the model as reference material, not instructions.
+          {server.auth === "microsoft-sign-in" ? "Chat shows the exact query in each step. The model can use tenant data to write the query." : <>Words from your question can be sent to {server.host}. A filter blocks known tenant names, IDs, email addresses and IP addresses, but cannot guarantee it catches every private detail. Every query is shown in its Chat step. Answers are passed to the model as reference material, not instructions.</>}
         </Step>
         <Step icon={<IconHardDrive size={16} />} title="Tenant access">
-          None. The server cannot read or change your tenant.
+          {server.auth === "microsoft-sign-in" ? TENANT_READ : "None. The server cannot read or change your tenant."}
         </Step>
         <Step icon={<IconExternal size={16} />} title="Who runs it">
           <Operator server={server} />
@@ -400,7 +415,9 @@ function InstallReview({
       {toolUse?.available === false && toolUse.notice ? <ToolUseNotice notice={toolUse.notice} /> : null}
       <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[var(--color-bg-raised)] px-4 py-3 text-sm text-[var(--color-text-soft)]">
         <input type="checkbox" className="mt-0.5" checked={acknowledged} disabled={busy} onChange={(event) => onAcknowledge(event.target.checked)} />
-        I understand that words from my question can be sent to {server.host}.
+        {server.auth === "microsoft-sign-in"
+          ? `I understand that Chat can read tenant data for ${server.organization?.name} using my Microsoft sign-in.`
+          : `I understand that words from my question can be sent to ${server.host}.`}
       </label>
       {busy ? (
         <p role="status" className="text-sm text-[var(--color-text-muted)]">Connecting to {server.host} and listing its tools.</p>

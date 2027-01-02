@@ -1625,3 +1625,82 @@ it("offers captures for vision models and attaches each image to one call withou
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+describe("Microsoft MCP Server for IT Admins", () => {
+  it("limits the destination, URL, headers and parameter names", async () => {
+    const { adminParams } = await import("../mcp/microsoft-admin.js");
+    const get = "microsoft_graph_get";
+    for (const relativeUrl of ["users", "https://example.invalid", "//example.invalid", "/%2fother", "/../x", "/%252e%252E",
+      "/x?url=https%3a%2f%2fother", "/users?$filter=contains(name,'https://other')", "/%5c", "/x\\y", "/x%00", "/x\ny", "/" + "a".repeat(4096)]) {
+      assert.throws(() => adminParams(get, { relativeUrl }), /Nothing was sent/);
+    }
+    const relativeUrl = "/v1.0/users?$count=true&$filter=startsWith(displayName,'Test')";
+    for (const headers of [{ Authorization: "other" }, { ConsistencyLevel: "eventual", extra: true }, { ConsistencyLevel: "always" }, []]) {
+      assert.throws(() => adminParams(get, { relativeUrl, headers }));
+    }
+    for (const headers of [null, { ConsistencyLevel: "eventual" }]) {
+      assert.deepEqual(adminParams(get, { relativeUrl, headers }), { relativeUrl, headers });
+    }
+    assert.throws(() => adminParams(get, { relativeUrl, method: "POST" }));
+    assert.throws(() => adminParams("microsoft_graph_suggest_queries", { intentDescription: "find users", extra: true }));
+    assert.throws(() => adminParams("microsoft_graph_list_properties", { entityName: 1 }));
+  });
+
+  it("fences direct results, indexes tenant values and counts only successful GETs as evidence", async () => {
+    const { TenantValueIndex } = await import("./tenant-values.js");
+    const { toolStepStart, toolStepFinish } = await import("./chat-steps.js");
+    const dir = await mkdtemp(join(tmpdir(), "oa-admin-chat-"));
+    const store = seededStore(dir);
+    try {
+      const tools = toolContext(store);
+      const calls: string[] = [];
+      const queries = [
+        { tool: "microsoft_graph_suggest_queries", params: { intentDescription: "Find the users" } },
+        { tool: "microsoft_graph_list_properties", params: { entityName: "user" } },
+        { tool: "microsoft_graph_get", params: { relativeUrl: "/users", headers: { ConsistencyLevel: "eventual" } } },
+      ];
+      tools.tenantObservations = new TenantValueIndex();
+      let fail = false;
+      tools.microsoftAdmin = {
+        tools: queries.map(q => q.tool),
+        async call(name, args, _signal, onSend) {
+          onSend?.();
+          calls.push(name);
+          assert.deepEqual(args, queries.find(q => q.tool === name)?.params);
+          if (fail) throw new Error("Permission denied");
+          return { text: JSON.stringify({ displayName: "Willow Example" }), truncated: true };
+        },
+      };
+      const replies = queries.map(q => JSON.stringify(q));
+      const final = JSON.stringify({ final: true, answer: "Reviewed." });
+      for (const count of [1, 2, 3]) {
+        fail = count === 3;
+        const result = await runAgenticChat({ ...baseInput(store, scriptedLlm([...replies.slice(0, count), final])), tools });
+        assert.equal(result.ok, false);
+        if (!result.ok) assert.equal(result.reason, "no-evidence");
+      }
+      fail = false;
+      calls.length = 0;
+      const model = scriptedLlm([...replies, final]);
+      const prompts: string[] = [];
+      const input = baseInput(store, { ...model, async complete(options) {
+        prompts.push(options.prompt);
+        return model.complete(options);
+      } });
+      const result = await runAgenticChat({ ...input, tools });
+      assert.equal(result.ok, true);
+      assert.deepEqual(calls, tools.microsoftAdmin.tools);
+      assert.match(prompts.at(-1)!, /tenant_data source="graph:microsoft_graph_get"/);
+      assert.match(prompts.at(-1)!, /response shortened/);
+      assert.equal(tools.tenantObservations.matches("Willow Example"), true);
+      const entry = result.toolTrace.at(-1)!;
+      assert.equal(toolStepStart(entry.tool, entry.params, undefined, "model").originLabel, "mcp.svc.cloud.microsoft");
+      assert.equal(toolStepFinish(entry).sent, JSON.stringify(queries[2]!.params));
+      calls.length = 0;
+      for (const scope of [{ questionKind: "docs" as const }, { noTenant: true }]) {
+        await runAgenticChat({ ...baseInput(store, scriptedLlm([replies[2]!, final])), tools, ...scope });
+        assert.deepEqual(calls, []);
+      }
+    } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+});

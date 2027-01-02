@@ -1,3 +1,4 @@
+import type { MicrosoftAdminContext } from "./mcp/microsoft-admin.js";
 import { isDeviceCheck, type DeviceCheckReview } from "@openadminos/agent-sdk";
 import { compileDeviceCheck, DEVICE_CHECK_SCOPE, deviceCheckBinding, digest, repeatedChecks } from "./intune-chat/device-check.js";
 import { afterScheduledAttempt, savedTiming, sameTiming, scheduleDueAtMs, validateAgentSchedule } from "../src/shared/agent-schedule.js";
@@ -394,7 +395,7 @@ import { mcpChatServerOf, mcpChatToolName, mcpPrivateTermsForTenant, type McpCha
 import { TenantValueIndex } from "./intune-chat/tenant-values.js";
 import { desktopPlatform, MACOS_DESKTOP_MINIMUM_REASON, macosDesktopSupported, effectiveDesktopMode, effectivePortalMode, effectivePortals, eligibleDesktopMode, eligiblePortalMode, VERIFIED_DESKTOP_CONTROL_PLATFORMS, VERIFIED_DEVICE_CONTROL_PLATFORMS } from "./device-control/policy.js";
 import { portalToolDefinitions } from "./device-control/tools.js";
-import { LOCAL_MCP_CATALOG, MCP_CATALOG, mcpHost, type LocalMcpCatalogEntry, type McpCatalogEntry } from "./mcp/catalog.js";
+import { LOCAL_MCP_CATALOG, MCP_CATALOG, MICROSOFT_ADMIN_ID, MICROSOFT_ADMIN_URL, mcpHost, type LocalMcpCatalogEntry, type McpCatalogEntry } from "./mcp/catalog.js";
 import type { ConnectSophosInput, PrepareSophosChangeInput } from "@openadminos/agent-sdk";
 import { listSophosTargets, prepareSophosPlan, recheckSophosTarget, verifySophosAcceptance } from "./sophos/plans.js";
 import { isSophosId, isSophosRegionHost } from "@openadminos/agent-sdk";
@@ -407,7 +408,7 @@ import { SplashtopService } from "./splashtop/service.js";
 import { listSplashtopChangeTargets } from "./splashtop/targets.js";
 import { MemorySplashtopTokenStore, SafeStorageSplashtopTokenStore, type SplashtopTokenStore } from "./splashtop/token-store.js";
 import type { DesktopChatContext, PortalChatContext, SplashtopChatContext, SophosChatContext } from "./intune-chat/tools.js";
-import { isAllowedTool, McpHost, type McpToolInfo } from "./mcp/host.js";
+import { isAllowedTool, McpHost, McpHostError, type McpEndpoint, type McpToolInfo } from "./mcp/host.js";
 import { definitionForResource } from "./intune-chat/planner.js";
 import { DriftService } from "./intune-chat/drift/service.js";
 import { GatewayService, type GatewayConfig, type GatewayConfigContext } from "./gateway/service.js";
@@ -704,6 +705,7 @@ interface PersistedState {
 }
 
 interface PersistedMcpServer {
+  tenantIds?: string[];
   enabled: boolean;
   installedAt: string;
   lastConnectedAt?: string;
@@ -744,6 +746,7 @@ function sanitizeMcpServers(
       isPlainRecordValue((tool as Record<string, unknown>).inputSchema),
     );
     sanitized[id] = {
+      ...(Array.isArray(record.tenantIds) ? { tenantIds: record.tenantIds.filter((id): id is string => typeof id === "string") } : {}),
       enabled: record.enabled === true,
       installedAt: record.installedAt,
       ...(typeof record.lastConnectedAt === "string" ? { lastConnectedAt: record.lastConnectedAt } : {}),
@@ -2075,6 +2078,7 @@ export class AppStateStore {
   readonly machinePool: MachinePool;
   private readonly machinesProvider: MachinesProvider;
   private readonly llamaRelease: LlamaRelease;
+  private adminContext = new AbortController();
   private readonly mcpHost: McpHost;
   /** Counts uninstalls per server, so an install that was connecting meanwhile is not written back. */
   private readonly mcpUninstalls = new Map<string, number>();
@@ -2306,6 +2310,7 @@ export class AppStateStore {
       getDriftTimeline: (input) => host.getDriftTimeline(input),
       retrieveDocumentation: (query) => host.retrieveDocumentation(query),
       documentationIndexVersion: () => host.documentationIndexVersion(),
+      microsoftAdminContext: (tenant) => host.microsoftAdminContext(tenant),
       mcpChatContext: (tenant) => host.mcpChatContext(tenant),
       listMcpServers: () => host.listMcpServers(),
       sophosChatContext: (tenant) => host.sophosChatContext(tenant),
@@ -3042,6 +3047,10 @@ export class AppStateStore {
         pitch: entry.pitch,
         useFor: entry.useFor,
         auth: entry.auth,
+        ...(entry.auth === "microsoft-sign-in" ? { organization: {
+          name: organizationForTenant(persisted.organizations ?? [], persisted.activeTenantId)?.name ?? "No organization",
+          connected: Boolean(this.adminTenant(persisted) && installed?.tenantIds?.includes(persisted.activeTenantId!)),
+        } } : {}),
         readOnly: entry.readOnly,
         ...(entry.builtin ? { builtIn: true as const } : {}),
         installed: Boolean(installed),
@@ -3513,16 +3522,33 @@ export class AppStateStore {
     this.requireMcpServerAllowed(entry);
     // Captured before the installed check: an uninstall between that read and here would otherwise go unnoticed.
     const uninstalls = this.mcpUninstalls.get(serverId) ?? 0;
-    if (requireInstalled && !(await this.read()).mcpServers?.[serverId]) {
+    const initial = await this.read();
+    if (requireInstalled && !initial.mcpServers?.[serverId]) {
       throw new Error(`${entry.name} is not installed. Install it from the Marketplace first.`);
     }
-    const connected = await this.mcpHost.connect(entry);
+    const tenant = entry.auth === "microsoft-sign-in" ? this.adminTenant(initial) : undefined;
+    if (entry.auth === "microsoft-sign-in" && !tenant) {
+      throw new Error("Connect a Microsoft 365 tenant for the active organization in Connections, then try again.");
+    }
+    const endpoint = tenant ? this.adminEndpoint(entry, tenant) : undefined;
+    if (tenant && endpoint) {
+      // Only a Marketplace action can prompt. Even a reused transport always acquires silently.
+      try {
+        await this.createTenantSessionForRecord(tenant, endpoint.signal).acquireTokenForScopes(this.adminScopes());
+      } catch (error) {
+        endpoint.assertActive();
+        throw await this.signInFailure(error, tenant.appRegistration);
+      }
+      endpoint.assertActive();
+    }
+    const connected = await this.mcpHost.connect(endpoint ?? entry);
     const now = this.clock().toISOString();
     const written = await this.serialize(async () => {
       // An uninstall while this connected wins: writing now would install the server again.
       if ((this.mcpUninstalls.get(serverId) ?? 0) !== uninstalls) return false;
       const current = await this.read();
       const existing = current.mcpServers?.[serverId];
+      endpoint?.assertActive();
       // A check refreshes an installed server and never installs one that is gone.
       if (requireInstalled && !existing) return false;
       await this.write({
@@ -3534,6 +3560,7 @@ export class AppStateStore {
             installedAt: existing?.installedAt ?? now,
             lastConnectedAt: now,
             tools: connected.tools,
+            ...(tenant ? { tenantIds: [...new Set([...(existing?.tenantIds ?? []), tenant.id])] } : {}),
           },
         },
       });
@@ -3838,7 +3865,64 @@ export class AppStateStore {
     };
   }
 
-  /** Tools of the enabled MCP servers, for one Chat answer. */
+  private adminTenant(state: PersistedState): TenantRecord | undefined {
+    const tenant = state.tenants.find(t => t.id === state.activeTenantId);
+    if (!tenant?.homeAccountId || isLegacySampleTenant(tenant) || !this.tenantLifecycle.isWritable(tenant.id)) return;
+    if (organizationForTenant(state.organizations ?? [], tenant.id)?.connections.microsoft365?.tenantId === tenant.id) return tenant;
+  }
+
+  private adminScopes(): string[] {
+    return ["MCP.Server.Access", "User.Read"].map(scope => `${MICROSOFT_ADMIN_URL}/${scope}`);
+  }
+
+  private adminEndpoint(entry: McpCatalogEntry, tenant: TenantRecord) {
+    const signal = AbortSignal.any([this.adminContext.signal, this.tenantLifecycle.signal(tenant.id)]);
+    const assertActive = () => {
+      const current = this.lastReadSnapshot && this.adminTenant(this.lastReadSnapshot);
+      if (signal.aborted || current?.id !== tenant.id || current.homeAccountId !== tenant.homeAccountId || current.connectionId !== tenant.connectionId) {
+        throw new McpHostError("revoked", "The Microsoft connection changed. Check the active organization and try again.", false);
+      }
+    };
+    return {
+      ...entry, partition: tenant.id, signal, assertActive,
+      token: async () => {
+        assertActive();
+        try {
+          const result = await acquireTokenSilent({
+            client: this.msalClientForTenant(tenant), account: connectedAccountOf(tenant),
+            authority: tenant.appRegistration?.authority, scopes: this.adminScopes(), signal,
+          });
+          return result.accessToken;
+        } catch {
+          assertActive();
+          throw new McpHostError("server-error", "Microsoft sign-in or consent is required. Open Marketplace > Check connection for Microsoft MCP Server for IT Admins.", false);
+        }
+      },
+    } satisfies McpEndpoint;
+  }
+
+  private async microsoftAdminContext(tenant: TenantRecord): Promise<MicrosoftAdminContext | undefined> {
+    const state = await this.read();
+    const active = this.adminTenant(state);
+    const entry = this.mcpCatalog.find(e => e.id === MICROSOFT_ADMIN_ID);
+    const install = state.mcpServers?.[MICROSOFT_ADMIN_ID];
+    if (!active || active.id !== tenant.id || active.homeAccountId !== tenant.homeAccountId || active.connectionId !== tenant.connectionId ||
+        !entry || !install?.enabled || !install.tenantIds?.includes(active.id) ||
+        !managedPublicReferenceAllowed(this.managedPolicy, entry.id) || missingMcpTools(entry, install.tools).length) return;
+    const endpoint = this.adminEndpoint(entry, active);
+    const generation = this.mcpHost.generation(entry.id);
+    return {
+      tools: install.tools.filter(t => !t.unavailable && isAllowedTool(entry, t.name)).map(t => t.name),
+      call: async (name, args, signal, onSend) => {
+        endpoint.assertActive();
+        const result = await this.mcpHost.callTool(endpoint, name, args, signal, generation, onSend);
+        endpoint.assertActive();
+        return result;
+      },
+    };
+  }
+
+  /** Public reference tools for one Chat answer. */
   private async mcpChatContext(tenant: TenantRecord): Promise<McpChatContext | undefined> {
     const persisted = await this.read();
     const tools: McpChatTool[] = [];
@@ -3846,6 +3930,7 @@ export class AppStateStore {
     // The authorization each server had when its tools were listed; turning it off later refuses its calls.
     const generations = new Map<string, number>();
     for (const entry of this.mcpCatalog) {
+      if (entry.auth !== "none") continue;
       const installed = persisted.mcpServers?.[entry.id];
       if (!installed?.enabled) continue;
       if (!managedPublicReferenceAllowed(this.managedPolicy, entry.id)) continue;
@@ -3879,6 +3964,7 @@ export class AppStateStore {
       cachedTenantValues: () => this.requireIntelligenceStore().tenantIdentityValues(tenant.id),
       call: (tool, args, signal) => {
         const entry = this.requireMcpCatalogEntry(tool.serverId);
+        if (entry.auth !== "none") throw new Error("Signed-in tools cannot be used as public references.");
         return this.mcpHost.callTool(entry, tool.tool, args, signal, generations.get(tool.serverId) ?? -1);
       },
     };
@@ -4241,18 +4327,18 @@ export class AppStateStore {
     );
   }
 
-  private createTenantSessionForRecord(tenant: TenantRecord): TenantSession {
+  private createTenantSessionForRecord(tenant: TenantRecord, signal?: AbortSignal): TenantSession {
     const client = this.msalClientForTenant(tenant);
     const openBrowser = this.openBrowser;
     return this.guardTenantSession(tenant.id, createTenantSession({
-      client,
+      client, signal,
       tenantId: tenant.id,
       username: tenant.username,
       homeAccountId: tenant.homeAccountId,
       authority: tenant.appRegistration?.authority,
       acquireInteractive: async (scopes) => {
         const result = await this.interactiveSignIn({
-          client,
+          client, signal,
           scopes,
           openBrowser,
           ...signInTargetFor(tenant),
@@ -10485,6 +10571,10 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
       const deliveryQueue = (persisted.runDeliveryQueue ?? []).filter((item) => !removed.has(item.runId));
       if (deliveryQueue.length > 0) next.runDeliveryQueue = deliveryQueue;
       else delete next.runDeliveryQueue;
+      const admin = next.mcpServers?.[MICROSOFT_ADMIN_ID];
+      if (admin?.tenantIds) {
+        next.mcpServers = { ...next.mcpServers, [MICROSOFT_ADMIN_ID]: { ...admin, tenantIds: admin.tenantIds.filter(t => t !== id) } };
+      }
       if (persisted.activeTenantId === id) delete next.activeTenantId;
       // Nova's instructions for the organization go with it; its notes and
       // follow-ups are deleted in the cleanup below.
@@ -12369,6 +12459,14 @@ Return ONLY the YAML manifest. Do not include any commentary, headings, or markd
         },
       });
       this.writeGeneration += 1;
+      const priorAccount = previous?.tenants.find(t => t.id === previous.activeTenantId);
+      const nextAccount = state.tenants.find(t => t.id === state.activeTenantId);
+      if (previous?.activeTenantId !== state.activeTenantId || priorAccount?.homeAccountId !== nextAccount?.homeAccountId ||
+          priorAccount?.connectionId !== nextAccount?.connectionId) {
+        this.adminContext.abort();
+        this.adminContext = new AbortController();
+        void this.mcpHost.disconnect(MICROSOFT_ADMIN_ID);
+      }
       this.lastReadSnapshot = state;
       this.invalidateMfaLookup(state);
       this.chatAttempts.invalidate();
