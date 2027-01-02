@@ -318,7 +318,7 @@ test("persists local voice mode, thresholds and timing preferences across source
 test("call assist never downloads a language or changes dictation's language hints", async t => {
   let downloads = 0;
   let stops = 0;
-  let detected = "de";
+  let detected = "tr";
   let hints: readonly string[] = [];
   const { speech } = await fixture(t, {
     fetch: async () => { downloads++; return new Response(good); },
@@ -327,13 +327,12 @@ test("call assist never downloads a language or changes dictation's language hin
       return { text: "ok", detected, language: detected, confidence: 0.98, short: false };
     } },
   });
-  await speech.install("fr-de");
   await speech.install("tr-az");
   const installs = downloads;
   speech.configure("builtin", "tinyasr", "auto", true);
   const call = await speech.openCallTranscriber(soon());
   assert.deepEqual(await call.transcribe(wav(), soon()), { text: "ok" });
-  detected = "es";
+  detected = "de";
   await assert.rejects(call.transcribe(wav(), soon()), /not installed/);
   await assert.rejects(call.transcribe(wav().subarray(0, -2), soon()), /supported format/);
   assert.equal(downloads, installs);
